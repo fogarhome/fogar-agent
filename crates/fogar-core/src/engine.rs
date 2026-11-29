@@ -222,8 +222,9 @@ struct State {
     epoch: u64,
     /// Bumped on every open: older open steps are dropped.
     open_seq: u64,
-    /// The open a `LoadOlder` with no cursor read again: once per open, so a gateway whose
-    /// history never comes back cannot loop the app's automatic loads into re-reads.
+    /// The open a `LoadOlder` with no cursor read again: once until a re-read brings history
+    /// back (`Job::History` clears it), so a gateway whose history never comes back cannot loop
+    /// the app's automatic loads into re-reads.
     reread_seq: Option<u64>,
     rest: JoinSet<Done>,
     writes: usize,
