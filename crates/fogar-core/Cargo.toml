@@ -23,7 +23,7 @@ secrecy = { workspace = true }
 fogar-testkit = { workspace = true }
 fogar-testalloc = { workspace = true }
 proptest = { workspace = true }
-tokio ={ workspace = true, features = ["sync", "rt", "macros", "time", "test-util"] }
+tokio = { workspace = true, features = ["sync", "rt", "macros", "time", "test-util"] }
 
 # loom is only built for the loom gate (RUSTFLAGS="--cfg fogar_loom"); see src/heartbeat.rs.
 [target.'cfg(fogar_loom)'.dev-dependencies]

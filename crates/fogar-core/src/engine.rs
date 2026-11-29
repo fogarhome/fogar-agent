@@ -70,6 +70,8 @@ const LIST_DEBOUNCE: Duration = Duration::from_secs(1);
 const UNKNOWN_REFRESH_EVERY: Duration = Duration::from_secs(30);
 /// A failed open step is tried again after this (the conversation stays on screen as it was).
 const REOPEN_AFTER: Duration = Duration::from_secs(5);
+/// A fresh link's failed `/auth/me` or agents list is asked once more after this.
+const FETCH_RETRY_AFTER: Duration = Duration::from_secs(5);
 
 /// IPC -> engine (`queues::ENGINE_COMMANDS`). Each carries the reply channel; the IPC side waits
 /// for it under `write_timeout` and drops it on expiry, and the engine then skips the command
@@ -232,6 +234,9 @@ struct State {
     /// One `GET /conversations/agents` at a time; one asked meanwhile runs after it.
     agents_in_flight: bool,
     agents_again: bool,
+    /// One delayed retry per fresh link for a failed `/auth/me` / agents list (`queues`).
+    me_retry: Retry,
+    agents_retry: Retry,
     /// The agent chosen with «Nueva» for the next create (`None`: the default).
     new_agent: Option<String>,
     /// One older page at a time: `(conversation, before)` of the one in flight; the `LoadOlder`s
@@ -254,6 +259,37 @@ struct State {
 
 fn decode<T: serde::de::DeserializeOwned>(r: &HttpReply) -> Option<T> {
     serde_json::from_slice(&r.body).ok()
+}
+
+/// The one delayed retry of a fresh link's `/auth/me` or agents list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Retry {
+    Unused,
+    At(Mono),
+    Spent,
+}
+
+impl Retry {
+    fn at(self) -> Option<Mono> {
+        match self {
+            Retry::At(t) => Some(t),
+            _ => None,
+        }
+    }
+    /// A failure: the retry is scheduled if it was not used yet.
+    fn failed(&mut self, now: Mono) {
+        if *self == Retry::Unused {
+            *self = Retry::At(now.saturating_add(FETCH_RETRY_AFTER));
+        }
+    }
+    /// Due now: spent (asked once more).
+    fn due(&mut self, now: Mono) -> bool {
+        let due = self.at().is_some_and(|t| t.0 <= now.0);
+        if due {
+            *self = Retry::Spent;
+        }
+        due
+    }
 }
 
 fn min_opt(a: Option<Mono>, b: Option<Mono>) -> Option<Mono> {
@@ -290,6 +326,8 @@ impl<C: Clock, H: GatewayHttp> Engine<C, H> {
             me_again: false,
             agents_in_flight: false,
             agents_again: false,
+            me_retry: Retry::Unused,
+            agents_retry: Retry::Unused,
             new_agent: None,
             older_in_flight: None,
             older_waiters: Vec::new(),
@@ -305,7 +343,8 @@ impl<C: Clock, H: GatewayHttp> Engine<C, H> {
         // No IPC (or it stopped): the closed channel must not turn the branch into a hot loop.
         let mut cmds_open = true;
         loop {
-            let wake_at = min_opt(st.list_at, st.reopen_at);
+            let retry_at = min_opt(st.me_retry.at(), st.agents_retry.at());
+            let wake_at = min_opt(min_opt(st.list_at, st.reopen_at), retry_at);
             tokio::select! {
                 biased;
                 () = ingress.cancelled() => break,
@@ -386,9 +425,13 @@ impl<C: Clock, H: GatewayHttp> Engine<C, H> {
 
     /// `/auth/me` (or its `PATCH`) said who the notification device is.
     fn on_me(&self, st: &mut State, me: &Me) {
-        let ours = st.api.as_ref().map(|a| a.client_id.as_str());
-        st.notify =
-            Some(ours.is_some_and(|c| !c.is_empty() && me.notify_client_id.as_deref() == Some(c)));
+        // The development key has no client id: unknown, not «no» (T2-L8).
+        st.notify = st
+            .api
+            .as_ref()
+            .map(|a| a.client_id.as_str())
+            .filter(|c| !c.is_empty())
+            .map(|c| me.notify_client_id.as_deref() == Some(c));
         self.publish_notify(st);
     }
 
@@ -614,6 +657,12 @@ impl<C: Clock, H: GatewayHttp> Engine<C, H> {
         if st.reopen_at.is_some_and(|t| t.0 <= now.0) {
             self.reopen(st);
         }
+        if st.me_retry.due(now) {
+            self.refresh_me(st);
+        }
+        if st.agents_retry.due(now) {
+            self.refresh_agents(st);
+        }
     }
 
     fn effect(&self, st: &mut State, fx: Effect) {
@@ -706,6 +755,22 @@ impl<C: Clock, H: GatewayHttp> Engine<C, H> {
                         }
                     }
                     None => {
+                        // A choice the current list no longer has (a fresh link's list) is
+                        // refused like the gateway's 422, without a call (T2-L4). An unknown
+                        // list (empty) lets the gateway decide.
+                        let gone = st.new_agent.as_ref().is_some_and(|a| {
+                            let v = self.conv.borrow();
+                            !v.agents.is_empty() && !v.agents.contains(a)
+                        });
+                        if gone {
+                            st.new_agent = None;
+                            self.store(|c| {
+                                let changed = c.send_failed(&text, "agent_not_available");
+                                ((), changed)
+                            });
+                            let _ = reply.send(Ok(()));
+                            return;
+                        }
                         let body = serde_json::to_vec(&CreateConversation {
                             agent: st
                                 .new_agent
@@ -896,7 +961,9 @@ impl<C: Clock, H: GatewayHttp> Engine<C, H> {
                     st.me_again = false;
                     st.agents_in_flight = false;
                     st.agents_again = false;
-                    st.new_agent = None;
+                    st.me_retry = Retry::Unused;
+                    st.agents_retry = Retry::Unused;
+                    // The «Nueva» choice stays: the create checks it against the new list.
                     // The page of a lost epoch is never answered (its call is dropped).
                     st.older_in_flight = None;
                     st.older_waiters.clear();
@@ -948,6 +1015,8 @@ impl<C: Clock, H: GatewayHttp> Engine<C, H> {
                 st.me_again = false;
                 st.agents_in_flight = false;
                 st.agents_again = false;
+                st.me_retry = Retry::Unused;
+                st.agents_retry = Retry::Unused;
                 st.new_agent = None;
                 st.older_in_flight = None;
                 st.older_waiters.clear();
@@ -1072,6 +1141,8 @@ impl<C: Clock, H: GatewayHttp> Engine<C, H> {
                 if let Some(a) = reply.as_ref().and_then(decode::<Agents>) {
                     self.conv
                         .send_if_modified(|v| conversation::set_agents(v, Some(&a)));
+                } else {
+                    st.agents_retry.failed(self.clock.now());
                 }
                 if std::mem::take(&mut st.agents_again) {
                     self.refresh_agents(st);
@@ -1098,6 +1169,8 @@ impl<C: Clock, H: GatewayHttp> Engine<C, H> {
                         self.publish_read_only(st);
                     }
                     self.on_me(st, &me);
+                } else {
+                    st.me_retry.failed(self.clock.now());
                 }
                 if std::mem::take(&mut st.me_again) && st.write_denied {
                     self.refresh_me(st);
@@ -1105,12 +1178,21 @@ impl<C: Clock, H: GatewayHttp> Engine<C, H> {
             }
             Job::UpdateMe => {
                 let waiters = std::mem::take(&mut st.notify_waiters);
-                let me = reply.as_ref().and_then(decode::<Me>);
+                let asked = st
+                    .api
+                    .as_ref()
+                    .filter(|_| st.notify_on)
+                    .map(|a| a.client_id.clone());
+                // Done only when the reply names what was asked (T2-L3); otherwise the view
+                // keeps what `/auth/me` said. `422 invalid_notify_device` (not one of the
+                // person's devices now), offline or no answer: not done either.
+                let me = reply
+                    .as_ref()
+                    .and_then(decode::<Me>)
+                    .filter(|me| me.notify_client_id == asked);
                 if let Some(me) = &me {
                     self.on_me(st, me);
                 }
-                // `422 invalid_notify_device` (not one of the person's devices now), offline or
-                // no answer: not done.
                 let answer = if me.is_some() {
                     Ok(())
                 } else {
@@ -1192,7 +1274,11 @@ impl<C: Clock, H: GatewayHttp> Engine<C, H> {
                         // meanwhile: counted in `rest_failures` only, never shown in another).
                         // The agent refusals say which (Review focus 5; no retry).
                         let code = match refusal.as_deref() {
-                            Some(c @ ("agent_not_permitted" | "agent_not_available")) => c,
+                            Some(c @ ("agent_not_permitted" | "agent_not_available")) => {
+                                // That agent will not do: the next create uses the default.
+                                st.new_agent = None;
+                                c
+                            }
                             _ => code,
                         };
                         self.store(|c| {

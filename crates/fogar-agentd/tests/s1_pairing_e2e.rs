@@ -318,6 +318,7 @@ async fn writing_for_real(chat: &mut App, gw: &mut RealGateway) {
         .await,
         IpcResponse::Withdrawn
     );
+    chat.settle(Duration::from_secs(2)).await;
     assert_eq!(chat.view.entries, before);
 
     // This Mac as the notification device, and back.
@@ -338,8 +339,10 @@ async fn writing_for_real(chat: &mut App, gw: &mut RealGateway) {
     })
     .await;
 
-    // More history than the view keeps (40 entries): opened again, it offers an older page.
-    for i in 0..21 {
+    // Final review M-B: more history than the view (40 entries) AND than one 50-row page, so
+    // paging really goes on from a page's `next`.
+    const SENT: usize = 50;
+    for i in 0..SENT {
         let t = format!("m{i:02}");
         assert_eq!(chat.ask(send(&t, false)).await, IpcResponse::TextAccepted);
         let reply = format!("reply-{t}");
@@ -360,23 +363,67 @@ async fn writing_for_real(chat: &mut App, gw: &mut RealGateway) {
     chat.until("its history, with older", long, |a| {
         a.view.id.as_deref() == Some(conv.as_str())
             && a.view.has_older
+            && a.view.older_from.is_some()
             && a.view.entries.iter().any(|e| {
-                matches!(e, ViewEntry::Message(m) if m.text == "m20" && m.state == MessageState::Past)
+                matches!(e, ViewEntry::Message(m) if m.text == "m49" && m.state == MessageState::Past)
             })
     })
     .await;
-    let IpcResponse::OlderPage(page) = chat.ask(IpcRequest::LoadOlder { before: None }).await
-    else {
-        panic!("not a page");
+    // The person's numbered texts, oldest first (the fake's replies may repeat, so only these
+    // are compared).
+    let mine = |entries: &[ViewEntry]| -> Vec<String> {
+        entries
+            .iter()
+            .filter_map(|e| match e {
+                ViewEntry::Message(m)
+                    if m.text.len() == 3
+                        && m.text.starts_with('m')
+                        && m.text[1..].parse::<u8>().is_ok() =>
+                {
+                    Some(m.text.clone())
+                }
+                _ => None,
+            })
+            .collect()
     };
-    assert_eq!(page.conversation, conv);
+    let shown = mine(&chat.view.entries);
+    let mut pages = Vec::new();
+    let mut before = None;
+    loop {
+        let IpcResponse::OlderPage(page) = chat.ask(IpcRequest::LoadOlder { before }).await else {
+            panic!("not a page");
+        };
+        assert_eq!(page.conversation, conv);
+        assert!(!page.entries.is_empty());
+        // `next` exactly when there is more.
+        assert_eq!(page.has_more, page.next.is_some(), "{:?}", page.next);
+        before = page.next.clone();
+        pages.push(page);
+        if before.is_none() {
+            break;
+        }
+        assert!(pages.len() < 5, "paging never ends");
+    }
+    assert!(pages.len() >= 2, "more than one page: {}", pages.len());
     assert!(
-        page.entries
+        pages
+            .last()
+            .unwrap()
+            .entries
             .iter()
             .any(|e| matches!(e, ViewEntry::Message(m) if m.text == "hold")),
-        "the oldest message is on the older page"
+        "the oldest message is on the last page"
     );
-    assert_eq!((page.has_more, page.next.as_deref()), (false, None));
+    // Oldest page first, then the view: every text sent, once, in order.
+    let mut all: Vec<String> = pages.iter().rev().flat_map(|p| mine(&p.entries)).collect();
+    let paged = all.clone();
+    assert!(
+        paged.iter().all(|t| !shown.contains(t)),
+        "pages and view share nothing"
+    );
+    all.extend(shown);
+    let want: Vec<String> = (0..SENT).map(|i| format!("m{i:02}")).collect();
+    assert_eq!(all, want, "no gap, no repeat");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

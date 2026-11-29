@@ -559,13 +559,23 @@ async fn interrupt_ends_the_turn_interrupted_then_runs_mine() {
     let last = c.until_type("turn_end").await;
     assert_eq!(types(&last)[0], "turn_start");
     assert_eq!(last.last().unwrap().1["reason"], "done");
-    // The body is closed (`extra="forbid"`) and `interrupt` is a bool.
+    // The body is closed (`extra="forbid"`) and `interrupt` is pydantic's lax `bool` (T1-L3):
+    // what it cannot read as a bool is a 422; "yes", "off", 0 and 1 are bools there.
     for bad in [
-        json!({"text": "x", "interrupt": "yes"}),
+        json!({"text": "x", "interrupt": "quizá"}),
+        json!({"text": "x", "interrupt": 2}),
+        json!({"text": "x", "interrupt": null}),
         json!({"text": "x", "steer": true}),
     ] {
         let (st, _) = c.post(post_msg("c1"), bad).await;
         assert_eq!(st, 422);
+    }
+    for lax in [
+        json!({"text": "x", "interrupt": "off"}),
+        json!({"text": "x", "interrupt": 0}),
+    ] {
+        let (st, _) = c.post(post_msg("c1"), lax).await;
+        assert_eq!(st, 202);
     }
 }
 

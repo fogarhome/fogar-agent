@@ -1696,6 +1696,154 @@ async fn notify_device_reopens_with_audio() {
     r.stop().await;
 }
 
+/// T2-L2: a switch on a young stream waits until it lasted `stable_stream` (on/off/on never
+/// churns streams), and counts once: as a switch, not also as a rotation.
+#[tokio::test(start_paused = true)]
+async fn audio_switch_waits_for_a_stable_stream_and_counts_once() {
+    let mut r = rig();
+    r.ready().await;
+    let rotations = r.health.snapshot().stats.stream_rotations;
+    assert_eq!(r.set_notify(true).await, Some(Ok(())));
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(streams(&r).len(), 1, "a young stream is not switched yet");
+    eventually("reopened with audio", || {
+        streams(&r).iter().any(|s| s.path == "/events?audio=1")
+    })
+    .await;
+    let snap = r.health.snapshot();
+    assert_eq!(
+        (
+            snap.stats.stream_audio_switches,
+            snap.stats.stream_rotations
+        ),
+        (1, rotations),
+        "counted once"
+    );
+    r.stop().await;
+}
+
+/// T2-L3: `NotifyDeviceSet` only when the PATCH reply names what was asked; otherwise refused,
+/// and the view keeps what `/auth/me` said.
+#[tokio::test(start_paused = true)]
+async fn a_patch_reply_that_does_not_match_is_refused() {
+    let mut r = rig_with(|_, routes| {
+        let me = serde_json::json!({
+            "user": {"id": "u-1", "username": "sito", "display_name": "Sito", "role": "member"},
+            "scopes": ["conversations:read", "conversations:write"],
+            "notify_client_id": "otro-mac",
+        });
+        routes.set("PATCH", "/auth/me", 200, me.to_string());
+    });
+    r.ready().await;
+    assert_eq!(r.health.conversation().notify_device, Some(false));
+    assert_eq!(r.set_notify(true).await, Some(Err(ActionRefusal::NotReady)));
+    assert_eq!(r.health.conversation().notify_device, Some(false));
+    r.stop().await;
+}
+
+/// The gap of T2: a fresh link's `/auth/me` or agents list that fails is asked once more after
+/// a short delay; never more than that one retry.
+#[tokio::test(start_paused = true)]
+async fn a_failed_me_or_agents_is_retried_once() {
+    let mut r = rig_with(|hub, routes| {
+        hub.set_agents(&["main"], "main");
+        routes.set("GET", "/auth/me", 503, "");
+        routes.set("GET", "/conversations/agents", 503, "");
+    });
+    r.ready().await;
+    let count = |r: &Rig| {
+        (
+            r.calls("GET", "/auth/me").len(),
+            r.calls("GET", "/conversations/agents").len(),
+        )
+    };
+    assert_eq!(count(&r), (1, 1));
+    assert_eq!(r.health.conversation().notify_device, None);
+    eventually("retried", || count(&r) == (2, 2)).await;
+    tokio::time::sleep(Duration::from_secs(120)).await;
+    assert_eq!(count(&r), (2, 2), "one retry, no loop");
+    r.stop().await;
+
+    // The retry that works fills the view.
+    let mut r = rig_with(|_, routes| routes.set("GET", "/auth/me", 503, ""));
+    r.ready().await;
+    r.routes.set(
+        "GET",
+        "/auth/me",
+        200,
+        serde_json::json!({
+            "user": {"id": "u-1", "username": "sito", "display_name": "Sito", "role": "member"},
+            "scopes": ["conversations:read", "conversations:write"],
+            "notify_client_id": "dev-mac",
+        })
+        .to_string(),
+    );
+    eventually("known", || {
+        r.health.conversation().notify_device == Some(true)
+    })
+    .await;
+    r.stop().await;
+}
+
+/// T2-L4: a `422 agent_not_*` ends the «Nueva» choice (the next create uses the default), and a
+/// choice kept across a fresh link that the new agents list no longer has is refused like that
+/// 422, without a call.
+#[tokio::test(start_paused = true)]
+async fn the_agent_choice_follows_the_gateway() {
+    let mut r = rig_with(|hub, routes| {
+        hub.set_agents(&["main", "casa"], "main");
+        routes.set(
+            "POST",
+            "/conversations",
+            422,
+            r#"{"detail":"agent_not_available"}"#,
+        );
+    });
+    r.ready().await;
+    r.new_conv(Some("casa")).await.unwrap().unwrap();
+    r.send("hola").await.unwrap().unwrap();
+    eventually("failed", || {
+        matches!(r.health.conversation().entries.as_slice(),
+            [ViewEntry::Message(m)] if m.error_code.as_deref() == Some("agent_not_available"))
+    })
+    .await;
+    r.send("otra").await.unwrap().unwrap();
+    eventually("asked again", || {
+        r.calls("POST", "/conversations").len() == 2
+    })
+    .await;
+    let body: serde_json::Value =
+        serde_json::from_slice(&r.calls("POST", "/conversations")[1].body).unwrap();
+    assert_eq!(
+        body,
+        serde_json::json!({"message": "otra"}),
+        "the choice went"
+    );
+    r.stop().await;
+
+    let mut r = rig_with(|hub, _| {
+        hub.seed_conversation("c-1", "Serie");
+        hub.set_agents(&["main", "casa"], "main");
+    });
+    r.ready().await;
+    r.new_conv(Some("casa")).await.unwrap().unwrap();
+    // The link starts over and «casa» is not offered any more.
+    r.hub.set_agents(&["main"], "main");
+    r.hub.go_silent();
+    r.hub.other_device_send("c-1", "perdido");
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    r.hub.forget_buffer();
+    eventually("new list", || r.health.conversation().agents == ["main"]).await;
+    r.send("hola").await.unwrap().unwrap();
+    eventually("refused", || {
+        matches!(r.health.conversation().entries.as_slice(),
+            [ViewEntry::Message(m)] if m.error_code.as_deref() == Some("agent_not_available"))
+    })
+    .await;
+    assert!(r.calls("POST", "/conversations").is_empty(), "no call");
+    r.stop().await;
+}
+
 /// The development key has no client id: nothing to name, refused without a call.
 #[tokio::test(start_paused = true)]
 async fn notify_device_needs_a_client_id() {
@@ -1709,7 +1857,8 @@ async fn notify_device_needs_a_client_id() {
     }
     a.in_tx.send(dev).await.unwrap();
     tokio::time::sleep(Duration::from_millis(100)).await;
-    assert_eq!(a.conv.borrow().notify_device, Some(false));
+    // T2-L8: unknown, not «no»: nothing can be switched on.
+    assert_eq!(a.conv.borrow().notify_device, None);
     let (tx, rx) = oneshot::channel();
     a.cmd_tx.send(Command::SetNotify(true, tx)).await.unwrap();
     assert_eq!(rx.await.unwrap(), Err(ActionRefusal::NotReady));
@@ -1902,6 +2051,15 @@ proptest::proptest! {
     /// Review focus 4 (property): no sequence of `/events` events (push turns and `audio`
     /// included, with the notification device on or off) and IPC commands other than a future
     /// `listen` makes the speaker play, nor opens the microphone.
+    ///
+    /// Covers (T2-L5): the engine fed directly (`Inbound` and `Command`s, no link task), the
+    /// event kinds in `EVENTS` in any order and count, links up/down/resync/sign-out, and the
+    /// commands Send, Withdraw, Older, New, Open, SetNotify, with paused time; its REST calls are
+    /// answered by the mock hub (one conversation, this Mac as the notification device). Does NOT
+    /// cover: the link's own SSE reading (the `audio` drop in `link.rs` is tested there and in
+    /// `push_text_shows_and_audio_never_plays`), event bodies other than those fixtures,
+    /// `CaptureStart` (never asked for, so takes are out of scope here), gateway failures or odd
+    /// answers, or sequences longer than 60 steps.
     #[test]
     fn no_event_sequence_without_listen_plays(steps in proptest::collection::vec(step(), 1..60)) {
         let rt = tokio::runtime::Builder::new_current_thread()

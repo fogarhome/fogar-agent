@@ -29,7 +29,7 @@ use crate::{
     config::Config,
     queues::{ByteBudget, Charge},
     stats::{LinkState, Stats},
-    time::deadline,
+    time::{deadline, sleep_until_opt},
 };
 use fogar_ports::{
     clock::{Clock, Mono},
@@ -492,6 +492,7 @@ impl<C: Clock, H: GatewayHttp> LinkCtx<C, H> {
             let end = self.read(&mut stream, last_id, in_tx, egress).await;
             let lasted = self.clock.now().saturating_since(stream.opened);
             stable |= lasted >= self.cfg.stable_stream;
+            let switched = matches!(end, ReadEnd::Switch);
             match end {
                 ReadEnd::Eof if lasted >= self.cfg.stable_stream => {}
                 // Planned too: the notification device was switched on or off.
@@ -513,7 +514,10 @@ impl<C: Clock, H: GatewayHttp> LinkCtx<C, H> {
                 Some(Err(o)) => break o,
                 None => break Outcome::Ended,
             };
-            Stats::inc(&self.stats.stream_rotations);
+            // A switch is counted as one (`stream_audio_switches`), not also as a rotation.
+            if !switched {
+                Stats::inc(&self.stats.stream_rotations);
+            }
         };
         Stats::inc(&self.stats.sessions_ended);
         if !matches!(outcome, Outcome::Shutdown | Outcome::EngineGone)
@@ -644,8 +648,15 @@ impl<C: Clock, H: GatewayHttp> LinkCtx<C, H> {
                     return ReadEnd::Other(self.not_delivered(in_tx, egress));
                 }
             }
+            // A switch waits until the stream lasted `stable_stream` (T2-L2): quick on/off/on
+            // never churns streams, and a gateway that drops young streams is not hammered.
+            let mut ripe = None;
             if *audio.borrow_and_update() != s.audio {
-                return ReadEnd::Switch;
+                let at = s.opened.saturating_add(self.cfg.stable_stream);
+                if clock.now().0 >= at.0 {
+                    return ReadEnd::Switch;
+                }
+                ripe = Some(at);
             }
             let chunk = tokio::select! {
                 biased;
@@ -653,6 +664,7 @@ impl<C: Clock, H: GatewayHttp> LinkCtx<C, H> {
                 _ = account.changed() => return ReadEnd::Other(Outcome::AccountChanged),
                 // Never closed (`_audio_keep`); the value is compared at the top.
                 _ = audio.changed() => continue,
+                () = sleep_until_opt(clock, ripe), if ripe.is_some() => continue,
                 c = deadline(clock, self.cfg.events_read_timeout, s.body.chunk()) => c,
             };
             match chunk {

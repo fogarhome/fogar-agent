@@ -200,6 +200,7 @@ async fn writing_for_real_against_the_mock_gateway() {
         .await,
         IpcResponse::Withdrawn
     );
+    chat.settle(Duration::from_secs(2)).await;
     assert_eq!(chat.view.entries, before);
 
     // This Mac as the notification device: `/events` reopens with `?audio=1` (planned, invisible);

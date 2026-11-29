@@ -878,6 +878,25 @@ impl Route<'_> {
     }
 }
 
+/// Pydantic v2's lax `bool` (`MessageCreate.interrupt: bool`, not `StrictBool`): a bool, the
+/// integers 0/1, or one of its strings (any case); anything else (null included) is not one.
+fn lax_bool(v: &Value) -> Option<bool> {
+    match v {
+        Value::Bool(b) => Some(*b),
+        Value::Number(n) => match n.as_f64() {
+            Some(0.0) => Some(false),
+            Some(1.0) => Some(true),
+            _ => None,
+        },
+        Value::String(s) => match s.to_ascii_lowercase().as_str() {
+            "0" | "off" | "f" | "false" | "n" | "no" => Some(false),
+            "1" | "on" | "t" | "true" | "y" | "yes" => Some(true),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 /// FastAPI's 422 for a body that breaks its model (`extra="forbid"`, a wrong type, a pattern):
 /// a list, not a code. GUESSED: one entry, shaped like pydantic's.
 fn invalid(field: &str) -> HookReply {
@@ -1067,10 +1086,10 @@ impl RouteHook for Hook {
                 if let Some(r) = body_error(&body, &["text", "interrupt", "speak"]) {
                     return Some(r);
                 }
-                let interrupt = match body.get("interrupt") {
+                let interrupt = match body.get("interrupt").map(lax_bool) {
                     None => false,
-                    Some(Value::Bool(b)) => *b,
-                    Some(_) => return Some(invalid("interrupt")),
+                    Some(Some(b)) => b,
+                    Some(None) => return Some(invalid("interrupt")),
                 };
                 match body["text"].as_str() {
                     None => detail(422, "invalid_body"),
