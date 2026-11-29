@@ -7,8 +7,8 @@
 mod common;
 use common::*;
 use fogar_ports::ipc::{
-    CaptureGesture, CaptureRefusal, CaptureThen, ConversationView, IpcRequest, IpcResponse,
-    SEND_TEXT_MAX_BYTES, ServiceState, TextRefusal, UserText,
+    ActionRefusal, CaptureGesture, CaptureRefusal, CaptureThen, ConversationView, IpcRequest,
+    IpcResponse, SEND_TEXT_MAX_BYTES, ServiceState, TextRefusal, UserText,
 };
 use fogar_testkit::{FakeIpcClient, MemorySecretStore, MockConfig};
 use std::{sync::Arc, time::Duration};
@@ -31,6 +31,15 @@ async fn subscribe(rig: &Rig) -> (FakeIpcClient, ConversationView) {
         Some(IpcResponse::Conversation(v)) => (c, v),
         other => panic!("{other:?}"),
     }
+}
+
+/// The answer to `r`, skipping the view pushes around it.
+async fn answer(c: &mut FakeIpcClient, r: IpcRequest) -> Option<IpcResponse> {
+    let mut a = c.request(r).await;
+    while matches!(a, Some(IpcResponse::Conversation(_))) {
+        a = c.next().await;
+    }
+    a
 }
 
 fn rig_with(mock: MockConfig) -> RigBuilder<fogar_testkit::FakeGatewayLink> {
@@ -259,6 +268,81 @@ async fn list_new_and_open_over_ipc() {
     {
         assert!(tokio::time::Instant::now() < until, "never shown again");
         tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(rig.agent.shutdown(Duration::from_secs(5)).await.clean);
+}
+
+/// IPC v7 end to end: the new actions are answered over the socket, and an answer that waits
+/// for a slow gateway call (past `write_timeout`, within `http_timeout`) still arrives.
+#[tokio::test(start_paused = true)]
+async fn v7_actions_over_ipc() {
+    let b = rig_with(MockConfig::default());
+    // The hub's device is this account (`client-1`): it may be the notification device.
+    b.hub.set_config(|c| c.device_id = "client-1".into());
+    b.hub.seed_conversation("c-1", "Serie");
+    b.hub.seed_history("c-1", "user", "hola");
+    b.routes.set_delayed(
+        "DELETE",
+        "/conversations/c-1/messages/run-1",
+        204,
+        "",
+        Duration::from_secs(8),
+    );
+    let mut rig = b.start();
+    wait_ready(&mut rig.health).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let (mut c, _) = subscribe(&rig).await;
+    assert_eq!(
+        answer(
+            &mut c,
+            IpcRequest::NewConversation {
+                agent: Some("nadie".into())
+            }
+        )
+        .await,
+        Some(IpcResponse::ActionRefused(ActionRefusal::AgentNotAllowed))
+    );
+    let withdraw = || IpcRequest::Withdraw {
+        message_id: "run-1".into(),
+    };
+    assert_eq!(
+        answer(&mut c, withdraw()).await,
+        Some(IpcResponse::ActionRefused(ActionRefusal::NotReady))
+    );
+    assert_eq!(
+        answer(&mut c, IpcRequest::LoadOlder).await,
+        Some(IpcResponse::ActionRefused(ActionRefusal::NotReady))
+    );
+    assert_eq!(
+        answer(&mut c, IpcRequest::SetNotifyDevice { on: true }).await,
+        Some(IpcResponse::NotifyDeviceSet)
+    );
+    assert_eq!(rig.health.conversation().notify_device, Some(true));
+    assert_eq!(
+        answer(&mut c, IpcRequest::OpenConversation { id: "c-1".into() }).await,
+        Some(IpcResponse::ConversationOpened)
+    );
+    eventually(Duration::from_secs(10), || {
+        rig.health.chat().open.is_some_and(|o| o.is_live())
+    })
+    .await;
+    let t0 = tokio::time::Instant::now();
+    assert_eq!(
+        answer(&mut c, withdraw()).await,
+        Some(IpcResponse::Withdrawn)
+    );
+    assert!(
+        t0.elapsed() >= Duration::from_secs(8),
+        "waited for the gateway"
+    );
+    match answer(&mut c, IpcRequest::LoadOlder).await {
+        Some(IpcResponse::OlderPage(p)) => {
+            assert_eq!(
+                (p.conversation.as_str(), p.entries.len(), p.has_more),
+                ("c-1", 0, false)
+            );
+        }
+        other => panic!("{other:?}"),
     }
     assert!(rig.agent.shutdown(Duration::from_secs(5)).await.clean);
 }

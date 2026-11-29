@@ -1101,6 +1101,7 @@ async fn no_gateway_sequence_opens_the_microphone_or_sounds() {
         tasks.spawn(engine.run(capture, playback, stop.clone()));
         let budget = ByteBudget::new(1 << 20);
         let up = || up(false);
+        let mut keep: Vec<Box<dyn std::any::Any>> = Vec::new();
         in_tx.send(up()).await.unwrap();
         for _ in 0..60 {
             match r.next() % 10 {
@@ -1108,21 +1109,26 @@ async fn no_gateway_sequence_opens_the_microphone_or_sounds() {
                 1 => in_tx.send(Inbound::Down).await.unwrap(),
                 2 => in_tx.send(Inbound::Resync).await.unwrap(),
                 3 => in_tx.send(Inbound::SignedOut).await.unwrap(),
+                // The answers are kept (`keep`): a closed reply makes the engine skip it.
                 4 => match r.next() % 5 {
                     0 => {
-                        let (tx, _rx) = oneshot::channel();
+                        let (tx, rx) = oneshot::channel();
+                        keep.push(Box::new(rx));
                         let _ = cmd_tx.try_send(Command::SendText("hola".into(), true, tx));
                     }
                     1 => {
-                        let (tx, _rx) = oneshot::channel();
+                        let (tx, rx) = oneshot::channel();
+                        keep.push(Box::new(rx));
                         let _ = cmd_tx.try_send(Command::Cancel(tx));
                     }
                     2 => {
-                        let (tx, _rx) = oneshot::channel();
+                        let (tx, rx) = oneshot::channel();
+                        keep.push(Box::new(rx));
                         let _ = cmd_tx.try_send(Command::CaptureEnd(CaptureThen::Send, tx));
                     }
                     3 => {
-                        let (tx, _rx) = oneshot::channel();
+                        let (tx, rx) = oneshot::channel();
+                        keep.push(Box::new(rx));
                         let _ = cmd_tx.try_send(Command::Open("c-1".into(), tx));
                     }
                     _ => {
@@ -1731,11 +1737,18 @@ async fn run_steps(steps: Vec<Step>) -> (bool, Alone) {
     let a = alone(&routes);
     let budget = ByteBudget::new(1 << 20);
     let mut was_on = false;
+    // The answers are kept until the end: a closed reply makes the engine skip the command.
+    let mut keep: Vec<Box<dyn std::any::Any>> = Vec::new();
     a.in_tx.send(up(false)).await.unwrap();
     for (n, s) in steps.into_iter().enumerate() {
-        let ask = |make: Box<dyn FnOnce() -> Command>| {
-            let _ = a.cmd_tx.try_send(make());
+        let ask = |cmd: Command| {
+            let _ = a.cmd_tx.try_send(cmd);
         };
+        fn reply<T: 'static>(keep: &mut Vec<Box<dyn std::any::Any>>) -> oneshot::Sender<T> {
+            let (tx, rx) = oneshot::channel::<T>();
+            keep.push(Box::new(rx));
+            tx
+        }
         match s {
             Step::Up(resumed) => a.in_tx.send(up(resumed)).await.unwrap(),
             Step::Down => a.in_tx.send(Inbound::Down).await.unwrap(),
@@ -1752,20 +1765,12 @@ async fn run_steps(steps: Vec<Step>) -> (bool, Alone) {
                 };
                 a.in_tx.send(ev).await.unwrap();
             }
-            Step::Notify(on) => ask(Box::new(move || {
-                Command::SetNotify(on, oneshot::channel().0)
-            })),
-            Step::Send(now) => ask(Box::new(move || {
-                Command::SendText("hola".into(), now, oneshot::channel().0)
-            })),
-            Step::Withdraw => ask(Box::new(|| {
-                Command::Withdraw("run-1".into(), oneshot::channel().0)
-            })),
-            Step::Older => ask(Box::new(|| Command::LoadOlder(oneshot::channel().0))),
-            Step::New => ask(Box::new(|| Command::New(None, oneshot::channel().0))),
-            Step::Open => ask(Box::new(|| {
-                Command::Open("c-1".into(), oneshot::channel().0)
-            })),
+            Step::Notify(on) => ask(Command::SetNotify(on, reply(&mut keep))),
+            Step::Send(now) => ask(Command::SendText("hola".into(), now, reply(&mut keep))),
+            Step::Withdraw => ask(Command::Withdraw("run-1".into(), reply(&mut keep))),
+            Step::Older => ask(Command::LoadOlder(reply(&mut keep))),
+            Step::New => ask(Command::New(None, reply(&mut keep))),
+            Step::Open => ask(Command::Open("c-1".into(), reply(&mut keep))),
             Step::Wait(ms) => tokio::time::sleep(Duration::from_millis(ms)).await,
         }
         tokio::task::yield_now().await;
@@ -1773,6 +1778,7 @@ async fn run_steps(steps: Vec<Step>) -> (bool, Alone) {
     }
     tokio::time::sleep(Duration::from_secs(30)).await;
     assert_eq!(budget.in_use(), 0, "every charge released");
+    drop(keep);
     (was_on, a)
 }
 
@@ -1823,8 +1829,18 @@ async fn read_only_from_auth_me_stays_after_a_resync() {
 /// The property's runs do reach the notify-on state (it is not vacuous).
 #[tokio::test(start_paused = true)]
 async fn the_property_reaches_notify_on() {
-    let (was_on, a) = run_steps(vec![Step::Wait(500), Step::Ev(2), Step::Ev(0)]).await;
+    let (was_on, a) = run_steps(vec![
+        Step::Wait(500),
+        Step::Ev(2),
+        Step::Ev(0),
+        Step::Notify(false),
+        Step::Wait(500),
+    ])
+    .await;
     assert!(was_on);
+    // The commands do reach the engine (and the gateway): notify went off again.
+    assert!(!*a.audio.borrow());
+    assert_eq!(a.conv.borrow().notify_device, Some(false));
     assert_eq!(a.speaker.snapshot().opens, 0);
     a.stop().await;
 }
