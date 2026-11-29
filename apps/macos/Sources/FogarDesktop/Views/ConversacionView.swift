@@ -5,8 +5,9 @@ import SwiftUI
 /// Conversación: the conversations with Fogar, like Claude or Gemini. The list on the left
 /// («Nueva», «en marcha»), the open one on the right: a text box with a microphone (off until the
 /// gateway has a transcriber again), each message with where it stands (pending, from another
-/// device, not sent), the reply as it arrives, what Fogar is doing meanwhile, and a way to cancel.
-/// Everything on screen is the agent's view; the app keeps nothing of its own and logs nothing of it.
+/// device, not sent), the reply as it arrives, what Fogar is doing meanwhile, and a way to cancel,
+/// to send now («Enviar ya») and to withdraw a pending message («Quitar»). Everything on screen is
+/// the agent's view, plus the older entries already shown (in memory only); nothing is logged.
 struct ConversacionView: View {
     @Environment(Conversacion.self) private var conv
     @Environment(AgentLink.self) private var link
@@ -87,30 +88,40 @@ struct ConversacionView: View {
 
 /// The messages and Fogar's turns, newest at the bottom, in a reading column. Follows new text
 /// only while the person is at the bottom: scrolled up to read, it stays put. Tokens scroll
-/// without animation.
+/// without animation. Above the agent's view, the older entries this app kept (`anteriores`),
+/// and «Ver más antiguos» while there are more.
 private struct Hilo: View {
     let vista: WireConversation?
+    @Environment(Conversacion.self) private var conv
     @Environment(\.accessibilityReduceMotion) private var reduce
     /// The bottom marker is on screen (a lazy stack reports it appearing and disappearing).
     @State private var alFinal = true
 
     var body: some View {
         let entradas = vista?.entries ?? []
+        let anteriores = conv.anteriores
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 26) {
-                    if entradas.isEmpty {
+                    if entradas.isEmpty && anteriores.isEmpty {
                         Vacio().padding(.top, 96)
                     }
-                    // By position: history entries have no id of their own.
-                    ForEach(Array(entradas.enumerated()), id: \.offset) { _, e in
-                        Group {
-                            switch e {
-                            case .message(let m): MensajeVista(mensaje: m)
-                            case .turn(let t): TurnoVista(turno: t)
-                            }
-                        }
-                        .transition(reduce ? .opacity : .opacity.combined(with: .offset(y: 10)))
+                    if conv.hayMasAntiguos {
+                        Button { conv.verMasAntiguosAhora() } label: { Text("Ver más antiguos") }
+                            .buttonStyle(Pildora(pequena: true, ocupado: conv.cargandoAntiguos))
+                            .disabled(conv.cargandoAntiguos)
+                            .frame(maxWidth: .infinity)
+                            .help("Cargar los mensajes de antes")
+                    }
+                    // By position: history entries have no id of their own. The kept ones count
+                    // back from the view's first (…, -2, -1), so a page added on top or an entry
+                    // added below never renames a row.
+                    ForEach(Array(anteriores.enumerated()), id: \.offset) { i, e in
+                        Entrada(entrada: e).id(i - anteriores.count)
+                    }
+                    ForEach(Array(entradas.enumerated()), id: \.offset) { i, e in
+                        Entrada(entrada: e).id(i)
+                            .transition(reduce ? .opacity : .opacity.combined(with: .offset(y: 10)))
                     }
                     Color.clear.frame(height: 1).id("fin")
                         .onAppear { alFinal = true }
@@ -132,6 +143,10 @@ private struct Hilo: View {
             }
             // Another conversation opened: straight to its end.
             .onChange(of: vista?.id) { proxy.scrollTo("fin", anchor: .bottom) }
+            // A page landed on top: the row that was first stays in sight.
+            .onChange(of: conv.anclaPagina) { _, a in
+                if let a { proxy.scrollTo(a, anchor: .top) }
+            }
             // New text in the last turn: follow it only from the bottom, without animating per token.
             .onChange(of: firma(entradas)) {
                 if alFinal { proxy.scrollTo("fin", anchor: .bottom) }
@@ -145,6 +160,16 @@ private struct Hilo: View {
         case .turn(let u)?: "\(u.turn_id).\(u.reply.utf8.count).\(u.progress?.rawValue ?? "").\(u.outcome?.rawValue ?? "")"
         case .message(let m)?: "\(m.id).\(m.state.rawValue)"
         case nil: ""
+        }
+    }
+}
+
+private struct Entrada: View {
+    let entrada: WireEntry
+    var body: some View {
+        switch entrada {
+        case .message(let m): MensajeVista(mensaje: m)
+        case .turn(let t): TurnoVista(turno: t)
         }
     }
 }
@@ -168,12 +193,16 @@ private struct Vacio: View {
 }
 
 /// A person's message: a bubble on the right, and under it what is worth knowing: it waits for
-/// Fogar to finish, it came from another device, or it never left this Mac.
+/// Fogar to finish (with «Quitar», whoever sent it), it came from another device, or it never
+/// left this Mac.
 private struct MensajeVista: View {
     let mensaje: WireMessage
+    @Environment(Conversacion.self) private var conv
 
     var body: some View {
         let nota = Textos.notaMensaje(mensaje)
+        let quitable = mensaje.state == .pending && !mensaje.id.isEmpty
+        let quitando = conv.quitando.contains(mensaje.id)
         VStack(alignment: .trailing, spacing: 6) {
             Text(mensaje.text)
                 .font(Tipo.cuerpo)
@@ -188,6 +217,13 @@ private struct MensajeVista: View {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     if mensaje.state == .failed { EstadoIcono(tono: .warn, tam: 11) }
                     Text(nota).meta()
+                    if quitable {
+                        Button("Quitar") { conv.quitarAhora(mensaje.id) }
+                            .buttonStyle(.link)
+                            .font(Tipo.texto(13))
+                            .disabled(!conv.vivo || quitando)
+                            .help("Quitar este mensaje antes de que Fogar lo lea")
+                    }
                 }
             }
         }
@@ -195,6 +231,12 @@ private struct MensajeVista: View {
         .frame(maxWidth: .infinity, alignment: .trailing)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(Textos.autorMensaje(mensaje)): \(mensaje.text)" + (nota.map { ". \($0)" } ?? ""))
+        // The button is inside the ignored children: VoiceOver gets it as an action.
+        .accessibilityActions {
+            if quitable && conv.vivo && !quitando {
+                Button("Quitar") { conv.quitarAhora(mensaje.id) }
+            }
+        }
     }
 }
 
@@ -370,13 +412,22 @@ private struct CampoTexto: View {
     }
 }
 
-/// Send, or cancel while Fogar answers.
+/// Send, or cancel while Fogar answers. Meanwhile, with text in the box, «Enviar ya» cuts the
+/// answer and sends it (Return still sends it to wait its turn).
 private struct BotonDerecho: View {
     @Environment(Conversacion.self) private var conv
 
     var body: some View {
         Group {
             if conv.cancelable {
+                if conv.puedeEnviarYa {
+                    BotonRedondo(icono: "arrow.up.to.line", etiqueta: "Enviar ya", ocupado: conv.enviando) {
+                        conv.enviarYaAhora()
+                    }
+                    .help("Enviar ya: corta la respuesta y Fogar pasa a tu mensaje")
+                    .accessibilityHint("Corta la respuesta de Fogar y envía tu mensaje ahora. Intro lo deja esperando su turno.")
+                    .transition(.scale(scale: 0.8).combined(with: .opacity))
+                }
                 BotonRedondo(icono: "stop.fill", etiqueta: "Cancelar", principal: true) {
                     conv.cancelarAhora()
                 }

@@ -442,3 +442,28 @@ ws:// LAN + wss:// rustls, macOS UDS IPC with peer check, SwiftUI menu-bar app i
   fogar-agent-macos` green (soak bounds unchanged); fuzz check; gen-wire --check; swift build
   + swift test (108) green; real-gateway E2E against the gw290 snapshot passed.
 - NOT verified: Linux CI, the app by eye, idle cost (energy), anything on the M2.
+
+## S4 — PR 4b: writing for real (send now, withdraw, agents, older pages, notices; IPC v7) (2026-11-29)
+- «Enviar ya» (interrupt), «Quitar» (any device's pending; 404 not_pending quiet), the agent
+  of «Nueva» (only from /conversations/agents), «Ver más antiguos», this Mac as the
+  notification device (PATCH /auth/me; /events?audio=1; push text shown, push audio dropped
+  until S4b). IPC v7 changed in place during the PR (never released).
+- Fix wave after the final review: paging is stateless. LoadOlder{before} / OlderPage{next};
+  the view carries older_from and every history entry its history_id; the agent keeps no
+  pages and no cursor (a relaunch, a page answered after the IPC gave up or a resync re-read
+  can no longer leave a gap or repeat pages); the wire's own trim moves next / older_from with
+  what it drops and sizes each entry once. has_older also when the view's bounds push history
+  out. The app holds the cursor (view's older_from, then each page's next; frozen where the
+  view started when entries leave before any page; reset on a re-read), matches entries by
+  history_id, and sends side requests one at a time. Lows: the audio switch waits for a
+  stable stream and counts once; NotifyDeviceSet only when the PATCH reply matches; a 422
+  agent_not_* drops the choice and a choice the new list lacks is refused without a call;
+  dev-key sessions show notify_device unknown; a failed /auth/me or agents list on a fresh
+  link is retried once after 5 s; the hub reads `interrupt` as pydantic's lax bool; quiet
+  withdraws are compared after the pushes settle; the real-gateway E2E pages through more than
+  one 50-row page and checks every sent text once.
+- Verified (macOS, local): fmt, clippy -D warnings, `cargo test --workspace --exclude
+  fogar-agent-macos` green (soak bounds unchanged); `cargo test -p fogar-agent-macos --lib
+  ipc::` (5) green; fuzz check; gen-wire --check; swift build + swift test (121) green;
+  real-gateway E2E against the gw290 snapshot passed.
+- NOT verified: Linux CI, the app by eye, idle cost (energy), anything on the M2.

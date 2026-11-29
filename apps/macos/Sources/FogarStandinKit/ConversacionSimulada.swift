@@ -1,7 +1,7 @@
 import FogarWire
 import Foundation
 
-// The stand-in agent's conversations (IPC v6): the same rules the core applies, as a pure state
+// The stand-in agent's conversations (IPC v7): the same rules the core applies, as a pure state
 // machine with no clock and no socket, so `swift test` can check it. `fogar-standin` drives it with
 // timers (the scripted replies, partials and deadlines live there). Synthetic data only.
 
@@ -12,6 +12,8 @@ public enum LimitesConversacion {
     public static let entradasMax = 40
     public static let textoVistaMaxBytes = 48 * 1024
     public static let listaMax = 50
+    /// Entries per older page (the core asks the gateway for 50; smaller here to see paging).
+    public static let paginaAntiguos = 20
 }
 
 /// The answer the core gives to a conversation request from a peer that is not the signed app.
@@ -41,6 +43,16 @@ public struct ConversacionSimulada: Sendable {
     public var sinMicro = false
     /// The connection that owns the open take (it ends with `discard` if that connection goes).
     public private(set) var tomaDe: Int?
+    /// The agents a new conversation may use (`/conversations/agents`) and the default one.
+    public var agentes = ["main", "cocina"]
+    public var agentePorDefecto: String? = "main"
+    /// The agent chosen with «Nueva» for the next conversation (only remembered here).
+    public private(set) var agenteNueva: String?
+    /// This Mac is the person's notification device (unknown while not ready).
+    public var avisosAqui = false
+    /// Older history per conversation than what is on screen, oldest first (what the bounds push
+    /// out of the screen joins it). Pages are cut from it by history id: nothing is consumed.
+    private var antiguos: [String: [WireEntry]] = [:]
     private var siguiente = 1
 
     public init(mic: WireMic = .notDetermined, transcriber: WireService = .up, tts: WireService = .up, listo: Bool = true,
@@ -51,25 +63,46 @@ public struct ConversacionSimulada: Sendable {
         self.listo = listo
         if ejemplos {
             crear("conv-compra", titulo: "Lista de la compra", privada: true, cuando: "2026-11-26T19:12:00Z")
-            hilos["conv-compra"] = [
-                .message(WireMessage(id: "", text: "Añade leche y huevos", mine: false, from_name: nil, state: .past, error_code: nil)),
-                .turn(WireTurn(turn_id: "", source: .mine, by_name: nil, by_self: false, reply: "Añadidos: leche y huevos.",
-                               progress: nil, tool: nil, outcome: .done, error_code: nil)),
-            ]
+            hilos["conv-compra"] = Self.pasado("Añade leche y huevos", "Añadidos: leche y huevos.", "compra", 26)
+            // Two pages and a bit of older history, for «Ver más antiguos».
+            antiguos["conv-compra"] = (1...25).flatMap { n in
+                Self.pasado("Apunta el producto \(n)", "Apuntado el producto \(n).", "compra", n)
+            }
             crear("conv-serie", titulo: "La serie de esta noche", privada: false, cuando: "2026-11-27T09:40:00Z")
-            hilos["conv-serie"] = [
-                .message(WireMessage(id: "", text: "Pon la serie en el salón", mine: false, from_name: nil, state: .past, error_code: nil)),
-                .turn(WireTurn(turn_id: "", source: .mine, by_name: nil, by_self: false, reply: "Puesta en la tele del salón.",
-                               progress: nil, tool: nil, outcome: .done, error_code: nil)),
-            ]
+            hilos["conv-serie"] = Self.pasado("Pon la serie en el salón", "Puesta en la tele del salón.", "serie", 1)
         }
     }
+
+    /// Exchange `n` of history (ids `<conv>-<n>q` / `<conv>-<n>a`): like the core, history never
+    /// says which device sent a message (`mine: false`).
+    static func pasado(_ texto: String, _ respuesta: String, _ conv: String, _ n: Int) -> [WireEntry] {
+        [
+            .message(WireMessage(id: "", text: texto, mine: false, from_name: nil, state: .past, error_code: nil,
+                                 history_id: "\(conv)-\(n)q")),
+            .turn(WireTurn(turn_id: "", source: .mine, by_name: nil, by_self: false, reply: respuesta, progress: nil,
+                           tool: nil, outcome: .done, error_code: nil, history_id: "\(conv)-\(n)a")),
+        ]
+    }
+
+    /// The history id of an entry from history.
+    static func historia(_ e: WireEntry) -> String? {
+        switch e {
+        case .message(let m): m.history_id
+        case .turn(let t): t.history_id
+        }
+    }
+
+    /// Where older pages of `conv` start: its oldest history entry on screen.
+    func desde(_ conv: String) -> String? { (hilos[conv] ?? []).lazy.compactMap(Self.historia).first }
 
     public var entries: [WireEntry] { abierta.flatMap { hilos[$0] } ?? [] }
 
     public var vista: WireConversation {
         WireConversation(id: abierta, activity: activity, live: live, draft: draft, entries: entries, mic: mic,
-                         transcriber: transcriber, notice: notice, read_only: soloLectura)
+                         transcriber: transcriber, notice: notice, read_only: soloLectura,
+                         agents: agentes, default_agent: agentePorDefecto, notify_device: listo ? avisosAqui : nil,
+                         has_older: abierta.map { !(antiguos[$0] ?? []).isEmpty } ?? false,
+                         older_from: abierta.flatMap(desde))
     }
 
     public func turno(_ id: String) -> WireTurn? {
@@ -95,36 +128,43 @@ public struct ConversacionSimulada: Sendable {
     /// `send_text`: validated like `fogar-core::ipc::check_text`, then the engine's checks. With
     /// nothing open it creates a conversation (it opens). Returns where the text went, and whether
     /// it reached the agent at once (`delivered`) or waits behind a running turn (`pending`).
-    public mutating func enviarTexto(_ texto: String) -> (respuesta: WireResponse, en: String?, entregado: Bool) {
-        if texto.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return (.textRefused(WireTextRefused(reason: .empty)), nil, false) }
-        if texto.utf8.count > LimitesConversacion.textoMaxBytes { return (.textRefused(WireTextRefused(reason: .tooLong)), nil, false) }
-        if activity == .recording { return (.textRefused(WireTextRefused(reason: .recording)), nil, false) }
-        if soloLectura { return (.textRefused(WireTextRefused(reason: .missingScope)), nil, false) }
-        if !listo { return (.textRefused(WireTextRefused(reason: .notReady)), nil, false) }
+    /// `interrumpir` («Enviar ya», ignored when it creates): the running turn ends `interrupted`
+    /// first and the queue goes on as it was, as in the gateway; `siguiente` is a pending text that
+    /// was delivered by that (answered first; this one then waits behind it).
+    public mutating func enviarTexto(_ texto: String, interrumpir: Bool = false)
+        -> (respuesta: WireResponse, en: String?, entregado: Bool, siguiente: String?) {
+        if texto.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return (.textRefused(WireTextRefused(reason: .empty)), nil, false, nil) }
+        if texto.utf8.count > LimitesConversacion.textoMaxBytes { return (.textRefused(WireTextRefused(reason: .tooLong)), nil, false, nil) }
+        if activity == .recording { return (.textRefused(WireTextRefused(reason: .recording)), nil, false, nil) }
+        if soloLectura { return (.textRefused(WireTextRefused(reason: .missingScope)), nil, false, nil) }
+        if !listo { return (.textRefused(WireTextRefused(reason: .notReady)), nil, false, nil) }
         notice = nil
         draft = nil
         let conv: String
+        var siguienteTexto: String?
         if let a = abierta {
             conv = a
+            if interrumpir, let t = turnoAbierto(en: conv) { siguienteTexto = cerrar(t.turn_id, .interrupted) }
         } else {
             conv = "conv-\(siguiente)"
             siguiente += 1
             crear(conv, titulo: String(texto.prefix(40)), privada: true, cuando: nil)
             abierta = conv
+            agenteNueva = nil
         }
-        let entregado = mensaje(texto, en: conv, mio: true, de: nil)
-        return (.textAccepted, conv, entregado)
+        let entregado = mensaje(texto, en: conv, mio: true, de: nil, esperar: siguienteTexto != nil)
+        return (.textAccepted, conv, entregado, siguienteTexto)
     }
 
     /// A person's message in `conv` (another device's when `mio` is false). `true` = delivered (no
-    /// turn runs there), else pending behind it.
+    /// turn runs there and `esperar` is off), else pending behind it.
     @discardableResult
-    public mutating func mensaje(_ texto: String, en conv: String, mio: Bool, de nombre: String?) -> Bool {
-        let entregado = turnoAbierto(en: conv) == nil
+    public mutating func mensaje(_ texto: String, en conv: String, mio: Bool, de nombre: String?, esperar: Bool = false) -> Bool {
+        let entregado = !esperar && turnoAbierto(en: conv) == nil
         let id = "m\(siguiente)"
         siguiente += 1
         anadir(.message(WireMessage(id: id, text: texto, mine: mio, from_name: mio ? nil : nombre,
-                                    state: entregado ? .delivered : .pending, error_code: nil)), en: conv)
+                                    state: entregado ? .delivered : .pending, error_code: nil, history_id: nil)), en: conv)
         return entregado
     }
 
@@ -210,10 +250,42 @@ public struct ConversacionSimulada: Sendable {
         return .conversationOpened
     }
 
-    /// `new_conversation`: nothing open.
-    public mutating func nueva() -> WireResponse {
+    /// `new_conversation`: nothing open; `agente` must be one of `agentes` (no call otherwise).
+    public mutating func nueva(agente: String? = nil) -> WireResponse {
+        if let agente, !agentes.contains(agente) { return .actionRefused(WireActionRefused(reason: .agentNotAllowed)) }
+        agenteNueva = agente
         abierta = nil
         return .conversationOpened
+    }
+
+    /// `withdraw`: a pending message of the open conversation goes (any device's). One that already
+    /// started, or is not there, is answered `withdrawn` all the same and nothing changes.
+    public mutating func quitar(_ id: String) -> WireResponse {
+        guard listo, let conv = abierta else { return .actionRefused(WireActionRefused(reason: .notReady)) }
+        if soloLectura { return .actionRefused(WireActionRefused(reason: .missingScope)) }
+        hilos[conv]?.removeAll { if case .message(let m) = $0 { m.id == id && m.state == .pending } else { false } }
+        return .withdrawn
+    }
+
+    /// `load_older`: the page of history before `antes` (a page's `next`; `nil`: the view's
+    /// `older_from`), oldest first. Stateless, like the core.
+    public func masAntiguos(antes: String? = nil) -> WireResponse {
+        guard listo, let conv = abierta else { return .actionRefused(WireActionRefused(reason: .notReady)) }
+        let todo = (antiguos[conv] ?? []) + (hilos[conv] ?? []).filter { Self.historia($0) != nil }
+        guard let antes = antes ?? desde(conv), let i = todo.firstIndex(where: { Self.historia($0) == antes }) else {
+            return .actionRefused(WireActionRefused(reason: .noHistoryId))
+        }
+        let pagina = Array(todo[..<i].suffix(LimitesConversacion.paginaAntiguos))
+        let mas = i > pagina.count
+        return .olderPage(WireOlderPage(conversation: conv, entries: pagina, has_more: mas,
+                                        next: mas ? pagina.first.flatMap(Self.historia) : nil))
+    }
+
+    /// `set_notify_device`.
+    public mutating func avisos(_ on: Bool) -> WireResponse {
+        guard listo else { return .actionRefused(WireActionRefused(reason: .notReady)) }
+        avisosAqui = on
+        return .notifyDeviceSet
     }
 
     /// `request_mic_permission`: the system prompt, answered `concede` or not.
@@ -231,7 +303,7 @@ public struct ConversacionSimulada: Sendable {
         siguiente += 1
         anadir(.turn(WireTurn(turn_id: id, source: source, by_name: source == .push ? nil : nombre,
                               by_self: source == .mine && nombre == nil, reply: "", progress: .preparing,
-                              tool: nil, outcome: nil, error_code: nil)), en: conv)
+                              tool: nil, outcome: nil, error_code: nil, history_id: nil)), en: conv)
         marcar(conv, enMarcha: true)
         return id
     }
@@ -261,7 +333,7 @@ public struct ConversacionSimulada: Sendable {
               case .message(let m)? = hilos[conv]?[i]
         else { return nil }
         hilos[conv]?[i] = .message(WireMessage(id: m.id, text: m.text, mine: m.mine, from_name: m.from_name,
-                                               state: .delivered, error_code: nil))
+                                               state: .delivered, error_code: nil, history_id: nil))
         return m.text
     }
 
@@ -285,9 +357,17 @@ public struct ConversacionSimulada: Sendable {
         var h = hilos[conv] ?? []
         h.append(e)
         // Bounded like the core's store: at most 40 entries and 48 KB of text, oldest first.
-        while h.count > LimitesConversacion.entradasMax { h.removeFirst() }
-        while h.count > 1, h.reduce(0, { $0 + Self.bytes($1) }) > LimitesConversacion.textoVistaMaxBytes { h.removeFirst() }
+        while h.count > LimitesConversacion.entradasMax { quitarPrimera(&h, de: conv) }
+        while h.count > 1, h.reduce(0, { $0 + Self.bytes($1) }) > LimitesConversacion.textoVistaMaxBytes {
+            quitarPrimera(&h, de: conv)
+        }
         hilos[conv] = h
+    }
+
+    /// The bounds push the oldest entry off the screen; history that goes is older history now.
+    private mutating func quitarPrimera(_ h: inout [WireEntry], de conv: String) {
+        let e = h.removeFirst()
+        if Self.historia(e) != nil { antiguos[conv, default: []].append(e) }
     }
 
     static func bytes(_ e: WireEntry) -> Int {
@@ -308,7 +388,7 @@ public struct ConversacionSimulada: Sendable {
         hilos[conv] = h
         // The text bound holds as replies grow, too.
         while h.count > 1, h.reduce(0, { $0 + Self.bytes($1) }) > LimitesConversacion.textoVistaMaxBytes {
-            h.removeFirst()
+            quitarPrimera(&h, de: conv)
             hilos[conv] = h
         }
     }
@@ -329,6 +409,6 @@ struct Turno {
 
     var wire: WireTurn {
         WireTurn(turn_id: w.turn_id, source: w.source, by_name: w.by_name, by_self: w.by_self, reply: reply,
-                 progress: progress, tool: tool, outcome: outcome, error_code: error_code)
+                 progress: progress, tool: tool, outcome: outcome, error_code: error_code, history_id: w.history_id)
     }
 }

@@ -154,4 +154,93 @@ import Testing
         }
         #expect(bytes <= LimitesConversacion.textoVistaMaxBytes)
     }
+
+    // MARK: IPC v7
+
+    @Test func soloAgentesDeLaLista() {
+        var c = ConversacionSimulada(ejemplos: true)
+        #expect(c.vista.agents == ["main", "cocina"] && c.vista.default_agent == "main")
+        #expect(c.nueva(agente: "jardin") == .actionRefused(WireActionRefused(reason: .agentNotAllowed)))
+        #expect(c.agenteNueva == nil)
+        #expect(c.nueva(agente: "cocina") == .conversationOpened && c.agenteNueva == "cocina")
+        _ = c.enviarTexto("hola")
+        #expect(c.agenteNueva == nil, "the choice was for that conversation")
+    }
+
+    /// «Quitar»: another device's pending message goes; one that already started is quiet.
+    @Test func quitarLoPendienteDeCualquiera() {
+        var c = ConversacionSimulada(ejemplos: true)
+        _ = c.abrir("conv-serie")
+        let t = c.abrirTurno(source: .mine, en: "conv-serie")
+        let entregado = c.mensaje("¿y mañana?", en: "conv-serie", mio: false, de: "Cocina")
+        #expect(!entregado)
+        guard case .message(let m)? = c.entries.last, m.state == .pending else { Issue.record("no pending"); return }
+        let antes = c.entries.count
+        #expect(c.quitar(m.id) == .withdrawn)
+        #expect(c.entries.count == antes - 1)
+        #expect(c.cerrar(t, .done) == nil, "nothing waits any more")
+        _ = c.enviarTexto("ya va")
+        guard case .message(let d)? = c.entries.last, d.state == .delivered else { Issue.record("no message"); return }
+        let ahora = c.entries
+        #expect(c.quitar(d.id) == .withdrawn)
+        #expect(c.entries == ahora)
+        c.listo = false
+        #expect(c.quitar(d.id) == .actionRefused(WireActionRefused(reason: .notReady)))
+    }
+
+    /// «Enviar ya»: the running turn ends `interrupted`; what already waited goes first, as in the
+    /// gateway (the queue is left as it was), and this one waits behind it.
+    @Test func enviarYaCortaElTurno() {
+        var c = ConversacionSimulada(ejemplos: true)
+        _ = c.abrir("conv-serie")
+        let t = c.abrirTurno(source: .mine, en: "conv-serie")
+        _ = c.enviarTexto("y pan")
+        let r = c.enviarTexto("para ya", interrumpir: true)
+        #expect(r.respuesta == .textAccepted && r.siguiente == "y pan" && !r.entregado)
+        #expect(c.turno(t)?.outcome == .interrupted)
+        guard case .message(let m)? = c.entries.last else { Issue.record("no message"); return }
+        #expect(m.text == "para ya" && m.state == .pending)
+        // With nothing waiting, it goes at once.
+        var d = ConversacionSimulada(ejemplos: true)
+        _ = d.abrir("conv-serie")
+        let u = d.abrirTurno(source: .mine, en: "conv-serie")
+        let s = d.enviarTexto("para ya", interrumpir: true)
+        #expect(s.entregado && s.siguiente == nil && d.turno(u)?.outcome == .interrupted)
+    }
+
+    @Test func paginasDeLoMasAntiguo() {
+        var c = ConversacionSimulada(ejemplos: true)
+        _ = c.abrir("conv-serie")
+        #expect(!c.vista.has_older)
+        _ = c.abrir("conv-compra")
+        #expect(c.vista.has_older)
+        #expect(c.vista.older_from == "compra-26q")
+        // Stateless, like the core: each page is asked with the last one's `next`.
+        var paginas: [WireOlderPage] = []
+        var antes: String?
+        repeat {
+            guard case .olderPage(let p) = c.masAntiguos(antes: antes) else { Issue.record("no page"); return }
+            paginas.append(p)
+            antes = p.next
+        } while antes != nil
+        #expect(paginas.map(\.entries.count) == [20, 20, 10])
+        #expect(paginas.map(\.has_more) == [true, true, false])
+        #expect(paginas.allSatisfy { $0.conversation == "conv-compra" })
+        // Nothing was consumed: from the view's start again (a relaunched app) is the first page.
+        #expect(c.vista.has_older && c.masAntiguos() == .olderPage(paginas[0]))
+        // History is never «mine».
+        #expect(paginas.flatMap(\.entries).allSatisfy { if case .message(let m) = $0 { !m.mine } else { true } })
+        // Oldest first within a page, and each page is older than the one before.
+        guard case .message(let primera)? = paginas.last?.entries.first else { Issue.record("no message"); return }
+        #expect(primera.text == "Apunta el producto 1")
+    }
+
+    @Test func avisosEnEsteMac() {
+        var c = ConversacionSimulada()
+        #expect(c.vista.notify_device == false)
+        #expect(c.avisos(true) == .notifyDeviceSet && c.vista.notify_device == true)
+        c.listo = false
+        #expect(c.vista.notify_device == nil, "unknown while not connected")
+        #expect(c.avisos(false) == .actionRefused(WireActionRefused(reason: .notReady)))
+    }
 }

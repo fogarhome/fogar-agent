@@ -17,7 +17,7 @@ mod common;
 use common::*;
 use fogar_core::LinkState;
 use fogar_ports::{
-    ipc::{IpcRequest, IpcResponse, LinkPhase, MessageState, TurnOutcome, ViewEntry},
+    ipc::{IpcRequest, IpcResponse, LinkPhase, MessageState, TurnOutcome, UserText, ViewEntry},
     secrets::SecretKey,
 };
 use fogar_testkit::{EventsHub, MockConfig, MockGateway};
@@ -215,6 +215,217 @@ impl RealGateway {
     }
 }
 
+fn my_message(
+    v: &fogar_ports::ipc::ConversationView,
+    text: &str,
+) -> Option<(String, MessageState)> {
+    v.entries.iter().find_map(|e| match e {
+        ViewEntry::Message(m) if m.mine && m.text == text && !m.id.is_empty() => {
+            Some((m.id.clone(), m.state))
+        }
+        _ => None,
+    })
+}
+
+fn last_turn(v: &fogar_ports::ipc::ConversationView) -> Option<(&str, Option<TurnOutcome>)> {
+    v.entries.iter().rev().find_map(|e| match e {
+        ViewEntry::Turn(t) => Some((t.reply.as_str(), t.outcome)),
+        _ => None,
+    })
+}
+
+fn send(text: &str, interrupt: bool) -> IpcRequest {
+    IpcRequest::SendText {
+        text: UserText(text.into()),
+        interrupt,
+    }
+}
+
+/// S4 PR 4b against the real gateway (290efa0) and its fake OpenClaw: the device's agents, «Nueva»
+/// with the default one; in the fake's queue mode a text sent during a held turn is `pending`,
+/// «Quitar» withdraws it (`DELETE …/messages/{id}` → 204 → `message(withdrawn)`); «Enviar ya»
+/// aborts the held run (`interrupted`) and is answered; «Quitar» of a message that already
+/// started is quiet (404 `not_pending`); this Mac as the notification device and back
+/// (`PATCH /auth/me`); an older page (`GET …/messages?before=`).
+async fn writing_for_real(chat: &mut App, gw: &mut RealGateway) {
+    let long = Duration::from_secs(30);
+    chat.until("the agents and the notification device", long, |a| {
+        a.view.agents.iter().any(|x| x == "main")
+            && a.view.default_agent.as_deref() == Some("main")
+            && a.view.notify_device == Some(false)
+    })
+    .await;
+    assert_eq!(
+        chat.ask(IpcRequest::NewConversation {
+            agent: Some("main".into())
+        })
+        .await,
+        IpcResponse::ConversationOpened
+    );
+    gw.cmd("queue on", "queue on", Duration::from_secs(10))
+        .await;
+    assert_eq!(
+        chat.ask(send("hold", false)).await,
+        IpcResponse::TextAccepted
+    );
+    chat.until("the held turn runs", long, |a| {
+        a.view.id.is_some() && last_turn(&a.view).is_some_and(|(_, o)| o.is_none())
+    })
+    .await;
+    let conv = chat.view.id.clone().unwrap();
+
+    // Sent during the turn: pending; «Quitar» makes it disappear.
+    assert_eq!(
+        chat.ask(send("luego", false)).await,
+        IpcResponse::TextAccepted
+    );
+    chat.until("pending", long, |a| {
+        my_message(&a.view, "luego").is_some_and(|(_, s)| s == MessageState::Pending)
+    })
+    .await;
+    let (pending, _) = my_message(&chat.view, "luego").unwrap();
+    assert_eq!(
+        chat.ask(IpcRequest::Withdraw {
+            message_id: pending
+        })
+        .await,
+        IpcResponse::Withdrawn
+    );
+    chat.until("withdrawn", long, |a| {
+        my_message(&a.view, "luego").is_none()
+    })
+    .await;
+
+    // «Enviar ya»: the held run is aborted (`interrupted`), then mine runs and is answered.
+    assert_eq!(chat.ask(send("ya", true)).await, IpcResponse::TextAccepted);
+    chat.until("interrupted, then mine answered", long, |a| {
+        let interrupted = a.view.entries.iter().any(
+            |e| matches!(e, ViewEntry::Turn(t) if t.outcome == Some(TurnOutcome::Interrupted)),
+        );
+        let mine = my_message(&a.view, "ya").is_some_and(|(_, s)| s == MessageState::Delivered);
+        interrupted && mine && last_turn(&a.view) == Some(("reply-ya", Some(TurnOutcome::Done)))
+    })
+    .await;
+    gw.cmd("queue off", "queue off", Duration::from_secs(10))
+        .await;
+    // Already started: quiet, nothing changes.
+    let (started, _) = my_message(&chat.view, "ya").unwrap();
+    let before = chat.view.entries.clone();
+    assert_eq!(
+        chat.ask(IpcRequest::Withdraw {
+            message_id: started
+        })
+        .await,
+        IpcResponse::Withdrawn
+    );
+    chat.settle(Duration::from_secs(2)).await;
+    assert_eq!(chat.view.entries, before);
+
+    // This Mac as the notification device, and back.
+    assert_eq!(
+        chat.ask(IpcRequest::SetNotifyDevice { on: true }).await,
+        IpcResponse::NotifyDeviceSet
+    );
+    chat.until("this Mac notifies", long, |a| {
+        a.view.notify_device == Some(true)
+    })
+    .await;
+    assert_eq!(
+        chat.ask(IpcRequest::SetNotifyDevice { on: false }).await,
+        IpcResponse::NotifyDeviceSet
+    );
+    chat.until("not any more", long, |a| {
+        a.view.notify_device == Some(false)
+    })
+    .await;
+
+    // Final review M-B: more history than the view (40 entries) AND than one 50-row page, so
+    // paging really goes on from a page's `next`.
+    const SENT: usize = 50;
+    for i in 0..SENT {
+        let t = format!("m{i:02}");
+        assert_eq!(chat.ask(send(&t, false)).await, IpcResponse::TextAccepted);
+        let reply = format!("reply-{t}");
+        chat.until("its reply", long, |a| {
+            last_turn(&a.view) == Some((reply.as_str(), Some(TurnOutcome::Done)))
+        })
+        .await;
+    }
+    assert_eq!(
+        chat.ask(IpcRequest::NewConversation { agent: None }).await,
+        IpcResponse::ConversationOpened
+    );
+    assert_eq!(
+        chat.ask(IpcRequest::OpenConversation { id: conv.clone() })
+            .await,
+        IpcResponse::ConversationOpened
+    );
+    chat.until("its history, with older", long, |a| {
+        a.view.id.as_deref() == Some(conv.as_str())
+            && a.view.has_older
+            && a.view.older_from.is_some()
+            && a.view.entries.iter().any(|e| {
+                matches!(e, ViewEntry::Message(m) if m.text == "m49" && m.state == MessageState::Past)
+            })
+    })
+    .await;
+    // The person's numbered texts, oldest first (the fake's replies may repeat, so only these
+    // are compared).
+    let mine = |entries: &[ViewEntry]| -> Vec<String> {
+        entries
+            .iter()
+            .filter_map(|e| match e {
+                ViewEntry::Message(m)
+                    if m.text.len() == 3
+                        && m.text.starts_with('m')
+                        && m.text[1..].parse::<u8>().is_ok() =>
+                {
+                    Some(m.text.clone())
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    let shown = mine(&chat.view.entries);
+    let mut pages = Vec::new();
+    let mut before = None;
+    loop {
+        let IpcResponse::OlderPage(page) = chat.ask(IpcRequest::LoadOlder { before }).await else {
+            panic!("not a page");
+        };
+        assert_eq!(page.conversation, conv);
+        assert!(!page.entries.is_empty());
+        // `next` exactly when there is more.
+        assert_eq!(page.has_more, page.next.is_some(), "{:?}", page.next);
+        before = page.next.clone();
+        pages.push(page);
+        if before.is_none() {
+            break;
+        }
+        assert!(pages.len() < 5, "paging never ends");
+    }
+    assert!(pages.len() >= 2, "more than one page: {}", pages.len());
+    assert!(
+        pages
+            .last()
+            .unwrap()
+            .entries
+            .iter()
+            .any(|e| matches!(e, ViewEntry::Message(m) if m.text == "hold")),
+        "the oldest message is on the last page"
+    );
+    // Oldest page first, then the view: every text sent, once, in order.
+    let mut all: Vec<String> = pages.iter().rev().flat_map(|p| mine(&p.entries)).collect();
+    let paged = all.clone();
+    assert!(
+        paged.iter().all(|t| !shown.contains(t)),
+        "pages and view share nothing"
+    );
+    all.extend(shown);
+    let want: Vec<String> = (0..SENT).map(|i| format!("m{i:02}")).collect();
+    assert_eq!(all, want, "no gap, no repeat");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn pairing_lifecycle_against_the_real_gateway() {
     let Some(mut gw) = RealGateway::start().await else {
@@ -247,6 +458,7 @@ async fn pairing_lifecycle_against_the_real_gateway() {
     assert_eq!(
         chat.ask(IpcRequest::SendText {
             text: fogar_ports::ipc::UserText("ok".into()),
+            interrupt: false,
         })
         .await,
         IpcResponse::TextAccepted
@@ -267,7 +479,7 @@ async fn pairing_lifecycle_against_the_real_gateway() {
     })
     .await;
     assert_eq!(
-        chat.ask(IpcRequest::NewConversation).await,
+        chat.ask(IpcRequest::NewConversation { agent: None }).await,
         IpcResponse::ConversationOpened
     );
     chat.until("nothing open", Duration::from_secs(10), |a| {
@@ -287,6 +499,11 @@ async fn pairing_lifecycle_against_the_real_gateway() {
             && a.view.entries.iter().any(|e| matches!(e, ViewEntry::Turn(t) if !t.reply.is_empty()))
     })
     .await;
+    writing_for_real(&mut chat, &mut gw).await;
+    assert!(
+        matches!(h.snapshot().link, LinkState::Ready { session: 1 }),
+        "the notification switch reopened `/events`, never a new session"
+    );
     drop(chat);
 
     // Restart: the `/events` stream ends; the link reconnects by itself once the gateway is

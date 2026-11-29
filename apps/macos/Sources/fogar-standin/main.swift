@@ -20,10 +20,12 @@
 // is never printed.
 // Typed on stdin: a phase name (above) switches the live state; `quit` stops.
 //
-// Conversations (IPC v6, only for a `same_signer` peer, like the core): two example conversations
+// Conversations (IPC v7, only for a `same_signer` peer, like the core): two example conversations
 // in the list; typed text goes to the open one (or creates one) and gets a scripted reply
 // (preparing, thinking, a tool, then the text). A text sent while a turn runs waits («pendiente»)
-// and is answered next; «Cancelar» withdraws it. Text with «error» ends in an error, «lento» in a
+// and is answered next; «Cancelar» withdraws it, `withdraw` withdraws one, «Enviar ya» cuts the
+// turn. Agents `main` (default) and `cocina`; older pages in «Lista de la compra»; the
+// notification device switch. Text with «error» ends in an error, «lento» in a
 // timeout. Dictation is off until PR 5 (the transcriber is `unknown`: takes are refused
 // `no_transcriber`); `--transcriber up` brings the scripted take back to develop its look: partials
 // of a phrase, then 5 s later the agent cuts it to review (silence_cut). `--mic-deny` answers the
@@ -224,7 +226,8 @@ actor StandIn {
             }
             return .reconnecting
         case .subscribeConversation, .sendText, .captureStart, .captureEnd, .cancelTurn,
-             .requestMicPermission, .listConversations, .openConversation, .newConversation:
+             .requestMicPermission, .listConversations, .openConversation, .newConversation,
+             .withdraw, .loadOlder, .setNotifyDevice:
             // Like the core: the conversation is strictly for the signed app (no dev opt-in).
             return .refused(WireRefused(reason: "needs the signed Fogar app"))
         }
@@ -234,7 +237,7 @@ actor StandIn {
     static func esDeConversacion(_ r: WireRequest) -> Bool {
         switch r {
         case .subscribeConversation, .sendText, .captureStart, .captureEnd, .cancelTurn, .requestMicPermission,
-             .listConversations, .openConversation, .newConversation: true
+             .listConversations, .openConversation, .newConversation, .withdraw, .loadOlder, .setNotifyDevice: true
         default: false
         }
     }
@@ -249,7 +252,7 @@ actor StandIn {
         return host.hasSuffix(".ts.net") || host.hasPrefix("100.")
     }
 
-    // MARK: Conversations (IPC v6)
+    // MARK: Conversations (IPC v7)
 
     /// A conversation request from connection `id` (`suscrita`: it sent `subscribe_conversation`).
     /// Like the core, the view that changed is pushed AFTER the answer (`serve` calls `difundir`).
@@ -263,12 +266,22 @@ actor StandIn {
             return .listSubscribed // the list follows from `serve`
         case .openConversation(let o):
             respuesta = sim.abrir(o.id)
-        case .newConversation:
-            respuesta = sim.nueva()
+        case .newConversation(let n):
+            respuesta = sim.nueva(agente: n.agent)
         case .sendText(let t):
-            let r = sim.enviarTexto(t.text)
+            let r = sim.enviarTexto(t.text, interrumpir: t.interrupt == true)
             respuesta = r.respuesta
+            // «Enviar ya»: a text that waited behind the cut turn goes first, as in the gateway.
+            if let en = r.en, let s = r.siguiente { responder(a: s, en: en) }
             if let en = r.en, r.entregado { responder(a: t.text, en: en) }
+        case .withdraw(let w):
+            respuesta = sim.quitar(w.message_id)
+        case .loadOlder(let l):
+            try? await Task.sleep(for: .milliseconds(600)) // the gateway call
+            respuesta = sim.masAntiguos(antes: l.before)
+        case .setNotifyDevice(let s):
+            try? await Task.sleep(for: .milliseconds(400))
+            respuesta = sim.avisos(s.on)
         case .captureStart:
             respuesta = sim.empezarToma(conexion: id, suscrita: suscrita)
             if case .captureStarted = respuesta { escuchar() }

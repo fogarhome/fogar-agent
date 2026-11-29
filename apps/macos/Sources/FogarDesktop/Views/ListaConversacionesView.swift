@@ -9,8 +9,10 @@ struct ListaConversaciones: View {
 
     var body: some View {
         let abierta = conv.vista?.id
+        let agentes = conv.agentes
+        let predeterminado = conv.vista?.default_agent
         VStack(alignment: .leading, spacing: 12) {
-            HStack {
+            HStack(spacing: 6) {
                 Text("Conversaciones").font(Tipo.etiqueta).suave()
                 Spacer(minLength: 8)
                 Button { conv.nuevaAhora() } label: {
@@ -18,8 +20,32 @@ struct ListaConversaciones: View {
                 }
                 .buttonStyle(Pildora(pequena: true))
                 // Already new: nothing open and nothing shown (a failed create still can be cleared).
-                .disabled(!conv.vivo || abierta == nil && (conv.vista?.entries.isEmpty ?? true))
+                // With agents but no default this device may use, one has to be chosen (the menu).
+                .disabled(!conv.vivo || abierta == nil && (conv.vista?.entries.isEmpty ?? true)
+                          || !agentes.isEmpty && predeterminado == nil)
                 .help("Empezar una conversación nueva")
+                if !agentes.isEmpty {
+                    // Also while already new: choosing another agent is the point.
+                    Menu {
+                        ForEach(agentes, id: \.self) { a in
+                            Button { conv.nuevaAhora(agente: a) } label: {
+                                if a == predeterminado {
+                                    Label("\(a) (predeterminado)", systemImage: "checkmark")
+                                } else {
+                                    Text(a)
+                                }
+                            }
+                        }
+                    } label: {
+                        Image(systemName: "chevron.down")
+                    }
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .fixedSize()
+                    .disabled(!conv.vivo)
+                    .help("Empezar una conversación nueva con otro agente")
+                    .accessibilityLabel("Nueva con un agente")
+                }
             }
             .padding(.horizontal, 6)
             ScrollView {

@@ -4,8 +4,9 @@ import Foundation
 
 /// IPC protocol version this app speaks (`fogar_ports::ipc::IPC_VERSION`). 2 = S1, 3 = reconnect,
 /// 4 = conversation (S2), 5 = account (login/logout; pair/unpair removed), 6 = the conversations
-/// over `/events` (list, open, new; messages and turns as entries; no `turn_visible`).
-public let ipcVersion: UInt32 = 6
+/// over `/events` (list, open, new; messages and turns as entries; no `turn_visible`), 7 = writing
+/// for real (send now, withdraw, the agent of a new conversation, older pages, notification device).
+public let ipcVersion: UInt32 = 7
 
 public enum WireCodec {
     public static func encode(_ value: some Encodable) throws -> Data {
@@ -60,7 +61,7 @@ struct TurnoTolerante: Decodable {
     let wire: WireTurn
 
     enum K: String, CodingKey {
-        case turn_id, source, by_name, by_self, reply, progress, tool, outcome, error_code
+        case turn_id, source, by_name, by_self, reply, progress, tool, outcome, error_code, history_id
     }
 
     init(from decoder: Decoder) throws {
@@ -77,7 +78,8 @@ struct TurnoTolerante: Decodable {
             progress: progreso.map { WireProgress(rawValue: $0) ?? WireProgress.working },
             tool: try c.decodeIfPresent(String.self, forKey: .tool),
             outcome: desenlace.map { WireOutcome(rawValue: $0) ?? WireOutcome.error },
-            error_code: try c.decodeIfPresent(String.self, forKey: .error_code))
+            error_code: try c.decodeIfPresent(String.self, forKey: .error_code),
+            history_id: try c.decodeIfPresent(String.self, forKey: .history_id))
     }
 }
 
@@ -85,7 +87,7 @@ struct MensajeTolerante: Decodable {
     let wire: WireMessage
 
     enum K: String, CodingKey {
-        case id, text, mine, from_name, state, error_code
+        case id, text, mine, from_name, state, error_code, history_id
     }
 
     init(from decoder: Decoder) throws {
@@ -97,7 +99,8 @@ struct MensajeTolerante: Decodable {
             mine: try c.decode(Bool.self, forKey: .mine),
             from_name: try c.decodeIfPresent(String.self, forKey: .from_name),
             state: WireMessageState(rawValue: estado) ?? WireMessageState.delivered,
-            error_code: try c.decodeIfPresent(String.self, forKey: .error_code))
+            error_code: try c.decodeIfPresent(String.self, forKey: .error_code),
+            history_id: try c.decodeIfPresent(String.self, forKey: .history_id))
     }
 }
 
@@ -122,6 +125,7 @@ struct ConversacionTolerante: Decodable {
 
     enum K: String, CodingKey {
         case id, activity, live, draft, entries, mic, transcriber, notice, read_only
+        case agents, default_agent, notify_device, has_older, older_from
     }
 
     init(from decoder: Decoder) throws {
@@ -141,6 +145,12 @@ struct ConversacionTolerante: Decodable {
             mic: WireMic(rawValue: mic) ?? WireMic.unknown,
             transcriber: WireService(rawValue: transcriptor) ?? WireService.unknown,
             notice: aviso.flatMap { WireNotice(rawValue: $0) },
-            read_only: try c.decode(Bool.self, forKey: .read_only))
+            read_only: try c.decode(Bool.self, forKey: .read_only),
+            // v7: absent reads as unknown (no agents, notification device unknown, nothing older).
+            agents: try c.decodeIfPresent([String].self, forKey: .agents) ?? [],
+            default_agent: try c.decodeIfPresent(String.self, forKey: .default_agent),
+            notify_device: try c.decodeIfPresent(Bool.self, forKey: .notify_device),
+            has_older: try c.decodeIfPresent(Bool.self, forKey: .has_older) ?? false,
+            older_from: try c.decodeIfPresent(String.self, forKey: .older_from))
     }
 }

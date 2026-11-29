@@ -43,6 +43,7 @@ struct FogarDesktopApp: App {
         Settings {
             AjustesView(enVentana: false)
                 .environment(link)
+                .environment(conversacion)
                 .environment(nav)
                 .environment(servicio)
         }

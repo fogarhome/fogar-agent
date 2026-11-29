@@ -17,12 +17,13 @@ enum EnlaceConversacion: Equatable {
     case viva
 }
 
-/// The app's conversation with the agent (IPC v6): ONE long connection that is subscribed to the
+/// The app's conversation with the agent (IPC v7): ONE long connection that is subscribed to the
 /// open conversation and to the list, and also carries the conversation's requests. It has to be
 /// one: the agent only lets the subscribed connection start a take, and a take ends with
 /// `discard` when its connection goes. (`request_mic_permission` is the exception: it may wait
 /// for the person at the system prompt, so it goes on a single-use connection of its own and
-/// never holds up a Cancel.)
+/// never holds up a Cancel. So do v7's `withdraw`, `load_older` and `set_notify_device`, which
+/// wait on a gateway call in the agent.)
 ///
 /// No request ids on the wire: the agent answers a connection's requests in order, and the only
 /// frames it sends unasked here are `conversation` and `conversations`. So every other frame
@@ -40,7 +41,7 @@ final class ConversationLink {
     private(set) var vista: WireConversation?
     /// The conversations, newest first, as the agent last pushed them (kept like `vista`).
     private(set) var lista: [WireSummary] = []
-    /// Called on every new view (the model takes the draft from here).
+    /// Called on every new view, before `vista` changes (the model takes the draft from here).
     @ObservationIgnored var alCambiar: (WireConversation) -> Void = { _ in }
     /// Called when the connection drops (any take on it ended with `discard` in the agent).
     @ObservationIgnored var alPerder: () -> Void = {}
@@ -57,6 +58,10 @@ final class ConversationLink {
     @ObservationIgnored private var siguienteId: UInt64 = 0
     /// Sends go out one after another, in the order they were asked for (the answers' order).
     @ObservationIgnored private var cola: Task<Void, Never>?
+    /// The side-request lane (`pedirAparte`): one runs, the rest wait in order. Bounded by the
+    /// model (one page, one notice switch, one withdraw per pending message on screen).
+    @ObservationIgnored private var aparteOcupado = false
+    @ObservationIgnored private var aparteEsperan: [CheckedContinuation<Void, Never>] = []
 
     init(socketPath: String = AgentLink.defaultSocketPath, verificacion: VerificacionPar = AgentLink.verificacionPorDefecto) {
         self.socketPath = socketPath
@@ -138,8 +143,9 @@ final class ConversationLink {
     private func recibir(_ r: WireResponse) {
         switch r {
         case .conversation(let v):
-            vista = v
+            // Before `vista` moves on: the model compares the new view with the one it replaces.
             alCambiar(v)
+            vista = v
         case .conversations(let l):
             lista = l.conversations
         case .event, .status, .subscribed, .conversationSubscribed, .listSubscribed:
@@ -230,8 +236,22 @@ final class ConversationLink {
 
     /// One request on a connection of its own (`hello` → request → answer → close), for what may
     /// wait on the person (the microphone permission prompt). Does not need the subscription.
-    /// `plazo` counts from when the request was written.
-    func pedirAparte(_ request: WireRequest, plazo: Duration) async throws(CommandError) -> WireResponse {
+    /// `plazo` counts from when the request was written. `enFila` (withdraw, older pages, the
+    /// notification device): one at a time, so quick repeated clicks never take more than one of
+    /// the agent's `IPC_MAX_CONNS`; the microphone prompt, which waits on the person, goes apart.
+    func pedirAparte(_ request: WireRequest, plazo: Duration, enFila: Bool = true) async throws(CommandError) -> WireResponse {
+        guard enFila else { return try await aparte(request, plazo: plazo) }
+        if aparteOcupado {
+            await withCheckedContinuation { aparteEsperan.append($0) }
+        }
+        aparteOcupado = true
+        defer {
+            if aparteEsperan.isEmpty { aparteOcupado = false } else { aparteEsperan.removeFirst().resume() }
+        }
+        return try await aparte(request, plazo: plazo)
+    }
+
+    private func aparte(_ request: WireRequest, plazo: Duration) async throws(CommandError) -> WireResponse {
         let path = socketPath
         let v = verificacion
         do {

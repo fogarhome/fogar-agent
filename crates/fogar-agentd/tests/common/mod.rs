@@ -205,4 +205,18 @@ impl App {
             }
         }
     }
+
+    /// Takes every push that arrives within `d`: what a quiet action must not change is
+    /// compared after it, not right after the answer (a late push would slip past).
+    pub(crate) async fn settle(&mut self, d: Duration) {
+        let end = tokio::time::Instant::now() + d;
+        while let Ok(m) = tokio::time::timeout_at(end, self.c.next()).await {
+            let Some(m) = m else {
+                panic!("the agent closed the connection")
+            };
+            if let Some(other) = self.take(m) {
+                panic!("unasked answer {other:?}");
+            }
+        }
+    }
 }

@@ -56,6 +56,18 @@ nonisolated enum Tecla: Equatable, Sendable {
     }
 }
 
+/// Where «Ver más antiguos» goes on: the `before` of the next page (`nil`: no history id to ask
+/// from) and whether there is more.
+struct CursorAntiguos: Equatable {
+    var antes: String?
+    var mas: Bool
+}
+
+extension CursorAntiguos {
+    /// From a view: its oldest history entry, and whether the agent has older.
+    init(_ v: WireConversation) { self.init(antes: v.older_from, mas: v.has_older) }
+}
+
 /// The conversation section's model: the list, the text box, the take and the one-line
 /// feedback. Everything it shows comes from the agent's view and list.
 @Observable
@@ -79,6 +91,21 @@ final class Conversacion {
     @ObservationIgnored private var ultimoBorrador: String?
     /// Bumped when the draft lands in the box (the view focuses the field).
     private(set) var borradorNuevo = 0
+    /// The open conversation's older entries this app already showed, oldest first: the pages of
+    /// «Ver más antiguos» and what the agent's bounded view left out since. Memory only.
+    private(set) var anteriores: [WireEntry] = []
+    /// A page is on its way.
+    private(set) var cargandoAntiguos = false
+    /// After a page lands: the row (`Hilo`'s id) that was on top, to keep it in sight.
+    private(set) var anclaPagina: Int?
+    /// Pending messages whose «Quitar» is on its way.
+    private(set) var quitando: Set<String> = []
+    /// «Recibir avisos en este Mac» is on its way, and what went wrong with it (Ajustes says it).
+    private(set) var cambiandoAvisos = false
+    private(set) var errorAvisos: String?
+    /// Where the next older page starts. The agent keeps no cursor: the app does. `nil` = from
+    /// the view (`older_from`, `has_older`); set once entries left the view or a page landed.
+    private(set) var cursor: CursorAntiguos?
     /// Every task this model starts (forgotten when done), so none is left without an owner.
     @ObservationIgnored private var tareas: [UInt64: Task<Void, Never>] = [:]
     @ObservationIgnored private var siguienteTarea: UInt64 = 0
@@ -145,9 +172,44 @@ final class Conversacion {
         return !t.isEmpty && vivo && !grabando && toma == .ninguna && !enviando
     }
 
+    /// «Enviar ya»: text to send while Fogar answers in the open conversation (the answer is cut).
+    var puedeEnviarYa: Bool { puedeEnviar && vista?.id != nil && cancelable }
+
+    /// The agents «Nueva» offers (only names safe to show; empty = just «Nueva»).
+    var agentes: [String] { vivo ? (vista?.agents ?? []).compactMap(Textos.nombreSeguro) : [] }
+
+    /// Older entries can be asked for: there are more, a history id to ask from, and room here.
+    var hayMasAntiguos: Bool {
+        guard vivo, vista?.id != nil, anteriores.count < Self.anterioresMax, let c = desde else { return false }
+        return c.mas && c.antes != nil
+    }
+
+    /// Where the next page starts now.
+    private var desde: CursorAntiguos? { cursor ?? vista.map(CursorAntiguos.init) }
+
+    /// Older entries kept at most (about 25 pages).
+    static let anterioresMax = 500
+    /// Withdraw, older pages and the notification device wait for a gateway call in the agent
+    /// (its `http_timeout` plus queueing, ~15 s): a little longer here.
+    static let plazoAccion = Duration.seconds(20)
+
     // MARK: The agent's view
 
+    /// Called before `link.vista` moves on to `v` (so `vista` is still the previous view).
     private func actualizar(_ v: WireConversation) {
+        if let antes = vista, antes.id == v.id, v.id != nil, !Self.releida(v.entries, anteriores: anteriores),
+           let caidas = Self.caidas(antes: antes.entries, ahora: v.entries) {
+            if !caidas.isEmpty {
+                // Before any page, the next one starts where the view did then (not at the newer
+                // `older_from`, which would repeat what just left).
+                if cursor == nil { cursor = CursorAntiguos(antes) }
+                guardarAnteriores(anteriores + caidas)
+            }
+        } else {
+            // Another conversation, or this one read again (a resync): what was kept no longer
+            // joins up, and paging starts again from the view.
+            empezarAnteriores()
+        }
         // The draft (a reviewed take or an automatic cut) goes to the box, never sent on its own.
         if let d = v.draft, d != ultimoBorrador {
             ultimoBorrador = d
@@ -175,6 +237,121 @@ final class Conversacion {
         toma = .ninguna
     }
 
+    // MARK: Older entries
+
+    /// What the agent's bounded view left out between two views of the same conversation: the
+    /// entries before the new first one. `nil` when the new view does not follow on from the old
+    /// (the new first entry is not there): what was kept no longer joins up.
+    static func caidas(antes: [WireEntry], ahora: [WireEntry]) -> [WireEntry]? {
+        guard let primera = ahora.first else { return antes.isEmpty ? [] : nil }
+        guard let d = antes.firstIndex(where: { mismaEntrada($0, primera) }) else { return nil }
+        // A message still waiting leaves only when withdrawn or delivered (it moves to the end).
+        return antes[..<d].filter { if case .message(let m) = $0 { m.state != .pending } else { true } }
+    }
+
+    /// `b` (newer view) is `a`: by history id for history, by the gateway's id for live entries.
+    /// Never by text (the agent may cut it, and two entries may say the same).
+    static func mismaEntrada(_ a: WireEntry, _ b: WireEntry) -> Bool {
+        if historia(a) != nil || historia(b) != nil { return historia(a) == historia(b) }
+        switch (a, b) {
+        case (.message(let x), .message(let y)): return !x.id.isEmpty && x.id == y.id
+        case (.turn(let x), .turn(let y)): return !x.turn_id.isEmpty && x.turn_id == y.turn_id
+        default: return false
+        }
+    }
+
+    static func historia(_ e: WireEntry) -> String? {
+        switch e {
+        case .message(let m): m.history_id
+        case .turn(let t): t.history_id
+        }
+    }
+
+    /// The view holds history the app already kept: the agent read it again (a resync).
+    static func releida(_ entradas: [WireEntry], anteriores: [WireEntry]) -> Bool {
+        let ya = Set(anteriores.compactMap(historia))
+        return entradas.contains { historia($0).map(ya.contains) ?? false }
+    }
+
+    /// Keeps at most `anterioresMax`, the oldest going first (no more pages after that: they
+    /// would leave a gap).
+    private func guardarAnteriores(_ e: [WireEntry]) {
+        anteriores = Array(e.suffix(Self.anterioresMax))
+    }
+
+    private func empezarAnteriores() {
+        if !anteriores.isEmpty { anteriores = [] }
+        if cursor != nil { cursor = nil }
+        if anclaPagina != nil { anclaPagina = nil }
+    }
+
+    /// «Ver más antiguos»: the page before the cursor, always named (`before`), so the agent
+    /// never guesses. Its own connection: it waits on the gateway, and a Cancel never waits
+    /// behind it.
+    func verMasAntiguos() async {
+        guard hayMasAntiguos, !cargandoAntiguos, let abierta = vista?.id, let antes = desde?.antes else { return }
+        cargandoAntiguos = true
+        aviso = nil
+        defer { cargandoAntiguos = false }
+        do {
+            switch try await link.pedirAparte(.loadOlder(WireLoadOlder(before: antes)), plazo: Self.plazoAccion) {
+            case .olderPage(let p):
+                // Only for the conversation still open, and still asked from where paging is.
+                guard p.conversation == abierta, vista?.id == abierta, desde?.antes == antes else { return }
+                let arriba = -anteriores.count
+                guardarAnteriores(p.entries + anteriores)
+                cursor = CursorAntiguos(antes: p.next, mas: p.has_more)
+                if !p.entries.isEmpty { anclaPagina = arriba }
+            case .actionRefused(let r): aviso = Textos.rechazoAccion(r.reason)
+            case .refused(let r): aviso = Textos.rechazo(r.reason)
+            default: aviso = Textos.fallo(CommandError.unexpected)
+            }
+        } catch {
+            aviso = Textos.fallo(error)
+        }
+    }
+
+    // MARK: Withdraw
+
+    /// «Quitar» a pending message (mine or another device's). It disappears with the next view;
+    /// one that had already started stays, quietly (the agent answers `withdrawn` all the same).
+    func quitar(_ id: String) async {
+        guard vivo, !id.isEmpty, !quitando.contains(id) else { return }
+        quitando.insert(id)
+        aviso = nil
+        defer { quitando.remove(id) }
+        do {
+            switch try await link.pedirAparte(.withdraw(WireWithdraw(message_id: id)), plazo: Self.plazoAccion) {
+            case .withdrawn: break
+            case .actionRefused(let r): aviso = Textos.rechazoAccion(r.reason)
+            case .refused(let r): aviso = Textos.rechazo(r.reason)
+            default: aviso = Textos.fallo(CommandError.unexpected)
+            }
+        } catch {
+            aviso = Textos.fallo(error)
+        }
+    }
+
+    // MARK: Notices
+
+    /// «Recibir avisos en este Mac». The switch shows the view's `notify_device`, never a guess.
+    func avisos(_ on: Bool) async {
+        guard vivo, vista?.notify_device != nil, !cambiandoAvisos else { return }
+        cambiandoAvisos = true
+        errorAvisos = nil
+        defer { cambiandoAvisos = false }
+        do {
+            switch try await link.pedirAparte(.setNotifyDevice(WireSetNotifyDevice(on: on)), plazo: Self.plazoAccion) {
+            case .notifyDeviceSet: break
+            case .actionRefused(let r): errorAvisos = Textos.rechazoAccion(r.reason)
+            case .refused(let r): errorAvisos = Textos.rechazo(r.reason)
+            default: errorAvisos = Textos.fallo(CommandError.unexpected)
+            }
+        } catch {
+            errorAvisos = Textos.fallo(error)
+        }
+    }
+
     // MARK: The list
 
     /// Show conversation `id` (from the list); its history arrives in the next views.
@@ -184,12 +361,13 @@ final class Conversacion {
         await pedirSimple(.openConversation(WireOpen(id: id)))
     }
 
-    /// «Nueva»: nothing open; the next text starts a conversation.
-    func nueva() async {
+    /// «Nueva»: nothing open; the next text starts a conversation, with `agente` (one of
+    /// `agentes`; `nil` = the gateway's default).
+    func nueva(agente: String? = nil) async {
         guard vivo else { return }
         aviso = nil
         texto = ""
-        await pedirSimple(.newConversation)
+        await pedirSimple(.newConversation(WireNewConversation(agent: agente)))
     }
 
     /// A request answered `conversation_opened`; anything else is said in the line.
@@ -197,6 +375,7 @@ final class Conversacion {
         do {
             switch try await link.pedir(r) {
             case .conversationOpened: break
+            case .actionRefused(let x): aviso = Textos.rechazoAccion(x.reason)
             case .refused(let x): aviso = Textos.rechazo(x.reason)
             default: aviso = Textos.fallo(CommandError.unexpected)
             }
@@ -207,15 +386,17 @@ final class Conversacion {
 
     // MARK: Text
 
-    func enviar() async {
-        guard puedeEnviar else { return }
+    /// `ya` («Enviar ya»): Fogar's answer in progress is cut (`interrupted`) and this goes next;
+    /// otherwise it waits its turn.
+    func enviar(ya: Bool = false) async {
+        guard ya ? puedeEnviarYa : puedeEnviar else { return }
         let t = texto.trimmingCharacters(in: .whitespacesAndNewlines)
         guard t.utf8.count <= Self.textoMaxBytes else { aviso = Textos.rechazoTexto(.tooLong); return }
         enviando = true
         aviso = nil
         defer { enviando = false }
         do {
-            switch try await link.pedir(.sendText(WireSendText(text: t))) {
+            switch try await link.pedir(.sendText(WireSendText(text: t, interrupt: ya))) {
             case .textAccepted:
                 // Only now: a refused text stays in the box to try again.
                 if texto.trimmingCharacters(in: .whitespacesAndNewlines) == t { texto = "" }
@@ -374,7 +555,7 @@ final class Conversacion {
         do {
             // Its own connection: the system prompt can take as long as the person needs, and a
             // Cancel on the conversation never waits behind it.
-            switch try await link.pedirAparte(.requestMicPermission, plazo: .seconds(120)) {
+            switch try await link.pedirAparte(.requestMicPermission, plazo: .seconds(120), enFila: false) {
             case .micPermission(let p) where p.state == .denied || p.state == .restricted:
                 aviso = Textos.microDenegado
             case .micPermission: break
@@ -396,10 +577,14 @@ final class Conversacion {
     // MARK: From the views (the task belongs to this model, not to a view that may go away)
 
     func enviarAhora() { lanzar { [weak self] in await self?.enviar() } }
+    func enviarYaAhora() { lanzar { [weak self] in await self?.enviar(ya: true) } }
     func cancelarAhora() { lanzar { [weak self] in await self?.cancelar() } }
     func pedirPermisoAhora() { lanzar { [weak self] in await self?.pedirPermiso() } }
     func abrirAhora(_ id: String) { lanzar { [weak self] in await self?.abrir(id) } }
-    func nuevaAhora() { lanzar { [weak self] in await self?.nueva() } }
+    func nuevaAhora(agente: String? = nil) { lanzar { [weak self] in await self?.nueva(agente: agente) } }
+    func quitarAhora(_ id: String) { lanzar { [weak self] in await self?.quitar(id) } }
+    func verMasAntiguosAhora() { lanzar { [weak self] in await self?.verMasAntiguos() } }
+    func avisosAhora(_ on: Bool) { lanzar { [weak self] in await self?.avisos(on) } }
 
     // MARK: The keyboard
 

@@ -44,13 +44,15 @@ use fogar_ports::{
     clock::{Clock, Mono},
     gateway_http::{GatewayHttp, HttpCall, HttpReply, PathId},
     ipc::{
-        CaptureRefusal, CaptureThen, ConversationSummary, ConversationView, Notice, TextRefusal,
-        UserActivity,
+        ActionRefusal, CaptureRefusal, CaptureThen, ConversationSummary, ConversationView, Notice,
+        OlderPage, TextRefusal, UserActivity,
     },
 };
 use fogar_proto::{
-    account::{Me, Scope},
-    conversations::{Conversation, ConversationState, CreateConversation, History, PostMessage},
+    account::{ApiError, Me, Scope, UpdateMe},
+    conversations::{
+        Agents, Conversation, ConversationState, CreateConversation, History, PostMessage,
+    },
     events::Event,
 };
 use secrecy::zeroize::Zeroizing;
@@ -68,19 +70,30 @@ const LIST_DEBOUNCE: Duration = Duration::from_secs(1);
 const UNKNOWN_REFRESH_EVERY: Duration = Duration::from_secs(30);
 /// A failed open step is tried again after this (the conversation stays on screen as it was).
 const REOPEN_AFTER: Duration = Duration::from_secs(5);
+/// A fresh link's failed `/auth/me` or agents list is asked once more after this.
+const FETCH_RETRY_AFTER: Duration = Duration::from_secs(5);
 
 /// IPC -> engine (`queues::ENGINE_COMMANDS`). Each carries the reply channel; the IPC side waits
 /// for it under `write_timeout` and drops it on expiry, and the engine then skips the command
 /// (`is_closed`) instead of acting on a request the UI was told failed.
 pub(crate) enum Command {
-    SendText(String, oneshot::Sender<Result<(), TextRefusal>>),
+    /// The text, and `interrupt` («Enviar ya»: the running turn ends `interrupted`).
+    SendText(String, bool, oneshot::Sender<Result<(), TextRefusal>>),
+    /// «Quitar» a pending message of the open conversation; answered after the gateway did.
+    Withdraw(String, oneshot::Sender<Result<(), ActionRefusal>>),
     /// `true`: handled (sent, or nothing to stop); `false`: a conversation is open but there is
     /// no link, so nothing could be asked to stop.
     Cancel(oneshot::Sender<bool>),
     /// Show this conversation (state + history, then live).
     Open(String, oneshot::Sender<()>),
-    /// Nothing open: the next text starts a new conversation.
-    New(oneshot::Sender<()>),
+    /// Nothing open: the next text starts a new conversation, with this agent (one of the
+    /// view's `agents`; `None`: the gateway's default).
+    New(Option<String>, oneshot::Sender<Result<(), ActionRefusal>>),
+    /// The page of history before `before` (`None`: the view's `older_from`); answered after
+    /// the call.
+    LoadOlder(Option<String>, OlderReply),
+    /// Make this Mac the person's notification device (or clear it); answered after the call.
+    SetNotify(bool, oneshot::Sender<Result<(), ActionRefusal>>),
     /// The person pressed the microphone button (only `ipc.rs` can build the `Start`). `owner`
     /// closes when the connection that asked goes away.
     CaptureStart {
@@ -96,16 +109,30 @@ pub(crate) enum Command {
 impl std::fmt::Debug for Command {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Command::SendText(t, _) => write!(f, "SendText(<redacted {} bytes>)", t.len()),
+            Command::SendText(t, now, _) => {
+                write!(f, "SendText(<redacted {} bytes>, now: {now})", t.len())
+            }
+            Command::Withdraw(id, _) => write!(f, "Withdraw({})", conversation::bounded(id)),
             Command::Cancel(_) => f.write_str("Cancel"),
             Command::Open(id, _) => write!(f, "Open({id})"),
-            Command::New(_) => f.write_str("New"),
+            Command::New(agent, _) => {
+                let agent = agent.as_deref().map(conversation::bounded);
+                write!(f, "New({agent:?})")
+            }
+            Command::LoadOlder(before, _) => {
+                let before = before.as_deref().map(conversation::bounded);
+                write!(f, "LoadOlder({before:?})")
+            }
+            Command::SetNotify(on, _) => write!(f, "SetNotify({on})"),
             Command::CaptureStart { start, .. } => write!(f, "CaptureStart({start:?})"),
             Command::CaptureEnd(then, _) => write!(f, "CaptureEnd({then:?})"),
             Command::RequestMicPermission(_) => f.write_str("RequestMicPermission"),
         }
     }
 }
+
+/// The answer to a `LoadOlder`.
+pub(crate) type OlderReply = oneshot::Sender<Result<Box<OlderPage>, ActionRefusal>>;
 
 pub(crate) struct Engine<C, H> {
     pub(crate) clock: Arc<C>,
@@ -118,12 +145,20 @@ pub(crate) struct Engine<C, H> {
     pub(crate) chat: watch::Sender<Chat>,
     /// The list as the UI draws it (its own watch: a token never wakes a list subscriber).
     pub(crate) list: watch::Sender<Vec<ConversationSummary>>,
+    /// This Mac is the notification device: the link opens `/events?audio=1`. Push audio is
+    /// still dropped by the link (S4b); nothing here feeds the playback gate.
+    pub(crate) audio: watch::Sender<bool>,
 }
 
 /// What a REST call was for. Holds the user's text for a write (never printed).
 enum Job {
     List,
     Me,
+    Agents,
+    /// An older page of `conv`; the waiting replies are in `State`.
+    Older {
+        conv: String,
+    },
     State {
         id: String,
         seq: u64,
@@ -143,12 +178,30 @@ enum Job {
         text: String,
     },
     Cancel,
+    /// `DELETE …/messages/{id}`; answered when the gateway did.
+    Withdraw {
+        reply: oneshot::Sender<Result<(), ActionRefusal>>,
+    },
+    /// `PATCH /auth/me {notify_client_id}`; the waiting replies are in `State`.
+    UpdateMe,
 }
 
 impl Job {
     fn is_write(&self) -> bool {
-        matches!(self, Job::Send { .. } | Job::Create { .. } | Job::Cancel)
+        matches!(
+            self,
+            Job::Send { .. }
+                | Job::Create { .. }
+                | Job::Cancel
+                | Job::Withdraw { .. }
+                | Job::UpdateMe
+        )
     }
+}
+
+/// The gateway's error code (`{"detail": "<code>"}`) of a reply.
+fn detail(r: &HttpReply) -> Option<String> {
+    decode::<ApiError>(r).and_then(|e| e.code().map(str::to_owned))
 }
 
 /// A finished call: `reply` is `None` on a transport failure or a missed deadline.
@@ -178,6 +231,24 @@ struct State {
     /// One `/auth/me` at a time (`queues`); one asked meanwhile runs after it.
     me_in_flight: bool,
     me_again: bool,
+    /// One `GET /conversations/agents` at a time; one asked meanwhile runs after it.
+    agents_in_flight: bool,
+    agents_again: bool,
+    /// One delayed retry per fresh link for a failed `/auth/me` / agents list (`queues`).
+    me_retry: Retry,
+    agents_retry: Retry,
+    /// The agent chosen with «Nueva» for the next create (`None`: the default).
+    new_agent: Option<String>,
+    /// One older page at a time: `(conversation, before)` of the one in flight; the `LoadOlder`s
+    /// for that same page wait for it (≤ `IPC_MAX_CONNS`), any other is refused busy.
+    older_in_flight: Option<(String, String)>,
+    older_waiters: Vec<OlderReply>,
+    /// This Mac is (`Some(true)`) the person's notification device, per the last `/auth/me`.
+    notify: Option<bool>,
+    /// One `PATCH /auth/me` at a time, for `notify_on`; the same choice asked meanwhile waits
+    /// for it (≤ `IPC_MAX_CONNS`), the other one is refused busy.
+    notify_waiters: Vec<oneshot::Sender<Result<(), ActionRefusal>>>,
+    notify_on: bool,
     /// When the last refresh asked by an unknown conversation was due.
     unknown_refreshed: Option<Mono>,
     reopen_at: Option<Mono>,
@@ -188,6 +259,37 @@ struct State {
 
 fn decode<T: serde::de::DeserializeOwned>(r: &HttpReply) -> Option<T> {
     serde_json::from_slice(&r.body).ok()
+}
+
+/// The one delayed retry of a fresh link's `/auth/me` or agents list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Retry {
+    Unused,
+    At(Mono),
+    Spent,
+}
+
+impl Retry {
+    fn at(self) -> Option<Mono> {
+        match self {
+            Retry::At(t) => Some(t),
+            _ => None,
+        }
+    }
+    /// A failure: the retry is scheduled if it was not used yet.
+    fn failed(&mut self, now: Mono) {
+        if *self == Retry::Unused {
+            *self = Retry::At(now.saturating_add(FETCH_RETRY_AFTER));
+        }
+    }
+    /// Due now: spent (asked once more).
+    fn due(&mut self, now: Mono) -> bool {
+        let due = self.at().is_some_and(|t| t.0 <= now.0);
+        if due {
+            *self = Retry::Spent;
+        }
+        due
+    }
 }
 
 fn min_opt(a: Option<Mono>, b: Option<Mono>) -> Option<Mono> {
@@ -222,6 +324,16 @@ impl<C: Clock, H: GatewayHttp> Engine<C, H> {
             list_at: None,
             me_in_flight: false,
             me_again: false,
+            agents_in_flight: false,
+            agents_again: false,
+            me_retry: Retry::Unused,
+            agents_retry: Retry::Unused,
+            new_agent: None,
+            older_in_flight: None,
+            older_waiters: Vec::new(),
+            notify: None,
+            notify_waiters: Vec::new(),
+            notify_on: false,
             unknown_refreshed: None,
             reopen_at: None,
             creating: false,
@@ -231,7 +343,8 @@ impl<C: Clock, H: GatewayHttp> Engine<C, H> {
         // No IPC (or it stopped): the closed channel must not turn the branch into a hot loop.
         let mut cmds_open = true;
         loop {
-            let wake_at = min_opt(st.list_at, st.reopen_at);
+            let retry_at = min_opt(st.me_retry.at(), st.agents_retry.at());
+            let wake_at = min_opt(min_opt(st.list_at, st.reopen_at), retry_at);
             tokio::select! {
                 biased;
                 () = ingress.cancelled() => break,
@@ -289,6 +402,76 @@ impl<C: Clock, H: GatewayHttp> Engine<C, H> {
             .send_if_modified(|v| conversation::set_read_only(v, r));
     }
 
+    /// The view says whether this Mac is the notification device (unknown while offline); the
+    /// link asks for push audio while it is (it reopens only when that changes).
+    fn publish_notify(&self, st: &State) {
+        let shown = st.notify.filter(|_| st.online);
+        self.conv
+            .send_if_modified(|v| conversation::set_notify(v, shown));
+        // Unknown (a fresh link before its `/auth/me`) keeps the stream as it is: one reopen
+        // less when nothing changed. A sign-out clears it (`set_audio`).
+        if let Some(on) = st.notify {
+            self.set_audio(on);
+        }
+    }
+
+    fn set_audio(&self, on: bool) {
+        self.audio.send_if_modified(|a| {
+            let changed = *a != on;
+            *a = on;
+            changed
+        });
+    }
+
+    /// `/auth/me` (or its `PATCH`) said who the notification device is.
+    fn on_me(&self, st: &mut State, me: &Me) {
+        // The development key has no client id: unknown, not «no» (T2-L8).
+        st.notify = st
+            .api
+            .as_ref()
+            .map(|a| a.client_id.as_str())
+            .filter(|c| !c.is_empty())
+            .map(|c| me.notify_client_id.as_deref() == Some(c));
+        self.publish_notify(st);
+    }
+
+    /// `SetNotifyDevice`: `PATCH /auth/me` naming this device, or `null`.
+    fn set_notify(
+        &self,
+        st: &mut State,
+        on: bool,
+        reply: oneshot::Sender<Result<(), ActionRefusal>>,
+    ) {
+        if !st.notify_waiters.is_empty() {
+            if on == st.notify_on && st.notify_waiters.len() < queues::IPC_MAX_CONNS {
+                st.notify_waiters.push(reply);
+            } else {
+                let _ = reply.send(Err(ActionRefusal::Busy));
+            }
+            return;
+        }
+        let id = st
+            .api
+            .as_ref()
+            .map(|a| a.client_id.clone())
+            .unwrap_or_default();
+        // The development key has no client id: nothing to name.
+        if !st.online || id.is_empty() {
+            let _ = reply.send(Err(ActionRefusal::NotReady));
+            return;
+        }
+        let body = serde_json::to_vec(&UpdateMe {
+            notify_client_id: on.then_some(Cow::Borrowed(id.as_str())),
+        });
+        let started = body.is_ok_and(|b| self.call(st, Job::UpdateMe, HttpCall::UpdateMe, Some(b)));
+        if started {
+            st.notify_on = on;
+            st.notify_waiters.push(reply);
+        } else {
+            let _ = reply.send(Err(ActionRefusal::Busy));
+        }
+    }
+
     fn publish_activity(&self, st: &State) {
         let a = if st.capture.is_active() {
             UserActivity::Recording
@@ -307,13 +490,24 @@ impl<C: Clock, H: GatewayHttp> Engine<C, H> {
 
     /// Starts one REST call. `false` = not started (offline, or writes at their cap).
     fn call(&self, st: &mut State, job: Job, call: HttpCall, body: Option<Vec<u8>>) -> bool {
+        self.try_call(st, job, call, body).is_ok()
+    }
+
+    /// [`Engine::call`] that gives the job back when it did not start (its reply is answered).
+    fn try_call(
+        &self,
+        st: &mut State,
+        job: Job,
+        call: HttpCall,
+        body: Option<Vec<u8>>,
+    ) -> Result<(), Job> {
         let Some(api) = st.api.clone().filter(|_| st.online) else {
-            return false;
+            return Err(job);
         };
         if job.is_write() {
             if st.writes >= queues::REST_IN_FLIGHT {
                 Stats::inc(&self.stats.rest_busy);
-                return false;
+                return Err(job);
             }
             st.writes += 1;
         }
@@ -333,7 +527,7 @@ impl<C: Clock, H: GatewayHttp> Engine<C, H> {
         if open && let Some(old) = st.open_step.replace(handle) {
             old.abort();
         }
-        true
+        Ok(())
     }
 
     fn refresh_list(&self, st: &mut State) {
@@ -353,6 +547,73 @@ impl<C: Clock, H: GatewayHttp> Engine<C, H> {
             return;
         }
         st.me_in_flight = self.call(st, Job::Me, HttpCall::Me, None);
+    }
+
+    /// `GET /conversations/agents`; folded like `/auth/me`.
+    fn refresh_agents(&self, st: &mut State) {
+        if st.agents_in_flight {
+            st.agents_again = true;
+            return;
+        }
+        st.agents_in_flight = self.call(st, Job::Agents, HttpCall::ListAgents, None);
+    }
+
+    /// `LoadOlder`: the page before `before` (a page's `next`), or before the view's
+    /// `older_from`. Stateless: nothing here remembers what was paged. One call in flight; the
+    /// same page asked meanwhile waits for it, another one is refused busy.
+    fn load_older(&self, st: &mut State, before: Option<String>, reply: OlderReply) {
+        let (id, older) = {
+            let chat = self.chat.borrow();
+            let id = chat.open_id().map(str::to_owned);
+            let older = chat
+                .older()
+                .map(|(from, more)| (from.map(str::to_owned), more));
+            (id, older)
+        };
+        let (Some(id), Some((from, more)), true) = (id, older, st.online) else {
+            let _ = reply.send(Err(ActionRefusal::NotReady));
+            return;
+        };
+        // From the view's start there may be nothing older; a `next` says there is.
+        let more = more || before.is_some();
+        // GUESSED: a history id outside the path-safe set cannot be a cursor either.
+        let Some(before) = before.or(from) else {
+            let _ = reply.send(Err(ActionRefusal::NoHistoryId));
+            return;
+        };
+        let (Some(at), Some(path)) = (PathId::new(&before), PathId::new(&id)) else {
+            let _ = reply.send(Err(ActionRefusal::NoHistoryId));
+            return;
+        };
+        if !more {
+            let mut page = OlderPage::default();
+            page.conversation = id;
+            let _ = reply.send(Ok(Box::new(page)));
+            return;
+        }
+        let key = (id, before);
+        if let Some(flying) = &st.older_in_flight {
+            if *flying == key && st.older_waiters.len() < queues::IPC_MAX_CONNS {
+                st.older_waiters.push(reply);
+            } else {
+                let _ = reply.send(Err(ActionRefusal::Busy));
+            }
+            return;
+        }
+        let call = HttpCall::GetMessages {
+            id: path,
+            before: Some(at),
+            limit: HISTORY_LIMIT,
+        };
+        let job = Job::Older {
+            conv: key.0.clone(),
+        };
+        if self.call(st, job, call, None) {
+            st.older_in_flight = Some(key);
+            st.older_waiters.push(reply);
+        } else {
+            let _ = reply.send(Err(ActionRefusal::NotReady));
+        }
     }
 
     /// (Re)opens `id`: its state is asked first.
@@ -396,6 +657,12 @@ impl<C: Clock, H: GatewayHttp> Engine<C, H> {
         if st.reopen_at.is_some_and(|t| t.0 <= now.0) {
             self.reopen(st);
         }
+        if st.me_retry.due(now) {
+            self.refresh_me(st);
+        }
+        if st.agents_retry.due(now) {
+            self.refresh_agents(st);
+        }
     }
 
     fn effect(&self, st: &mut State, fx: Effect) {
@@ -422,7 +689,28 @@ impl<C: Clock, H: GatewayHttp> Engine<C, H> {
 
     fn on_command(&self, st: &mut State, cmd: Command) {
         match cmd {
-            Command::SendText(text, reply) => {
+            Command::Withdraw(message, reply) => {
+                if reply.is_closed() {
+                    return;
+                }
+                if st.write_denied {
+                    let _ = reply.send(Err(ActionRefusal::MissingScope));
+                    return;
+                }
+                let open = self.chat.borrow().open_id().and_then(PathId::new);
+                let (Some(id), Some(message), true) = (open, PathId::new(&message), st.online)
+                else {
+                    let _ = reply.send(Err(ActionRefusal::NotReady));
+                    return;
+                };
+                let call = HttpCall::Withdraw { id, message };
+                if let Err(Job::Withdraw { reply }) =
+                    self.try_call(st, Job::Withdraw { reply }, call, None)
+                {
+                    let _ = reply.send(Err(ActionRefusal::Busy));
+                }
+            }
+            Command::SendText(text, interrupt, reply) => {
                 // The IPC gave up (and counted it as busy): never act on it late.
                 if reply.is_closed() {
                     return;
@@ -449,7 +737,7 @@ impl<C: Clock, H: GatewayHttp> Engine<C, H> {
                     Some(id) => {
                         let body = serde_json::to_vec(&PostMessage {
                             text: Cow::Borrowed(&text),
-                            interrupt: None,
+                            interrupt: interrupt.then_some(true),
                         });
                         let seen = self.chat.borrow().own_sent(&id, &text);
                         match (PathId::new(&id), body) {
@@ -467,8 +755,28 @@ impl<C: Clock, H: GatewayHttp> Engine<C, H> {
                         }
                     }
                     None => {
+                        // A choice the current list no longer has (a fresh link's list) is
+                        // refused like the gateway's 422, without a call (T2-L4). An unknown
+                        // list (empty) lets the gateway decide.
+                        let gone = st.new_agent.as_ref().is_some_and(|a| {
+                            let v = self.conv.borrow();
+                            !v.agents.is_empty() && !v.agents.contains(a)
+                        });
+                        if gone {
+                            st.new_agent = None;
+                            self.store(|c| {
+                                let changed = c.send_failed(&text, "agent_not_available");
+                                ((), changed)
+                            });
+                            let _ = reply.send(Ok(()));
+                            return;
+                        }
                         let body = serde_json::to_vec(&CreateConversation {
-                            agent: self.cfg.agent.as_deref().map(Cow::Borrowed),
+                            agent: st
+                                .new_agent
+                                .as_deref()
+                                .or(self.cfg.agent.as_deref())
+                                .map(Cow::Borrowed),
                             message: Some(Cow::Borrowed(&text)),
                         });
                         let ok = body.is_ok_and(|b| {
@@ -521,13 +829,33 @@ impl<C: Clock, H: GatewayHttp> Engine<C, H> {
                 if reply.is_closed() {
                     return;
                 }
+                // The choice of «Nueva» was for a new one.
+                st.new_agent = None;
                 self.open(st, &id);
                 let _ = reply.send(());
             }
-            Command::New(reply) => {
+            Command::LoadOlder(before, reply) => {
+                if !reply.is_closed() {
+                    self.load_older(st, before, reply);
+                }
+            }
+            Command::SetNotify(on, reply) => {
+                if !reply.is_closed() {
+                    self.set_notify(st, on, reply);
+                }
+            }
+            Command::New(agent, reply) => {
                 if reply.is_closed() {
                     return;
                 }
+                // Only an agent the gateway listed for this device (no call otherwise).
+                if let Some(a) = &agent
+                    && !self.conv.borrow().agents.contains(a)
+                {
+                    let _ = reply.send(Err(ActionRefusal::AgentNotAllowed));
+                    return;
+                }
+                st.new_agent = agent;
                 // A late state, history or reopen of the old one must not bring it back.
                 st.open_seq += 1;
                 st.reopen_at = None;
@@ -535,7 +863,7 @@ impl<C: Clock, H: GatewayHttp> Engine<C, H> {
                     step.abort();
                 }
                 self.store(|c| ((), c.close()));
-                let _ = reply.send(());
+                let _ = reply.send(Ok(()));
             }
             Command::CaptureStart {
                 start,
@@ -631,6 +959,16 @@ impl<C: Clock, H: GatewayHttp> Engine<C, H> {
                     st.list_in_flight = false;
                     st.me_in_flight = false;
                     st.me_again = false;
+                    st.agents_in_flight = false;
+                    st.agents_again = false;
+                    st.me_retry = Retry::Unused;
+                    st.agents_retry = Retry::Unused;
+                    // The «Nueva» choice stays: the create checks it against the new list.
+                    // The page of a lost epoch is never answered (its call is dropped).
+                    st.older_in_flight = None;
+                    st.older_waiters.clear();
+                    st.notify_waiters.clear();
+                    st.notify = None;
                     st.creating = false;
                     st.write_denied = false;
                     // Nothing shown may come from before (another account, a lost place): the
@@ -639,6 +977,7 @@ impl<C: Clock, H: GatewayHttp> Engine<C, H> {
                     self.store(|c| ((), c.clear()));
                     self.publish_read_only(st);
                     self.refresh_me(st);
+                    self.refresh_agents(st);
                     self.refresh_list(st);
                     if let Some(id) = open {
                         self.open(st, &id);
@@ -654,11 +993,14 @@ impl<C: Clock, H: GatewayHttp> Engine<C, H> {
                     // An open that failed while offline (no retry timer then) goes on now.
                     self.reopen(st);
                 }
+                // Known again once online (a fresh link: unknown until its `/auth/me`).
+                self.publish_notify(st);
             }
             Inbound::Down => {
                 // The open turns stay: a resumed stream replays what was missed (or `resync`).
                 st.online = false;
                 self.close_take(st);
+                self.publish_notify(st);
             }
             Inbound::SignedOut => {
                 st.online = false;
@@ -671,12 +1013,25 @@ impl<C: Clock, H: GatewayHttp> Engine<C, H> {
                 st.list_again = false;
                 st.me_in_flight = false;
                 st.me_again = false;
+                st.agents_in_flight = false;
+                st.agents_again = false;
+                st.me_retry = Retry::Unused;
+                st.agents_retry = Retry::Unused;
+                st.new_agent = None;
+                st.older_in_flight = None;
+                st.older_waiters.clear();
+                st.notify_waiters.clear();
+                st.notify = None;
                 st.list_at = None;
                 st.reopen_at = None;
                 st.creating = false;
                 st.write_denied = false;
                 self.close_take(st);
                 self.publish_read_only(st);
+                self.publish_notify(st);
+                self.set_audio(false);
+                self.conv
+                    .send_if_modified(|v| conversation::set_agents(v, None));
                 self.store(|c| ((), c.clear()));
             }
             Inbound::Resync => {
@@ -690,6 +1045,7 @@ impl<C: Clock, H: GatewayHttp> Engine<C, H> {
                 if st.write_denied {
                     self.refresh_me(st);
                 }
+                self.refresh_agents(st);
                 self.refresh_list(st);
                 self.reopen(st);
             }
@@ -759,8 +1115,18 @@ impl<C: Clock, H: GatewayHttp> Engine<C, H> {
             st.write_denied = true;
             self.publish_read_only(st);
         }
+        // Read before the body is dropped: some refusals are answers (`not_pending`).
+        let refusal = reply.as_ref().filter(|_| !ok).and_then(detail);
         let reply = reply.filter(|_| ok);
         match job {
+            Job::Withdraw { reply: answer } => {
+                let _ = answer.send(match (ok, class, refusal.as_deref()) {
+                    // It already started (or went): nothing to quit, nothing changes (Sito).
+                    (true, ..) | (_, _, Some("not_pending")) => Ok(()),
+                    (_, HttpClass::MissingScope, _) => Err(ActionRefusal::MissingScope),
+                    _ => Err(ActionRefusal::NotReady),
+                });
+            }
             Job::List => {
                 st.list_in_flight = false;
                 if let Some(list) = reply.as_ref().and_then(decode::<Vec<Conversation>>) {
@@ -770,17 +1136,70 @@ impl<C: Clock, H: GatewayHttp> Engine<C, H> {
                     self.refresh_list(st);
                 }
             }
+            Job::Agents => {
+                st.agents_in_flight = false;
+                if let Some(a) = reply.as_ref().and_then(decode::<Agents>) {
+                    self.conv
+                        .send_if_modified(|v| conversation::set_agents(v, Some(&a)));
+                } else {
+                    st.agents_retry.failed(self.clock.now());
+                }
+                if std::mem::take(&mut st.agents_again) {
+                    self.refresh_agents(st);
+                }
+            }
+            Job::Older { conv } => {
+                st.older_in_flight = None;
+                let waiters = std::mem::take(&mut st.older_waiters);
+                let answer = match reply.as_ref().and_then(decode::<History>) {
+                    Some(h) => Ok(Box::new(conversation::older_page(&conv, h))),
+                    None if class == HttpClass::MissingScope => Err(ActionRefusal::MissingScope),
+                    None => Err(ActionRefusal::NotReady),
+                };
+                for w in waiters {
+                    let _ = w.send(answer.clone());
+                }
+            }
             Job::Me => {
                 st.me_in_flight = false;
                 // Unknown scopes (an old gateway, an odd body) deny nothing.
-                if let Some(me) = reply.as_ref().and_then(decode::<Me>)
-                    && !me.scopes.is_empty()
-                {
-                    st.write_denied = !me.scopes.contains(&Scope::ConversationsWrite);
-                    self.publish_read_only(st);
+                if let Some(me) = reply.as_ref().and_then(decode::<Me>) {
+                    if !me.scopes.is_empty() {
+                        st.write_denied = !me.scopes.contains(&Scope::ConversationsWrite);
+                        self.publish_read_only(st);
+                    }
+                    self.on_me(st, &me);
+                } else {
+                    st.me_retry.failed(self.clock.now());
                 }
                 if std::mem::take(&mut st.me_again) && st.write_denied {
                     self.refresh_me(st);
+                }
+            }
+            Job::UpdateMe => {
+                let waiters = std::mem::take(&mut st.notify_waiters);
+                let asked = st
+                    .api
+                    .as_ref()
+                    .filter(|_| st.notify_on)
+                    .map(|a| a.client_id.clone());
+                // Done only when the reply names what was asked (T2-L3); otherwise the view
+                // keeps what `/auth/me` said. `422 invalid_notify_device` (not one of the
+                // person's devices now), offline or no answer: not done either.
+                let me = reply
+                    .as_ref()
+                    .and_then(decode::<Me>)
+                    .filter(|me| me.notify_client_id == asked);
+                if let Some(me) = &me {
+                    self.on_me(st, me);
+                }
+                let answer = if me.is_some() {
+                    Ok(())
+                } else {
+                    Err(ActionRefusal::NotReady)
+                };
+                for w in waiters {
+                    let _ = w.send(answer);
                 }
             }
             Job::State { id, seq } if seq == st.open_seq => {
@@ -846,12 +1265,22 @@ impl<C: Clock, H: GatewayHttp> Engine<C, H> {
                         // The person's text started it: the view switches to the new
                         // conversation even if another was opened meanwhile.
                         let fx = self.store(|c| (c.created(&conv), true));
+                        st.new_agent = None;
                         st.open_seq += 1;
                         self.effect(st, fx);
                     }
                     None => {
                         // Shown as a failed message only while nothing is open (opened
                         // meanwhile: counted in `rest_failures` only, never shown in another).
+                        // The agent refusals say which (Review focus 5; no retry).
+                        let code = match refusal.as_deref() {
+                            Some(c @ ("agent_not_permitted" | "agent_not_available")) => {
+                                // That agent will not do: the next create uses the default.
+                                st.new_agent = None;
+                                c
+                            }
+                            _ => code,
+                        };
                         self.store(|c| {
                             c.create_failed();
                             let changed = c.open_id().is_none() && c.send_failed(&text, code);

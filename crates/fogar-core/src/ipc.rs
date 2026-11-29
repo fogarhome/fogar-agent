@@ -80,6 +80,9 @@ pub(crate) struct Limits {
     pub(crate) pair_from_uid_only_peers: bool,
     /// How long `RequestMicPermission` waits for the person's answer to the system prompt.
     pub(crate) permission_wait: Duration,
+    /// How long an action answered after a gateway call (withdraw, older page, notification
+    /// device) is waited for: the engine's own `http_timeout` plus room to queue.
+    pub(crate) rest_wait: Duration,
 }
 
 pub(crate) async fn run<C: Clock, S: IpcServer, H: GatewayHttp, T: TailnetPeers>(
@@ -375,7 +378,10 @@ async fn serve<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers>(mut c: Con
             | IpcRequest::RequestMicPermission
             | IpcRequest::ListConversations
             | IpcRequest::OpenConversation { .. }
-            | IpcRequest::NewConversation
+            | IpcRequest::NewConversation { .. }
+            | IpcRequest::Withdraw { .. }
+            | IpcRequest::LoadOlder { .. }
+            | IpcRequest::SetNotifyDevice { .. }
                 if c.peer_check != PeerCheck::SameSigner =>
             {
                 IpcResponse::Refused {
@@ -392,9 +398,39 @@ async fn serve<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers>(mut c: Con
             // `TextAccepted` / `TurnCancelSent` mean "accepted by the agent", NOT "delivered to
             // the gateway": the conversation view carries the real outcome (an uplink failure
             // ends the turn there as `Error` / `Interrupted`).
-            IpcRequest::SendText { text } => match check_text(&text.0) {
+            IpcRequest::SetNotifyDevice { on } => {
+                let within = c.limits.rest_wait;
+                match c.ask_within(within, |tx| Command::SetNotify(on, tx)).await {
+                    Some(Ok(())) => IpcResponse::NotifyDeviceSet,
+                    Some(Err(r)) => IpcResponse::ActionRefused(r),
+                    None => BUSY,
+                }
+            }
+            IpcRequest::LoadOlder { before } => {
+                let within = c.limits.rest_wait;
+                match c
+                    .ask_within(within, |tx| Command::LoadOlder(before, tx))
+                    .await
+                {
+                    Some(Ok(page)) => IpcResponse::OlderPage(page),
+                    Some(Err(r)) => IpcResponse::ActionRefused(r),
+                    None => BUSY,
+                }
+            }
+            IpcRequest::Withdraw { message_id } => {
+                let within = c.limits.rest_wait;
+                match c
+                    .ask_within(within, |tx| Command::Withdraw(message_id, tx))
+                    .await
+                {
+                    Some(Ok(())) => IpcResponse::Withdrawn,
+                    Some(Err(r)) => IpcResponse::ActionRefused(r),
+                    None => BUSY,
+                }
+            }
+            IpcRequest::SendText { text, interrupt } => match check_text(&text.0) {
                 Err(r) => IpcResponse::TextRefused(r),
-                Ok(()) => match c.ask(|tx| Command::SendText(text.0, tx)).await {
+                Ok(()) => match c.ask(|tx| Command::SendText(text.0, interrupt, tx)).await {
                     Some(Ok(())) => IpcResponse::TextAccepted,
                     Some(Err(r)) => IpcResponse::TextRefused(r),
                     None => BUSY,
@@ -424,10 +460,13 @@ async fn serve<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers>(mut c: Con
                     None => BUSY,
                 }
             }
-            IpcRequest::NewConversation => match c.ask(Command::New).await {
-                Some(()) => IpcResponse::ConversationOpened,
-                None => BUSY,
-            },
+            IpcRequest::NewConversation { agent } => {
+                match c.ask(|reply| Command::New(agent, reply)).await {
+                    Some(Ok(())) => IpcResponse::ConversationOpened,
+                    Some(Err(r)) => IpcResponse::ActionRefused(r),
+                    None => BUSY,
+                }
+            }
             IpcRequest::Discover => match op(&c.cancel, c.account.discover(c.may_pair())).await {
                 Some(found) => IpcResponse::Discovered(found),
                 None => return,

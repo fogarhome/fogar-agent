@@ -44,6 +44,23 @@ extension Textos {
         }
     }
 
+    static let agenteNoDisponible = "Ese agente no está disponible para este Mac."
+
+    /// A v7 action (send now aside) that the agent did not do.
+    static func rechazoAccion(_ r: WireActionRefusal) -> String {
+        switch r {
+        case .agentNotAllowed: agenteNoDisponible
+        case .notReady: "Fogar no está conectado al gateway ahora. Prueba cuando vuelva."
+        case .busy: rechazo("engine busy")
+        case .missingScope: soloLectura
+        case .noHistoryId: "No se pueden cargar mensajes más antiguos de esta conversación."
+        }
+    }
+
+    static let avisosEnEsteMac = "Recibir avisos en este Mac"
+    static let avisosVozDespues = "Cuando Fogar te escriba por su cuenta, lo verás en la conversación. La voz de los avisos llegará más adelante."
+    static let avisosSinSaber = "Sin conexión con Fogar no se sabe si este Mac recibe los avisos."
+
     static func rechazoToma(_ r: WireCaptureRefusal) -> String {
         switch r {
         case .notSubscribed: "La app ha perdido la conversación con el agente. Espera un momento y prueba otra vez."
@@ -148,6 +165,7 @@ extension Textos {
         case .failed:
             switch m.error_code {
             case "missing_scope": return "No se envió: tu cuenta no puede escribir."
+            case "agent_not_permitted", "agent_not_available": return agenteNoDisponible
             // Our deadline passed with no answer: the gateway may have it.
             case "unknown": return "Puede que se enviara: Fogar tardó en contestar. Mira si aparece antes de volver a escribirlo."
             default: return "No se envió. Escríbelo otra vez cuando Fogar vuelva."
