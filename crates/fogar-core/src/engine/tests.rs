@@ -1266,6 +1266,28 @@ async fn withdraw_mine_disappears() {
     r.stop().await;
 }
 
+/// Only a live message of the open conversation is withdrawn: an id that is not one (another
+/// conversation's, made up) is refused without a call.
+#[tokio::test(start_paused = true)]
+async fn withdraw_only_a_live_message_of_the_open_one() {
+    let mut r = rig();
+    r.hub.set_reply(&["a", "b", "c"], Duration::from_secs(2));
+    r.ready().await;
+    r.open("c-1").await;
+    r.send("uno").await.unwrap().unwrap();
+    r.send("dos").await.unwrap().unwrap();
+    eventually("pending", || r.msg_id("dos").is_some()).await;
+    assert_eq!(
+        r.withdraw("run-otra").await,
+        Some(Err(ActionRefusal::NotReady))
+    );
+    assert!(
+        r.calls("DELETE", "/").is_empty(),
+        "no call for an unknown id"
+    );
+    r.stop().await;
+}
+
 /// Another device's pending message can be withdrawn too.
 #[tokio::test(start_paused = true)]
 async fn withdraw_another_devices_pending() {

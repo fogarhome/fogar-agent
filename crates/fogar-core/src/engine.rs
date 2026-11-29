@@ -697,7 +697,12 @@ impl<C: Clock, H: GatewayHttp> Engine<C, H> {
                     let _ = reply.send(Err(ActionRefusal::MissingScope));
                     return;
                 }
-                let open = self.chat.borrow().open_id().and_then(PathId::new);
+                let open = {
+                    let chat = self.chat.borrow();
+                    chat.open_id()
+                        .filter(|_| chat.has_live_msg(&message))
+                        .and_then(PathId::new)
+                };
                 let (Some(id), Some(message), true) = (open, PathId::new(&message), st.online)
                 else {
                     let _ = reply.send(Err(ActionRefusal::NotReady));
