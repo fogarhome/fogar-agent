@@ -2,7 +2,8 @@ import FogarWire
 import ServiceManagement
 import SwiftUI
 
-/// Ajustes: only what is real today. Sign out (the agent forgets the account), the agent's registration
+/// Ajustes: only what is real today. Sign out (the agent forgets the account), this Mac as the
+/// notification device, the agent's registration
 /// with launchd (SMAppService.agent), appearance, open at login (SMAppService, the system's own
 /// login item), and what this build is. Shown as a section of the
 /// window and as the Settings scene (⌘,).
@@ -15,6 +16,7 @@ struct AjustesView: View {
             VStack(alignment: .leading, spacing: 36) {
                 if enVentana { Text("Ajustes").titularFogar() }
                 Cuenta(enVentana: enVentana)
+                AvisosBloque()
                 AgenteBloque()
                 AparienciaBloque()
                 InicioSesion()
@@ -111,6 +113,27 @@ private struct Cuenta: View {
             } catch {
                 aviso = (Textos.fallo(error), .bad)
             }
+        }
+    }
+}
+
+/// This Mac as the person's notification device (what Fogar writes on its own shows here). The
+/// switch shows what the agent says; while that is unknown (offline, no session) it is off and
+/// disabled.
+private struct AvisosBloque: View {
+    @Environment(Conversacion.self) private var conv
+
+    var body: some View {
+        let estado = conv.vivo ? conv.vista?.notify_device : nil
+        Bloque(titulo: "Avisos") {
+            Toggle(Textos.avisosEnEsteMac, isOn: Binding(get: { estado == true }, set: { conv.avisosAhora($0) }))
+                .toggleStyle(.switch)
+                .accessibilityLabel(Textos.avisosEnEsteMac)
+                .font(Tipo.cuerpo)
+                .foregroundStyle(Color.hueso)
+                .disabled(estado == nil || conv.cambiandoAvisos)
+            Text(conv.errorAvisos ?? (estado == nil ? Textos.avisosSinSaber : Textos.avisosVozDespues))
+                .meta().fixedSize(horizontal: false, vertical: true)
         }
     }
 }

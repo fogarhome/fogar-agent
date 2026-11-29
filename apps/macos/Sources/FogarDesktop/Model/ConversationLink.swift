@@ -17,12 +17,13 @@ enum EnlaceConversacion: Equatable {
     case viva
 }
 
-/// The app's conversation with the agent (IPC v6): ONE long connection that is subscribed to the
+/// The app's conversation with the agent (IPC v7): ONE long connection that is subscribed to the
 /// open conversation and to the list, and also carries the conversation's requests. It has to be
 /// one: the agent only lets the subscribed connection start a take, and a take ends with
 /// `discard` when its connection goes. (`request_mic_permission` is the exception: it may wait
 /// for the person at the system prompt, so it goes on a single-use connection of its own and
-/// never holds up a Cancel.)
+/// never holds up a Cancel. So do v7's `withdraw`, `load_older` and `set_notify_device`, which
+/// wait on a gateway call in the agent.)
 ///
 /// No request ids on the wire: the agent answers a connection's requests in order, and the only
 /// frames it sends unasked here are `conversation` and `conversations`. So every other frame

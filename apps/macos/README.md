@@ -102,11 +102,14 @@ The sign-in screen keeps the password only in its own state and empties it after
 and when it goes away. The app never prints or logs a `WireRequest`: `login` carries the password
 and the generated `WireLogin` has no redaction.
 
-Conversations (IPC v6, only with `--peer same_signer`, the default): two example conversations in
-the list; «Nueva» leaves nothing open and the next text creates one. Typed text gets a scripted
+Conversations (IPC v7, only with `--peer same_signer`, the default): two example conversations in
+the list; «Nueva» leaves nothing open and the next text creates one (its menu offers the agents
+`main`, the default, and `cocina`). Typed text gets a scripted
 reply (preparing → thinking → «Usando ha_call_service…» → text); the conversation shows «en marcha»
-and goes to the top meanwhile. A text sent while a reply runs waits («Pendiente») and is answered
-next; «Cancelar» withdraws it (it disappears). Text with «error» or «lento» ends in an error or a
+and goes to the top meanwhile. A text sent while a reply runs waits («Pendiente», with «Quitar») and
+is answered next; «Enviar ya» cuts the reply (`interrupted`) instead; «Cancelar» withdraws what
+waits (it disappears). «Lista de la compra» has older history for «Ver más antiguos» (pages of 20),
+and Ajustes → Avisos switches this Mac as the notification device. Text with «error» or «lento» ends in an error or a
 timeout. Nothing plays, and dictation is off until PR 5 (the microphone says «sin transcriptor»);
 `--transcriber up` brings the scripted take back to work on its look: partials of a phrase, then
 5 s later the agent cuts it to review. `--mic not_determined|granted|denied|restricted` (default

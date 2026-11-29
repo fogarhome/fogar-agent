@@ -18,10 +18,16 @@ nonisolated func mensaje(_ texto: String, _ state: WireMessageState = .delivered
 nonisolated func vista(_ turns: [WireTurn] = [], entradas: [WireEntry] = [], id: String? = "c1",
                        activity: WireActivity = .idle, live: String = "", draft: String? = nil,
                        mic: WireMic = .granted, transcriber: WireService = .up, notice: WireNotice? = nil,
-                       soloLectura: Bool = false) -> WireConversation {
+                       soloLectura: Bool = false, agentes: [String] = [], porDefecto: String? = nil,
+                       avisos: Bool? = nil, masAntiguos: Bool = false) -> WireConversation {
     WireConversation(id: id, activity: activity, live: live, draft: draft, entries: entradas + turns.map { .turn($0) },
                      mic: mic, transcriber: transcriber, notice: notice, read_only: soloLectura,
-                     agents: [], default_agent: nil, notify_device: nil, has_older: false)
+                     agents: agentes, default_agent: porDefecto, notify_device: avisos, has_older: masAntiguos)
+}
+
+/// A history entry (no id), as the agent's view and the older pages carry them.
+nonisolated func pasado(_ texto: String) -> WireEntry {
+    .message(WireMessage(id: "", text: texto, mine: true, from_name: nil, state: .past, error_code: nil))
 }
 
 nonisolated func resumen(_ id: String, _ titulo: String?, enMarcha: Bool = false) -> WireSummary {
@@ -585,6 +591,132 @@ nonisolated func agenteConversacion(_ registro: Registro, inicial: WireConversat
         #expect(!conv.tecla(.cancelar))
         try await Task.sleep(for: .milliseconds(200))
         #expect(registro.cuantos(.cancelTurn) == 0)
+    }
+}
+
+/// IPC v7: what the app keeps of older entries, and what it says.
+@Suite struct LoQueLaVistaDeja {
+    @Test func caidas() {
+        let a = pasado("a"), b = pasado("b"), c = pasado("c")
+        #expect(Conversacion.caidas(antes: [a, b], ahora: [a, b, c]) == [])
+        #expect(Conversacion.caidas(antes: [a, b, c], ahora: [c, pasado("d")]) == [a, b])
+        // The agent may cut its first entry's text.
+        #expect(Conversacion.caidas(antes: [a, pasado("bbbb")], ahora: [pasado("bb")]) == [a])
+        // A pending one that went (withdrawn, or delivered and moved to the end) is never kept.
+        #expect(Conversacion.caidas(antes: [a, .message(mensaje("p", .pending)), b], ahora: [b]) == [a])
+        // Not following on: nothing joins up.
+        #expect(Conversacion.caidas(antes: [a, b], ahora: [c]) == nil)
+        #expect(Conversacion.caidas(antes: [a], ahora: []) == nil)
+        #expect(Conversacion.caidas(antes: [], ahora: []) == [])
+        // Live entries by id: the same turn with its reply grown.
+        #expect(Conversacion.caidas(antes: [a, .turn(turno("t1", reply: "ho"))], ahora: [.turn(turno("t1", reply: "hola"))]) == [a])
+        #expect(!Conversacion.mismaEntrada(.message(mensaje("x")), pasado("x")))
+    }
+
+    @Test func frases() {
+        let todos: [WireActionRefusal] = [.agentNotAllowed, .notReady, .busy, .missingScope, .noHistoryId]
+        #expect(Set(todos.map(Textos.rechazoAccion)).count == todos.count)
+        #expect(Textos.rechazoAccion(.agentNotAllowed) == "Ese agente no está disponible para este Mac.")
+        // A create the gateway refused for its agent (422) shows as a failed message.
+        #expect(Textos.notaMensaje(mensaje("hola", .failed, codigo: "agent_not_permitted")) == Textos.agenteNoDisponible)
+        #expect(Textos.notaMensaje(mensaje("hola", .failed, codigo: "agent_not_available")) == Textos.agenteNoDisponible)
+    }
+}
+
+@Suite(.serialized) struct EscribirDeVerdad {
+    /// Withdraw, older pages and the notification device wait on the gateway in the agent: each on
+    /// a connection of its own. A page joins up with what the view left out since; a page of
+    /// another conversation is dropped; at the bound no more are offered.
+    @Test func masAntiguosQuitarYAvisos() async throws {
+        let registro = Registro()
+        let pendiente = mensaje("espera", .pending, mio: false, de: "Cocina")
+        let inicial = vista(entradas: [pasado("a"), pasado("b"), .message(pendiente)], avisos: false, masAntiguos: true)
+        let base = agenteConversacion(registro, inicial: inicial)
+        let agent = try FakeAgent { req in
+            switch req {
+            case .loadOlder:
+                registro.anotar(req)
+                switch registro.cuantos(.loadOlder) {
+                case 1: return [.olderPage(WireOlderPage(conversation: "c1", entries: [pasado("viejo1"), pasado("viejo2")], has_more: true))]
+                case 2: return [.olderPage(WireOlderPage(conversation: "c9", entries: [pasado("de otra")], has_more: true))]
+                default: return [.olderPage(WireOlderPage(conversation: "c1", entries: (0..<499).map { pasado("p\($0)") }, has_more: true))]
+                }
+            case .withdraw, .setNotifyDevice:
+                registro.anotar(req)
+                return [req == .withdraw(WireWithdraw(message_id: pendiente.id)) ? .withdrawn : .notifyDeviceSet]
+            case .sendText:
+                registro.anotar(req)
+                // The view grew and left out its oldest entry.
+                let siguiente = vista(entradas: [pasado("b"), .message(pendiente), .message(mensaje("nuevo"))], avisos: false, masAntiguos: true)
+                return [.textAccepted, .conversation(siguiente)]
+            default:
+                return base(req)
+            }
+        }
+        let (link, conv) = try await conectar(agent)
+        defer { link.stop() }
+        #expect(await esperar { conv.hayMasAntiguos })
+        let conexiones = agent.accepted
+        await conv.verMasAntiguos()
+        #expect(conv.anteriores == [pasado("viejo1"), pasado("viejo2")] && conv.anclaPagina == 0)
+        conv.texto = "nuevo"
+        await conv.enviar()
+        #expect(await esperar { conv.anteriores == [pasado("viejo1"), pasado("viejo2"), pasado("a")] })
+        await conv.verMasAntiguos()
+        #expect(conv.anteriores.count == 3, "another conversation's page is dropped")
+        await conv.verMasAntiguos()
+        #expect(conv.anteriores.count == Conversacion.anterioresMax && !conv.hayMasAntiguos)
+        #expect(Array(conv.anteriores.suffix(3)) == [pasado("viejo1"), pasado("viejo2"), pasado("a")])
+        await conv.quitar(pendiente.id)
+        await conv.avisos(true)
+        #expect(conv.aviso == nil && conv.errorAvisos == nil)
+        #expect(registro.pedidos.contains(.withdraw(WireWithdraw(message_id: pendiente.id))))
+        #expect(registro.pedidos.contains(.setNotifyDevice(WireSetNotifyDevice(on: true))))
+        #expect(agent.accepted == conexiones + 5, "each on a connection of its own")
+        // Another conversation: what was kept goes with it.
+        await conv.abrir("c2")
+        #expect(await esperar { conv.vista?.id == "c2" && conv.anteriores.isEmpty })
+    }
+
+    @Test func enviarYaSoloMientrasFogarContesta() async throws {
+        let registro = Registro()
+        let agent = try FakeAgent(agenteConversacion(registro, inicial: vista([turno("t1")])))
+        let (link, conv) = try await conectar(agent)
+        defer { link.stop() }
+        conv.texto = "para"
+        #expect(await esperar { conv.puedeEnviarYa })
+        await conv.enviar(ya: true)
+        #expect(registro.pedidos.contains(.sendText(WireSendText(text: "para", interrupt: true))))
+        #expect(conv.texto.isEmpty)
+
+        let otro = Registro()
+        let quieto = try FakeAgent(agenteConversacion(otro, inicial: vista([turno("t1", outcome: .done)])))
+        let (link2, conv2) = try await conectar(quieto)
+        defer { link2.stop() }
+        conv2.texto = "para"
+        #expect(conv2.puedeEnviar && !conv2.puedeEnviarYa)
+        await conv2.enviar(ya: true)
+        #expect(!otro.pedidos.contains { if case .sendText = $0 { true } else { false } })
+    }
+
+    @Test func nuevaConAgente() async throws {
+        let registro = Registro()
+        let base = agenteConversacion(registro, inicial: vista(agentes: ["main", "x y"], porDefecto: "main"))
+        let agent = try FakeAgent { req in
+            if case .newConversation(let n) = req, n.agent == "cocina" {
+                registro.anotar(req)
+                return [.actionRefused(WireActionRefused(reason: .agentNotAllowed))]
+            }
+            return base(req)
+        }
+        let (link, conv) = try await conectar(agent)
+        defer { link.stop() }
+        #expect(await esperar { conv.agentes == ["main"] }, "only names safe to show")
+        await conv.nueva(agente: "cocina")
+        #expect(conv.aviso == "Ese agente no está disponible para este Mac.")
+        await conv.nueva(agente: "main")
+        #expect(conv.aviso == nil)
+        #expect(registro.pedidos.contains(.newConversation(WireNewConversation(agent: "main"))))
     }
 }
 
