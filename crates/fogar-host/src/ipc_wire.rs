@@ -1149,10 +1149,23 @@ fn history_id(e: &WireEntry) -> Option<&String> {
     }
 }
 
+/// History, as the core's `Entry::is_history`: a past message or a turn without a run id.
+fn is_history(e: &WireEntry) -> bool {
+    match e {
+        WireEntry::Message(m) => m.state == WireMessageState::Past,
+        WireEntry::Turn(t) => t.turn_id.is_empty(),
+    }
+}
+
 /// The oldest entries of `entries` were dropped to fit a frame: paging now starts before the
-/// oldest history entry still there (none left: unknown), so the app never skips what went.
+/// oldest history entry still there, as the core's `older_from` (none left, or it has no id:
+/// unknown), so the app never skips what went nor pages back over what it has.
 fn oldest_history_id(entries: &[WireEntry]) -> Option<String> {
-    entries.iter().find_map(history_id).cloned()
+    entries
+        .iter()
+        .find(|e| is_history(e))
+        .and_then(history_id)
+        .cloned()
 }
 
 /// The longest text of `entries` (a message's text or a turn's reply), if any is non-empty.
@@ -1252,7 +1265,7 @@ fn encode_conversation(mut c: WireConversation) -> Result<Vec<u8>, IpcError> {
             return Ok(body);
         }
         if c.entries.len() > 1 {
-            if history_id(&c.entries.remove(0)).is_some() {
+            if is_history(&c.entries.remove(0)) {
                 // History left the view: it is older history now, and paging starts after it.
                 c.has_older = true;
                 c.older_from = oldest_history_id(&c.entries);
@@ -2000,6 +2013,46 @@ mod tests {
             panic!()
         };
         assert_eq!(*back, small);
+    }
+
+    /// Trimming follows the core's `older_from`: history without an id (OpenClaw's `id: null`)
+    /// still counts as history, and the cursor is the FIRST history entry's id, never a later
+    /// one (that would page back over rows the app already has).
+    #[test]
+    fn trimming_never_skips_history_without_an_id() {
+        let entries: Vec<ViewEntry> = (0..40)
+            .map(|i| {
+                let mut t = TurnView::default();
+                t.reply = format!("{i}{}", "\u{1}".repeat(1024));
+                t.outcome = Some(TurnOutcome::Done);
+                t.history_id = (i == 39).then(|| "h39".to_owned());
+                ViewEntry::Turn(t)
+            })
+            .collect();
+        let mut hist = conversation();
+        hist.has_older = false;
+        hist.older_from = None;
+        hist.entries = entries.clone();
+        let body = encode_response(IpcResponse::Conversation(hist)).unwrap();
+        let IpcResponse::Conversation(back) = decode_response(&body).unwrap() else {
+            panic!()
+        };
+        assert!(back.entries.len() < 40);
+        assert!(
+            back.has_older,
+            "id-less history that left is older history too"
+        );
+        assert_eq!(back.older_from, None, "the first history entry has no id");
+        let mut page = older();
+        page.has_more = false;
+        page.next = None;
+        page.entries = entries;
+        let body = encode_response(IpcResponse::OlderPage(Box::new(page))).unwrap();
+        let IpcResponse::OlderPage(back) = decode_response(&body).unwrap() else {
+            panic!()
+        };
+        assert!(back.entries.len() < 40 && back.has_more);
+        assert_eq!(back.next, None, "never past the id-less rows kept");
     }
 
     /// The list too: 50 titles that escape 6x would be ~75 KiB; the oldest go until it fits.
