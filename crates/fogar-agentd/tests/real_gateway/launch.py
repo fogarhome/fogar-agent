@@ -9,12 +9,18 @@ stdin commands:
   devices  -> `devices <n>` (devices not retired: personal ones are what a login creates)
   revoke   -> `revoked <n>` (retires every device: live sessions close with 4200)
   restart  -> `restarted` (SIGTERM, i.e. close 1012, then the same port again)
+  queue on|off -> `queue on|off` (the fake OpenClaw's `queue` mode: one run at a time per
+              conversation, the others wait in its queue, so a message sent during a turn stays
+              `pending`; a text starting with `hold` keeps its run open until aborted)
 EOF on stdin stops everything.
 
 Gateway facts (290efa0): `POST /home/users` and `/home/devices` accept the machine's
 `X-Admin-Token` (`require_admin` / `require_scope`); `POST /auth/login` over plain HTTP is allowed
 from a loopback peer (`login_transport_ok`); `DELETE /home/devices/{id}` retires the device and
 closes its sessions with 4200 (`close_client_sessions`). `UserCreate.password` needs 8+ chars.
+History ids are OpenClaw's (`history_messages`: `__openclaw.id`), and `GET …/messages?before=`
+pages by them; the fake records history without ids, so here each recorded row gets one, as the
+real OpenClaw gives it (otherwise no older page could be asked for).
 """
 
 import asyncio
@@ -31,6 +37,17 @@ import httpx
 from tests.fakes.openclaw import FakeOpenClawServer
 
 ADMIN = secrets.token_hex(16)
+
+_fake_record = FakeOpenClawServer._record
+
+
+def _record_with_id(self, sk, role, text):
+    """The fake's `_record`, plus the `__openclaw.id` real OpenClaw gives every history row."""
+    _fake_record(self, sk, role, text)
+    self.add_session(sk)["messages"][-1]["__openclaw"] = {"id": f"oc-{secrets.token_hex(8)}"}
+
+
+FakeOpenClawServer._record = _record_with_id
 
 
 def free_port() -> int:
@@ -119,6 +136,9 @@ async def main() -> None:
                             await loop.run_in_executor(None, stop, gw)
                             gw = await start(env, port)
                             print("restarted", flush=True)
+                        elif cmd in ("queue on", "queue off"):
+                            oc.queue = cmd == "queue on"
+                            print(cmd, flush=True)
                         else:
                             print(f"error unknown command {cmd!r}", flush=True)
             finally:
