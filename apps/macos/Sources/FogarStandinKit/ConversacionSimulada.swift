@@ -64,7 +64,7 @@ public struct ConversacionSimulada: Sendable {
         if ejemplos {
             crear("conv-compra", titulo: "Lista de la compra", privada: true, cuando: "2026-11-26T19:12:00Z")
             hilos["conv-compra"] = Self.pasado("Añade leche y huevos", "Añadidos: leche y huevos.", "compra", 26)
-            // Two pages and a bit of older history, for «Ver más antiguos».
+            // Two pages and a bit of older history, to scroll up through.
             antiguos["conv-compra"] = (1...25).flatMap { n in
                 Self.pasado("Apunta el producto \(n)", "Apuntado el producto \(n).", "compra", n)
             }
