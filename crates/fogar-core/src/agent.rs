@@ -267,6 +267,7 @@ impl<C: Clock> Agent<C> {
                     idle_timeout: cfg.ipc_idle_timeout,
                     pair_from_uid_only_peers: cfg.pair_from_uid_only_peers,
                     permission_wait: cfg.mic_permission_wait,
+                    rest_wait: cfg.write_timeout + cfg.http_timeout,
                 },
                 account,
                 cmd_tx,

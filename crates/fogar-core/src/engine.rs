@@ -44,12 +44,12 @@ use fogar_ports::{
     clock::{Clock, Mono},
     gateway_http::{GatewayHttp, HttpCall, HttpReply, PathId},
     ipc::{
-        CaptureRefusal, CaptureThen, ConversationSummary, ConversationView, Notice, TextRefusal,
-        UserActivity,
+        ActionRefusal, CaptureRefusal, CaptureThen, ConversationSummary, ConversationView, Notice,
+        TextRefusal, UserActivity,
     },
 };
 use fogar_proto::{
-    account::{Me, Scope},
+    account::{ApiError, Me, Scope},
     conversations::{Conversation, ConversationState, CreateConversation, History, PostMessage},
     events::Event,
 };
@@ -73,7 +73,10 @@ const REOPEN_AFTER: Duration = Duration::from_secs(5);
 /// for it under `write_timeout` and drops it on expiry, and the engine then skips the command
 /// (`is_closed`) instead of acting on a request the UI was told failed.
 pub(crate) enum Command {
-    SendText(String, oneshot::Sender<Result<(), TextRefusal>>),
+    /// The text, and `interrupt` («Enviar ya»: the running turn ends `interrupted`).
+    SendText(String, bool, oneshot::Sender<Result<(), TextRefusal>>),
+    /// «Quitar» a pending message of the open conversation; answered after the gateway did.
+    Withdraw(String, oneshot::Sender<Result<(), ActionRefusal>>),
     /// `true`: handled (sent, or nothing to stop); `false`: a conversation is open but there is
     /// no link, so nothing could be asked to stop.
     Cancel(oneshot::Sender<bool>),
@@ -96,7 +99,10 @@ pub(crate) enum Command {
 impl std::fmt::Debug for Command {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Command::SendText(t, _) => write!(f, "SendText(<redacted {} bytes>)", t.len()),
+            Command::SendText(t, now, _) => {
+                write!(f, "SendText(<redacted {} bytes>, now: {now})", t.len())
+            }
+            Command::Withdraw(id, _) => write!(f, "Withdraw({})", conversation::bounded(id)),
             Command::Cancel(_) => f.write_str("Cancel"),
             Command::Open(id, _) => write!(f, "Open({id})"),
             Command::New(_) => f.write_str("New"),
@@ -143,12 +149,24 @@ enum Job {
         text: String,
     },
     Cancel,
+    /// `DELETE …/messages/{id}`; answered when the gateway did.
+    Withdraw {
+        reply: oneshot::Sender<Result<(), ActionRefusal>>,
+    },
 }
 
 impl Job {
     fn is_write(&self) -> bool {
-        matches!(self, Job::Send { .. } | Job::Create { .. } | Job::Cancel)
+        matches!(
+            self,
+            Job::Send { .. } | Job::Create { .. } | Job::Cancel | Job::Withdraw { .. }
+        )
     }
+}
+
+/// The gateway's error code (`{"detail": "<code>"}`) of a reply.
+fn detail(r: &HttpReply) -> Option<String> {
+    decode::<ApiError>(r).and_then(|e| e.code().map(str::to_owned))
 }
 
 /// A finished call: `reply` is `None` on a transport failure or a missed deadline.
@@ -307,13 +325,24 @@ impl<C: Clock, H: GatewayHttp> Engine<C, H> {
 
     /// Starts one REST call. `false` = not started (offline, or writes at their cap).
     fn call(&self, st: &mut State, job: Job, call: HttpCall, body: Option<Vec<u8>>) -> bool {
+        self.try_call(st, job, call, body).is_ok()
+    }
+
+    /// [`Engine::call`] that gives the job back when it did not start (its reply is answered).
+    fn try_call(
+        &self,
+        st: &mut State,
+        job: Job,
+        call: HttpCall,
+        body: Option<Vec<u8>>,
+    ) -> Result<(), Job> {
         let Some(api) = st.api.clone().filter(|_| st.online) else {
-            return false;
+            return Err(job);
         };
         if job.is_write() {
             if st.writes >= queues::REST_IN_FLIGHT {
                 Stats::inc(&self.stats.rest_busy);
-                return false;
+                return Err(job);
             }
             st.writes += 1;
         }
@@ -333,7 +362,7 @@ impl<C: Clock, H: GatewayHttp> Engine<C, H> {
         if open && let Some(old) = st.open_step.replace(handle) {
             old.abort();
         }
-        true
+        Ok(())
     }
 
     fn refresh_list(&self, st: &mut State) {
@@ -422,7 +451,28 @@ impl<C: Clock, H: GatewayHttp> Engine<C, H> {
 
     fn on_command(&self, st: &mut State, cmd: Command) {
         match cmd {
-            Command::SendText(text, reply) => {
+            Command::Withdraw(message, reply) => {
+                if reply.is_closed() {
+                    return;
+                }
+                if st.write_denied {
+                    let _ = reply.send(Err(ActionRefusal::MissingScope));
+                    return;
+                }
+                let open = self.chat.borrow().open_id().and_then(PathId::new);
+                let (Some(id), Some(message), true) = (open, PathId::new(&message), st.online)
+                else {
+                    let _ = reply.send(Err(ActionRefusal::NotReady));
+                    return;
+                };
+                let call = HttpCall::Withdraw { id, message };
+                if let Err(Job::Withdraw { reply }) =
+                    self.try_call(st, Job::Withdraw { reply }, call, None)
+                {
+                    let _ = reply.send(Err(ActionRefusal::Busy));
+                }
+            }
+            Command::SendText(text, interrupt, reply) => {
                 // The IPC gave up (and counted it as busy): never act on it late.
                 if reply.is_closed() {
                     return;
@@ -449,7 +499,7 @@ impl<C: Clock, H: GatewayHttp> Engine<C, H> {
                     Some(id) => {
                         let body = serde_json::to_vec(&PostMessage {
                             text: Cow::Borrowed(&text),
-                            interrupt: None,
+                            interrupt: interrupt.then_some(true),
                         });
                         let seen = self.chat.borrow().own_sent(&id, &text);
                         match (PathId::new(&id), body) {
@@ -759,8 +809,18 @@ impl<C: Clock, H: GatewayHttp> Engine<C, H> {
             st.write_denied = true;
             self.publish_read_only(st);
         }
+        // Read before the body is dropped: some refusals are answers (`not_pending`).
+        let refusal = reply.as_ref().filter(|_| !ok).and_then(detail);
         let reply = reply.filter(|_| ok);
         match job {
+            Job::Withdraw { reply: answer } => {
+                let _ = answer.send(match (ok, class, refusal.as_deref()) {
+                    // It already started (or went): nothing to quit, nothing changes (Sito).
+                    (true, ..) | (_, _, Some("not_pending")) => Ok(()),
+                    (_, HttpClass::MissingScope, _) => Err(ActionRefusal::MissingScope),
+                    _ => Err(ActionRefusal::NotReady),
+                });
+            }
             Job::List => {
                 st.list_in_flight = false;
                 if let Some(list) = reply.as_ref().and_then(decode::<Vec<Conversation>>) {

@@ -80,6 +80,9 @@ pub(crate) struct Limits {
     pub(crate) pair_from_uid_only_peers: bool,
     /// How long `RequestMicPermission` waits for the person's answer to the system prompt.
     pub(crate) permission_wait: Duration,
+    /// How long an action answered after a gateway call (withdraw, older page, notification
+    /// device) is waited for: the engine's own `http_timeout` plus room to queue.
+    pub(crate) rest_wait: Duration,
 }
 
 pub(crate) async fn run<C: Clock, S: IpcServer, H: GatewayHttp, T: TailnetPeers>(
@@ -395,18 +398,25 @@ async fn serve<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers>(mut c: Con
             // `TextAccepted` / `TurnCancelSent` mean "accepted by the agent", NOT "delivered to
             // the gateway": the conversation view carries the real outcome (an uplink failure
             // ends the turn there as `Error` / `Interrupted`).
-            // shortcut: the v7 actions are refused "not yet" until the engine does them (PR 4b
-            // Task 2); the contract (IPC v7) lands first.
-            IpcRequest::SendText {
-                interrupt: true, ..
-            }
-            | IpcRequest::NewConversation { agent: Some(_) }
-            | IpcRequest::Withdraw { .. }
+            // shortcut: the v7 actions still missing are refused "not yet" until the engine does
+            // them (PR 4b Task 2, in pieces).
+            IpcRequest::NewConversation { agent: Some(_) }
             | IpcRequest::LoadOlder
             | IpcRequest::SetNotifyDevice { .. } => IpcResponse::Refused { reason: "not yet" },
-            IpcRequest::SendText { text, .. } => match check_text(&text.0) {
+            IpcRequest::Withdraw { message_id } => {
+                let within = c.limits.rest_wait;
+                match c
+                    .ask_within(within, |tx| Command::Withdraw(message_id, tx))
+                    .await
+                {
+                    Some(Ok(())) => IpcResponse::Withdrawn,
+                    Some(Err(r)) => IpcResponse::ActionRefused(r),
+                    None => BUSY,
+                }
+            }
+            IpcRequest::SendText { text, interrupt } => match check_text(&text.0) {
                 Err(r) => IpcResponse::TextRefused(r),
-                Ok(()) => match c.ask(|tx| Command::SendText(text.0, tx)).await {
+                Ok(()) => match c.ask(|tx| Command::SendText(text.0, interrupt, tx)).await {
                     Some(Ok(())) => IpcResponse::TextAccepted,
                     Some(Err(r)) => IpcResponse::TextRefused(r),
                     None => BUSY,

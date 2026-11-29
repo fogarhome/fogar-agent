@@ -115,9 +115,29 @@ impl Rig {
     }
     /// Answered once the call is admitted; returns after it ran.
     async fn send(&self, text: &str) -> Option<Result<(), TextRefusal>> {
-        let r = self.cmd(|tx| Command::SendText(text.into(), tx)).await;
+        let r = self
+            .cmd(|tx| Command::SendText(text.into(), false, tx))
+            .await;
         tokio::time::sleep(Duration::from_millis(1)).await;
         r
+    }
+    /// «Enviar ya».
+    async fn send_now(&self, text: &str) -> Option<Result<(), TextRefusal>> {
+        let r = self
+            .cmd(|tx| Command::SendText(text.into(), true, tx))
+            .await;
+        tokio::time::sleep(Duration::from_millis(1)).await;
+        r
+    }
+    async fn withdraw(&self, id: &str) -> Option<Result<(), ActionRefusal>> {
+        self.cmd(|tx| Command::Withdraw(id.into(), tx)).await
+    }
+    /// The run id of the shown message with `text`.
+    fn msg_id(&self, text: &str) -> Option<String> {
+        self.entries().iter().rev().find_map(|e| match e {
+            Entry::Msg(m) if m.text == text && !m.id.is_empty() => Some(m.id.clone()),
+            _ => None,
+        })
     }
     async fn cancel(&self) -> Option<bool> {
         let r = self.cmd(Command::Cancel).await;
@@ -541,7 +561,7 @@ async fn abandoned_command_is_not_run_late() {
     drop(rx);
     r.agent
         .cmds
-        .send(Command::SendText("tarde".into(), tx))
+        .send(Command::SendText("tarde".into(), false, tx))
         .await
         .unwrap();
     let (tx, rx) = oneshot::channel();
@@ -674,7 +694,7 @@ async fn a_failed_post_shows_only_in_its_conversation() {
     });
     r.ready().await;
     r.open("c-1").await;
-    r.cmd(|tx| Command::SendText("hola".into(), tx))
+    r.cmd(|tx| Command::SendText("hola".into(), false, tx))
         .await
         .unwrap()
         .unwrap();
@@ -843,7 +863,7 @@ async fn a_fresh_link_starts_empty_and_drops_late_writes() {
     assert_eq!(a.chat.borrow().list.len(), 1);
     let (tx, rx) = oneshot::channel();
     a.cmd_tx
-        .send(Command::SendText("hola".into(), tx))
+        .send(Command::SendText("hola".into(), false, tx))
         .await
         .unwrap();
     assert_eq!(rx.await.unwrap(), Ok(()));
@@ -1067,7 +1087,7 @@ async fn no_gateway_sequence_opens_the_microphone_or_sounds() {
                 4 => match r.next() % 5 {
                     0 => {
                         let (tx, _rx) = oneshot::channel();
-                        let _ = cmd_tx.try_send(Command::SendText("hola".into(), tx));
+                        let _ = cmd_tx.try_send(Command::SendText("hola".into(), true, tx));
                     }
                     1 => {
                         let (tx, _rx) = oneshot::channel();
@@ -1115,4 +1135,148 @@ async fn no_gateway_sequence_opens_the_microphone_or_sounds() {
         stop.cancel();
         while tasks.join_next().await.is_some() {}
     }
+}
+
+// ---- PR 4b: writing for real -------------------------------------------------------------
+
+/// The messages of the view with `text`.
+fn msgs_with(r: &Rig, text: &str) -> usize {
+    r.entries()
+        .iter()
+        .filter(|e| matches!(e, Entry::Msg(m) if m.text == text))
+        .count()
+}
+
+/// Review focus 1: «Enviar ya» posts `interrupt: true`; the running turn ends `interrupted`, my
+/// message is delivered once and answered.
+#[tokio::test(start_paused = true)]
+async fn send_now_interrupts_the_running_turn() {
+    let mut r = rig();
+    r.hub.set_reply(&["a", "b", "c"], Duration::from_secs(2));
+    r.ready().await;
+    r.open("c-1").await;
+    r.send("uno").await.unwrap().unwrap();
+    eventually("first turn runs", || {
+        r.last_turn()
+            .is_some_and(|t| t.outcome.is_none() && !t.reply.is_empty())
+    })
+    .await;
+    assert_eq!(r.send_now("ya").await, Some(Ok(())));
+    let posts = r.calls("POST", "/conversations/c-1/messages");
+    let body: serde_json::Value = serde_json::from_slice(&posts[1].body).unwrap();
+    assert_eq!(body, serde_json::json!({"text": "ya", "interrupt": true}));
+    eventually("answered", || {
+        r.last_turn()
+            .is_some_and(|t| t.outcome == Some(TurnOutcome::Done) && t.reply == "abc")
+    })
+    .await;
+    let outcomes: Vec<_> = r
+        .health
+        .conversation()
+        .entries
+        .iter()
+        .filter_map(|e| match e {
+            ViewEntry::Turn(t) if !t.turn_id.is_empty() => Some(t.outcome),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        outcomes,
+        [Some(TurnOutcome::Interrupted), Some(TurnOutcome::Done)]
+    );
+    assert_eq!((msgs_with(&r, "uno"), msgs_with(&r, "ya")), (1, 1));
+    assert_eq!(r.shown().last().unwrap(), &pair("ya", "abc"));
+    r.stop().await;
+}
+
+/// With nothing open the text creates a conversation: `interrupt` has nothing to cut.
+#[tokio::test(start_paused = true)]
+async fn send_now_with_nothing_open_creates() {
+    let mut r = rig();
+    r.ready().await;
+    assert_eq!(r.send_now("hola").await, Some(Ok(())));
+    let creates = r.calls("POST", "/conversations");
+    assert_eq!(creates.len(), 1);
+    let body: serde_json::Value = serde_json::from_slice(&creates[0].body).unwrap();
+    assert_eq!(body, serde_json::json!({"message": "hola"}));
+    eventually("reply", || r.shown() == [pair("hola", "Hola mundo")]).await;
+    r.stop().await;
+}
+
+/// «Quitar» my pending message: `DELETE …/messages/{id}`, then its `withdrawn` event removes it.
+#[tokio::test(start_paused = true)]
+async fn withdraw_mine_disappears() {
+    let mut r = rig();
+    r.hub.set_reply(&["a", "b", "c"], Duration::from_secs(2));
+    r.ready().await;
+    r.open("c-1").await;
+    r.send("uno").await.unwrap().unwrap();
+    r.send("dos").await.unwrap().unwrap();
+    eventually("pending", || r.msg_id("dos").is_some()).await;
+    let id = r.msg_id("dos").unwrap();
+    assert_eq!(r.withdraw(&id).await, Some(Ok(())));
+    assert_eq!(
+        r.calls("DELETE", "/conversations/c-1/messages")[0].path,
+        format!("/conversations/c-1/messages/{id}")
+    );
+    eventually("gone", || msgs_with(&r, "dos") == 0).await;
+    eventually("uno answered", || {
+        r.shown().last() == Some(&pair("uno", "abc"))
+    })
+    .await;
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    assert_eq!(msgs_with(&r, "dos"), 0, "never comes back");
+    r.stop().await;
+}
+
+/// Another device's pending message can be withdrawn too.
+#[tokio::test(start_paused = true)]
+async fn withdraw_another_devices_pending() {
+    let mut r = rig();
+    r.hub.set_reply(&["a", "b", "c"], Duration::from_secs(2));
+    r.ready().await;
+    r.open("c-1").await;
+    r.send("uno").await.unwrap().unwrap();
+    let id = r.hub.other_device_send("c-1", "de la cocina");
+    eventually("pending", || r.msg_id("de la cocina").is_some()).await;
+    assert_eq!(r.withdraw(&id).await, Some(Ok(())));
+    eventually("gone", || msgs_with(&r, "de la cocina") == 0).await;
+    r.stop().await;
+}
+
+/// Review focus 2: a message that already started is a quiet no-op (`404 not_pending`):
+/// answered as withdrawn, nothing shown as a failure, nothing removed. Bad ids and nothing open
+/// are refused without a call.
+#[tokio::test(start_paused = true)]
+async fn withdraw_after_it_started_is_quiet() {
+    let mut r = rig();
+    r.hub.set_reply(&["a", "b", "c"], Duration::from_secs(2));
+    r.ready().await;
+    assert_eq!(
+        r.withdraw("run-1").await,
+        Some(Err(ActionRefusal::NotReady))
+    );
+    r.open("c-1").await;
+    assert_eq!(r.withdraw("../x").await, Some(Err(ActionRefusal::NotReady)));
+    assert!(r.calls("DELETE", "/").is_empty(), "no call for those");
+    r.send("uno").await.unwrap().unwrap();
+    eventually("started", || {
+        r.last_turn().is_some_and(|t| !t.reply.is_empty())
+    })
+    .await;
+    let id = r.msg_id("uno").unwrap();
+    assert_eq!(r.withdraw(&id).await, Some(Ok(())));
+    assert_eq!(r.calls("DELETE", "/").len(), 1);
+    eventually("answered", || r.shown().last() == Some(&pair("uno", "abc"))).await;
+    assert_eq!(msgs_with(&r, "uno"), 1);
+    assert!(failed(&r).is_empty());
+    // A conversation the gateway does not know: refused, not a quiet success.
+    r.routes.set(
+        "DELETE",
+        &format!("/conversations/c-1/messages/{id}"),
+        404,
+        r#"{"detail":"Conversation not found"}"#,
+    );
+    assert_eq!(r.withdraw(&id).await, Some(Err(ActionRefusal::NotReady)));
+    r.stop().await;
 }
