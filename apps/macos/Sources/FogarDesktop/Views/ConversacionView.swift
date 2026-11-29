@@ -108,13 +108,16 @@ private struct Hilo: View {
                     }
                     if conv.hayMasAntiguos {
                         // On screen (the top of the history): the page before loads, as in any chat.
-                        ProgressView()
-                            .controlSize(.small)
-                            .opacity(conv.cargandoAntiguos ? 1 : 0)
-                            .frame(maxWidth: .infinity)
-                            .accessibilityLabel("Cargando mensajes anteriores")
-                            .accessibilityHidden(!conv.cargandoAntiguos)
-                            .task(id: conv.claveAntiguos) { conv.verMasAntiguosAhora() }
+                        // The spinner exists only while a page loads (an idle one would keep animating).
+                        ZStack {
+                            if conv.cargandoAntiguos {
+                                ProgressView()
+                                    .controlSize(.small)
+                                    .accessibilityLabel("Cargando mensajes anteriores")
+                            }
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 16)
+                        .task(id: conv.claveAntiguos) { conv.verMasAntiguosAhora() }
                     }
                     // By position: history entries have no id of their own. The kept ones count
                     // back from the view's first (…, -2, -1), so a page added on top or an entry

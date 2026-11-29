@@ -761,8 +761,9 @@ nonisolated func agenteConversacion(_ registro: Registro, inicial: WireConversat
         #expect(await esperar { conv.vista?.older_from == "y" && conv.hayMasAntiguos })
     }
 
-    /// History the gateway gave no id (`no_history_id`): nothing to page from, and the automatic
-    /// load stops quietly (no notice popping up on its own).
+    /// History the gateway gave no id: nothing to page from, so nothing is asked (the agent would
+    /// page from its own `older_from`, which the frame may have left out). A `no_history_id` answer
+    /// to an automatic load stops it quietly (no notice popping up on its own).
     @Test func sinIdDeHistorialSeParaSinAviso() async throws {
         let registro = Registro()
         let sinId = WireEntry.message(WireMessage(id: "", text: "viejo", mine: false, from_name: nil, state: .past,
@@ -777,10 +778,11 @@ nonisolated func agenteConversacion(_ registro: Registro, inicial: WireConversat
         }
         let (link, conv) = try await conectar(agent)
         defer { link.stop() }
-        #expect(await esperar { conv.hayMasAntiguos })
+        #expect(await esperar { conv.vista?.has_older == true })
+        #expect(!conv.hayMasAntiguos)
         await conv.verMasAntiguos()
-        #expect(registro.pedidos.last == .loadOlder(WireLoadOlder(before: nil)))
-        #expect(conv.aviso == nil && !conv.hayMasAntiguos)
+        #expect(!registro.pedidos.contains { if case .loadOlder = $0 { true } else { false } }, "nothing asked")
+        #expect(conv.aviso == nil)
     }
 
     /// Quick repeated side requests go one at a time: never more than one extra connection.

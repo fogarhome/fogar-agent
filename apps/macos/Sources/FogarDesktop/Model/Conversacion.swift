@@ -182,7 +182,15 @@ final class Conversacion {
     /// (or, from the view itself, none: the agent then reads the conversation again).
     var hayMasAntiguos: Bool {
         guard vivo, vista?.id != nil, anteriores.count < Self.anterioresMax, let c = desde else { return false }
-        return c.mas && (c.antes != nil || cursor == nil)
+        return c.mas && (c.antes != nil || (cursor == nil && !(vista?.entries.contains(where: Self.esHistoria) ?? false)))
+    }
+
+    /// History, as the agent's: a past message or a turn without a run id.
+    static func esHistoria(_ e: WireEntry) -> Bool {
+        switch e {
+        case .message(let m): m.state == .past
+        case .turn(let t): t.turn_id.isEmpty
+        }
     }
 
     /// Changes whenever another page may be asked for (the history scrolled to the top asks again).
@@ -296,8 +304,9 @@ final class Conversacion {
     func verMasAntiguos() async {
         guard hayMasAntiguos, !cargandoAntiguos, let abierta = vista?.id else { return }
         let antes = desde?.antes
+        // Automatic (scrolled to the top): never clears another notice, and a passing state
+        // (busy, not ready) says nothing; the next scroll to the top asks again.
         cargandoAntiguos = true
-        aviso = nil
         defer { cargandoAntiguos = false }
         do {
             switch try await link.pedirAparte(.loadOlder(WireLoadOlder(before: antes)), plazo: Self.plazoAccion) {
@@ -310,7 +319,8 @@ final class Conversacion {
                 if !p.entries.isEmpty { anclaPagina = arriba }
             // Nothing to page from (history without ids): stop quietly, the load was automatic.
             case .actionRefused(let r) where r.reason == .noHistoryId:
-                if vista?.id == abierta { cursor = CursorAntiguos(antes: nil, mas: false) }
+                if vista?.id == abierta, desde?.antes == antes { cursor = CursorAntiguos(antes: nil, mas: false) }
+            case .actionRefused(let r) where r.reason == .busy || r.reason == .notReady: break
             case .actionRefused(let r): aviso = Textos.rechazoAccion(r.reason)
             case .refused(let r): aviso = Textos.rechazo(r.reason)
             default: aviso = Textos.fallo(CommandError.unexpected)
