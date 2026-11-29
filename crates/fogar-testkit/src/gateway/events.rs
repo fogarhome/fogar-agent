@@ -15,9 +15,20 @@
 //! deadline); a device with no stream for 120 s (`RESUME_S`) loses its buffer; `revoke` cuts the
 //! open streams (`close_device`); the `message` is published before the 202 returns, and a
 //! pending message is announced `delivered` when its run opens (`channel.py`).
+//!
+//! PR 4b, literal too (`channel.py`, `conversation_routes.py`, `auth_routes.py`,
+//! `agent_policy.py`): a message is `pending` when a turn is open or a run waits ahead of it;
+//! `interrupt` («enviar ahora») ends the open turn `interrupted` BEFORE the message is sent (or,
+//! with no turn open, withdraws the head run that has not started: `cancel_head`), leaving the
+//! queue as it is; `DELETE …/messages/{id}` withdraws any device's pending message; the agents
+//! a device may use (`set_agents` roster and default, `set_allowed_agents`) with
+//! `resolve_agent`'s two 422s; `GET`/`PATCH /auth/me` with the person's `notify_client_id`
+//! (only this device is a valid choice: `422 invalid_notify_device`); a push's `audio` reaches
+//! only the `?audio=1` streams of the notification device.
 //! NOT modelled: several devices (one device id, `other_device_send` is a second sender),
-//! private conversations, `allowed_agents`, `push_enabled`, tool calls and `turn_progress`,
-//! `/speech`, `speak`, steering (`absorbed`), the 502/503 send errors, the title cache.
+//! private conversations and the home's notification device (`PATCH /home`: every conversation
+//! uses the person's), `push_enabled`, tool calls and `turn_progress`, `/speech`, `speak`,
+//! steering (`absorbed`), the 502/503 send errors, the title cache, OpenClaw without a roster.
 //!
 //! Keep an `EventsHub` handle alive while the routes are in use: the routes hold the hub weakly,
 //! so once the last handle drops they answer 404 and the turn drivers stop.
@@ -177,6 +188,41 @@ struct Auth {
     no_write: bool,
 }
 
+/// What `resolve_agent` reads: OpenClaw's roster, the device's `allowed_agents` (`None` = no
+/// restriction) and the cascade's agent when none is asked for.
+#[derive(Debug)]
+struct Agents {
+    roster: Vec<String>,
+    allowed: Option<Vec<String>>,
+    cascade: String,
+}
+
+impl Default for Agents {
+    fn default() -> Self {
+        Self {
+            roster: vec!["main".into()],
+            allowed: None,
+            cascade: "main".into(),
+        }
+    }
+}
+
+impl Agents {
+    fn permitted(&self, agent: &str) -> bool {
+        self.allowed
+            .as_ref()
+            .is_none_or(|a| a.iter().any(|x| x == agent))
+    }
+}
+
+/// `AGENT_ID_PATTERN` (`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`).
+fn agent_id_ok(a: &str) -> bool {
+    let mut cs = a.chars();
+    cs.next().is_some_and(|c| c.is_ascii_alphanumeric())
+        && a.len() <= 64
+        && cs.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+}
+
 #[derive(Debug)]
 struct State {
     cfg: HubConfig,
@@ -191,6 +237,9 @@ struct State {
     convs: Vec<Conv>,
     counter: u64,
     auth: Auth,
+    agents: Agents,
+    /// The person's notification device (`memberships.notify_client_id`).
+    notify: Option<String>,
 }
 
 #[derive(Debug)]
@@ -272,12 +321,15 @@ impl State {
         self.floor = self.last_id;
     }
 
-    /// No id, no ring (audio): only to the streams that asked for it.
+    /// No id, no ring (audio): only to the streams that asked for it, and only when this device
+    /// is the notification device (§10). GUESSED: every `?audio=1` stream of it, not only the
+    /// last one opened.
     fn publish_live(&mut self, data: &Value) {
         let line = sse(data, None);
         let all = self.cfg.audio_to_all;
+        let notify = self.notify.as_deref() == Some(self.cfg.device_id.as_str());
         self.subs
-            .retain(|s| !(s.audio || all) || s.tx.try_send(line.clone()).is_ok());
+            .retain(|s| !(s.audio && notify || all) || s.tx.try_send(line.clone()).is_ok());
     }
 
     fn msg_json(&self, m: &Msg, conv: &str) -> Value {
@@ -364,11 +416,11 @@ impl State {
     }
 
     /// Queues a message of `device`; `true` when a driver must be spawned for it.
-    /// (`interrupt` / "send now" is PR 4b: not modelled, the field is ignored.)
     fn send(&mut self, ix: usize, device: (String, String), text: &str) -> (String, bool) {
         let id = self.next_n("run");
-        let busy = self.convs[ix].driver;
-        let state = if busy {
+        // `_chat_send`: pending behind an open turn or another unfinished run of its own.
+        let c = &self.convs[ix];
+        let state = if c.turn.is_some() || !c.queue.is_empty() {
             MsgState::Pending
         } else {
             MsgState::Delivered
@@ -387,6 +439,25 @@ impl State {
         let spawn = !std::mem::replace(&mut c.driver, true);
         self.publish(&ev);
         (id, spawn)
+    }
+
+    /// `_interrupt` («enviar ahora»), before the message is sent: the open turn ends
+    /// `interrupted` now (its driver sees the cancel and goes on with the queue); with no turn
+    /// open, the head run that has not started is withdrawn (`cancel_head`). The rest of the
+    /// queue stays as it is.
+    fn interrupt(&mut self, ix: usize) {
+        let conv_id = self.convs[ix].id.clone();
+        if let Some(t) = self.convs[ix].turn.take() {
+            t.cancel.cancel();
+            self.publish(&json!({
+                "type": "turn_end", "turn_id": t.id, "conversation": conv_id,
+                "reason": "interrupted",
+            }));
+        } else if let Some(mut m) = self.convs[ix].queue.pop_front() {
+            m.state = MsgState::Withdrawn;
+            let ev = self.msg_json(&m, &conv_id);
+            self.publish(&ev);
+        }
     }
 
     /// The driver's step: takes the next message and opens its turn. `None`: queue empty.
@@ -436,24 +507,23 @@ impl State {
         self.publish(&ev);
     }
 
-    /// Ends the turn; `true` when more messages are queued (the driver goes on).
+    /// Ends the turn (if an interrupt has not already); `true` when more messages are queued
+    /// (the driver goes on).
     fn end_turn(&mut self, conv_id: &str) -> bool {
         let Some(ix) = self.conv_ix(conv_id) else {
             return false;
         };
-        let Some(t) = self.convs[ix].turn.take() else {
-            return false;
-        };
-        let reason = t.reason.unwrap_or("done");
-        if reason == "done" {
-            self.add_history(ix, "assistant", &t.text);
+        if let Some(t) = self.convs[ix].turn.take() {
+            let reason = t.reason.unwrap_or("done");
+            if reason == "done" {
+                self.add_history(ix, "assistant", &t.text);
+            }
+            self.publish(&json!({
+                "type": "turn_end", "turn_id": t.id, "conversation": conv_id, "reason": reason,
+            }));
         }
-        let ev = json!({
-            "type": "turn_end", "turn_id": t.id, "conversation": conv_id, "reason": reason,
-        });
         let more = !self.convs[ix].queue.is_empty();
         self.convs[ix].driver = more;
-        self.publish(&ev);
         more
     }
 }
@@ -586,6 +656,8 @@ impl EventsHub {
             convs: Vec::new(),
             counter: 0,
             auth: Auth::default(),
+            agents: Agents::default(),
+            notify: None,
         };
         Self {
             shared: Arc::new(Shared {
@@ -735,6 +807,29 @@ impl EventsHub {
         self.st().auth = Auth::default();
     }
 
+    /// OpenClaw's agents (`gateway_info.agents`) and the cascade's one (used when none is asked).
+    pub fn set_agents(&self, roster: &[&str], default: &str) {
+        let a = &mut self.st().agents;
+        a.roster = roster.iter().map(|x| (*x).to_owned()).collect();
+        a.cascade = default.to_owned();
+    }
+
+    /// This device's `allowed_agents` (`None`: no restriction).
+    pub fn set_allowed_agents(&self, allowed: Option<&[&str]>) {
+        self.st().agents.allowed = allowed.map(|a| a.iter().map(|x| (*x).to_owned()).collect());
+    }
+
+    /// The person's notification device as chosen elsewhere (the web, another of their devices):
+    /// no validation, no event (the gateway announces none).
+    pub fn set_notify_device(&self, client_id: Option<&str>) {
+        self.st().notify = client_id.map(str::to_owned);
+    }
+
+    /// The person's notification device now.
+    pub fn notify_device(&self) -> Option<String> {
+        self.st().notify.clone()
+    }
+
     /// Streams currently open (the leak canary's probe).
     pub fn subscribers(&self) -> usize {
         self.st().subs.len()
@@ -766,6 +861,8 @@ enum Route<'a> {
     Post(&'a str),
     Withdraw(&'a str, &'a str),
     Cancel(&'a str),
+    Me,
+    UpdateMe,
 }
 
 impl Route<'_> {
@@ -774,6 +871,69 @@ impl Route<'_> {
             self,
             Route::Create | Route::Post(_) | Route::Withdraw(..) | Route::Cancel(_)
         )
+    }
+    /// `current_caller` only: who you are, no scope.
+    fn scope_free(&self) -> bool {
+        matches!(self, Route::Me | Route::UpdateMe)
+    }
+}
+
+/// FastAPI's 422 for a body that breaks its model (`extra="forbid"`, a wrong type, a pattern):
+/// a list, not a code. GUESSED: one entry, shaped like pydantic's.
+fn invalid(field: &str) -> HookReply {
+    ok(
+        422,
+        &json!({"detail": [{"type": "value_error", "loc": ["body", field], "msg": "invalid"}]}),
+    )
+}
+
+/// The 422 unless the body is an object whose keys are all in `allowed` (`extra="forbid"`).
+fn body_error(body: &Value, allowed: &[&str]) -> Option<HookReply> {
+    match body.as_object() {
+        None => Some(invalid("body")),
+        Some(o) => o
+            .keys()
+            .find(|k| !allowed.contains(&k.as_str()))
+            .map(|extra| invalid(extra)),
+    }
+}
+
+impl State {
+    /// `GET /auth/me` (`_me`). GUESSED: the scopes are the login's grant (both): `missing_scope`
+    /// models a scope taken away after `/auth/me` was read, so it changes only the 403s. The
+    /// undocumented `device` is left out (clients ignore it).
+    fn me_json(&self) -> Value {
+        json!({
+            "user": {"id": "u-1", "username": "sito", "display_name": "Sito", "role": "member"},
+            "home": {"id": "h-1", "name": "Casa"},
+            "scopes": ["conversations:read", "conversations:write"],
+            "notify_client_id": self.notify,
+        })
+    }
+
+    /// `create_conversation` -> `resolve_agent`: the agent the conversation gets, or the 422.
+    fn resolve_agent(&self, body: &Value) -> Result<String, Box<HookReply>> {
+        // `AgentName`: stripped, lower-cased, `AGENT_ID_PATTERN` (FastAPI 422 if not).
+        let requested = match body.get("agent") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(s)) => {
+                let a = s.trim().to_lowercase();
+                if !agent_id_ok(&a) {
+                    return Err(Box::new(invalid("agent")));
+                }
+                Some(a)
+            }
+            Some(_) => return Err(Box::new(invalid("agent"))),
+        };
+        let a = &self.agents;
+        let effective = requested.clone().unwrap_or_else(|| a.cascade.clone());
+        if !a.permitted(&effective) {
+            return Err(Box::new(detail(422, "agent_not_permitted")));
+        }
+        if requested.is_some() && !a.roster.contains(&effective) {
+            return Err(Box::new(detail(422, "agent_not_available")));
+        }
+        Ok(effective)
     }
 }
 
@@ -798,6 +958,8 @@ impl RouteHook for Hook {
             ("POST", ["conversations", id, "messages"]) => Route::Post(id),
             ("DELETE", ["conversations", id, "messages", m]) => Route::Withdraw(id, m),
             ("POST", ["conversations", id, "cancel"]) => Route::Cancel(id),
+            ("GET", ["auth", "me"]) => Route::Me,
+            ("PATCH", ["auth", "me"]) => Route::UpdateMe,
             _ => return None,
         };
         let mut st = shared.state.lock().unwrap();
@@ -810,7 +972,10 @@ impl RouteHook for Hook {
         if !bearer || st.auth.revoked {
             return Some(detail(401, "not_authenticated"));
         }
-        if (route.needs_write() && st.auth.no_write) || (!route.needs_write() && st.auth.no_read) {
+        if !route.scope_free()
+            && ((route.needs_write() && st.auth.no_write)
+                || (!route.needs_write() && st.auth.no_read))
+        {
             return Some(detail(403, "missing_scope"));
         }
         let me = (st.cfg.device_id.clone(), st.cfg.device_name.clone());
@@ -834,14 +999,22 @@ impl RouteHook for Hook {
                     &Value::Array(order.iter().map(|c| st.conv_json(c)).collect()),
                 )
             }
-            Route::Agents => ok(200, &json!({"agents": ["main"], "default": "main"})),
+            Route::Agents => {
+                let a = &st.agents;
+                let agents: Vec<&String> = a.roster.iter().filter(|x| a.permitted(x)).collect();
+                let default = a.permitted(&a.cascade).then_some(&a.cascade);
+                ok(200, &json!({"agents": agents, "default": default}))
+            }
             Route::Create => {
                 let body: Value = serde_json::from_slice(&req.body).unwrap_or(Value::Null);
-                if !body.is_object() {
-                    return Some(detail(422, "invalid_body"));
+                if let Some(r) = body_error(&body, &["agent", "message"]) {
+                    return Some(r);
                 }
+                let agent = match st.resolve_agent(&body) {
+                    Ok(a) => a,
+                    Err(r) => return Some(*r),
+                };
                 let id = st.next_n("c");
-                let agent = body["agent"].as_str().unwrap_or("main").to_owned();
                 let ix = st.new_conv(id.clone(), &agent, None);
                 let mut v = st.conv_json(&st.convs[ix]);
                 if let Some(text) = body["message"].as_str() {
@@ -884,10 +1057,21 @@ impl RouteHook for Hook {
                 let Some(ix) = st.conv_ix(id) else {
                     return Some(detail(404, "Conversation not found"));
                 };
+                if let Some(r) = body_error(&body, &["text", "interrupt", "speak"]) {
+                    return Some(r);
+                }
+                let interrupt = match body.get("interrupt") {
+                    None => false,
+                    Some(Value::Bool(b)) => *b,
+                    Some(_) => return Some(invalid("interrupt")),
+                };
                 match body["text"].as_str() {
                     None => detail(422, "invalid_body"),
                     Some(t) if t.trim().is_empty() => detail(422, "empty_message"),
                     Some(t) => {
+                        if interrupt {
+                            st.interrupt(ix);
+                        }
                         let (mid, sp) = st.send(ix, me, t);
                         spawn = sp.then(|| id.to_owned());
                         ok(202, &json!({ "message_id": mid }))
@@ -935,6 +1119,32 @@ impl RouteHook for Hook {
                     false
                 };
                 ok(200, &json!({ "cancelled": cancelled }))
+            }
+            Route::Me => ok(200, &st.me_json()),
+            Route::UpdateMe => {
+                let body: Value = serde_json::from_slice(&req.body).unwrap_or(Value::Null);
+                if let Some(r) = body_error(&body, &["notify_client_id"]) {
+                    return Some(r);
+                }
+                match body.get("notify_client_id") {
+                    None => {} // absent: no change (`exclude_unset`)
+                    Some(Value::Null) => st.notify = None,
+                    Some(Value::String(s)) => {
+                        // `NotifyClientId`: stripped, 1..=64.
+                        let s = s.trim();
+                        if s.is_empty() || s.chars().count() > 64 {
+                            return Some(invalid("notify_client_id"));
+                        }
+                        // `personal_device_ok`: one of the person's active personal devices.
+                        // GUESSED: this device is the only one modelled.
+                        if s != st.cfg.device_id {
+                            return Some(detail(422, "invalid_notify_device"));
+                        }
+                        st.notify = Some(s.to_owned());
+                    }
+                    Some(_) => return Some(invalid("notify_client_id")),
+                }
+                ok(200, &st.me_json())
             }
         };
         drop(st);

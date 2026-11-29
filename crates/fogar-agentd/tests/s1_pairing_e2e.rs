@@ -247,6 +247,7 @@ async fn pairing_lifecycle_against_the_real_gateway() {
     assert_eq!(
         chat.ask(IpcRequest::SendText {
             text: fogar_ports::ipc::UserText("ok".into()),
+            interrupt: false,
         })
         .await,
         IpcResponse::TextAccepted
@@ -267,7 +268,7 @@ async fn pairing_lifecycle_against_the_real_gateway() {
     })
     .await;
     assert_eq!(
-        chat.ask(IpcRequest::NewConversation).await,
+        chat.ask(IpcRequest::NewConversation { agent: None }).await,
         IpcResponse::ConversationOpened
     );
     chat.until("nothing open", Duration::from_secs(10), |a| {

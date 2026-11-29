@@ -68,8 +68,11 @@ public struct ConversacionSimulada: Sendable {
     public var entries: [WireEntry] { abierta.flatMap { hilos[$0] } ?? [] }
 
     public var vista: WireConversation {
+        // shortcut: v7 fields left unknown (no agents, no notification device, nothing older) until
+        // the app uses them (PR 4b Task 3).
         WireConversation(id: abierta, activity: activity, live: live, draft: draft, entries: entries, mic: mic,
-                         transcriber: transcriber, notice: notice, read_only: soloLectura)
+                         transcriber: transcriber, notice: notice, read_only: soloLectura,
+                         agents: [], default_agent: nil, notify_device: nil, has_older: false)
     }
 
     public func turno(_ id: String) -> WireTurn? {

@@ -224,7 +224,8 @@ actor StandIn {
             }
             return .reconnecting
         case .subscribeConversation, .sendText, .captureStart, .captureEnd, .cancelTurn,
-             .requestMicPermission, .listConversations, .openConversation, .newConversation:
+             .requestMicPermission, .listConversations, .openConversation, .newConversation,
+             .withdraw, .loadOlder, .setNotifyDevice:
             // Like the core: the conversation is strictly for the signed app (no dev opt-in).
             return .refused(WireRefused(reason: "needs the signed Fogar app"))
         }
@@ -234,7 +235,7 @@ actor StandIn {
     static func esDeConversacion(_ r: WireRequest) -> Bool {
         switch r {
         case .subscribeConversation, .sendText, .captureStart, .captureEnd, .cancelTurn, .requestMicPermission,
-             .listConversations, .openConversation, .newConversation: true
+             .listConversations, .openConversation, .newConversation, .withdraw, .loadOlder, .setNotifyDevice: true
         default: false
         }
     }
@@ -263,6 +264,13 @@ actor StandIn {
             return .listSubscribed // the list follows from `serve`
         case .openConversation(let o):
             respuesta = sim.abrir(o.id)
+        // shortcut: like the core until PR 4b Task 2, the v7 actions are refused "not yet".
+        case .sendText(let t) where t.interrupt == true:
+            return .refused(WireRefused(reason: "not yet"))
+        case .newConversation(let n) where n.agent != nil:
+            return .refused(WireRefused(reason: "not yet"))
+        case .withdraw, .loadOlder, .setNotifyDevice:
+            return .refused(WireRefused(reason: "not yet"))
         case .newConversation:
             respuesta = sim.nueva()
         case .sendText(let t):

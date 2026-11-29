@@ -962,9 +962,10 @@ pub mod ipc_server {
     //! yields a client speaking the adapter's wire format through [`IpcTestClient`].
     use fogar_ports::audio::MicPermission;
     use fogar_ports::ipc::{
-        CaptureGesture, CaptureThen, ConversationSummary, ConversationView, GatewayInfo, IpcConn,
-        IpcRequest, IpcResponse, IpcServer, LinkPhase, LoginFailure, LoginForm, MessageState,
-        MessageView, Password, PeerCheck, StatusReport, TurnView, UserText, ViewEntry,
+        ActionRefusal, CaptureGesture, CaptureThen, ConversationSummary, ConversationView,
+        GatewayInfo, IpcConn, IpcRequest, IpcResponse, IpcServer, LinkPhase, LoginFailure,
+        LoginForm, MessageState, MessageView, OlderPage, Password, PeerCheck, StatusReport,
+        TurnOutcome, TurnView, UserText, ViewEntry,
     };
     use std::{future::Future, time::Duration};
 
@@ -1046,9 +1047,21 @@ pub mod ipc_server {
                         .expect("push a near-limit view");
                     continue;
                 }
-                IpcRequest::SendText { text } => {
+                IpcRequest::SendText { text, interrupt } => {
                     assert_eq!(text.0, USER_TEXT, "user text must cross the wire intact");
-                    IpcResponse::TextAccepted
+                    if interrupt {
+                        IpcResponse::Withdrawn // tells the client the flag crossed (v7)
+                    } else {
+                        IpcResponse::TextAccepted
+                    }
+                }
+                IpcRequest::Withdraw { message_id } if message_id == "r-9" => {
+                    IpcResponse::Withdrawn
+                }
+                IpcRequest::LoadOlder => IpcResponse::OlderPage(Box::new(older())),
+                IpcRequest::SetNotifyDevice { on: true } => IpcResponse::NotifyDeviceSet,
+                IpcRequest::SetNotifyDevice { on: false } => {
+                    IpcResponse::ActionRefused(ActionRefusal::NotReady)
                 }
                 IpcRequest::CaptureStart {
                     gesture: CaptureGesture::Hold,
@@ -1067,7 +1080,10 @@ pub mod ipc_server {
                 IpcRequest::OpenConversation { id } if id == "c-9" => {
                     IpcResponse::ConversationOpened
                 }
-                IpcRequest::NewConversation => IpcResponse::ConversationOpened,
+                IpcRequest::NewConversation { agent: None } => IpcResponse::ConversationOpened,
+                IpcRequest::NewConversation { agent: Some(a) } if a == "cocina" => {
+                    IpcResponse::ActionRefused(ActionRefusal::AgentNotAllowed)
+                }
                 IpcRequest::RequestMicPermission => {
                     IpcResponse::MicPermission(MicPermission::NotDetermined)
                 }
@@ -1096,7 +1112,27 @@ pub mod ipc_server {
         v.id = Some("c-9".into());
         v.entries = vec![ViewEntry::Message(m), ViewEntry::Turn(t)];
         v.live = "pon".into();
+        v.agents = vec!["main".into(), "cocina".into()];
+        v.default_agent = Some("main".into());
+        v.notify_device = Some(false);
+        v.has_older = true;
         v
+    }
+
+    /// IPC v7: an older page (history entries, user text with escapes).
+    fn older() -> OlderPage {
+        let mut m = MessageView::default();
+        m.text = USER_TEXT.into();
+        m.mine = true;
+        m.state = MessageState::Past;
+        let mut t = TurnView::default();
+        t.reply = USER_TEXT.into();
+        t.outcome = Some(TurnOutcome::Done);
+        let mut p = OlderPage::default();
+        p.conversation = "c-9".into();
+        p.entries = vec![ViewEntry::Message(m), ViewEntry::Turn(t)];
+        p.has_more = true;
+        p
     }
 
     /// IPC v6: the conversation list.
@@ -1130,8 +1166,40 @@ pub mod ipc_server {
                 (
                     IpcRequest::SendText {
                         text: UserText(USER_TEXT.into()),
+                        interrupt: false,
                     },
                     IpcResponse::TextAccepted,
+                ),
+                (
+                    IpcRequest::SendText {
+                        text: UserText(USER_TEXT.into()),
+                        interrupt: true,
+                    },
+                    IpcResponse::Withdrawn,
+                ),
+                (
+                    IpcRequest::Withdraw {
+                        message_id: "r-9".into(),
+                    },
+                    IpcResponse::Withdrawn,
+                ),
+                (
+                    IpcRequest::LoadOlder,
+                    IpcResponse::OlderPage(Box::new(older())),
+                ),
+                (
+                    IpcRequest::SetNotifyDevice { on: true },
+                    IpcResponse::NotifyDeviceSet,
+                ),
+                (
+                    IpcRequest::SetNotifyDevice { on: false },
+                    IpcResponse::ActionRefused(ActionRefusal::NotReady),
+                ),
+                (
+                    IpcRequest::NewConversation {
+                        agent: Some("cocina".into()),
+                    },
+                    IpcResponse::ActionRefused(ActionRefusal::AgentNotAllowed),
                 ),
                 (
                     IpcRequest::CaptureStart {
@@ -1150,7 +1218,10 @@ pub mod ipc_server {
                     IpcRequest::OpenConversation { id: "c-9".into() },
                     IpcResponse::ConversationOpened,
                 ),
-                (IpcRequest::NewConversation, IpcResponse::ConversationOpened),
+                (
+                    IpcRequest::NewConversation { agent: None },
+                    IpcResponse::ConversationOpened,
+                ),
                 (
                     IpcRequest::RequestMicPermission,
                     IpcResponse::MicPermission(MicPermission::NotDetermined),

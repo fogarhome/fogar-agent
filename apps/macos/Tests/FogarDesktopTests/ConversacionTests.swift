@@ -20,7 +20,8 @@ nonisolated func vista(_ turns: [WireTurn] = [], entradas: [WireEntry] = [], id:
                        mic: WireMic = .granted, transcriber: WireService = .up, notice: WireNotice? = nil,
                        soloLectura: Bool = false) -> WireConversation {
     WireConversation(id: id, activity: activity, live: live, draft: draft, entries: entradas + turns.map { .turn($0) },
-                     mic: mic, transcriber: transcriber, notice: notice, read_only: soloLectura)
+                     mic: mic, transcriber: transcriber, notice: notice, read_only: soloLectura,
+                     agents: [], default_agent: nil, notify_device: nil, has_older: false)
 }
 
 nonisolated func resumen(_ id: String, _ titulo: String?, enMarcha: Bool = false) -> WireSummary {
@@ -205,10 +206,10 @@ nonisolated func agenteConversacion(_ registro: Registro, inicial: WireConversat
         defer { link.stop() }
         #expect(await esperar { link.vista?.entries.count == 1 })
         #expect(link.lista == [resumen("c1", "La serie")])
-        #expect(try await link.pedir(.sendText(WireSendText(text: "hola"))) == .textAccepted)
+        #expect(try await link.pedir(.sendText(WireSendText(text: "hola", interrupt: false))) == .textAccepted)
         #expect(await esperar { link.vista?.activity == .awaitingReply })
         #expect(try await link.pedir(.cancelTurn) == .turnCancelSent)
-        #expect(try await link.pedir(.newConversation) == .conversationOpened)
+        #expect(try await link.pedir(.newConversation(WireNewConversation(agent: nil))) == .conversationOpened)
         #expect(await esperar { link.vista?.id == nil })
     }
 
@@ -301,7 +302,7 @@ nonisolated func agenteConversacion(_ registro: Registro, inicial: WireConversat
         let agent = try FakeAgent(pausa: { if case .sendText = $0 { .seconds(1) } else { nil } }, agenteConversacion(registro))
         let (link, _) = try await conectar(agent)
         defer { link.stop() }
-        async let lenta = link.pedir(.sendText(WireSendText(text: "hola")))
+        async let lenta = link.pedir(.sendText(WireSendText(text: "hola", interrupt: false)))
         try await Task.sleep(for: .milliseconds(50))
         async let detras = link.pedir(.cancelTurn)
         #expect(try await lenta == .textAccepted)
@@ -338,7 +339,7 @@ nonisolated func agenteConversacion(_ registro: Registro, inicial: WireConversat
         await conv.enviar()
         #expect(conv.texto == "  enciende la luz  ")
         #expect(conv.aviso == Textos.rechazoTexto(.notReady))
-        #expect(registro.pedidos.contains(.sendText(WireSendText(text: "enciende la luz"))))
+        #expect(registro.pedidos.contains(.sendText(WireSendText(text: "enciende la luz", interrupt: false))))
     }
 
     /// Stop while the agent has no link: an honest line, not silence.

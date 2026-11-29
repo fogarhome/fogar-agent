@@ -16,6 +16,7 @@ use std::{sync::Arc, time::Duration};
 fn text(t: &str) -> IpcRequest {
     IpcRequest::SendText {
         text: UserText(t.to_owned()),
+        interrupt: false,
     }
 }
 
@@ -97,7 +98,20 @@ async fn uid_only_peers_are_refused_even_with_the_pairing_opt_in() {
         IpcRequest::RequestMicPermission,
         IpcRequest::ListConversations,
         IpcRequest::OpenConversation { id: "c-1".into() },
-        IpcRequest::NewConversation,
+        IpcRequest::NewConversation { agent: None },
+        // v7
+        IpcRequest::SendText {
+            text: UserText("ya".into()),
+            interrupt: true,
+        },
+        IpcRequest::NewConversation {
+            agent: Some("main".into()),
+        },
+        IpcRequest::Withdraw {
+            message_id: "run-1".into(),
+        },
+        IpcRequest::LoadOlder,
+        IpcRequest::SetNotifyDevice { on: true },
     ] {
         assert_eq!(
             c.request(req).await,
@@ -231,7 +245,7 @@ async fn list_new_and_open_over_ipc() {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     assert_eq!(
-        ask(&mut c, IpcRequest::NewConversation).await,
+        ask(&mut c, IpcRequest::NewConversation { agent: None }).await,
         Some(IpcResponse::ConversationOpened)
     );
     assert_eq!(rig.health.conversation().id, None);

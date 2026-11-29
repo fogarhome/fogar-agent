@@ -375,7 +375,10 @@ async fn serve<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers>(mut c: Con
             | IpcRequest::RequestMicPermission
             | IpcRequest::ListConversations
             | IpcRequest::OpenConversation { .. }
-            | IpcRequest::NewConversation
+            | IpcRequest::NewConversation { .. }
+            | IpcRequest::Withdraw { .. }
+            | IpcRequest::LoadOlder
+            | IpcRequest::SetNotifyDevice { .. }
                 if c.peer_check != PeerCheck::SameSigner =>
             {
                 IpcResponse::Refused {
@@ -392,7 +395,16 @@ async fn serve<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers>(mut c: Con
             // `TextAccepted` / `TurnCancelSent` mean "accepted by the agent", NOT "delivered to
             // the gateway": the conversation view carries the real outcome (an uplink failure
             // ends the turn there as `Error` / `Interrupted`).
-            IpcRequest::SendText { text } => match check_text(&text.0) {
+            // shortcut: the v7 actions are refused "not yet" until the engine does them (PR 4b
+            // Task 2); the contract (IPC v7) lands first.
+            IpcRequest::SendText {
+                interrupt: true, ..
+            }
+            | IpcRequest::NewConversation { agent: Some(_) }
+            | IpcRequest::Withdraw { .. }
+            | IpcRequest::LoadOlder
+            | IpcRequest::SetNotifyDevice { .. } => IpcResponse::Refused { reason: "not yet" },
+            IpcRequest::SendText { text, .. } => match check_text(&text.0) {
                 Err(r) => IpcResponse::TextRefused(r),
                 Ok(()) => match c.ask(|tx| Command::SendText(text.0, tx)).await {
                     Some(Ok(())) => IpcResponse::TextAccepted,
@@ -424,7 +436,7 @@ async fn serve<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers>(mut c: Con
                     None => BUSY,
                 }
             }
-            IpcRequest::NewConversation => match c.ask(Command::New).await {
+            IpcRequest::NewConversation { agent: None } => match c.ask(Command::New).await {
                 Some(()) => IpcResponse::ConversationOpened,
                 None => BUSY,
             },

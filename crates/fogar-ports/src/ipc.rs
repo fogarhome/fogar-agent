@@ -146,8 +146,11 @@ pub enum IpcRequest {
     /// with `ConversationSubscribed` + one `Conversation`. Only a subscribed connection may
     /// start a take or confirm a turn as visible.
     SubscribeConversation,
-    /// Typed (or reviewed) text. Answered with `TextAccepted` or `TextRefused`.
-    SendText { text: UserText },
+    /// Typed (or reviewed) text. Answered with `TextAccepted` or `TextRefused`. `interrupt`
+    /// («Enviar ya», v7): the running turn of the open conversation ends `interrupted` and this
+    /// message goes next (gateway `POST …/messages {interrupt: true}`); ignored when it creates
+    /// a conversation.
+    SendText { text: UserText, interrupt: bool },
     /// The person pressed the microphone button. The core's single consent point decides.
     /// Answered with `CaptureStarted` or `CaptureRefused`. The take belongs to the connection
     /// that opened it: if that connection closes or stops being subscribed (including being
@@ -172,12 +175,25 @@ pub enum IpcRequest {
     /// Show this conversation (an id from the list). Answered with `ConversationOpened`; what it
     /// holds arrives in the next `Conversation` pushes.
     OpenConversation { id: String },
-    /// Nothing open: the next `SendText` starts a new conversation. Answered with
-    /// `ConversationOpened`.
-    NewConversation,
+    /// Nothing open: the next `SendText` starts a new conversation, with `agent` (v7: one of
+    /// `ConversationView::agents`; `None` = the gateway's default). Answered with
+    /// `ConversationOpened`, or `ActionRefused(AgentNotAllowed)` for an agent not in the list.
+    NewConversation { agent: Option<String> },
     /// The person asked to allow the microphone (may show the system prompt). Answered with
     /// `MicPermission` once decided.
     RequestMicPermission,
+    // ---- writing for real (v7). Same-signer only, like the conversation above. ----
+    /// «Quitar» a pending message of the open conversation (this device's or another's).
+    /// Answered with `Withdrawn`, also when it already started (nothing changes: the gateway's
+    /// `404 not_pending` is quiet), or `ActionRefused`.
+    Withdraw { message_id: String },
+    /// «Ver más antiguos»: the page of history before the oldest entry of the open conversation.
+    /// Answered with `OlderPage` (the agent keeps no pages) or `ActionRefused`.
+    LoadOlder,
+    /// «Recibir avisos en este Mac»: make this device the person's notification device (`on`)
+    /// or clear it. Answered with `NotifyDeviceSet` (the view's `notify_device` follows) or
+    /// `ActionRefused`.
+    SetNotifyDevice { on: bool },
 }
 
 /// Link state as the UI shows it. Mirrors fogar-core's link states without their internals.
@@ -391,14 +407,55 @@ pub enum IpcResponse {
     ConversationOpened,
     /// Answer to `RequestMicPermission` (after the system prompt, if one was shown).
     MicPermission(crate::audio::MicPermission),
+    /// `Withdraw` handled: the message goes (its `withdrawn` event removes it from the view) or
+    /// it had already started (nothing changes).
+    Withdrawn,
+    /// Answer to `LoadOlder`. Boxed: it can be large and the enum stays small.
+    OlderPage(Box<OlderPage>),
+    /// `SetNotifyDevice` accepted by the gateway.
+    NotifyDeviceSet,
+    /// A v7 action (`Withdraw`, `LoadOlder`, `SetNotifyDevice`, `NewConversation` with an
+    /// agent) was not done.
+    ActionRefused(ActionRefusal),
 }
 
 /// IPC protocol version spoken by this build. 2 = S1 (subscribe, discover, pair, unpair);
 /// 3 = reconnect; 4 = conversation (S2); 5 = account (login/logout, `GatewayInfo::user`;
 /// pair/unpair removed); 6 = the conversations over `/events` (list, open, new; messages and
 /// turns as separate entries; `TurnVisible`, `speaking`, `awaiting_visible` and the view's
-/// `tts` removed).
-pub const IPC_VERSION: u32 = 6;
+/// `tts` removed); 7 = writing for real («Enviar ya», «Quitar», the agent of a new
+/// conversation, older pages, this Mac as the notification device).
+pub const IPC_VERSION: u32 = 7;
+
+/// Why a v7 action was not done. One sentence each in the UI.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ActionRefusal {
+    /// The agent is not one of `ConversationView::agents` (or the gateway said
+    /// `agent_not_permitted` / `agent_not_available`).
+    AgentNotAllowed,
+    /// No link, nothing open, or the gateway did not answer.
+    NotReady,
+    /// The agent is busy with other calls: try again.
+    Busy,
+    /// The account may read but not write conversations.
+    MissingScope,
+    /// The oldest entry shown has no history id to page from (live-only or `id: null`).
+    NoHistoryId,
+}
+
+/// One page of older history of a conversation, oldest first (`ViewEntry::Message` in state
+/// `Past` and finished `ViewEntry::Turn`s). The wire layer trims it to fit one frame (the
+/// oldest go first, and then `has_more` is set).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub struct OlderPage {
+    /// The conversation it belongs to (the app drops a page for another one).
+    pub conversation: String,
+    pub entries: Vec<ViewEntry>,
+    /// There is older history still.
+    pub has_more: bool,
+}
 
 // ---- conversation (IPC v4, spec S2) ------------------------------------------------------
 //
@@ -686,6 +743,16 @@ pub struct ConversationView {
     pub notice: Option<Notice>,
     /// The account lacks `conversations:write`: it can read, not send.
     pub read_only: bool,
+    /// The agents a new conversation may use (`GET /conversations/agents`); empty = unknown.
+    pub agents: Vec<String>,
+    /// The one used when none is chosen; `None` = unknown, or the gateway's default is not
+    /// allowed for this device (one must be chosen).
+    pub default_agent: Option<String>,
+    /// This Mac is (`Some(true)`) or is not the person's notification device; `None` = unknown
+    /// (not signed in, offline, `/auth/me` not read yet).
+    pub notify_device: Option<bool>,
+    /// The open conversation has older history to load (`LoadOlder`).
+    pub has_older: bool,
 }
 
 impl std::fmt::Debug for ConversationView {
@@ -700,7 +767,10 @@ impl std::fmt::Debug for ConversationView {
             .field("transcriber", &self.transcriber)
             .field("notice", &self.notice)
             .field("read_only", &self.read_only)
-            .finish()
+            .field("agents", &self.agents.len())
+            .field("notify_device", &self.notify_device)
+            .field("has_older", &self.has_older)
+            .finish_non_exhaustive()
     }
 }
 

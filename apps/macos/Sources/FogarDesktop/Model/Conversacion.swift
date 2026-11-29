@@ -189,7 +189,7 @@ final class Conversacion {
         guard vivo else { return }
         aviso = nil
         texto = ""
-        await pedirSimple(.newConversation)
+        await pedirSimple(.newConversation(WireNewConversation(agent: nil)))
     }
 
     /// A request answered `conversation_opened`; anything else is said in the line.
@@ -215,7 +215,7 @@ final class Conversacion {
         aviso = nil
         defer { enviando = false }
         do {
-            switch try await link.pedir(.sendText(WireSendText(text: t))) {
+            switch try await link.pedir(.sendText(WireSendText(text: t, interrupt: false))) {
             case .textAccepted:
                 // Only now: a refused text stays in the box to try again.
                 if texto.trimmingCharacters(in: .whitespacesAndNewlines) == t { texto = "" }

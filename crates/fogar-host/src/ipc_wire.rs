@@ -14,11 +14,11 @@
 use fogar_ports::{
     audio::MicPermission,
     ipc::{
-        CaptureGesture, CaptureRefusal, CaptureThen, ConversationSummary, ConversationView,
-        GatewayCandidate, GatewayInfo, IpcError, IpcRequest, IpcResponse, LinkPhase, LoginFailure,
-        LoginForm, MAX_FRAME_BYTES, MessageState, MessageView, Notice, Password, PeerCheck,
-        ProgressKind, ServiceState, StatusReport, TextRefusal, TurnOutcome, TurnSource, TurnView,
-        UserActivity, UserText, ViewEntry,
+        ActionRefusal, CaptureGesture, CaptureRefusal, CaptureThen, ConversationSummary,
+        ConversationView, GatewayCandidate, GatewayInfo, IpcError, IpcRequest, IpcResponse,
+        LinkPhase, LoginFailure, LoginForm, MAX_FRAME_BYTES, MessageState, MessageView, Notice,
+        OlderPage, Password, PeerCheck, ProgressKind, ServiceState, StatusReport, TextRefusal,
+        TurnOutcome, TurnSource, TurnView, UserActivity, UserText, ViewEntry,
     },
 };
 use secrecy::zeroize::{Zeroize, Zeroizing};
@@ -89,7 +89,10 @@ pub enum WireRequest {
     RequestMicPermission,
     ListConversations,
     OpenConversation(WireOpen),
-    NewConversation,
+    NewConversation(WireNewConversation),
+    Withdraw(WireWithdraw),
+    LoadOlder,
+    SetNotifyDevice(WireSetNotifyDevice),
 }
 
 // ---- conversation (v4): user content. Redacted `Debug` on everything that holds text. ----
@@ -99,12 +102,42 @@ pub enum WireRequest {
 #[serde(deny_unknown_fields)]
 pub struct WireSendText {
     pub text: String,
+    /// «Enviar ya» (v7); absent = false.
+    #[serde(default)]
+    pub interrupt: bool,
 }
 
 impl std::fmt::Debug for WireSendText {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "WireSendText({} B)", self.text.len())
+        write!(
+            f,
+            "WireSendText({} B, interrupt {})",
+            self.text.len(),
+            self.interrupt
+        )
     }
+}
+
+#[cfg_attr(typeshare, typeshare)]
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WireNewConversation {
+    /// `null` or absent: the gateway's default.
+    pub agent: Option<String>,
+}
+
+#[cfg_attr(typeshare, typeshare)]
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WireWithdraw {
+    pub message_id: String,
+}
+
+#[cfg_attr(typeshare, typeshare)]
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WireSetNotifyDevice {
+    pub on: bool,
 }
 
 #[cfg_attr(typeshare, typeshare)]
@@ -181,6 +214,24 @@ pub enum WireTextRefusal {
 #[serde(deny_unknown_fields)]
 pub struct WireTextRefused {
     pub reason: WireTextRefusal,
+}
+
+#[cfg_attr(typeshare, typeshare)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WireActionRefusal {
+    AgentNotAllowed,
+    NotReady,
+    Busy,
+    MissingScope,
+    NoHistoryId,
+}
+
+#[cfg_attr(typeshare, typeshare)]
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WireActionRefused {
+    pub reason: WireActionRefusal,
 }
 
 #[cfg_attr(typeshare, typeshare)]
@@ -341,6 +392,31 @@ pub struct WireConversation {
     pub transcriber: WireService,
     pub notice: Option<WireNotice>,
     pub read_only: bool,
+    pub agents: Vec<String>,
+    pub default_agent: Option<String>,
+    pub notify_device: Option<bool>,
+    pub has_older: bool,
+}
+
+#[cfg_attr(typeshare, typeshare)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WireOlderPage {
+    pub conversation: String,
+    pub entries: Vec<WireEntry>,
+    pub has_more: bool,
+}
+
+impl std::fmt::Debug for WireOlderPage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "WireOlderPage({}, {} entries, has_more {})",
+            self.conversation,
+            self.entries.len(),
+            self.has_more
+        )
+    }
 }
 
 impl std::fmt::Debug for WireConversation {
@@ -515,6 +591,10 @@ pub enum WireResponse {
     ListSubscribed,
     Conversations(WireConversations),
     ConversationOpened,
+    Withdrawn,
+    OlderPage(WireOlderPage),
+    NotifyDeviceSet,
+    ActionRefused(WireActionRefused),
 }
 
 // ---- framing -----------------------------------------------------------------------------
@@ -577,6 +657,7 @@ pub fn decode_request(body: &[u8]) -> Result<IpcRequest, IpcError> {
             WireRequest::SubscribeConversation => IpcRequest::SubscribeConversation,
             WireRequest::SendText(t) => IpcRequest::SendText {
                 text: UserText(t.text),
+                interrupt: t.interrupt,
             },
             WireRequest::CaptureStart(c) => IpcRequest::CaptureStart {
                 gesture: match c.gesture {
@@ -595,7 +676,12 @@ pub fn decode_request(body: &[u8]) -> Result<IpcRequest, IpcError> {
             WireRequest::RequestMicPermission => IpcRequest::RequestMicPermission,
             WireRequest::ListConversations => IpcRequest::ListConversations,
             WireRequest::OpenConversation(o) => IpcRequest::OpenConversation { id: o.id },
-            WireRequest::NewConversation => IpcRequest::NewConversation,
+            WireRequest::NewConversation(n) => IpcRequest::NewConversation { agent: n.agent },
+            WireRequest::Withdraw(w) => IpcRequest::Withdraw {
+                message_id: w.message_id,
+            },
+            WireRequest::LoadOlder => IpcRequest::LoadOlder,
+            WireRequest::SetNotifyDevice(s) => IpcRequest::SetNotifyDevice { on: s.on },
         },
     )
 }
@@ -620,8 +706,9 @@ pub fn encode_request(r: &IpcRequest) -> Result<Zeroizing<Vec<u8>>, IpcError> {
         IpcRequest::Logout => WireRequest::Logout,
         IpcRequest::Reconnect => WireRequest::Reconnect,
         IpcRequest::SubscribeConversation => WireRequest::SubscribeConversation,
-        IpcRequest::SendText { text } => WireRequest::SendText(WireSendText {
+        IpcRequest::SendText { text, interrupt } => WireRequest::SendText(WireSendText {
             text: text.0.clone(),
+            interrupt: *interrupt,
         }),
         IpcRequest::CaptureStart { gesture } => WireRequest::CaptureStart(WireCaptureStart {
             gesture: match gesture {
@@ -643,7 +730,18 @@ pub fn encode_request(r: &IpcRequest) -> Result<Zeroizing<Vec<u8>>, IpcError> {
         IpcRequest::OpenConversation { id } => {
             WireRequest::OpenConversation(WireOpen { id: id.clone() })
         }
-        IpcRequest::NewConversation => WireRequest::NewConversation,
+        IpcRequest::NewConversation { agent } => {
+            WireRequest::NewConversation(WireNewConversation {
+                agent: agent.clone(),
+            })
+        }
+        IpcRequest::Withdraw { message_id } => WireRequest::Withdraw(WireWithdraw {
+            message_id: message_id.clone(),
+        }),
+        IpcRequest::LoadOlder => WireRequest::LoadOlder,
+        IpcRequest::SetNotifyDevice { on } => {
+            WireRequest::SetNotifyDevice(WireSetNotifyDevice { on: *on })
+        }
         _ => return Err(IpcError::Unsupported("request not in the wire vocabulary")),
     };
     // Pre-sized for the worst case (every byte escaped as `\uXXXX`): a reallocation would free
@@ -814,6 +912,27 @@ fn text_refusal_from_wire(r: WireTextRefusal) -> TextRefusal {
     }
 }
 
+fn action_refusal_to_wire(r: ActionRefusal) -> WireActionRefusal {
+    match r {
+        ActionRefusal::AgentNotAllowed => WireActionRefusal::AgentNotAllowed,
+        ActionRefusal::Busy => WireActionRefusal::Busy,
+        ActionRefusal::MissingScope => WireActionRefusal::MissingScope,
+        ActionRefusal::NoHistoryId => WireActionRefusal::NoHistoryId,
+        // NotReady and any future reason: "not now".
+        _ => WireActionRefusal::NotReady,
+    }
+}
+
+fn action_refusal_from_wire(r: WireActionRefusal) -> ActionRefusal {
+    match r {
+        WireActionRefusal::AgentNotAllowed => ActionRefusal::AgentNotAllowed,
+        WireActionRefusal::NotReady => ActionRefusal::NotReady,
+        WireActionRefusal::Busy => ActionRefusal::Busy,
+        WireActionRefusal::MissingScope => ActionRefusal::MissingScope,
+        WireActionRefusal::NoHistoryId => ActionRefusal::NoHistoryId,
+    }
+}
+
 fn turn_to_wire(t: TurnView) -> WireTurn {
     WireTurn {
         turn_id: t.turn_id,
@@ -958,6 +1077,10 @@ fn conversation_to_wire(c: ConversationView) -> WireConversation {
             _ => WireNotice::SafetyCut,
         }),
         read_only: c.read_only,
+        agents: c.agents,
+        default_agent: c.default_agent,
+        notify_device: c.notify_device,
+        has_older: c.has_older,
     }
 }
 
@@ -981,7 +1104,65 @@ fn conversation_from_wire(c: WireConversation) -> ConversationView {
         WireNotice::SafetyCut => Notice::SafetyCut,
     });
     v.read_only = c.read_only;
+    v.agents = c.agents;
+    v.default_agent = c.default_agent;
+    v.notify_device = c.notify_device;
+    v.has_older = c.has_older;
     v
+}
+
+fn older_from_wire(p: WireOlderPage) -> OlderPage {
+    let mut o = OlderPage::default();
+    o.conversation = p.conversation;
+    o.entries = p.entries.into_iter().map(entry_from_wire).collect();
+    o.has_more = p.has_more;
+    o
+}
+
+/// The longest text of `entries` (a message's text or a turn's reply), if any is non-empty.
+fn longest_text(entries: &mut [WireEntry]) -> Option<&mut String> {
+    entries
+        .iter_mut()
+        .map(|e| match e {
+            WireEntry::Message(m) => &mut m.text,
+            WireEntry::Turn(t) => &mut t.reply,
+        })
+        .max_by_key(|s| s.len())
+        .filter(|s| !s.is_empty())
+}
+
+/// Encodes an older page so the frame ALWAYS fits: the oldest entries go first (then
+/// `has_more`, so the app can still ask for them), then the longest text is halved. Like the
+/// view, lossy only in the extreme: the core bounds a page well below a frame.
+fn encode_older(mut p: WireOlderPage) -> Result<Vec<u8>, IpcError> {
+    loop {
+        let body = serde_json::to_vec(&WireResponse::OlderPage(p.clone()))
+            .map_err(|_| IpcError::Malformed)?;
+        if body.len() <= MAX_FRAME_BYTES {
+            return Ok(body);
+        }
+        if p.entries.len() > 1 {
+            p.entries.remove(0);
+            p.has_more = true;
+            continue;
+        }
+        if let Some(longest) = longest_text(&mut p.entries) {
+            halve(longest);
+            continue;
+        }
+        // Only gateway-controlled ids, names and codes left (defence in depth, as the view).
+        if !p.entries.is_empty() {
+            p.entries.clear();
+            p.has_more = true;
+        } else if !p.conversation.is_empty() {
+            p.conversation.clear();
+        } else {
+            return Err(IpcError::TooLarge {
+                len: body.len(),
+                max: MAX_FRAME_BYTES,
+            });
+        }
+    }
 }
 
 /// Halves `s` at a char boundary (never empty -> never loops on an empty string).
@@ -1029,6 +1210,9 @@ fn encode_conversation(mut c: WireConversation) -> Result<Vec<u8>, IpcError> {
         // forever (the core bounds them, so this is defence in depth).
         if !c.entries.is_empty() {
             c.entries.clear();
+        } else if !c.agents.is_empty() || c.default_agent.is_some() {
+            c.agents.clear();
+            c.default_agent = None;
         } else if c.id.is_some() {
             c.id = None;
         } else {
@@ -1143,6 +1327,24 @@ pub fn encode_response(r: IpcResponse) -> Result<Vec<u8>, IpcError> {
             });
         }
         IpcResponse::ConversationOpened => WireResponse::ConversationOpened,
+        IpcResponse::Withdrawn => WireResponse::Withdrawn,
+        IpcResponse::OlderPage(p) => {
+            let OlderPage {
+                conversation,
+                entries,
+                has_more,
+                ..
+            } = *p;
+            return encode_older(WireOlderPage {
+                conversation,
+                entries: entries.into_iter().filter_map(entry_to_wire).collect(),
+                has_more,
+            });
+        }
+        IpcResponse::NotifyDeviceSet => WireResponse::NotifyDeviceSet,
+        IpcResponse::ActionRefused(r) => WireResponse::ActionRefused(WireActionRefused {
+            reason: action_refusal_to_wire(r),
+        }),
         _ => WireResponse::Refused(WireRefused {
             reason: "unsupported response".to_owned(),
         }),
@@ -1193,6 +1395,12 @@ pub fn decode_response(body: &[u8]) -> Result<IpcResponse, IpcError> {
                 l.conversations.into_iter().map(summary_from_wire).collect(),
             ),
             WireResponse::ConversationOpened => IpcResponse::ConversationOpened,
+            WireResponse::Withdrawn => IpcResponse::Withdrawn,
+            WireResponse::OlderPage(p) => IpcResponse::OlderPage(Box::new(older_from_wire(p))),
+            WireResponse::NotifyDeviceSet => IpcResponse::NotifyDeviceSet,
+            WireResponse::ActionRefused(r) => {
+                IpcResponse::ActionRefused(action_refusal_from_wire(r.reason))
+            }
         },
     )
 }
@@ -1260,7 +1468,44 @@ mod tests {
         c.transcriber = ServiceState::Degraded;
         c.notice = Some(Notice::SilenceCut);
         c.read_only = true;
+        c.agents = vec!["main".into(), "cocina".into()];
+        c.default_agent = Some("main".into());
+        c.notify_device = Some(true);
+        c.has_older = true;
         c
+    }
+
+    fn older() -> OlderPage {
+        let mut m = MessageView::default();
+        m.text = "¿y ayer?".into();
+        m.mine = true;
+        m.state = MessageState::Past;
+        let mut t = TurnView::default();
+        t.reply = "Llovió.".into();
+        t.outcome = Some(TurnOutcome::Done);
+        let mut p = OlderPage::default();
+        p.conversation = "0b9d".into();
+        p.entries = vec![ViewEntry::Message(m), ViewEntry::Turn(t)];
+        p.has_more = true;
+        p
+    }
+
+    fn v7_requests() -> Vec<IpcRequest> {
+        vec![
+            IpcRequest::SendText {
+                text: UserText("ya".into()),
+                interrupt: true,
+            },
+            IpcRequest::NewConversation {
+                agent: Some("cocina".into()),
+            },
+            IpcRequest::Withdraw {
+                message_id: "run-7".into(),
+            },
+            IpcRequest::LoadOlder,
+            IpcRequest::SetNotifyDevice { on: true },
+            IpcRequest::SetNotifyDevice { on: false },
+        ]
     }
 
     fn list() -> Vec<ConversationSummary> {
@@ -1280,6 +1525,7 @@ mod tests {
             IpcRequest::SubscribeConversation,
             IpcRequest::SendText {
                 text: UserText("hola \"Fogar\"\n".into()),
+                interrupt: false,
             },
             IpcRequest::CaptureStart {
                 gesture: CaptureGesture::Hold,
@@ -1300,7 +1546,7 @@ mod tests {
             IpcRequest::RequestMicPermission,
             IpcRequest::ListConversations,
             IpcRequest::OpenConversation { id: "0b9d".into() },
-            IpcRequest::NewConversation,
+            IpcRequest::NewConversation { agent: None },
         ]
     }
 
@@ -1346,6 +1592,7 @@ mod tests {
         ]
         .into_iter()
         .chain(v4_requests())
+        .chain(v7_requests())
         {
             assert_eq!(decode_request(&encode_request(&r).unwrap()).unwrap(), r);
         }
@@ -1353,6 +1600,23 @@ mod tests {
             decode_request(br#"{"type":"status"}"#).unwrap(),
             IpcRequest::Status
         );
+        // v7: `interrupt` absent is false; `agent` absent or null is the gateway's default.
+        assert_eq!(
+            decode_request(br#"{"type":"send_text","data":{"text":"x"}}"#).unwrap(),
+            IpcRequest::SendText {
+                text: UserText("x".into()),
+                interrupt: false
+            }
+        );
+        for none in [
+            &br#"{"type":"new_conversation","data":{}}"#[..],
+            br#"{"type":"new_conversation","data":{"agent":null}}"#,
+        ] {
+            assert_eq!(
+                decode_request(none).unwrap(),
+                IpcRequest::NewConversation { agent: None }
+            );
+        }
         // v4 vocabulary is closed too.
         for bad in [
             &br#"{"type":"send_text","data":{"text":"x","agent":"root"}}"#[..],
@@ -1366,7 +1630,14 @@ mod tests {
             br#"{"type":"turn_visible","data":{"turn_id":"t-1"}}"#,
             br#"{"type":"open_conversation"}"#,
             br#"{"type":"open_conversation","data":{"id":"c","agent":"root"}}"#,
-            br#"{"type":"new_conversation","data":{"agent":"root"}}"#,
+            // v7: closed too.
+            br#"{"type":"new_conversation","data":{"agent":"main","model":"x"}}"#,
+            br#"{"type":"send_text","data":{"text":"x","interrupt":"yes"}}"#,
+            br#"{"type":"withdraw"}"#,
+            br#"{"type":"withdraw","data":{"message_id":"m","all":true}}"#,
+            br#"{"type":"load_older","data":{"before":"h-1"}}"#,
+            br#"{"type":"set_notify_device"}"#,
+            br#"{"type":"set_notify_device","data":{"on":true,"client_id":"x"}}"#,
         ] {
             assert!(
                 decode_request(bad).is_err(),
@@ -1425,8 +1696,22 @@ mod tests {
             IpcResponse::Conversations(list()),
             IpcResponse::Conversations(Vec::new()),
             IpcResponse::ConversationOpened,
+            IpcResponse::Withdrawn,
+            IpcResponse::NotifyDeviceSet,
+            IpcResponse::OlderPage(Box::new(older())),
+            IpcResponse::OlderPage(Box::default()),
         ]
         .into_iter()
+        .chain(
+            [
+                ActionRefusal::AgentNotAllowed,
+                ActionRefusal::NotReady,
+                ActionRefusal::Busy,
+                ActionRefusal::MissingScope,
+                ActionRefusal::NoHistoryId,
+            ]
+            .map(IpcResponse::ActionRefused),
+        )
         .chain(
             [
                 CaptureRefusal::NotSubscribed,
@@ -1540,6 +1825,47 @@ mod tests {
         assert_eq!(back, small);
     }
 
+    /// An older page always fits one frame too: the oldest entries go first (and `has_more`
+    /// says so), then the longest text is halved; a page that fits is untouched.
+    #[test]
+    fn older_page_always_fits_a_frame() {
+        let controls = "\u{1}".repeat(60 * 1024);
+        let turn = |reply: &str| {
+            let mut t = TurnView::default();
+            t.reply = reply.to_owned();
+            ViewEntry::Turn(t)
+        };
+        let mut many = older();
+        many.has_more = false;
+        many.entries = (0..40).map(|i| turn(&format!("{i}{controls}"))).collect();
+        let mut one = older();
+        one.has_more = false;
+        one.entries = vec![turn(&controls)];
+        for (page, newest) in [(many, "39"), (one, "")] {
+            let body = encode_response(IpcResponse::OlderPage(Box::new(page))).unwrap();
+            assert!(body.len() <= MAX_FRAME_BYTES, "{} B", body.len());
+            let IpcResponse::OlderPage(back) = decode_response(&body).unwrap() else {
+                panic!("not a page")
+            };
+            assert_eq!(back.conversation, "0b9d");
+            let [.., ViewEntry::Turn(last)] = &back.entries[..] else {
+                panic!("the newest entry survives")
+            };
+            assert!(last.reply.starts_with(newest));
+            if back.entries.len() < 40 && newest == "39" {
+                assert!(back.has_more, "dropped entries are still older history");
+            }
+        }
+        let small = older();
+        let IpcResponse::OlderPage(back) = decode_response(
+            &encode_response(IpcResponse::OlderPage(Box::new(small.clone()))).unwrap(),
+        )
+        .unwrap() else {
+            panic!()
+        };
+        assert_eq!(*back, small);
+    }
+
     /// The list too: 50 titles that escape 6x would be ~75 KiB; the oldest go until it fits.
     #[test]
     fn conversation_list_always_fits_a_frame() {
@@ -1566,8 +1892,17 @@ mod tests {
         let secret = "mi cita con el médico";
         let r = IpcRequest::SendText {
             text: UserText(secret.into()),
+            interrupt: true,
         };
         assert!(!format!("{r:?}").contains(secret));
+        let mut p = older();
+        if let ViewEntry::Message(m) = &mut p.entries[0] {
+            m.text = secret.into();
+        }
+        let page = IpcResponse::OlderPage(Box::new(p.clone()));
+        assert!(!format!("{page:?}").contains(secret));
+        let w: WireResponse = serde_json::from_slice(&encode_response(page).unwrap()).unwrap();
+        assert!(!format!("{w:?}").contains(secret));
         let mut c = conversation();
         c.live = secret.into();
         c.draft = Some(secret.into());
@@ -1604,7 +1939,7 @@ mod tests {
                 .unwrap();
         assert_eq!(
             s,
-            r#"{"type":"conversation","data":{"id":"0b9d","activity":"recording","live":"pon la","draft":"borrador","entries":[{"type":"message","data":{"id":"r-1","text":"¿qué tiempo hace?","mine":false,"from_name":"Cocina","state":"pending","error_code":null}},{"type":"turn","data":{"turn_id":"t-3","source":"mine","by_name":"Cocina","by_self":false,"reply":"Soleado.","progress":"tool","tool":"ha_call_service","outcome":null,"error_code":null}},{"type":"turn","data":{"turn_id":"t-4","source":"push","by_name":null,"by_self":false,"reply":"Recuerda la cita.","progress":null,"tool":null,"outcome":"error","error_code":"TURN_ERROR"}},{"type":"message","data":{"id":"","text":"otra","mine":true,"from_name":null,"state":"failed","error_code":"missing_scope"}}],"mic":"granted","transcriber":"degraded","notice":"silence_cut","read_only":true}}"#
+            r#"{"type":"conversation","data":{"id":"0b9d","activity":"recording","live":"pon la","draft":"borrador","entries":[{"type":"message","data":{"id":"r-1","text":"¿qué tiempo hace?","mine":false,"from_name":"Cocina","state":"pending","error_code":null}},{"type":"turn","data":{"turn_id":"t-3","source":"mine","by_name":"Cocina","by_self":false,"reply":"Soleado.","progress":"tool","tool":"ha_call_service","outcome":null,"error_code":null}},{"type":"turn","data":{"turn_id":"t-4","source":"push","by_name":null,"by_self":false,"reply":"Recuerda la cita.","progress":null,"tool":null,"outcome":"error","error_code":"TURN_ERROR"}},{"type":"message","data":{"id":"","text":"otra","mine":true,"from_name":null,"state":"failed","error_code":"missing_scope"}}],"mic":"granted","transcriber":"degraded","notice":"silence_cut","read_only":true,"agents":["main","cocina"],"default_agent":"main","notify_device":true,"has_older":true}}"#
         );
         for (resp, json) in [
             (
@@ -1655,7 +1990,7 @@ mod tests {
         }
         for (req, json) in v4_requests().iter().zip([
             r#"{"type":"subscribe_conversation"}"#,
-            r#"{"type":"send_text","data":{"text":"hola \"Fogar\"\n"}}"#,
+            r#"{"type":"send_text","data":{"text":"hola \"Fogar\"\n","interrupt":false}}"#,
             r#"{"type":"capture_start","data":{"gesture":"hold"}}"#,
             r#"{"type":"capture_start","data":{"gesture":"toggle"}}"#,
             r#"{"type":"capture_end","data":{"then":"send"}}"#,
@@ -1665,10 +2000,48 @@ mod tests {
             r#"{"type":"request_mic_permission"}"#,
             r#"{"type":"list_conversations"}"#,
             r#"{"type":"open_conversation","data":{"id":"0b9d"}}"#,
-            r#"{"type":"new_conversation"}"#,
+            r#"{"type":"new_conversation","data":{"agent":null}}"#,
         ]) {
             assert_eq!(
                 std::str::from_utf8(&encode_request(req).unwrap()).unwrap(),
+                json
+            );
+        }
+        // v7: writing for real.
+        for (req, json) in v7_requests().iter().zip([
+            r#"{"type":"send_text","data":{"text":"ya","interrupt":true}}"#,
+            r#"{"type":"new_conversation","data":{"agent":"cocina"}}"#,
+            r#"{"type":"withdraw","data":{"message_id":"run-7"}}"#,
+            r#"{"type":"load_older"}"#,
+            r#"{"type":"set_notify_device","data":{"on":true}}"#,
+            r#"{"type":"set_notify_device","data":{"on":false}}"#,
+        ]) {
+            assert_eq!(
+                std::str::from_utf8(&encode_request(req).unwrap()).unwrap(),
+                json
+            );
+        }
+        for (resp, json) in [
+            (IpcResponse::Withdrawn, r#"{"type":"withdrawn"}"#),
+            (
+                IpcResponse::NotifyDeviceSet,
+                r#"{"type":"notify_device_set"}"#,
+            ),
+            (
+                IpcResponse::OlderPage(Box::new(older())),
+                r#"{"type":"older_page","data":{"conversation":"0b9d","entries":[{"type":"message","data":{"id":"","text":"¿y ayer?","mine":true,"from_name":null,"state":"past","error_code":null}},{"type":"turn","data":{"turn_id":"","source":"mine","by_name":null,"by_self":false,"reply":"Llovió.","progress":null,"tool":null,"outcome":"done","error_code":null}}],"has_more":true}}"#,
+            ),
+            (
+                IpcResponse::ActionRefused(ActionRefusal::AgentNotAllowed),
+                r#"{"type":"action_refused","data":{"reason":"agent_not_allowed"}}"#,
+            ),
+            (
+                IpcResponse::ActionRefused(ActionRefusal::NoHistoryId),
+                r#"{"type":"action_refused","data":{"reason":"no_history_id"}}"#,
+            ),
+        ] {
+            assert_eq!(
+                String::from_utf8(encode_response(resp).unwrap()).unwrap(),
                 json
             );
         }

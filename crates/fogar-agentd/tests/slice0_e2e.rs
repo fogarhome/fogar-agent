@@ -18,6 +18,7 @@ use std::time::Duration;
 fn text(t: &str) -> IpcRequest {
     IpcRequest::SendText {
         text: UserText(t.into()),
+        interrupt: false,
     }
 }
 

@@ -300,6 +300,7 @@ pub(crate) async fn say<L: GatewayLink>(rig: &Rig<L>, text: &str) {
     let r = c
         .request(IpcRequest::SendText {
             text: UserText(text.to_owned()),
+            interrupt: false,
         })
         .await;
     assert_eq!(r, Some(IpcResponse::TextAccepted));

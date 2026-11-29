@@ -434,23 +434,250 @@ async fn silent_stream_sends_nothing_and_never_ends() {
     assert_eq!(c2.events(1).await[0].1["type"], "ready");
 }
 
+/// §10 / `channel.py` 2c.3: a push's audio goes only to the notification device's session, and
+/// only to a stream that asked for it (`?audio=1`); the text goes to every stream.
 #[tokio::test(start_paused = true)]
-async fn push_audio_reaches_only_audio_streams() {
+async fn audio_only_to_audio_streams() {
     let (hub, http) = rig();
     hub.seed_conversation("c1", "x");
     let mut text = open(&http, None).await;
     let mut audio = open_with(&http, true, None).await;
     text.events(1).await;
     audio.events(1).await;
+    let audios = |evs: &[Ev]| evs.iter().filter(|e| e.1["type"] == "audio").count();
+    // Not the notification device: no audio anywhere, even on `?audio=1`.
     hub.push("c1", "ding", true);
+    assert_eq!(audios(&audio.until_type("turn_end").await), 0);
+    assert_eq!(audios(&text.until_type("turn_end").await), 0);
+    // This device chosen (`PATCH /auth/me`): only the audio stream gets it.
+    let (st, _) = call_json(
+        &http,
+        HttpCall::UpdateMe,
+        Some(json!({"notify_client_id": "dev-mac"})),
+    )
+    .await;
+    assert_eq!(st, 200);
+    hub.push("c1", "dong", true);
     let t = text.until_type("turn_end").await;
     let a = audio.until_type("turn_end").await;
-    assert!(t.iter().all(|e| e.1["type"] != "audio"));
+    assert_eq!(audios(&t), 0);
     let au: Vec<_> = a.iter().filter(|e| e.1["type"] == "audio").collect();
     assert_eq!(au.len(), 1);
     assert!(au[0].0.is_none(), "audio has no id");
     assert_eq!(t[0].1["origin"], "push");
     assert!(t[0].1["by"].is_null());
+    // Another device chosen elsewhere: none again.
+    hub.set_notify_device(Some("dev-phone"));
+    hub.push("c1", "dang", true);
+    assert_eq!(audios(&audio.until_type("turn_end").await), 0);
+}
+
+/// `channel.py` `send_user_message(interrupt=True)` -> `_interrupt` -> `cancel("interrupted")`
+/// ends the running turn synchronously BEFORE `_chat_send`: `turn_end{interrupted}`, then my
+/// `message` (`delivered`: nothing ahead), then my turn. The queue is left as it is.
+#[tokio::test(start_paused = true)]
+async fn interrupt_ends_the_turn_interrupted_then_runs_mine() {
+    let (hub, http) = rig();
+    hub.seed_conversation("c1", "x");
+    hub.set_reply(&["a", "b", "c"], Duration::from_secs(1));
+    let mut c = open(&http, None).await;
+    c.events(1).await;
+    c.post(post_msg("c1"), json!({"text": "uno"})).await;
+    let first = c.until_type("token").await;
+    let first_turn = first[1].1["turn_id"].clone();
+    let (st, b) = c
+        .post(post_msg("c1"), json!({"text": "ya", "interrupt": true}))
+        .await;
+    assert_eq!(st, 202);
+    let mine = b["message_id"].clone();
+    let mut evs = c.until_type("turn_end").await; // the interrupted one
+    evs.extend(c.until_type("turn_end").await); // mine
+    assert_eq!(
+        types(&evs),
+        [
+            "turn_end",
+            "message",
+            "turn_start",
+            "token",
+            "token",
+            "token",
+            "turn_end"
+        ]
+    );
+    assert_eq!(evs[0].1["turn_id"], first_turn);
+    assert_eq!(evs[0].1["reason"], "interrupted");
+    assert_eq!(
+        (&evs[1].1["id"], &evs[1].1["state"]),
+        (&mine, &json!("delivered"))
+    );
+    assert_eq!(evs[6].1["reason"], "done");
+    // Nothing left running: the interrupted run's remaining tokens never come.
+    let (_, live) = call_json(&http, HttpCall::GetConversation { id: id("c1") }, None).await;
+    assert!(live["turn"].is_null());
+
+    // With a pending message queued, the queue stays as it is: mine goes behind it.
+    c.post(post_msg("c1"), json!({"text": "dos"})).await;
+    c.until_type("turn_start").await;
+    let (_, p) = c.post(post_msg("c1"), json!({"text": "tres"})).await;
+    c.events(1).await; // tres pending
+    let (_, m) = c
+        .post(post_msg("c1"), json!({"text": "cuatro", "interrupt": true}))
+        .await;
+    let evs = c.events(2).await;
+    assert_eq!(types(&evs), ["turn_end", "message"]);
+    assert_eq!(evs[0].1["reason"], "interrupted");
+    assert_eq!(
+        (&evs[1].1["id"], &evs[1].1["state"]),
+        (&m["message_id"], &json!("pending"))
+    );
+    let next = c.until_type("turn_start").await;
+    assert_eq!(types(&next), ["message", "turn_start"]);
+    assert_eq!(next[0].1["id"], p["message_id"], "tres runs first");
+
+    // No turn open: the head run that has not started yet is withdrawn (`cancel_head`).
+    c.until_type("turn_end").await; // tres
+    c.until_type("turn_start").await; // cuatro
+    c.until_type("turn_end").await;
+    let (_, h) = c.post(post_msg("c1"), json!({"text": "cinco"})).await;
+    let (_, n) = c
+        .post(post_msg("c1"), json!({"text": "seis", "interrupt": true}))
+        .await;
+    let evs = c.events(3).await;
+    assert_eq!(types(&evs), ["message", "message", "message"]);
+    assert_eq!(
+        (&evs[0].1["id"], &evs[0].1["state"]),
+        (&h["message_id"], &json!("delivered"))
+    );
+    assert_eq!(
+        (&evs[1].1["id"], &evs[1].1["state"]),
+        (&h["message_id"], &json!("withdrawn"))
+    );
+    assert_eq!(
+        (&evs[2].1["id"], &evs[2].1["state"]),
+        (&n["message_id"], &json!("delivered"))
+    );
+    let last = c.until_type("turn_end").await;
+    assert_eq!(types(&last)[0], "turn_start");
+    assert_eq!(last.last().unwrap().1["reason"], "done");
+    // The body is closed (`extra="forbid"`) and `interrupt` is a bool.
+    for bad in [
+        json!({"text": "x", "interrupt": "yes"}),
+        json!({"text": "x", "steer": true}),
+    ] {
+        let (st, _) = c.post(post_msg("c1"), bad).await;
+        assert_eq!(st, 422);
+    }
+}
+
+/// `channel.withdraw`: a pending message goes «lo envíe quien lo envíe».
+#[tokio::test(start_paused = true)]
+async fn withdraw_another_devices_pending() {
+    let (hub, http) = rig();
+    hub.seed_conversation("c1", "x");
+    hub.set_reply(&["a"], Duration::from_secs(1));
+    let mut c = open(&http, None).await;
+    c.events(1).await;
+    c.post(post_msg("c1"), json!({"text": "uno"})).await;
+    c.until_type("turn_start").await;
+    let theirs = hub.other_device_send("c1", "de la cocina");
+    let p = c.events(1).await;
+    assert_eq!(
+        (&p[0].1["state"], &p[0].1["from"]["self"]),
+        (&json!("pending"), &json!(false))
+    );
+    let withdraw = HttpCall::Withdraw {
+        id: id("c1"),
+        message: id(&theirs),
+    };
+    let (st, _) = call_json(&http, withdraw.clone(), None).await;
+    assert_eq!(st, 204);
+    let w = c.events(1).await;
+    assert_eq!(
+        (&w[0].1["id"], &w[0].1["state"]),
+        (&json!(theirs), &json!("withdrawn"))
+    );
+    // Again: no longer pending.
+    let (st, b) = call_json(&http, withdraw, None).await;
+    assert_eq!((st, &b["detail"]), (404, &json!("not_pending")));
+}
+
+/// `GET /conversations/agents` and `resolve_agent` on create: the requested agent lower-cased;
+/// not in the allowed list -> `422 agent_not_permitted` (also the default); not in the roster ->
+/// `422 agent_not_available`; a malformed name is FastAPI's 422.
+#[tokio::test(start_paused = true)]
+async fn agents_and_bad_agent_422() {
+    let (hub, http) = rig();
+    let create = |body: Value| call_json(&http, HttpCall::CreateConversation, Some(body));
+    let (st, a) = call_json(&http, HttpCall::ListAgents, None).await;
+    assert_eq!(
+        (st, a),
+        (200, json!({"agents": ["main"], "default": "main"}))
+    );
+    hub.set_agents(&["main", "cocina", "salon"], "cocina");
+    let (_, a) = call_json(&http, HttpCall::ListAgents, None).await;
+    assert_eq!(
+        a,
+        json!({"agents": ["main", "cocina", "salon"], "default": "cocina"})
+    );
+    let (st, c) = create(json!({"agent": " Salon "})).await;
+    assert_eq!((st, &c["agent"]), (201, &json!("salon")));
+    let (st, c) = create(json!({})).await;
+    assert_eq!((st, &c["agent"]), (201, &json!("cocina")), "the default");
+    let (st, e) = create(json!({"agent": "garaje"})).await;
+    assert_eq!((st, &e["detail"]), (422, &json!("agent_not_available")));
+    for bad in ["", "-x", "con espacio"] {
+        let (st, e) = create(json!({"agent": bad})).await;
+        assert_eq!(st, 422, "{bad:?}");
+        assert!(e["detail"].is_array(), "a validation error, not a code");
+    }
+    // The device may use only some: the list shrinks, the default may be gone.
+    hub.set_allowed_agents(Some(&["main", "salon"]));
+    let (_, a) = call_json(&http, HttpCall::ListAgents, None).await;
+    assert_eq!(a, json!({"agents": ["main", "salon"], "default": null}));
+    let (st, e) = create(json!({"agent": "cocina"})).await;
+    assert_eq!((st, &e["detail"]), (422, &json!("agent_not_permitted")));
+    let (st, e) = create(json!({"message": "hola"})).await;
+    assert_eq!((st, &e["detail"]), (422, &json!("agent_not_permitted")));
+    let (st, _) = create(json!({"agent": "main", "message": "hola"})).await;
+    assert_eq!(st, 201);
+}
+
+/// `GET /auth/me` / `PATCH /auth/me {notify_client_id}`: only this person's device (else
+/// `422 invalid_notify_device`), `null` clears, an absent key changes nothing; no scope needed.
+#[tokio::test(start_paused = true)]
+async fn auth_me_notify_round_trip() {
+    let (hub, http) = rig();
+    let me = || call_json(&http, HttpCall::Me, None);
+    let patch = |body: Value| call_json(&http, HttpCall::UpdateMe, Some(body));
+    let (st, m) = me().await;
+    assert_eq!(st, 200);
+    assert!(m["notify_client_id"].is_null());
+    let parsed: fogar_proto::account::Me = serde_json::from_value(m).unwrap();
+    assert!(parsed.notify_client_id.is_none());
+    let (st, m) = patch(json!({"notify_client_id": "dev-mac"})).await;
+    assert_eq!((st, &m["notify_client_id"]), (200, &json!("dev-mac")));
+    assert_eq!(hub.notify_device().as_deref(), Some("dev-mac"));
+    let (_, m) = patch(json!({})).await;
+    assert_eq!(m["notify_client_id"], "dev-mac", "absent: no change");
+    let (st, e) = patch(json!({"notify_client_id": "dev-other"})).await;
+    assert_eq!((st, &e["detail"]), (422, &json!("invalid_notify_device")));
+    let (st, e) = patch(json!({"notify_client_id": "dev-mac", "home": "x"})).await;
+    assert_eq!(st, 422);
+    assert!(e["detail"].is_array());
+    let (_, m) = me().await;
+    assert_eq!(
+        m["notify_client_id"], "dev-mac",
+        "failed patches change nothing"
+    );
+    let (st, m) = patch(json!({"notify_client_id": null})).await;
+    assert_eq!((st, &m["notify_client_id"]), (200, &Value::Null));
+    // No scope needed; revoked is 401.
+    hub.missing_scope(Scope::Read);
+    hub.missing_scope(Scope::Write);
+    assert_eq!(me().await.0, 200);
+    assert_eq!(patch(json!({"notify_client_id": "dev-mac"})).await.0, 200);
+    hub.revoke();
+    assert_eq!(me().await.0, 401);
 }
 
 #[tokio::test(start_paused = true)]
