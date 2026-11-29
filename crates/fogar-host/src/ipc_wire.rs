@@ -1264,7 +1264,11 @@ fn encode_conversation(mut c: WireConversation) -> Result<Vec<u8>, IpcError> {
         if body.len() <= MAX_FRAME_BYTES {
             return Ok(body);
         }
-        if c.entries.len() > 1 {
+        // The newest history entry never goes (texts are halved instead): it is the app's cursor,
+        // and paging from the core's own `older_from` would skip what the frame left out.
+        let last_history =
+            c.entries.first().is_some_and(is_history) && !c.entries.iter().skip(1).any(is_history);
+        if c.entries.len() > 1 && !last_history {
             if is_history(&c.entries.remove(0)) {
                 // History left the view: it is older history now, and paging starts after it.
                 c.has_older = true;
@@ -2053,6 +2057,36 @@ mod tests {
         };
         assert!(back.entries.len() < 40 && back.has_more);
         assert_eq!(back.next, None, "never past the id-less rows kept");
+    }
+
+    /// Review M1 (PR 4c): live entries that escape big never push the newest history entry out
+    /// of the frame (texts are halved instead), so the app always has the cursor the core has.
+    #[test]
+    fn the_newest_history_entry_stays_in_the_frame() {
+        let mut c = conversation();
+        let mut h = TurnView::default();
+        h.reply = "antes".into();
+        h.outcome = Some(TurnOutcome::Done);
+        h.history_id = Some("h1".into());
+        let live = |i: usize| {
+            let mut t = TurnView::default();
+            t.turn_id = format!("t-{i}");
+            t.reply = "\"".repeat(8 * 1024); // 2x when escaped
+            t.outcome = Some(TurnOutcome::Done);
+            ViewEntry::Turn(t)
+        };
+        c.has_older = false;
+        c.entries = std::iter::once(ViewEntry::Turn(h))
+            .chain((0..6).map(live))
+            .collect();
+        c.older_from = Some("h1".into());
+        let body = encode_response(IpcResponse::Conversation(c)).unwrap();
+        assert!(body.len() <= MAX_FRAME_BYTES);
+        let IpcResponse::Conversation(back) = decode_response(&body).unwrap() else {
+            panic!()
+        };
+        assert_eq!(back.entries.len(), 7, "nothing dropped: texts halved");
+        assert_eq!(back.older_from, Some("h1".into()));
     }
 
     /// The list too: 50 titles that escape 6x would be ~75 KiB; the oldest go until it fits.

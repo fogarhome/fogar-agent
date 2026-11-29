@@ -222,6 +222,9 @@ struct State {
     epoch: u64,
     /// Bumped on every open: older open steps are dropped.
     open_seq: u64,
+    /// The open a `LoadOlder` with no cursor read again: once per open, so a gateway whose
+    /// history never comes back cannot loop the app's automatic loads into re-reads.
+    reread_seq: Option<u64>,
     rest: JoinSet<Done>,
     writes: usize,
     open_step: Option<AbortHandle>,
@@ -316,6 +319,7 @@ impl<C: Clock, H: GatewayHttp> Engine<C, H> {
             api: None,
             epoch: 0,
             open_seq: 0,
+            reread_seq: None,
             rest: JoinSet::new(),
             writes: 0,
             open_step: None,
@@ -582,7 +586,13 @@ impl<C: Clock, H: GatewayHttp> Engine<C, H> {
         // (the live entries that left are history at the gateway by now). The empty page says
         // there is more; the view read again says from where.
         if before.is_none() && more && !history {
+            if st.reread_seq == Some(st.open_seq) {
+                // Read again already, and still no history: nothing to page from.
+                let _ = reply.send(Err(ActionRefusal::NoHistoryId));
+                return;
+            }
             self.reopen(st);
+            st.reread_seq = Some(st.open_seq);
             let mut page = OlderPage::default();
             page.conversation = id;
             page.has_more = true;

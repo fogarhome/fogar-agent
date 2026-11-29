@@ -1626,11 +1626,12 @@ async fn all_history_pushed_out_reads_it_again() {
     })
     .await;
     assert!(r.calls("GET", "/conversations/c-1").len() > gets);
+    // Messages by their text, Fogar's replies as one mark each: a lost or repeated reply shows.
     let mine = |es: &[ViewEntry]| -> Vec<String> {
         es.iter()
-            .filter_map(|e| match e {
-                ViewEntry::Message(m) => Some(m.text.clone()),
-                _ => None,
+            .map(|e| match e {
+                ViewEntry::Message(m) => m.text.clone(),
+                _ => "turn".to_owned(),
             })
             .collect()
     };
@@ -1648,9 +1649,53 @@ async fn all_history_pushed_out_reads_it_again() {
     }
     let want: Vec<String> = (0..4)
         .map(|i| format!("m{i:03}"))
-        .chain((0..22).map(|i| format!("v{i:03}")))
+        .chain((0..22).flat_map(|i| [format!("v{i:03}"), "turn".to_owned()]))
         .collect();
     assert_eq!(all, want, "no gap, no repeat");
+    r.stop().await;
+}
+
+/// Security review L2: a gateway whose history never comes back (empty, but `has_more`) gets
+/// one re-read per open for a `LoadOlder` with no cursor, then `NoHistoryId`: the app's
+/// automatic loads never loop into re-reads.
+#[tokio::test(start_paused = true)]
+async fn a_cursorless_re_read_happens_once_per_open() {
+    let mut r = rig_with(|hub, _| {
+        hub.seed_conversation("c-1", "Serie");
+        for i in 0..4 {
+            hub.seed_history("c-1", "user", &format!("m{i:03}"));
+        }
+    });
+    r.ready().await;
+    r.open("c-1").await;
+    for i in 0..22 {
+        r.send(&format!("v{i:03}")).await.unwrap().unwrap();
+        let mine = format!("v{i:03}");
+        eventually("answered", || {
+            r.shown()
+                .last()
+                .is_some_and(|(m, a)| *m == mine && !a.is_empty())
+                && r.last_turn().is_some_and(|t| t.outcome.is_some())
+        })
+        .await;
+    }
+    // From now on the gateway's history is empty but says there is more.
+    r.routes.set(
+        "GET",
+        "/conversations/c-1/messages?limit=50",
+        200,
+        r#"{"conversation_id":"c-1","messages":[],"has_more":true}"#,
+    );
+    let states = || r.calls("GET", "/conversations/c-1").len();
+    let before = states();
+    assert!(r.older().await.unwrap().unwrap().has_more);
+    eventually("read again", || {
+        states() > before && r.health.chat().open.as_ref().is_some_and(|o| o.is_live())
+    })
+    .await;
+    let after = states();
+    assert_eq!(r.older().await, Some(Err(ActionRefusal::NoHistoryId)));
+    assert_eq!(states(), after, "no second re-read");
     r.stop().await;
 }
 
