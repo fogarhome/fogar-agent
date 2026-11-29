@@ -181,6 +181,8 @@ impl<C: Clock> Agent<C> {
         let (account_tx, account_rx) = watch::channel(());
         // IPC reconnect -> parked link (`queues`: watch, coalescing).
         let (reconnect_tx, reconnect_rx) = watch::channel(());
+        // This Mac is the notification device -> `/events?audio=1` (`queues`: watch, coalescing).
+        let (audio_tx, audio_rx) = watch::channel(false);
         let (in_tx, in_rx) = mpsc::channel::<Inbound>(queues::INBOUND);
         let (cmd_tx, cmd_rx) = mpsc::channel(queues::ENGINE_COMMANDS);
         #[cfg(test)]
@@ -223,6 +225,7 @@ impl<C: Clock> Agent<C> {
             conv: conv_tx,
             chat: chat_tx,
             list: list_tx,
+            audio: audio_tx.clone(),
         };
         // The microphone goes straight to the consent gate: the engine never holds it.
         let capture = CaptureGate::new(ports.audio_in, &cfg, stats.clone());
@@ -243,6 +246,8 @@ impl<C: Clock> Agent<C> {
             _account_keep: account_tx.clone(),
             reconnect: reconnect_rx,
             _reconnect_keep: reconnect_tx.clone(),
+            audio: audio_rx,
+            _audio_keep: audio_tx,
         };
         io.spawn(link.run(in_tx, egress.clone()));
 

@@ -124,6 +124,7 @@ counters! {
     events_oversize: "`/events` events over the reader's cap, skipped",
     events_audio_dropped: "push `audio` events dropped by the link (nothing plays in 4a)",
     stream_rotations: "`/events` streams replaced within the grace, invisible above the link",
+    stream_audio_switches: "`/events` streams reopened with or without `?audio=1` (notification device switched)",
     rest_calls: "conversation REST calls made by the engine (list, open, history, send, create, cancel, /auth/me)",
     rest_failures: "engine REST calls that failed: transport, deadline, non-2xx or undecodable body",
     rest_busy: "sends, creates or cancels refused because `REST_IN_FLIGHT` writes were in flight",

@@ -1251,6 +1251,10 @@ pub fn set_agents(v: &mut ConversationView, a: Option<&Agents>) -> bool {
     set(&mut v.agents, agents) | set(&mut v.default_agent, default)
 }
 
+pub fn set_notify(v: &mut ConversationView, n: Option<bool>) -> bool {
+    set(&mut v.notify_device, n)
+}
+
 pub fn set_read_only(v: &mut ConversationView, r: bool) -> bool {
     set(&mut v.read_only, r)
 }

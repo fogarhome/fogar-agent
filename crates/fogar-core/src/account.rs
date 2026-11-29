@@ -109,6 +109,10 @@ impl AccountRecord {
     pub fn token(&self) -> &SecretString {
         &self.token
     }
+    /// This device's id at the gateway (empty for the development key).
+    pub(crate) fn client_id(&self) -> &str {
+        &self.client_id
+    }
 
     /// What the UI may see (never the token).
     pub fn info(&self) -> GatewayInfo {
@@ -199,6 +203,12 @@ pub(crate) fn revoke_if_current(secrets: &dyn SecretStore, record: &AccountRecor
     };
     let still_ours = stored.is_some_and(|r| r.same_as(record));
     !(still_ours && secrets.delete(SecretKey::GatewayAccount).is_err())
+}
+
+/// Tests: signs `secrets` in as `record` (the account item stays named only here, archtest R14).
+#[cfg(test)]
+pub(crate) fn store_for_test(secrets: &dyn SecretStore, record: &AccountRecord) {
+    let _ = secrets.put(SecretKey::GatewayAccount, record.encode());
 }
 
 /// Development path of fogar-agentd (`store-key` + `run --gateway`): a token stored as the

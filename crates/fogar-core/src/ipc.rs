@@ -398,9 +398,14 @@ async fn serve<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers>(mut c: Con
             // `TextAccepted` / `TurnCancelSent` mean "accepted by the agent", NOT "delivered to
             // the gateway": the conversation view carries the real outcome (an uplink failure
             // ends the turn there as `Error` / `Interrupted`).
-            // shortcut: the v7 actions still missing are refused "not yet" until the engine does
-            // them (PR 4b Task 2, in pieces).
-            IpcRequest::SetNotifyDevice { .. } => IpcResponse::Refused { reason: "not yet" },
+            IpcRequest::SetNotifyDevice { on } => {
+                let within = c.limits.rest_wait;
+                match c.ask_within(within, |tx| Command::SetNotify(on, tx)).await {
+                    Some(Ok(())) => IpcResponse::NotifyDeviceSet,
+                    Some(Err(r)) => IpcResponse::ActionRefused(r),
+                    None => BUSY,
+                }
+            }
             IpcRequest::LoadOlder => {
                 let within = c.limits.rest_wait;
                 match c.ask_within(within, Command::LoadOlder).await {

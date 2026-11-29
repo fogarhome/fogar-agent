@@ -899,14 +899,21 @@ fn body_error(body: &Value, allowed: &[&str]) -> Option<HookReply> {
 }
 
 impl State {
-    /// `GET /auth/me` (`_me`). GUESSED: the scopes are the login's grant (both): `missing_scope`
-    /// models a scope taken away after `/auth/me` was read, so it changes only the 403s. The
-    /// undocumented `device` is left out (clients ignore it).
+    /// `GET /auth/me` (`_me`): the device's effective scopes, so a scope taken away
+    /// (`missing_scope`) shows here as well as in the 403s. The undocumented `device` is left out
+    /// (clients ignore it).
     fn me_json(&self) -> Value {
+        let mut scopes = Vec::new();
+        if !self.auth.no_read {
+            scopes.push("conversations:read");
+        }
+        if !self.auth.no_write {
+            scopes.push("conversations:write");
+        }
         json!({
             "user": {"id": "u-1", "username": "sito", "display_name": "Sito", "role": "member"},
             "home": {"id": "h-1", "name": "Casa"},
-            "scopes": ["conversations:read", "conversations:write"],
+            "scopes": scopes,
             "notify_client_id": self.notify,
         })
     }

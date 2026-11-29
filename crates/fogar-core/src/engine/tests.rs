@@ -13,8 +13,7 @@ use crate::{
 };
 use fogar_ports::{
     gateway::GatewayAddr,
-    ipc::{CaptureGesture, MessageState, TurnOutcome, ViewEntry},
-    secrets::{SecretKey, SecretStore},
+    ipc::{CaptureGesture, MessageState, TurnOutcome, TurnSource, ViewEntry},
 };
 use fogar_proto::events::decode_event;
 use fogar_testkit::{
@@ -40,11 +39,14 @@ fn rig_with(setup: impl FnOnce(&EventsHub, &HttpRoutes)) -> Rig {
     let hub = EventsHub::new();
     hub.install(&routes);
     setup(&hub, &routes);
+    // Signed in as the hub's own device (`notify_client_id` names it).
     let secrets = MemorySecretStore::default();
-    secrets
-        .put(SecretKey::GatewayClientKey, "k".to_owned().into())
-        .unwrap();
-    account::adopt_stored_token(&secrets, GatewayAddr::parse(GW).unwrap()).unwrap();
+    let record = account::AccountRecord::new(
+        GatewayAddr::parse(GW).unwrap(),
+        "dev-mac".into(),
+        "k".to_owned().into(),
+    );
+    account::store_for_test(&secrets, &record);
     let mic = FakeMic::healthy();
     let speaker = FakeSpeaker::healthy();
     let agent = crate::agent::start_for_test(
@@ -135,6 +137,9 @@ impl Rig {
     }
     async fn older(&self) -> Option<Result<Box<OlderPage>, ActionRefusal>> {
         self.cmd(Command::LoadOlder).await
+    }
+    async fn set_notify(&self, on: bool) -> Option<Result<(), ActionRefusal>> {
+        self.cmd(|tx| Command::SetNotify(on, tx)).await
     }
     async fn withdraw(&self, id: &str) -> Option<Result<(), ActionRefusal>> {
         self.cmd(|tx| Command::Withdraw(id.into(), tx)).await
@@ -511,15 +516,14 @@ async fn push_audio_never_plays() {
 }
 
 /// PR 3 carry-over: `403 missing_scope` on a write is posted once, shown as failed, and every
-/// later write is refused without a call.
+/// later write is refused without a call. The scope goes after `/auth/me` was read (the hub's
+/// `/auth/me` reports the effective scopes, review M1: from the start it refuses up front).
 #[tokio::test(start_paused = true)]
 async fn missing_scope_on_send_is_refused_once() {
-    let mut r = rig_with(|hub, _| {
-        hub.seed_conversation("c-1", "Serie");
-        hub.missing_scope(Scope::Write);
-    });
+    let mut r = rig_with(|hub, _| hub.seed_conversation("c-1", "Serie"));
     r.ready().await;
     r.open("c-1").await;
+    r.hub.missing_scope(Scope::Write);
     assert_eq!(r.send("hola").await, Some(Ok(())));
     eventually("failed", || {
         r.health.conversation().entries.last().is_some_and(|e| {
@@ -796,6 +800,11 @@ struct Alone {
     in_tx: mpsc::Sender<Inbound>,
     cmd_tx: mpsc::Sender<Command>,
     chat: watch::Receiver<Chat>,
+    conv: watch::Receiver<ConversationView>,
+    /// What the engine asks of the link (`/events?audio=1`).
+    audio: watch::Receiver<bool>,
+    mic: FakeMic,
+    speaker: FakeSpeaker,
     stats: Arc<Stats>,
     stop: CancellationToken,
     tasks: JoinSet<()>,
@@ -806,9 +815,10 @@ fn alone(routes: &HttpRoutes) -> Alone {
     let stats = Arc::new(Stats::default());
     let (in_tx, in_rx) = mpsc::channel(queues::INBOUND);
     let (cmd_tx, cmd_rx) = mpsc::channel::<Command>(queues::ENGINE_COMMANDS);
-    let (conv_tx, _conv) = watch::channel(ConversationView::default());
+    let (conv_tx, conv) = watch::channel(ConversationView::default());
     let (chat_tx, chat) = watch::channel(Chat::default());
     let (list_tx, _list) = watch::channel(Vec::new());
+    let (audio_tx, audio) = watch::channel(false);
     let engine = Engine {
         clock: Arc::new(TestClock::new()),
         cfg: cfg.clone(),
@@ -822,9 +832,12 @@ fn alone(routes: &HttpRoutes) -> Alone {
         conv: conv_tx,
         chat: chat_tx,
         list: list_tx,
+        audio: audio_tx,
     };
-    let capture = CaptureGate::new(Arc::new(FakeMic::healthy()), &cfg, stats.clone());
-    let playback = PlaybackGate::new(Arc::new(FakeSpeaker::healthy()), stats.clone());
+    let mic = FakeMic::healthy();
+    let speaker = FakeSpeaker::healthy();
+    let capture = CaptureGate::new(Arc::new(mic.clone()), &cfg, stats.clone());
+    let playback = PlaybackGate::new(Arc::new(speaker.clone()), stats.clone());
     let stop = CancellationToken::new();
     let mut tasks = JoinSet::new();
     tasks.spawn(engine.run(capture, playback, stop.clone()));
@@ -832,20 +845,29 @@ fn alone(routes: &HttpRoutes) -> Alone {
         in_tx,
         cmd_tx,
         chat,
+        conv,
+        audio,
+        mic,
+        speaker,
         stats,
         stop,
         tasks,
     }
 }
 
-fn fresh_up() -> Inbound {
+fn up(resumed: bool) -> Inbound {
     Inbound::Up {
         api: Api {
             addr: GatewayAddr::parse(GW).unwrap(),
             token: "t".to_owned().into(),
+            client_id: "dev-mac".into(),
         },
-        resumed: false,
+        resumed,
     }
+}
+
+fn fresh_up() -> Inbound {
+    up(false)
 }
 
 impl Alone {
@@ -1068,6 +1090,7 @@ async fn no_gateway_sequence_opens_the_microphone_or_sounds() {
             conv: conv_tx,
             chat: chat_tx,
             list: list_tx,
+            audio: watch::channel(false).0,
         };
         let mic = FakeMic::healthy();
         let speaker = FakeSpeaker::healthy();
@@ -1077,13 +1100,7 @@ async fn no_gateway_sequence_opens_the_microphone_or_sounds() {
         let mut tasks = JoinSet::new();
         tasks.spawn(engine.run(capture, playback, stop.clone()));
         let budget = ByteBudget::new(1 << 20);
-        let up = || Inbound::Up {
-            api: Api {
-                addr: GatewayAddr::parse(GW).unwrap(),
-                token: "t".to_owned().into(),
-            },
-            resumed: false,
-        };
+        let up = || up(false);
         in_tx.send(up()).await.unwrap();
         for _ in 0..60 {
             match r.next() % 10 {
@@ -1498,4 +1515,316 @@ async fn older_needs_a_history_id() {
             .is_empty()
     );
     r.stop().await;
+}
+
+/// `/events` requests, in order.
+fn streams(r: &Rig) -> Vec<SeenRequest> {
+    r.calls("GET", "/events")
+}
+
+/// Review focus 4: «Recibir avisos en este Mac» -> `PATCH /auth/me` naming this device; the
+/// stream reopens with `?audio=1` and `Last-Event-ID` as a planned reconnect (no `Down`, the
+/// session stays); off clears it and reopens without audio.
+#[tokio::test(start_paused = true)]
+async fn notify_device_reopens_with_audio() {
+    let mut r = rig();
+    r.ready().await;
+    assert_eq!(r.health.conversation().notify_device, Some(false));
+    assert_eq!(r.set_notify(true).await, Some(Ok(())));
+    let patch = r.calls("PATCH", "/auth/me");
+    let body: serde_json::Value = serde_json::from_slice(&patch[0].body).unwrap();
+    assert_eq!(body, serde_json::json!({"notify_client_id": "dev-mac"}));
+    assert_eq!(r.hub.notify_device().as_deref(), Some("dev-mac"));
+    assert_eq!(r.health.conversation().notify_device, Some(true));
+    eventually("reopened with audio", || {
+        streams(&r).iter().any(|s| s.path == "/events?audio=1")
+    })
+    .await;
+    let s = streams(&r);
+    assert_eq!(s[0].path, "/events");
+    assert_eq!(s[1].path, "/events?audio=1");
+    assert!(s[1].last_event_id.is_some(), "resumes its place");
+    let snap = r.health.snapshot();
+    assert_eq!(
+        (
+            snap.stats.sessions_started,
+            snap.stats.stream_audio_switches
+        ),
+        (1, 1),
+        "planned, not a Down"
+    );
+    assert!(matches!(snap.link, LinkState::Ready { .. }));
+    assert_eq!(r.set_notify(false).await, Some(Ok(())));
+    let patch = r.calls("PATCH", "/auth/me");
+    let body: serde_json::Value = serde_json::from_slice(&patch[1].body).unwrap();
+    assert_eq!(body, serde_json::json!({"notify_client_id": null}));
+    assert_eq!(r.hub.notify_device(), None);
+    assert_eq!(r.health.conversation().notify_device, Some(false));
+    eventually("reopened without", || {
+        streams(&r).last().is_some_and(|s| s.path == "/events")
+    })
+    .await;
+    let snap = r.health.snapshot();
+    assert_eq!(
+        (
+            snap.stats.sessions_started,
+            snap.stats.stream_audio_switches
+        ),
+        (1, 2)
+    );
+    r.stop().await;
+}
+
+/// The development key has no client id: nothing to name, refused without a call.
+#[tokio::test(start_paused = true)]
+async fn notify_device_needs_a_client_id() {
+    let routes = HttpRoutes::fogar();
+    let hub = EventsHub::new();
+    hub.install(&routes);
+    let a = alone(&routes);
+    let mut dev = up(false);
+    if let Inbound::Up { api, .. } = &mut dev {
+        api.client_id = String::new();
+    }
+    a.in_tx.send(dev).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(a.conv.borrow().notify_device, Some(false));
+    let (tx, rx) = oneshot::channel();
+    a.cmd_tx.send(Command::SetNotify(true, tx)).await.unwrap();
+    assert_eq!(rx.await.unwrap(), Err(ActionRefusal::NotReady));
+    assert!(routes.seen().iter().all(|s| s.method != "PATCH"));
+    a.stop().await;
+}
+
+/// Review focus 4: with this Mac as the notification device a push's text shows in its
+/// conversation (and marks the list); its `audio` reaches the link and is dropped, never played.
+#[tokio::test(start_paused = true)]
+async fn push_text_shows_and_audio_never_plays() {
+    let mut r = rig_with(|hub, _| {
+        hub.seed_conversation("c-1", "uno");
+        hub.seed_conversation("c-2", "dos");
+        hub.set_notify_device(Some("dev-mac"));
+    });
+    r.ready().await;
+    eventually("audio stream", || {
+        streams(&r).iter().any(|s| s.path == "/events?audio=1")
+    })
+    .await;
+    assert_eq!(r.health.conversation().notify_device, Some(true));
+    r.open("c-1").await;
+    assert_eq!(r.health.chat().list[0].id, "c-2");
+    r.hub.push("c-1", "recordatorio", true);
+    eventually("shown", || {
+        r.last_turn()
+            .is_some_and(|t| t.source == TurnSource::Push && t.reply == "recordatorio")
+    })
+    .await;
+    assert_eq!(
+        r.health.chat().list[0].id,
+        "c-1",
+        "marked: moved to the top"
+    );
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    assert_eq!(r.health.snapshot().stats.events_audio_dropped, 1);
+    assert_eq!(r.speaker.snapshot().opens, 0);
+    assert_eq!(r.mic.opens(), 0);
+    r.stop().await;
+}
+
+/// The 25 s rotation stays invisible with the notification device on: every reopen keeps
+/// `?audio=1`, the session never changes, nothing is fetched again.
+#[tokio::test(start_paused = true)]
+async fn rotation_still_invisible_with_notify() {
+    let mut r = rig_with(|hub, _| {
+        hub.seed_conversation("c-1", "Serie");
+        hub.set_notify_device(Some("dev-mac"));
+    });
+    r.ready().await;
+    eventually("audio stream", || {
+        streams(&r).iter().any(|s| s.path == "/events?audio=1")
+    })
+    .await;
+    let count = |r: &Rig| {
+        (
+            r.calls("GET", "/auth/me").len(),
+            r.calls("GET", "/conversations/agents").len(),
+            r.routes
+                .seen()
+                .iter()
+                .filter(|s| s.path == "/conversations")
+                .count(),
+        )
+    };
+    let before = count(&r);
+    tokio::time::sleep(Duration::from_secs(600)).await;
+    assert_eq!(count(&r), before, "rotations fetch nothing");
+    let s = streams(&r);
+    assert!(s.len() > 20, "{}", s.len());
+    assert!(s[1..].iter().all(|s| s.path == "/events?audio=1"));
+    let snap = r.health.snapshot();
+    assert_eq!(snap.stats.sessions_started, 1);
+    assert_eq!(snap.stats.stream_audio_switches, 1);
+    assert!(matches!(snap.link, LinkState::Ready { .. }));
+    r.stop().await;
+}
+
+// ---- property: nothing plays without a future `listen` ----------------------------------
+
+#[derive(Debug, Clone)]
+enum Step {
+    Up(bool),
+    Down,
+    Resync,
+    SignedOut,
+    Ev(usize),
+    Notify(bool),
+    Send(bool),
+    Withdraw,
+    Older,
+    New,
+    Open,
+    Wait(u64),
+}
+
+/// `/events` data: push turns with audio, other turns, messages, oddities.
+const EVENTS: &[&str] = &[
+    r#"{"type":"turn_start","turn_id":"p-1","conversation":"c-1","origin":"push","by":null}"#,
+    r#"{"type":"token","turn_id":"p-1","conversation":"c-1","text":"aviso"}"#,
+    r#"{"type":"audio","turn_id":"p-1","conversation":"c-1","data":"AAAA"}"#,
+    r#"{"type":"turn_end","turn_id":"p-1","conversation":"c-1","reason":"done"}"#,
+    r#"{"type":"turn_start","turn_id":"t-1","conversation":"c-1","origin":"user","by":{"device_id":"d","name":"Cocina","self":false}}"#,
+    r#"{"type":"token","turn_id":"t-1","conversation":"c-1","text":"hola"}"#,
+    r#"{"type":"audio","turn_id":"t-1","data":"AAAA"}"#,
+    r#"{"type":"message","id":"run-1","conversation":"c-1","text":"x","state":"pending","from":{"source":"device","self":true}}"#,
+    r#"{"type":"message","id":"run-1","conversation":"c-1","text":"x","state":"withdrawn","from":{"source":"device","self":true}}"#,
+    r#"{"type":"error","code":"TURN_ERROR","message":"x","turn_id":"t-1","conversation":"c-1"}"#,
+    r#"{"type":"start_recording","open_mic":true}"#,
+    r#"not json {{"#,
+];
+
+fn step() -> impl proptest::strategy::Strategy<Value = Step> {
+    use proptest::prelude::*;
+    prop_oneof![
+        1 => any::<bool>().prop_map(Step::Up),
+        1 => Just(Step::Down),
+        1 => Just(Step::Resync),
+        1 => Just(Step::SignedOut),
+        4 => (0..EVENTS.len()).prop_map(Step::Ev),
+        2 => any::<bool>().prop_map(Step::Notify),
+        1 => any::<bool>().prop_map(Step::Send),
+        1 => Just(Step::Withdraw),
+        1 => Just(Step::Older),
+        1 => Just(Step::New),
+        1 => Just(Step::Open),
+        1 => (0..30_000u64).prop_map(Step::Wait),
+    ]
+}
+
+/// Runs `steps` against the engine over a hub where this device is (or becomes) the
+/// notification device; `true` when notify was on at some point.
+async fn run_steps(steps: Vec<Step>) -> (bool, Alone) {
+    let routes = HttpRoutes::fogar();
+    let hub = EventsHub::new();
+    hub.install(&routes);
+    hub.seed_conversation("c-1", "Serie");
+    hub.set_notify_device(Some("dev-mac"));
+    let a = alone(&routes);
+    let budget = ByteBudget::new(1 << 20);
+    let mut was_on = false;
+    a.in_tx.send(up(false)).await.unwrap();
+    for (n, s) in steps.into_iter().enumerate() {
+        let ask = |make: Box<dyn FnOnce() -> Command>| {
+            let _ = a.cmd_tx.try_send(make());
+        };
+        match s {
+            Step::Up(resumed) => a.in_tx.send(up(resumed)).await.unwrap(),
+            Step::Down => a.in_tx.send(Inbound::Down).await.unwrap(),
+            Step::Resync => a.in_tx.send(Inbound::Resync).await.unwrap(),
+            Step::SignedOut => a.in_tx.send(Inbound::SignedOut).await.unwrap(),
+            Step::Ev(i) => {
+                let json = EVENTS[i];
+                let charge = budget.try_charge(json.len()).unwrap();
+                let ev = Inbound::Event {
+                    ev: decode_event(json),
+                    id: Some(2_000_000 + n as u64),
+                    bytes: json.len(),
+                    charge,
+                };
+                a.in_tx.send(ev).await.unwrap();
+            }
+            Step::Notify(on) => ask(Box::new(move || {
+                Command::SetNotify(on, oneshot::channel().0)
+            })),
+            Step::Send(now) => ask(Box::new(move || {
+                Command::SendText("hola".into(), now, oneshot::channel().0)
+            })),
+            Step::Withdraw => ask(Box::new(|| {
+                Command::Withdraw("run-1".into(), oneshot::channel().0)
+            })),
+            Step::Older => ask(Box::new(|| Command::LoadOlder(oneshot::channel().0))),
+            Step::New => ask(Box::new(|| Command::New(None, oneshot::channel().0))),
+            Step::Open => ask(Box::new(|| {
+                Command::Open("c-1".into(), oneshot::channel().0)
+            })),
+            Step::Wait(ms) => tokio::time::sleep(Duration::from_millis(ms)).await,
+        }
+        tokio::task::yield_now().await;
+        was_on |= *a.audio.borrow();
+    }
+    tokio::time::sleep(Duration::from_secs(30)).await;
+    assert_eq!(budget.in_use(), 0, "every charge released");
+    (was_on, a)
+}
+
+proptest::proptest! {
+    #![proptest_config(proptest::prelude::ProptestConfig::with_cases(48))]
+    /// Review focus 4 (property): no sequence of `/events` events (push turns and `audio`
+    /// included, with the notification device on or off) and IPC commands other than a future
+    /// `listen` makes the speaker play, nor opens the microphone.
+    #[test]
+    fn no_event_sequence_without_listen_plays(steps in proptest::collection::vec(step(), 1..60)) {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .start_paused(true)
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let (_was_on, a) = run_steps(steps).await;
+            assert_eq!(a.speaker.snapshot().opens, 0);
+            assert_eq!(a.mic.opens(), 0);
+            a.stop().await;
+        });
+    }
+}
+
+/// Review M1: a device without the write scope is read-only from its `/auth/me` (no write is
+/// even tried) and stays so after a resync.
+#[tokio::test(start_paused = true)]
+async fn read_only_from_auth_me_stays_after_a_resync() {
+    let mut r = rig_with(|hub, _| {
+        hub.seed_conversation("c-1", "Serie");
+        hub.missing_scope(Scope::Write);
+    });
+    r.ready().await;
+    assert!(r.health.conversation().read_only);
+    r.open("c-1").await;
+    assert_eq!(r.send("hola").await, Some(Err(TextRefusal::MissingScope)));
+    r.hub.go_silent();
+    r.hub.other_device_send("c-1", "perdido");
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    r.hub.forget_buffer();
+    eventually("resync", || r.health.snapshot().stats.events_resync == 1).await;
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert!(r.health.conversation().read_only);
+    assert!(r.calls("POST", "/").is_empty());
+    r.stop().await;
+}
+
+/// The property's runs do reach the notify-on state (it is not vacuous).
+#[tokio::test(start_paused = true)]
+async fn the_property_reaches_notify_on() {
+    let (was_on, a) = run_steps(vec![Step::Wait(500), Step::Ev(2), Step::Ev(0)]).await;
+    assert!(was_on);
+    assert_eq!(a.speaker.snapshot().opens, 0);
+    a.stop().await;
 }

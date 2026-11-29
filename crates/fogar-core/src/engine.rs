@@ -49,7 +49,7 @@ use fogar_ports::{
     },
 };
 use fogar_proto::{
-    account::{ApiError, Me, Scope},
+    account::{ApiError, Me, Scope, UpdateMe},
     conversations::{
         Agents, Conversation, ConversationState, CreateConversation, History, PostMessage,
     },
@@ -89,6 +89,8 @@ pub(crate) enum Command {
     New(Option<String>, oneshot::Sender<Result<(), ActionRefusal>>),
     /// The page of history before the open conversation's cursor; answered after the call.
     LoadOlder(OlderReply),
+    /// Make this Mac the person's notification device (or clear it); answered after the call.
+    SetNotify(bool, oneshot::Sender<Result<(), ActionRefusal>>),
     /// The person pressed the microphone button (only `ipc.rs` can build the `Start`). `owner`
     /// closes when the connection that asked goes away.
     CaptureStart {
@@ -115,6 +117,7 @@ impl std::fmt::Debug for Command {
                 write!(f, "New({agent:?})")
             }
             Command::LoadOlder(_) => f.write_str("LoadOlder"),
+            Command::SetNotify(on, _) => write!(f, "SetNotify({on})"),
             Command::CaptureStart { start, .. } => write!(f, "CaptureStart({start:?})"),
             Command::CaptureEnd(then, _) => write!(f, "CaptureEnd({then:?})"),
             Command::RequestMicPermission(_) => f.write_str("RequestMicPermission"),
@@ -136,6 +139,9 @@ pub(crate) struct Engine<C, H> {
     pub(crate) chat: watch::Sender<Chat>,
     /// The list as the UI draws it (its own watch: a token never wakes a list subscriber).
     pub(crate) list: watch::Sender<Vec<ConversationSummary>>,
+    /// This Mac is the notification device: the link opens `/events?audio=1`. Push audio is
+    /// still dropped by the link (S4b); nothing here feeds the playback gate.
+    pub(crate) audio: watch::Sender<bool>,
 }
 
 /// What a REST call was for. Holds the user's text for a write (never printed).
@@ -171,13 +177,19 @@ enum Job {
     Withdraw {
         reply: oneshot::Sender<Result<(), ActionRefusal>>,
     },
+    /// `PATCH /auth/me {notify_client_id}`; the waiting replies are in `State`.
+    UpdateMe,
 }
 
 impl Job {
     fn is_write(&self) -> bool {
         matches!(
             self,
-            Job::Send { .. } | Job::Create { .. } | Job::Cancel | Job::Withdraw { .. }
+            Job::Send { .. }
+                | Job::Create { .. }
+                | Job::Cancel
+                | Job::Withdraw { .. }
+                | Job::UpdateMe
         )
     }
 }
@@ -222,6 +234,12 @@ struct State {
     /// One older page at a time; the `LoadOlder`s asked meanwhile wait for the same page
     /// (≤ `IPC_MAX_CONNS`, more are refused busy).
     older_waiters: Vec<OlderReply>,
+    /// This Mac is (`Some(true)`) the person's notification device, per the last `/auth/me`.
+    notify: Option<bool>,
+    /// One `PATCH /auth/me` at a time, for `notify_on`; the same choice asked meanwhile waits
+    /// for it (≤ `IPC_MAX_CONNS`), the other one is refused busy.
+    notify_waiters: Vec<oneshot::Sender<Result<(), ActionRefusal>>>,
+    notify_on: bool,
     /// When the last refresh asked by an unknown conversation was due.
     unknown_refreshed: Option<Mono>,
     reopen_at: Option<Mono>,
@@ -270,6 +288,9 @@ impl<C: Clock, H: GatewayHttp> Engine<C, H> {
             agents_again: false,
             new_agent: None,
             older_waiters: Vec::new(),
+            notify: None,
+            notify_waiters: Vec::new(),
+            notify_on: false,
             unknown_refreshed: None,
             reopen_at: None,
             creating: false,
@@ -335,6 +356,72 @@ impl<C: Clock, H: GatewayHttp> Engine<C, H> {
         let r = st.write_denied;
         self.conv
             .send_if_modified(|v| conversation::set_read_only(v, r));
+    }
+
+    /// The view says whether this Mac is the notification device (unknown while offline); the
+    /// link asks for push audio while it is (it reopens only when that changes).
+    fn publish_notify(&self, st: &State) {
+        let shown = st.notify.filter(|_| st.online);
+        self.conv
+            .send_if_modified(|v| conversation::set_notify(v, shown));
+        // Unknown (a fresh link before its `/auth/me`) keeps the stream as it is: one reopen
+        // less when nothing changed. A sign-out clears it (`set_audio`).
+        if let Some(on) = st.notify {
+            self.set_audio(on);
+        }
+    }
+
+    fn set_audio(&self, on: bool) {
+        self.audio.send_if_modified(|a| {
+            let changed = *a != on;
+            *a = on;
+            changed
+        });
+    }
+
+    /// `/auth/me` (or its `PATCH`) said who the notification device is.
+    fn on_me(&self, st: &mut State, me: &Me) {
+        let ours = st.api.as_ref().map(|a| a.client_id.as_str());
+        st.notify =
+            Some(ours.is_some_and(|c| !c.is_empty() && me.notify_client_id.as_deref() == Some(c)));
+        self.publish_notify(st);
+    }
+
+    /// `SetNotifyDevice`: `PATCH /auth/me` naming this device, or `null`.
+    fn set_notify(
+        &self,
+        st: &mut State,
+        on: bool,
+        reply: oneshot::Sender<Result<(), ActionRefusal>>,
+    ) {
+        if !st.notify_waiters.is_empty() {
+            if on == st.notify_on && st.notify_waiters.len() < queues::IPC_MAX_CONNS {
+                st.notify_waiters.push(reply);
+            } else {
+                let _ = reply.send(Err(ActionRefusal::Busy));
+            }
+            return;
+        }
+        let id = st
+            .api
+            .as_ref()
+            .map(|a| a.client_id.clone())
+            .unwrap_or_default();
+        // The development key has no client id: nothing to name.
+        if !st.online || id.is_empty() {
+            let _ = reply.send(Err(ActionRefusal::NotReady));
+            return;
+        }
+        let body = serde_json::to_vec(&UpdateMe {
+            notify_client_id: on.then_some(Cow::Borrowed(id.as_str())),
+        });
+        let started = body.is_ok_and(|b| self.call(st, Job::UpdateMe, HttpCall::UpdateMe, Some(b)));
+        if started {
+            st.notify_on = on;
+            st.notify_waiters.push(reply);
+        } else {
+            let _ = reply.send(Err(ActionRefusal::Busy));
+        }
     }
 
     fn publish_activity(&self, st: &State) {
@@ -673,6 +760,11 @@ impl<C: Clock, H: GatewayHttp> Engine<C, H> {
                     self.load_older(st, reply);
                 }
             }
+            Command::SetNotify(on, reply) => {
+                if !reply.is_closed() {
+                    self.set_notify(st, on, reply);
+                }
+            }
             Command::New(agent, reply) => {
                 if reply.is_closed() {
                     return;
@@ -793,6 +885,8 @@ impl<C: Clock, H: GatewayHttp> Engine<C, H> {
                     st.new_agent = None;
                     // The page of a lost epoch is never answered (its call is dropped).
                     st.older_waiters.clear();
+                    st.notify_waiters.clear();
+                    st.notify = None;
                     st.creating = false;
                     st.write_denied = false;
                     // Nothing shown may come from before (another account, a lost place): the
@@ -817,11 +911,14 @@ impl<C: Clock, H: GatewayHttp> Engine<C, H> {
                     // An open that failed while offline (no retry timer then) goes on now.
                     self.reopen(st);
                 }
+                // Known again once online (a fresh link: unknown until its `/auth/me`).
+                self.publish_notify(st);
             }
             Inbound::Down => {
                 // The open turns stay: a resumed stream replays what was missed (or `resync`).
                 st.online = false;
                 self.close_take(st);
+                self.publish_notify(st);
             }
             Inbound::SignedOut => {
                 st.online = false;
@@ -838,12 +935,16 @@ impl<C: Clock, H: GatewayHttp> Engine<C, H> {
                 st.agents_again = false;
                 st.new_agent = None;
                 st.older_waiters.clear();
+                st.notify_waiters.clear();
+                st.notify = None;
                 st.list_at = None;
                 st.reopen_at = None;
                 st.creating = false;
                 st.write_denied = false;
                 self.close_take(st);
                 self.publish_read_only(st);
+                self.publish_notify(st);
+                self.set_audio(false);
                 self.conv
                     .send_if_modified(|v| conversation::set_agents(v, None));
                 self.store(|c| ((), c.clear()));
@@ -985,14 +1086,32 @@ impl<C: Clock, H: GatewayHttp> Engine<C, H> {
             Job::Me => {
                 st.me_in_flight = false;
                 // Unknown scopes (an old gateway, an odd body) deny nothing.
-                if let Some(me) = reply.as_ref().and_then(decode::<Me>)
-                    && !me.scopes.is_empty()
-                {
-                    st.write_denied = !me.scopes.contains(&Scope::ConversationsWrite);
-                    self.publish_read_only(st);
+                if let Some(me) = reply.as_ref().and_then(decode::<Me>) {
+                    if !me.scopes.is_empty() {
+                        st.write_denied = !me.scopes.contains(&Scope::ConversationsWrite);
+                        self.publish_read_only(st);
+                    }
+                    self.on_me(st, &me);
                 }
                 if std::mem::take(&mut st.me_again) && st.write_denied {
                     self.refresh_me(st);
+                }
+            }
+            Job::UpdateMe => {
+                let waiters = std::mem::take(&mut st.notify_waiters);
+                let me = reply.as_ref().and_then(decode::<Me>);
+                if let Some(me) = &me {
+                    self.on_me(st, me);
+                }
+                // `422 invalid_notify_device` (not one of the person's devices now), offline or
+                // no answer: not done.
+                let answer = if me.is_some() {
+                    Ok(())
+                } else {
+                    Err(ActionRefusal::NotReady)
+                };
+                for w in waiters {
+                    let _ = w.send(answer);
                 }
             }
             Job::State { id, seq } if seq == st.open_seq => {

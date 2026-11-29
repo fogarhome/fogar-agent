@@ -16,7 +16,10 @@
 //!   within `rotation_grace`, nothing above the link sees it (no `Down`, no `Up`, no state or
 //!   status change). Anything else is a real `Down`, then the jittered backoff.
 //! - `resync` events and oversize events (skipped by the reader) ask the engine to re-fetch
-//!   (`Inbound::Resync`). Push `audio` is dropped here (counted): nothing plays in 4a.
+//!   (`Inbound::Resync`). Push `audio` is dropped here (counted): nothing plays until S4b.
+//! - Notification device (PR 4b): the engine's `audio` watch picks `/events` or
+//!   `/events?audio=1`; a change reopens the stream at once with `Last-Event-ID`, the same
+//!   planned path as a rotation (no `Down`, no `Up`).
 //!
 //! Ownership: ONE supervisor task, no per-stream task: the body is read inline and dropped (the
 //! connection closes) when the stream ends. Cancellation: `egress` drops the stream and stops.
@@ -53,6 +56,8 @@ use tokio_util::sync::CancellationToken;
 pub(crate) struct Api {
     pub(crate) addr: GatewayAddr,
     pub(crate) token: SecretString,
+    /// This device (`notify_client_id` names it); empty = unknown (development key).
+    pub(crate) client_id: String,
 }
 
 impl std::fmt::Debug for Api {
@@ -167,6 +172,11 @@ pub(crate) struct LinkCtx<C, H> {
     pub(crate) reconnect: watch::Receiver<()>,
     /// Same reason as `_account_keep` (and there is no IPC sender at all without an IPC port).
     pub(crate) _reconnect_keep: watch::Sender<()>,
+    /// `true`: open `/events?audio=1` (this Mac is the notification device; set by the engine).
+    /// A change reopens the stream like a planned rotation (no `Down`).
+    pub(crate) audio: watch::Receiver<bool>,
+    /// Same reason as `_account_keep`.
+    pub(crate) _audio_keep: watch::Sender<bool>,
 }
 
 /// Why an attempt ended.
@@ -222,12 +232,16 @@ struct Stream<B> {
     ready_id: Option<u64>,
     /// Items that came after `ready` in the same chunk.
     rest: Vec<Item>,
+    /// Opened with `?audio=1`.
+    audio: bool,
 }
 
 /// How a read loop ended.
 enum ReadEnd {
     /// The gateway ended the stream cleanly.
     Eof,
+    /// The audio choice changed: reopen at once, like a rotation.
+    Switch,
     Other(Outcome),
 }
 
@@ -460,6 +474,7 @@ impl<C: Clock, H: GatewayHttp> LinkCtx<C, H> {
         let api = Api {
             addr: record.address().clone(),
             token: record.token().clone(),
+            client_id: record.client_id().to_owned(),
         };
         if !self
             .forward(in_tx, Inbound::Up { api, resumed }, egress)
@@ -479,6 +494,8 @@ impl<C: Clock, H: GatewayHttp> LinkCtx<C, H> {
             stable |= lasted >= self.cfg.stable_stream;
             match end {
                 ReadEnd::Eof if lasted >= self.cfg.stable_stream => {}
+                // Planned too: the notification device was switched on or off.
+                ReadEnd::Switch => Stats::inc(&self.stats.stream_audio_switches),
                 // EOF of a short stream: not a rotation, back off.
                 ReadEnd::Eof => break Outcome::Ended,
                 ReadEnd::Other(o) => break o,
@@ -522,7 +539,8 @@ impl<C: Clock, H: GatewayHttp> LinkCtx<C, H> {
         let clock = &*self.clock;
         let mut account = self.account.clone();
         let resume = last_id.map(|n| n.to_string());
-        let call = HttpCall::Events { audio: false };
+        let audio = *self.audio.borrow();
+        let call = HttpCall::Events { audio };
         let open = self.http.open_stream(
             record.address(),
             &call,
@@ -603,6 +621,7 @@ impl<C: Clock, H: GatewayHttp> LinkCtx<C, H> {
                 opened,
                 ready_id: id,
                 rest,
+                audio,
             });
         }
     }
@@ -617,6 +636,7 @@ impl<C: Clock, H: GatewayHttp> LinkCtx<C, H> {
     ) -> ReadEnd {
         let clock = &*self.clock;
         let mut account = self.account.clone();
+        let mut audio = self.audio.clone();
         let mut items = std::mem::take(&mut s.rest);
         loop {
             for item in items.drain(..) {
@@ -624,10 +644,15 @@ impl<C: Clock, H: GatewayHttp> LinkCtx<C, H> {
                     return ReadEnd::Other(self.not_delivered(in_tx, egress));
                 }
             }
+            if *audio.borrow_and_update() != s.audio {
+                return ReadEnd::Switch;
+            }
             let chunk = tokio::select! {
                 biased;
                 () = egress.cancelled() => return ReadEnd::Other(Outcome::Shutdown),
                 _ = account.changed() => return ReadEnd::Other(Outcome::AccountChanged),
+                // Never closed (`_audio_keep`); the value is compared at the top.
+                _ = audio.changed() => continue,
                 c = deadline(clock, self.cfg.events_read_timeout, s.body.chunk()) => c,
             };
             match chunk {
@@ -831,7 +856,10 @@ mod tests {
         });
         let (account_keep, account) = watch::channel(());
         let (reconnect_keep, reconnect) = watch::channel(());
+        let (audio_keep, audio) = watch::channel(false);
         let ctx = LinkCtx {
+            audio,
+            _audio_keep: audio_keep,
             clock: clock.clone(),
             http: Arc::new(FakeGatewayHttp::new(routes)),
             secrets,
