@@ -1272,6 +1272,11 @@ impl<C: Clock, H: GatewayHttp> Engine<C, H> {
                             let changed = c.on_history(&id, h);
                             (changed, changed)
                         });
+                        // History is back: a later loss of it may be read again (the guard is
+                        // only for re-reads that bring none).
+                        if self.chat.borrow().shows_history() {
+                            st.reread_seq = None;
+                        }
                     }
                     None => self.open_failed(st, class),
                 }

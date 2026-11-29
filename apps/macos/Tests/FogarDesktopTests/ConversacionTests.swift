@@ -785,6 +785,33 @@ nonisolated func agenteConversacion(_ registro: Registro, inicial: WireConversat
         #expect(conv.aviso == nil)
     }
 
+    /// Automatic loads stay quiet: `busy` keeps paging on (no notice), `no_history_id` stops it
+    /// (no notice), and neither clears a notice already shown.
+    @Test func lasCargasAutomaticasNoAvisan() async throws {
+        let registro = Registro()
+        let base = agenteConversacion(registro, inicial: vista(entradas: [.message(mensaje("dos"))], masAntiguos: true, desde: nil))
+        let agent = try FakeAgent { req in
+            if case .sendText = req { return [.refused(WireRefused(reason: "not_ready"))] }
+            if case .loadOlder = req {
+                registro.anotar(req)
+                let n = registro.pedidos.filter { if case .loadOlder = $0 { true } else { false } }.count
+                return [.actionRefused(WireActionRefused(reason: n == 1 ? .busy : .noHistoryId))]
+            }
+            return base(req)
+        }
+        let (link, conv) = try await conectar(agent)
+        defer { link.stop() }
+        #expect(await esperar { conv.hayMasAntiguos })
+        conv.texto = "uno"
+        await conv.enviar()
+        let antes = conv.aviso
+        #expect(antes != nil, "a notice of its own")
+        await conv.verMasAntiguos()
+        #expect(conv.aviso == antes && conv.hayMasAntiguos, "busy: quiet, still on")
+        await conv.verMasAntiguos()
+        #expect(conv.aviso == antes && !conv.hayMasAntiguos, "no_history_id: quiet, stopped")
+    }
+
     /// Quick repeated side requests go one at a time: never more than one extra connection.
     @Test func lasPeticionesAparteVanDeUnaEnUna() async throws {
         let registro = Registro()

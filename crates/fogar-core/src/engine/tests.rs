@@ -1652,6 +1652,22 @@ async fn all_history_pushed_out_reads_it_again() {
         .chain((0..22).flat_map(|i| [format!("v{i:03}"), "turn".to_owned()]))
         .collect();
     assert_eq!(all, want, "no gap, no repeat");
+    // Re-review M: the re-read brought history back, so losing it again in the same open (a
+    // second long stretch, another relaunch) is read again too, never `NoHistoryId`.
+    for i in 22..44 {
+        r.send(&format!("v{i:03}")).await.unwrap().unwrap();
+        let mine = format!("v{i:03}");
+        eventually("answered", || {
+            r.shown()
+                .last()
+                .is_some_and(|(m, a)| *m == mine && !a.is_empty())
+                && r.last_turn().is_some_and(|t| t.outcome.is_some())
+        })
+        .await;
+    }
+    assert_eq!(r.health.conversation().older_from, None);
+    let p = r.older().await.unwrap().unwrap();
+    assert!(p.has_more, "read again once more");
     r.stop().await;
 }
 
