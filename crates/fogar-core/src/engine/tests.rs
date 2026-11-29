@@ -129,6 +129,13 @@ impl Rig {
         tokio::time::sleep(Duration::from_millis(1)).await;
         r
     }
+    async fn new_conv(&self, agent: Option<&str>) -> Option<Result<(), ActionRefusal>> {
+        self.cmd(|tx| Command::New(agent.map(str::to_owned), tx))
+            .await
+    }
+    async fn older(&self) -> Option<Result<Box<OlderPage>, ActionRefusal>> {
+        self.cmd(Command::LoadOlder).await
+    }
     async fn withdraw(&self, id: &str) -> Option<Result<(), ActionRefusal>> {
         self.cmd(|tx| Command::Withdraw(id.into(), tx)).await
     }
@@ -229,7 +236,7 @@ async fn new_conversation_ignores_a_late_open() {
     r.ready().await;
     r.cmd(|tx| Command::Open("c-1".into(), tx)).await.unwrap();
     eventually("opening", || r.health.conversation().id.is_some()).await;
-    r.cmd(Command::New).await.unwrap();
+    r.new_conv(None).await.unwrap().unwrap();
     tokio::time::sleep(Duration::from_secs(30)).await;
     let v = r.health.conversation();
     assert_eq!((v.id, v.entries.len()), (None, 0));
@@ -252,7 +259,7 @@ async fn failed_create_is_shown() {
     })
     .await;
     assert_eq!(r.health.conversation().id, None);
-    r.cmd(Command::New).await.unwrap();
+    r.new_conv(None).await.unwrap().unwrap();
     eventually("cleared", || r.health.conversation().entries.is_empty()).await;
     r.stop().await;
 }
@@ -1278,5 +1285,217 @@ async fn withdraw_after_it_started_is_quiet() {
         r#"{"detail":"Conversation not found"}"#,
     );
     assert_eq!(r.withdraw(&id).await, Some(Err(ActionRefusal::NotReady)));
+    r.stop().await;
+}
+
+/// `GET /conversations/agents` on a fresh link and on a resync only: never per rotation. The
+/// default is kept only when it is in the list.
+#[tokio::test(start_paused = true)]
+async fn agents_fetched_once_per_fresh_link_and_on_resync() {
+    let mut r = rig_with(|hub, _| {
+        hub.seed_conversation("c-1", "Serie");
+        hub.set_agents(&["main", "casa"], "main");
+    });
+    r.ready().await;
+    let v = r.health.conversation();
+    assert_eq!(v.agents, ["main", "casa"]);
+    assert_eq!(v.default_agent.as_deref(), Some("main"));
+    let agents = |r: &Rig| r.calls("GET", "/conversations/agents").len();
+    assert_eq!(agents(&r), 1);
+    tokio::time::sleep(Duration::from_secs(120)).await; // rotations
+    assert_eq!(agents(&r), 1, "rotations fetch nothing");
+    r.hub.go_silent();
+    r.hub.other_device_send("c-1", "perdido");
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    r.hub.forget_buffer();
+    eventually("resync", || r.health.snapshot().stats.events_resync == 1).await;
+    eventually("refetched", || agents(&r) == 2).await;
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    assert_eq!(agents(&r), 2);
+    r.stop().await;
+}
+
+/// «Nueva» with an agent of the list: the create carries it.
+#[tokio::test(start_paused = true)]
+async fn create_with_agent() {
+    let mut r = rig_with(|hub, _| hub.set_agents(&["main", "casa"], "main"));
+    r.ready().await;
+    assert_eq!(r.new_conv(Some("casa")).await, Some(Ok(())));
+    assert_eq!(r.send("hola").await, Some(Ok(())));
+    let creates = r.calls("POST", "/conversations");
+    let body: serde_json::Value = serde_json::from_slice(&creates[0].body).unwrap();
+    assert_eq!(
+        body,
+        serde_json::json!({"agent": "casa", "message": "hola"})
+    );
+    eventually("reply", || r.shown() == [pair("hola", "Hola mundo")]).await;
+    // The choice was for that one: the next «Nueva» without one uses the default.
+    r.new_conv(None).await.unwrap().unwrap();
+    r.send("otra").await.unwrap().unwrap();
+    let creates = r.calls("POST", "/conversations");
+    let body: serde_json::Value = serde_json::from_slice(&creates[1].body).unwrap();
+    assert_eq!(body, serde_json::json!({"message": "otra"}));
+    r.stop().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn create_with_unknown_agent_is_refused_without_a_call() {
+    let mut r = rig_with(|hub, _| hub.set_agents(&["main"], "main"));
+    r.ready().await;
+    assert_eq!(
+        r.new_conv(Some("otro")).await,
+        Some(Err(ActionRefusal::AgentNotAllowed))
+    );
+    assert!(r.calls("POST", "/").is_empty());
+    r.stop().await;
+}
+
+/// Review focus 5: the gateway's `422 agent_not_permitted` shows on the failed create with that
+/// code (no retry).
+#[tokio::test(start_paused = true)]
+async fn agent_not_permitted_is_shown() {
+    let mut r = rig_with(|hub, _| {
+        hub.set_agents(&["main", "casa"], "main");
+        hub.set_allowed_agents(Some(&["casa"]));
+    });
+    r.ready().await;
+    let v = r.health.conversation();
+    assert_eq!(v.agents, ["casa"]);
+    assert_eq!(v.default_agent, None);
+    r.send("hola").await.unwrap().unwrap();
+    eventually("failed", || {
+        matches!(r.health.conversation().entries.as_slice(),
+            [ViewEntry::Message(m)] if m.state == MessageState::Failed
+                && m.error_code.as_deref() == Some("agent_not_permitted"))
+    })
+    .await;
+    tokio::time::sleep(Duration::from_secs(30)).await;
+    assert_eq!(r.calls("POST", "/conversations").len(), 1, "no retry");
+    r.stop().await;
+}
+
+/// The texts of a page, oldest first.
+fn page_texts(p: &OlderPage) -> Vec<String> {
+    p.entries
+        .iter()
+        .map(|e| match e {
+            ViewEntry::Message(m) => m.text.clone(),
+            ViewEntry::Turn(t) => t.reply.clone(),
+            _ => String::new(),
+        })
+        .collect()
+}
+
+/// Review M2: consecutive pages continue where the last one stopped, never overlap, and end
+/// with `has_more: false`; the cursor starts at the oldest entry shown.
+#[tokio::test(start_paused = true)]
+async fn older_pages_are_consecutive() {
+    let mut r = rig_with(|hub, _| {
+        hub.seed_conversation("c-1", "Serie");
+        for i in 0..130 {
+            let role = if i % 2 == 0 { "user" } else { "assistant" };
+            hub.seed_history("c-1", role, &format!("m{i:03}"));
+        }
+    });
+    r.ready().await;
+    r.open("c-1").await;
+    let shown = r.health.conversation();
+    assert!(shown.has_older);
+    assert_eq!(shown.entries.len(), crate::conversation::MAX_ENTRIES);
+    let first = 130 - shown.entries.len();
+    let p1 = r.older().await.unwrap().unwrap();
+    let want: Vec<String> = (first - 50..first).map(|i| format!("m{i:03}")).collect();
+    assert_eq!((page_texts(&p1), p1.has_more), (want, true));
+    assert_eq!(p1.conversation, "c-1");
+    let p2 = r.older().await.unwrap().unwrap();
+    let want: Vec<String> = (0..first - 50).map(|i| format!("m{i:03}")).collect();
+    assert_eq!((page_texts(&p2), p2.has_more), (want, false));
+    assert!(!r.health.conversation().has_older);
+    let pages = |r: &Rig| r.calls("GET", "/conversations/c-1/messages?").len();
+    let calls = pages(&r);
+    let p3 = r.older().await.unwrap().unwrap();
+    assert!(p3.entries.is_empty() && !p3.has_more);
+    assert_eq!(pages(&r), calls, "no call");
+    // Opening again starts over from what it shows.
+    r.open("c-1").await;
+    assert!(r.health.conversation().has_older);
+    let again = r.older().await.unwrap().unwrap();
+    assert_eq!(page_texts(&again), page_texts(&p1));
+    r.stop().await;
+}
+
+/// Review focus 3 / M2: a page of big messages is cut by the engine to its own budget (so the
+/// 64 KiB frame never needs the wire's trim), keeps `has_more`, and the next page goes on from
+/// the oldest message it SENT.
+#[tokio::test(start_paused = true)]
+async fn older_page_fits_one_frame() {
+    let big = |i: usize| format!("m{i:03} {}", "\"".repeat(2 * 1024));
+    let mut r = rig_with(|hub, _| {
+        hub.seed_conversation("c-1", "Serie");
+        for i in 0..60 {
+            hub.seed_history("c-1", "user", &big(i));
+        }
+    });
+    r.ready().await;
+    r.open("c-1").await;
+    let num = |t: &str| t[1..4].parse::<usize>().unwrap();
+    let oldest_shown = match &r.health.conversation().entries[0] {
+        ViewEntry::Message(m) => num(&m.text),
+        e => panic!("{e:?}"),
+    };
+    let p1 = r.older().await.unwrap().unwrap();
+    let cost: usize = page_texts(&p1)
+        .iter()
+        .map(|t| {
+            serde_json::to_string(t).unwrap().len() + crate::conversation::OLDER_ENTRY_OVERHEAD
+        })
+        .sum();
+    assert!(cost <= crate::conversation::OLDER_PAGE_BYTES, "{cost}");
+    assert!(p1.has_more);
+    let n1: Vec<usize> = page_texts(&p1).iter().map(|t| num(t)).collect();
+    assert_eq!(
+        *n1.last().unwrap(),
+        oldest_shown - 1,
+        "right before the view"
+    );
+    assert!(n1.windows(2).all(|w| w[1] == w[0] + 1));
+    let p2 = r.older().await.unwrap().unwrap();
+    let n2: Vec<usize> = page_texts(&p2).iter().map(|t| num(t)).collect();
+    assert_eq!(
+        *n2.last().unwrap(),
+        n1[0] - 1,
+        "goes on from the oldest sent"
+    );
+    r.stop().await;
+}
+
+/// A cursor is a history id: none (OpenClaw gave `id: null`, or the conversation only lived
+/// here) is refused `NoHistoryId`.
+#[tokio::test(start_paused = true)]
+async fn older_needs_a_history_id() {
+    let mut r = rig_with(|hub, _| {
+        hub.seed_conversation("c-1", "Serie");
+        for i in 0..60 {
+            hub.seed_history_without_id("c-1", "user", &format!("m{i:03}"));
+        }
+    });
+    r.ready().await;
+    assert_eq!(
+        r.older().await,
+        Some(Err(ActionRefusal::NotReady)),
+        "nothing open"
+    );
+    r.open("c-1").await;
+    assert!(r.health.conversation().has_older);
+    assert_eq!(r.older().await, Some(Err(ActionRefusal::NoHistoryId)));
+    // Live only: created here, nothing fetched.
+    r.new_conv(None).await.unwrap().unwrap();
+    r.send("hola").await.unwrap().unwrap();
+    eventually("created", || r.shown() == [pair("hola", "Hola mundo")]).await;
+    assert_eq!(r.older().await, Some(Err(ActionRefusal::NoHistoryId)));
+    assert!(
+        r.calls("GET", "/conversations/c-1/messages?limit=50&")
+            .is_empty()
+    );
     r.stop().await;
 }

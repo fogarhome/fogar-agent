@@ -41,12 +41,12 @@ use fogar_ports::{
     audio::MicPermission,
     ipc::{
         CONVERSATION_MAX_TEXT_BYTES, CONVERSATION_MAX_TURNS, ConversationSummary, ConversationView,
-        MessageState, MessageView, Notice, ProgressKind, TurnOutcome, TurnSource, TurnView,
-        ViewEntry,
+        MessageState, MessageView, Notice, OlderPage, ProgressKind, TurnOutcome, TurnSource,
+        TurnView, ViewEntry,
     },
 };
 use fogar_proto::{
-    conversations::{Conversation, ConversationState, History, Role},
+    conversations::{Agents, Conversation, ConversationState, History, HistoryMessage, Role},
     events::{Event, MessageEv, MsgState, TurnStartEv},
     server::{ProgressPhase, TurnEndReason, TurnOrigin},
 };
@@ -64,8 +64,19 @@ pub const MAX_ENTRIES: usize = 2 * CONVERSATION_MAX_TURNS;
 pub const BUFFER_EVENTS: usize = 256;
 /// ... and their bytes (text + a fixed overhead per event).
 pub const BUFFER_BYTES: usize = 64 * 1024;
-/// History asked for when opening (PR 3 carry-over).
+/// History asked for when opening (PR 3 carry-over), and per older page.
 pub const HISTORY_LIMIT: u16 = 50;
+/// An older page's budget: each entry's text as escaped JSON plus [`OLDER_ENTRY_OVERHEAD`].
+/// Well inside `MAX_FRAME_BYTES` (64 KiB), so the wire never trims a page the cursor counted.
+pub const OLDER_PAGE_BYTES: usize = 48 * 1024;
+/// What one page entry costs beyond its text (field names, state, ids).
+pub const OLDER_ENTRY_OVERHEAD: usize = 256;
+// A quarter of the frame stays for the envelope and anything the overhead underestimates.
+const _: () = assert!(OLDER_PAGE_BYTES <= fogar_ports::ipc::MAX_FRAME_BYTES * 3 / 4);
+/// Agents kept from `GET /conversations/agents`, and the longest name (the gateway's
+/// `AGENT_ID_PATTERN` allows 64).
+pub const AGENTS_MAX: usize = 32;
+pub const AGENT_MAX_BYTES: usize = 64;
 
 /// `s` cut to [`ID_MAX_BYTES`] at a char boundary (a gateway id as the store and the view keep
 /// it; the playback gate follows turns by it).
@@ -159,6 +170,8 @@ pub struct MsgEntry {
     pub from_name: Option<String>,
     pub status: MsgStatus,
     pub error_code: Option<String>,
+    /// The history id (OpenClaw's) of a `Past` message: where an older page starts.
+    pub hist_id: Option<String>,
 }
 
 impl std::fmt::Debug for MsgEntry {
@@ -189,6 +202,8 @@ pub struct TurnEntry {
     /// `None` while it runs.
     pub outcome: Option<TurnOutcome>,
     pub error_code: Option<String>,
+    /// The history id of a reply from history.
+    pub hist_id: Option<String>,
 }
 
 impl std::fmt::Debug for TurnEntry {
@@ -295,6 +310,10 @@ pub struct OpenConv {
     /// Oldest first.
     pub entries: Vec<Entry>,
     phase: Phase,
+    /// The history id the next older page starts before (`None`: unknown, `NoHistoryId`).
+    cursor: Option<String>,
+    /// There is older history than what was shown or paged.
+    has_older: bool,
 }
 
 impl std::fmt::Debug for OpenConv {
@@ -303,6 +322,8 @@ impl std::fmt::Debug for OpenConv {
             .field("id", &self.id)
             .field("entries", &self.entries)
             .field("phase", &self.phase)
+            .field("cursor", &self.cursor)
+            .field("has_older", &self.has_older)
             .finish()
     }
 }
@@ -378,6 +399,7 @@ fn msg_entry(m: &MessageEv) -> MsgEntry {
             _ => MsgStatus::Delivered,
         },
         error_code: None,
+        hist_id: None,
     }
 }
 
@@ -392,7 +414,111 @@ fn turn_entry(t: &TurnStartEv) -> TurnEntry {
         tool: None,
         outcome: None,
         error_code: None,
+        hist_id: None,
     }
+}
+
+/// A history message as the store keeps it (`None`: not a person's or the agent's).
+fn hist_entry(m: HistoryMessage) -> Option<Entry> {
+    let hist_id = m.id.as_deref().map(|i| bounded(i).to_owned());
+    match m.role {
+        Role::User => Some(Entry::Msg(MsgEntry {
+            id: String::new(),
+            text: m.text,
+            mine: false,
+            from_name: None,
+            status: MsgStatus::Past,
+            error_code: None,
+            hist_id,
+        })),
+        Role::Assistant => Some(Entry::Turn(TurnEntry {
+            turn_id: String::new(),
+            push: false,
+            by_name: None,
+            by_self: false,
+            reply: m.text,
+            progress: None,
+            tool: None,
+            outcome: Some(TurnOutcome::Done),
+            error_code: None,
+            hist_id,
+        })),
+        Role::Other => None,
+    }
+}
+
+impl Entry {
+    /// From history (not live, not a failed post of mine).
+    fn is_history(&self) -> bool {
+        match self {
+            Entry::Msg(m) => m.status == MsgStatus::Past,
+            Entry::Turn(t) => t.turn_id.is_empty(),
+        }
+    }
+    fn hist_id(&self) -> Option<&str> {
+        match self {
+            Entry::Msg(m) => m.hist_id.as_deref(),
+            Entry::Turn(t) => t.hist_id.as_deref(),
+        }
+    }
+}
+
+/// Bytes `s` takes as a JSON string (serde_json's escaping), quotes included.
+fn json_len(s: &str) -> usize {
+    2 + s
+        .chars()
+        .map(|c| match c {
+            '"' | '\\' | '\n' | '\r' | '\t' | '\u{8}' | '\u{c}' => 2,
+            c if c < ' ' => 6,
+            c => c.len_utf8(),
+        })
+        .sum::<usize>()
+}
+
+/// One older page (`LoadOlder`), cut by the agent itself to [`OLDER_PAGE_BYTES`] (each entry
+/// charged its escaped text plus [`OLDER_ENTRY_OVERHEAD`]) so the frame never needs the wire's
+/// own trim, which would make the cursor skip entries. The newest of the reply are kept;
+/// `has_more` is set when any was left out. Also returns the next cursor: the history id of
+/// the oldest message SENT (`None`: it has none).
+pub fn older_page(conv: &str, h: History) -> (OlderPage, Option<String>) {
+    let mut msgs = h.messages;
+    let mut has_more = h.has_more;
+    let extra = msgs.len().saturating_sub(usize::from(HISTORY_LIMIT));
+    msgs.drain(..extra);
+    let (mut used, mut keep) = (0, 0);
+    for m in msgs.iter().rev() {
+        let c = json_len(&m.text) + OLDER_ENTRY_OVERHEAD;
+        if keep > 0 && used + c > OLDER_PAGE_BYTES {
+            break;
+        }
+        used += c;
+        keep += 1;
+    }
+    let cut = msgs.len() - keep;
+    msgs.drain(..cut);
+    has_more |= extra + cut > 0;
+    // A single message over the whole budget: its text is cut (6 bytes per char at worst).
+    if used > OLDER_PAGE_BYTES
+        && let Some(m) = msgs.first_mut()
+    {
+        truncate(
+            &mut m.text,
+            (OLDER_PAGE_BYTES - OLDER_ENTRY_OVERHEAD - 2) / 6,
+        );
+    }
+    let cursor = msgs
+        .first()
+        .and_then(|m| m.id.as_deref())
+        .map(|i| bounded(i).to_owned());
+    let mut page = OlderPage::default();
+    page.conversation = bounded(conv).to_owned();
+    page.entries = msgs
+        .into_iter()
+        .filter_map(hist_entry)
+        .map(|e| view_entry(&e))
+        .collect();
+    page.has_more = has_more;
+    (page, cursor)
 }
 
 fn outcome(r: Option<TurnEndReason>) -> TurnOutcome {
@@ -605,8 +731,31 @@ impl Chat {
             phase: Phase::State {
                 buf: Buffer::default(),
             },
+            // Paging starts over from what the history shows.
+            cursor: None,
+            has_older: false,
         });
         true
+    }
+
+    /// Where the next older page of the open conversation starts: `None` = nothing open (or
+    /// still opening); else the cursor and whether there is older history.
+    pub fn older(&self) -> Option<(Option<&str>, bool)> {
+        self.open
+            .as_ref()
+            .filter(|o| o.is_live())
+            .map(|o| (o.cursor.as_deref(), o.has_older))
+    }
+
+    /// An older page of `conv` was sent: the next one starts before its oldest message.
+    pub fn paged(&mut self, conv: &str, cursor: Option<String>, has_more: bool) -> bool {
+        match self.open.as_mut().filter(|o| o.id == bounded(conv)) {
+            None => false,
+            Some(o) => {
+                o.cursor = cursor;
+                set(&mut o.has_older, has_more)
+            }
+        }
     }
 
     /// Forgets every running mark (`GET /conversations` has none; after a resync or a fresh
@@ -757,32 +906,9 @@ impl Chat {
                 _ => {}
             }
         }
-        let mut entries: Vec<Entry> = h
-            .messages
-            .into_iter()
-            .filter_map(|m| match m.role {
-                Role::User => Some(Entry::Msg(MsgEntry {
-                    id: String::new(),
-                    text: m.text,
-                    mine: false,
-                    from_name: None,
-                    status: MsgStatus::Past,
-                    error_code: None,
-                })),
-                Role::Assistant => Some(Entry::Turn(TurnEntry {
-                    turn_id: String::new(),
-                    push: false,
-                    by_name: None,
-                    by_self: false,
-                    reply: m.text,
-                    progress: None,
-                    tool: None,
-                    outcome: Some(TurnOutcome::Done),
-                    error_code: None,
-                })),
-                Role::Other => None,
-            })
-            .collect();
+        let has_more = h.has_more;
+        let mut entries: Vec<Entry> = h.messages.into_iter().filter_map(hist_entry).collect();
+        let from_history = entries.len();
         entries.extend(
             turn.filter(|t| !ended.contains(&t.turn_id.as_str()))
                 .map(Entry::Turn),
@@ -810,6 +936,15 @@ impl Chat {
                 apply(&mut entries, e);
             }
         }
+        // Older pages start before the oldest history entry shown (Review M2); history the
+        // view's bounds left out is older history too.
+        let kept = entries.iter().filter(|e| e.is_history()).count();
+        open.has_older = has_more || kept < from_history;
+        open.cursor = entries
+            .first()
+            .filter(|e| e.is_history())
+            .and_then(Entry::hist_id)
+            .map(str::to_owned);
         open.entries = entries;
         open.phase = Phase::Live { as_of };
         true
@@ -913,6 +1048,7 @@ impl Chat {
             from_name: None,
             status: MsgStatus::Failed,
             error_code: Some(bounded(code).to_owned()),
+            hist_id: None,
         });
         let entries = match self.open.as_mut() {
             Some(o) => &mut o.entries,
@@ -983,7 +1119,10 @@ impl Chat {
             None => self.unsent.as_slice(),
         };
         let out: Vec<ViewEntry> = entries.iter().map(view_entry).collect();
-        set(&mut v.id, self.open.as_ref().map(|o| o.id.clone())) | set(&mut v.entries, out)
+        let older = self.open.as_ref().is_some_and(|o| o.has_older);
+        set(&mut v.id, self.open.as_ref().map(|o| o.id.clone()))
+            | set(&mut v.entries, out)
+            | set(&mut v.has_older, older)
     }
 
     /// The list as the UI draws it. Compared before it is built: a token never allocates here.
@@ -1090,6 +1229,27 @@ pub(crate) fn last_turn(v: &ConversationView) -> Option<&TurnView> {
 }
 
 // ---- the view's other fields ------------------------------------------------------------
+
+/// `GET /conversations/agents` as the view shows it: at most [`AGENTS_MAX`] names, cleaned like
+/// titles and cut to [`AGENT_MAX_BYTES`]; the default only when it is one of them. `None`:
+/// unknown (signed out).
+pub fn set_agents(v: &mut ConversationView, a: Option<&Agents>) -> bool {
+    let mut agents: Vec<String> = Vec::new();
+    for n in a.into_iter().flat_map(|a| &a.agents) {
+        let n = clean(n, AGENT_MAX_BYTES);
+        if agents.len() >= AGENTS_MAX {
+            break;
+        }
+        if !n.is_empty() && !agents.contains(&n) {
+            agents.push(n);
+        }
+    }
+    let default = a
+        .and_then(|a| a.default.as_deref())
+        .map(|d| clean(d, AGENT_MAX_BYTES))
+        .filter(|d| agents.contains(d));
+    set(&mut v.agents, agents) | set(&mut v.default_agent, default)
+}
 
 pub fn set_read_only(v: &mut ConversationView, r: bool) -> bool {
     set(&mut v.read_only, r)

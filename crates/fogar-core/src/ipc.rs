@@ -400,9 +400,15 @@ async fn serve<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers>(mut c: Con
             // ends the turn there as `Error` / `Interrupted`).
             // shortcut: the v7 actions still missing are refused "not yet" until the engine does
             // them (PR 4b Task 2, in pieces).
-            IpcRequest::NewConversation { agent: Some(_) }
-            | IpcRequest::LoadOlder
-            | IpcRequest::SetNotifyDevice { .. } => IpcResponse::Refused { reason: "not yet" },
+            IpcRequest::SetNotifyDevice { .. } => IpcResponse::Refused { reason: "not yet" },
+            IpcRequest::LoadOlder => {
+                let within = c.limits.rest_wait;
+                match c.ask_within(within, Command::LoadOlder).await {
+                    Some(Ok(page)) => IpcResponse::OlderPage(page),
+                    Some(Err(r)) => IpcResponse::ActionRefused(r),
+                    None => BUSY,
+                }
+            }
             IpcRequest::Withdraw { message_id } => {
                 let within = c.limits.rest_wait;
                 match c
@@ -446,10 +452,13 @@ async fn serve<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers>(mut c: Con
                     None => BUSY,
                 }
             }
-            IpcRequest::NewConversation { agent: None } => match c.ask(Command::New).await {
-                Some(()) => IpcResponse::ConversationOpened,
-                None => BUSY,
-            },
+            IpcRequest::NewConversation { agent } => {
+                match c.ask(|reply| Command::New(agent, reply)).await {
+                    Some(Ok(())) => IpcResponse::ConversationOpened,
+                    Some(Err(r)) => IpcResponse::ActionRefused(r),
+                    None => BUSY,
+                }
+            }
             IpcRequest::Discover => match op(&c.cancel, c.account.discover(c.may_pair())).await {
                 Some(found) => IpcResponse::Discovered(found),
                 None => return,

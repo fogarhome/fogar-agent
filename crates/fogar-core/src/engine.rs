@@ -45,12 +45,14 @@ use fogar_ports::{
     gateway_http::{GatewayHttp, HttpCall, HttpReply, PathId},
     ipc::{
         ActionRefusal, CaptureRefusal, CaptureThen, ConversationSummary, ConversationView, Notice,
-        TextRefusal, UserActivity,
+        OlderPage, TextRefusal, UserActivity,
     },
 };
 use fogar_proto::{
     account::{ApiError, Me, Scope},
-    conversations::{Conversation, ConversationState, CreateConversation, History, PostMessage},
+    conversations::{
+        Agents, Conversation, ConversationState, CreateConversation, History, PostMessage,
+    },
     events::Event,
 };
 use secrecy::zeroize::Zeroizing;
@@ -82,8 +84,11 @@ pub(crate) enum Command {
     Cancel(oneshot::Sender<bool>),
     /// Show this conversation (state + history, then live).
     Open(String, oneshot::Sender<()>),
-    /// Nothing open: the next text starts a new conversation.
-    New(oneshot::Sender<()>),
+    /// Nothing open: the next text starts a new conversation, with this agent (one of the
+    /// view's `agents`; `None`: the gateway's default).
+    New(Option<String>, oneshot::Sender<Result<(), ActionRefusal>>),
+    /// The page of history before the open conversation's cursor; answered after the call.
+    LoadOlder(OlderReply),
     /// The person pressed the microphone button (only `ipc.rs` can build the `Start`). `owner`
     /// closes when the connection that asked goes away.
     CaptureStart {
@@ -105,13 +110,20 @@ impl std::fmt::Debug for Command {
             Command::Withdraw(id, _) => write!(f, "Withdraw({})", conversation::bounded(id)),
             Command::Cancel(_) => f.write_str("Cancel"),
             Command::Open(id, _) => write!(f, "Open({id})"),
-            Command::New(_) => f.write_str("New"),
+            Command::New(agent, _) => {
+                let agent = agent.as_deref().map(conversation::bounded);
+                write!(f, "New({agent:?})")
+            }
+            Command::LoadOlder(_) => f.write_str("LoadOlder"),
             Command::CaptureStart { start, .. } => write!(f, "CaptureStart({start:?})"),
             Command::CaptureEnd(then, _) => write!(f, "CaptureEnd({then:?})"),
             Command::RequestMicPermission(_) => f.write_str("RequestMicPermission"),
         }
     }
 }
+
+/// The answer to a `LoadOlder`.
+pub(crate) type OlderReply = oneshot::Sender<Result<Box<OlderPage>, ActionRefusal>>;
 
 pub(crate) struct Engine<C, H> {
     pub(crate) clock: Arc<C>,
@@ -130,6 +142,12 @@ pub(crate) struct Engine<C, H> {
 enum Job {
     List,
     Me,
+    Agents,
+    /// An older page of `conv` (opened as `seq`); the waiting replies are in `State`.
+    Older {
+        conv: String,
+        seq: u64,
+    },
     State {
         id: String,
         seq: u64,
@@ -196,6 +214,14 @@ struct State {
     /// One `/auth/me` at a time (`queues`); one asked meanwhile runs after it.
     me_in_flight: bool,
     me_again: bool,
+    /// One `GET /conversations/agents` at a time; one asked meanwhile runs after it.
+    agents_in_flight: bool,
+    agents_again: bool,
+    /// The agent chosen with «Nueva» for the next create (`None`: the default).
+    new_agent: Option<String>,
+    /// One older page at a time; the `LoadOlder`s asked meanwhile wait for the same page
+    /// (≤ `IPC_MAX_CONNS`, more are refused busy).
+    older_waiters: Vec<OlderReply>,
     /// When the last refresh asked by an unknown conversation was due.
     unknown_refreshed: Option<Mono>,
     reopen_at: Option<Mono>,
@@ -240,6 +266,10 @@ impl<C: Clock, H: GatewayHttp> Engine<C, H> {
             list_at: None,
             me_in_flight: false,
             me_again: false,
+            agents_in_flight: false,
+            agents_again: false,
+            new_agent: None,
+            older_waiters: Vec::new(),
             unknown_refreshed: None,
             reopen_at: None,
             creating: false,
@@ -384,6 +414,64 @@ impl<C: Clock, H: GatewayHttp> Engine<C, H> {
         st.me_in_flight = self.call(st, Job::Me, HttpCall::Me, None);
     }
 
+    /// `GET /conversations/agents`; folded like `/auth/me`.
+    fn refresh_agents(&self, st: &mut State) {
+        if st.agents_in_flight {
+            st.agents_again = true;
+            return;
+        }
+        st.agents_in_flight = self.call(st, Job::Agents, HttpCall::ListAgents, None);
+    }
+
+    /// `LoadOlder`: the page before the cursor, one call at a time.
+    fn load_older(&self, st: &mut State, reply: OlderReply) {
+        if !st.older_waiters.is_empty() {
+            if st.older_waiters.len() < queues::IPC_MAX_CONNS {
+                st.older_waiters.push(reply);
+            } else {
+                let _ = reply.send(Err(ActionRefusal::Busy));
+            }
+            return;
+        }
+        let (id, older) = {
+            let chat = self.chat.borrow();
+            let id = chat.open_id().map(str::to_owned);
+            let older = chat
+                .older()
+                .map(|(cursor, more)| (cursor.map(PathId::new), more));
+            (id, older)
+        };
+        let (Some(id), Some((cursor, more)), true) = (id, older, st.online) else {
+            let _ = reply.send(Err(ActionRefusal::NotReady));
+            return;
+        };
+        // GUESSED: a history id outside the path-safe set cannot be a cursor either.
+        let (Some(Some(before)), Some(path)) = (cursor, PathId::new(&id)) else {
+            let _ = reply.send(Err(ActionRefusal::NoHistoryId));
+            return;
+        };
+        if !more {
+            let mut page = OlderPage::default();
+            page.conversation = id;
+            let _ = reply.send(Ok(Box::new(page)));
+            return;
+        }
+        let call = HttpCall::GetMessages {
+            id: path,
+            before: Some(before),
+            limit: HISTORY_LIMIT,
+        };
+        let job = Job::Older {
+            conv: id,
+            seq: st.open_seq,
+        };
+        if self.call(st, job, call, None) {
+            st.older_waiters.push(reply);
+        } else {
+            let _ = reply.send(Err(ActionRefusal::NotReady));
+        }
+    }
+
     /// (Re)opens `id`: its state is asked first.
     fn open(&self, st: &mut State, id: &str) {
         st.reopen_at = None;
@@ -518,7 +606,11 @@ impl<C: Clock, H: GatewayHttp> Engine<C, H> {
                     }
                     None => {
                         let body = serde_json::to_vec(&CreateConversation {
-                            agent: self.cfg.agent.as_deref().map(Cow::Borrowed),
+                            agent: st
+                                .new_agent
+                                .as_deref()
+                                .or(self.cfg.agent.as_deref())
+                                .map(Cow::Borrowed),
                             message: Some(Cow::Borrowed(&text)),
                         });
                         let ok = body.is_ok_and(|b| {
@@ -571,13 +663,28 @@ impl<C: Clock, H: GatewayHttp> Engine<C, H> {
                 if reply.is_closed() {
                     return;
                 }
+                // The choice of «Nueva» was for a new one.
+                st.new_agent = None;
                 self.open(st, &id);
                 let _ = reply.send(());
             }
-            Command::New(reply) => {
+            Command::LoadOlder(reply) => {
+                if !reply.is_closed() {
+                    self.load_older(st, reply);
+                }
+            }
+            Command::New(agent, reply) => {
                 if reply.is_closed() {
                     return;
                 }
+                // Only an agent the gateway listed for this device (no call otherwise).
+                if let Some(a) = &agent
+                    && !self.conv.borrow().agents.contains(a)
+                {
+                    let _ = reply.send(Err(ActionRefusal::AgentNotAllowed));
+                    return;
+                }
+                st.new_agent = agent;
                 // A late state, history or reopen of the old one must not bring it back.
                 st.open_seq += 1;
                 st.reopen_at = None;
@@ -585,7 +692,7 @@ impl<C: Clock, H: GatewayHttp> Engine<C, H> {
                     step.abort();
                 }
                 self.store(|c| ((), c.close()));
-                let _ = reply.send(());
+                let _ = reply.send(Ok(()));
             }
             Command::CaptureStart {
                 start,
@@ -681,6 +788,11 @@ impl<C: Clock, H: GatewayHttp> Engine<C, H> {
                     st.list_in_flight = false;
                     st.me_in_flight = false;
                     st.me_again = false;
+                    st.agents_in_flight = false;
+                    st.agents_again = false;
+                    st.new_agent = None;
+                    // The page of a lost epoch is never answered (its call is dropped).
+                    st.older_waiters.clear();
                     st.creating = false;
                     st.write_denied = false;
                     // Nothing shown may come from before (another account, a lost place): the
@@ -689,6 +801,7 @@ impl<C: Clock, H: GatewayHttp> Engine<C, H> {
                     self.store(|c| ((), c.clear()));
                     self.publish_read_only(st);
                     self.refresh_me(st);
+                    self.refresh_agents(st);
                     self.refresh_list(st);
                     if let Some(id) = open {
                         self.open(st, &id);
@@ -721,12 +834,18 @@ impl<C: Clock, H: GatewayHttp> Engine<C, H> {
                 st.list_again = false;
                 st.me_in_flight = false;
                 st.me_again = false;
+                st.agents_in_flight = false;
+                st.agents_again = false;
+                st.new_agent = None;
+                st.older_waiters.clear();
                 st.list_at = None;
                 st.reopen_at = None;
                 st.creating = false;
                 st.write_denied = false;
                 self.close_take(st);
                 self.publish_read_only(st);
+                self.conv
+                    .send_if_modified(|v| conversation::set_agents(v, None));
                 self.store(|c| ((), c.clear()));
             }
             Inbound::Resync => {
@@ -740,6 +859,7 @@ impl<C: Clock, H: GatewayHttp> Engine<C, H> {
                 if st.write_denied {
                     self.refresh_me(st);
                 }
+                self.refresh_agents(st);
                 self.refresh_list(st);
                 self.reopen(st);
             }
@@ -830,6 +950,38 @@ impl<C: Clock, H: GatewayHttp> Engine<C, H> {
                     self.refresh_list(st);
                 }
             }
+            Job::Agents => {
+                st.agents_in_flight = false;
+                if let Some(a) = reply.as_ref().and_then(decode::<Agents>) {
+                    self.conv
+                        .send_if_modified(|v| conversation::set_agents(v, Some(&a)));
+                }
+                if std::mem::take(&mut st.agents_again) {
+                    self.refresh_agents(st);
+                }
+            }
+            Job::Older { conv, seq } => {
+                let waiters = std::mem::take(&mut st.older_waiters);
+                let answer = match reply.as_ref().and_then(decode::<History>) {
+                    Some(h) => {
+                        let (page, cursor) = conversation::older_page(&conv, h);
+                        // Still the same opening of it: the next page starts after this one.
+                        if seq == st.open_seq {
+                            let more = page.has_more;
+                            self.store(|c| {
+                                let changed = c.paged(&conv, cursor, more);
+                                ((), changed)
+                            });
+                        }
+                        Ok(Box::new(page))
+                    }
+                    None if class == HttpClass::MissingScope => Err(ActionRefusal::MissingScope),
+                    None => Err(ActionRefusal::NotReady),
+                };
+                for w in waiters {
+                    let _ = w.send(answer.clone());
+                }
+            }
             Job::Me => {
                 st.me_in_flight = false;
                 // Unknown scopes (an old gateway, an odd body) deny nothing.
@@ -906,12 +1058,18 @@ impl<C: Clock, H: GatewayHttp> Engine<C, H> {
                         // The person's text started it: the view switches to the new
                         // conversation even if another was opened meanwhile.
                         let fx = self.store(|c| (c.created(&conv), true));
+                        st.new_agent = None;
                         st.open_seq += 1;
                         self.effect(st, fx);
                     }
                     None => {
                         // Shown as a failed message only while nothing is open (opened
                         // meanwhile: counted in `rest_failures` only, never shown in another).
+                        // The agent refusals say which (Review focus 5; no retry).
+                        let code = match refusal.as_deref() {
+                            Some(c @ ("agent_not_permitted" | "agent_not_available")) => c,
+                            _ => code,
+                        };
                         self.store(|c| {
                             c.create_failed();
                             let changed = c.open_id().is_none() && c.send_failed(&text, code);
