@@ -214,12 +214,22 @@ import Testing
         #expect(!c.vista.has_older)
         _ = c.abrir("conv-compra")
         #expect(c.vista.has_older)
+        #expect(c.vista.older_from == "compra-26q")
+        // Stateless, like the core: each page is asked with the last one's `next`.
         var paginas: [WireOlderPage] = []
-        while case .olderPage(let p) = c.masAntiguos(), !p.entries.isEmpty { paginas.append(p) }
+        var antes: String?
+        repeat {
+            guard case .olderPage(let p) = c.masAntiguos(antes: antes) else { Issue.record("no page"); return }
+            paginas.append(p)
+            antes = p.next
+        } while antes != nil
         #expect(paginas.map(\.entries.count) == [20, 20, 10])
         #expect(paginas.map(\.has_more) == [true, true, false])
         #expect(paginas.allSatisfy { $0.conversation == "conv-compra" })
-        #expect(!c.vista.has_older)
+        // Nothing was consumed: from the view's start again (a relaunched app) is the first page.
+        #expect(c.vista.has_older && c.masAntiguos() == .olderPage(paginas[0]))
+        // History is never «mine».
+        #expect(paginas.flatMap(\.entries).allSatisfy { if case .message(let m) = $0 { !m.mine } else { true } })
         // Oldest first within a page, and each page is older than the one before.
         guard case .message(let primera)? = paginas.last?.entries.first else { Issue.record("no message"); return }
         #expect(primera.text == "Apunta el producto 1")

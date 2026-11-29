@@ -187,9 +187,11 @@ pub enum IpcRequest {
     /// Answered with `Withdrawn`, also when it already started (nothing changes: the gateway's
     /// `404 not_pending` is quiet), or `ActionRefused`.
     Withdraw { message_id: String },
-    /// «Ver más antiguos»: the page of history before the oldest entry of the open conversation.
-    /// Answered with `OlderPage` (the agent keeps no pages) or `ActionRefused`.
-    LoadOlder,
+    /// «Ver más antiguos»: the page of history of the open conversation before the history id
+    /// `before` (a page's `next`), or before the view's `older_from` when `None`. Answered with
+    /// `OlderPage` or `ActionRefused`. Stateless: the agent keeps no pages and no cursor, so the
+    /// app holds where it is (a relaunch starts again from the view's `older_from`).
+    LoadOlder { before: Option<String> },
     /// «Recibir avisos en este Mac»: make this device the person's notification device (`on`)
     /// or clear it. Answered with `NotifyDeviceSet` (the view's `notify_device` follows) or
     /// `ActionRefused`.
@@ -446,7 +448,7 @@ pub enum ActionRefusal {
 
 /// One page of older history of a conversation, oldest first (`ViewEntry::Message` in state
 /// `Past` and finished `ViewEntry::Turn`s). The wire layer trims it to fit one frame (the
-/// oldest go first, and then `has_more` is set).
+/// oldest go first, and then `has_more` is set and `next` follows the oldest entry kept).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 #[non_exhaustive]
 pub struct OlderPage {
@@ -455,6 +457,9 @@ pub struct OlderPage {
     pub entries: Vec<ViewEntry>,
     /// There is older history still.
     pub has_more: bool,
+    /// The `before` of the page after this one (the history id of its oldest entry); `None`
+    /// when there is no more or it is unknown.
+    pub next: Option<String>,
 }
 
 // ---- conversation (IPC v4, spec S2) ------------------------------------------------------
@@ -630,6 +635,8 @@ pub struct TurnView {
     pub outcome: Option<TurnOutcome>,
     /// The gateway's stable code when `outcome` is `Error`.
     pub error_code: Option<String>,
+    /// The history id of a turn that came from history (the app matches entries by it).
+    pub history_id: Option<String>,
 }
 
 impl std::fmt::Debug for TurnView {
@@ -675,6 +682,8 @@ pub struct MessageView {
     pub from_name: Option<String>,
     pub state: MessageState,
     pub error_code: Option<String>,
+    /// The history id of a message that came from history (the app matches entries by it).
+    pub history_id: Option<String>,
 }
 
 impl std::fmt::Debug for MessageView {
@@ -753,6 +762,9 @@ pub struct ConversationView {
     pub notify_device: Option<bool>,
     /// The open conversation has older history to load (`LoadOlder`).
     pub has_older: bool,
+    /// The history id of the oldest history entry in `entries` (opaque to the app): where
+    /// paging starts. `None` = none has one (`LoadOlder` is refused `NoHistoryId`).
+    pub older_from: Option<String>,
 }
 
 impl std::fmt::Debug for ConversationView {
@@ -770,6 +782,7 @@ impl std::fmt::Debug for ConversationView {
             .field("agents", &self.agents.len())
             .field("notify_device", &self.notify_device)
             .field("has_older", &self.has_older)
+            .field("older_from", &self.older_from)
             .finish_non_exhaustive()
     }
 }

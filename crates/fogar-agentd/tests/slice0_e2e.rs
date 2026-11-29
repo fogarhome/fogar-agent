@@ -113,7 +113,9 @@ async fn writing_for_real_against_the_mock_gateway() {
         .into_iter()
         .map(str::to_owned)
         .collect();
-    let IpcResponse::OlderPage(page) = chat.ask(IpcRequest::LoadOlder).await else {
+    assert!(chat.view.older_from.is_some());
+    let IpcResponse::OlderPage(page) = chat.ask(IpcRequest::LoadOlder { before: None }).await
+    else {
         panic!("not a page");
     };
     assert_eq!(page.conversation, "c-old");
@@ -125,11 +127,7 @@ async fn writing_for_real_against_the_mock_gateway() {
         "no gap, no repeat: {older:?} / {shown:?}"
     );
     assert!(older.iter().all(|t| !shown.iter().any(|s| s == t)));
-    assert!(!page.has_more);
-    chat.until("nothing older left", Duration::from_secs(10), |a| {
-        !a.view.has_older
-    })
-    .await;
+    assert_eq!((page.has_more, page.next.as_deref()), (false, None));
 
     // «Nueva» with «cocina»: the text creates it and gets its slow reply.
     assert_eq!(

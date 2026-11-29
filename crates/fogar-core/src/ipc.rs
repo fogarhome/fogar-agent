@@ -380,7 +380,7 @@ async fn serve<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers>(mut c: Con
             | IpcRequest::OpenConversation { .. }
             | IpcRequest::NewConversation { .. }
             | IpcRequest::Withdraw { .. }
-            | IpcRequest::LoadOlder
+            | IpcRequest::LoadOlder { .. }
             | IpcRequest::SetNotifyDevice { .. }
                 if c.peer_check != PeerCheck::SameSigner =>
             {
@@ -406,9 +406,12 @@ async fn serve<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers>(mut c: Con
                     None => BUSY,
                 }
             }
-            IpcRequest::LoadOlder => {
+            IpcRequest::LoadOlder { before } => {
                 let within = c.limits.rest_wait;
-                match c.ask_within(within, Command::LoadOlder).await {
+                match c
+                    .ask_within(within, |tx| Command::LoadOlder(before, tx))
+                    .await
+                {
                     Some(Ok(page)) => IpcResponse::OlderPage(page),
                     Some(Err(r)) => IpcResponse::ActionRefused(r),
                     None => BUSY,

@@ -136,7 +136,14 @@ impl Rig {
             .await
     }
     async fn older(&self) -> Option<Result<Box<OlderPage>, ActionRefusal>> {
-        self.cmd(Command::LoadOlder).await
+        self.older_before(None).await
+    }
+    async fn older_before(
+        &self,
+        before: Option<&str>,
+    ) -> Option<Result<Box<OlderPage>, ActionRefusal>> {
+        self.cmd(|tx| Command::LoadOlder(before.map(str::to_owned), tx))
+            .await
     }
     async fn set_notify(&self, on: bool) -> Option<Result<(), ActionRefusal>> {
         self.cmd(|tx| Command::SetNotify(on, tx)).await
@@ -1409,12 +1416,27 @@ fn page_texts(p: &OlderPage) -> Vec<String> {
         .collect()
 }
 
-/// Review M2: consecutive pages continue where the last one stopped, never overlap, and end
-/// with `has_more: false`; the cursor starts at the oldest entry shown.
+/// The history ids of a page or view's entries, oldest first.
+fn history_ids(entries: &[ViewEntry]) -> Vec<Option<String>> {
+    entries
+        .iter()
+        .map(|e| match e {
+            ViewEntry::Message(m) => m.history_id.clone(),
+            ViewEntry::Turn(t) => t.history_id.clone(),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Review M2 / final M-A: paging is stateless. Pages asked with the last page's `next` go on
+/// where it stopped, never overlap, and end with `has_more: false` and no `next`; the view's
+/// `older_from` is its oldest history entry. Asking from the view's start again (an app that
+/// relaunched, or a re-read after a resync) gets the first page again: no gap, nothing kept.
 #[tokio::test(start_paused = true)]
 async fn older_pages_are_consecutive() {
     let mut r = rig_with(|hub, _| {
         hub.seed_conversation("c-1", "Serie");
+        hub.seed_conversation("c-2", "Otra");
         for i in 0..130 {
             let role = if i % 2 == 0 { "user" } else { "assistant" };
             hub.seed_history("c-1", role, &format!("m{i:03}"));
@@ -1425,25 +1447,117 @@ async fn older_pages_are_consecutive() {
     let shown = r.health.conversation();
     assert!(shown.has_older);
     assert_eq!(shown.entries.len(), crate::conversation::MAX_ENTRIES);
+    let ids = history_ids(&shown.entries);
+    assert!(ids.iter().all(Option::is_some), "history entries carry ids");
+    assert_eq!(shown.older_from, ids[0]);
     let first = 130 - shown.entries.len();
     let p1 = r.older().await.unwrap().unwrap();
     let want: Vec<String> = (first - 50..first).map(|i| format!("m{i:03}")).collect();
     assert_eq!((page_texts(&p1), p1.has_more), (want, true));
     assert_eq!(p1.conversation, "c-1");
-    let p2 = r.older().await.unwrap().unwrap();
+    assert_eq!(p1.next, history_ids(&p1.entries)[0], "next = oldest sent");
+    let p2 = r.older_before(p1.next.as_deref()).await.unwrap().unwrap();
     let want: Vec<String> = (0..first - 50).map(|i| format!("m{i:03}")).collect();
-    assert_eq!((page_texts(&p2), p2.has_more), (want, false));
-    assert!(!r.health.conversation().has_older);
-    let pages = |r: &Rig| r.calls("GET", "/conversations/c-1/messages?").len();
-    let calls = pages(&r);
-    let p3 = r.older().await.unwrap().unwrap();
-    assert!(p3.entries.is_empty() && !p3.has_more);
-    assert_eq!(pages(&r), calls, "no call");
-    // Opening again starts over from what it shows.
-    r.open("c-1").await;
-    assert!(r.health.conversation().has_older);
+    assert_eq!((page_texts(&p2), p2.has_more, p2.next), (want, false, None));
+    // The agent changed nothing: the view still says where paging starts.
+    assert_eq!(r.health.conversation(), shown);
+    // A relaunched app (nothing kept) starts again at the view's start: the same first page.
     let again = r.older().await.unwrap().unwrap();
     assert_eq!(page_texts(&again), page_texts(&p1));
+    // A resync reads the history again: the view's start is where the first page ends.
+    // An event elsewhere this link misses, then the gateway forgets our place.
+    let reads = r.calls("GET", "/conversations/c-1/messages?").len();
+    r.hub.go_silent();
+    r.hub.other_device_send("c-2", "en otra");
+    r.hub.forget_buffer();
+    r.hub.drop_streams();
+    eventually("re-read", || {
+        r.calls("GET", "/conversations/c-1/messages?").len() > reads
+            && r.health.chat().open.as_ref().is_some_and(|o| o.is_live())
+    })
+    .await;
+    let view = r.health.conversation();
+    let p = r
+        .older_before(view.older_from.as_deref())
+        .await
+        .unwrap()
+        .unwrap();
+    let mut on_view = OlderPage::default();
+    on_view.entries = view.entries;
+    let mut texts = page_texts(&p);
+    texts.extend(page_texts(&on_view));
+    let all: Vec<String> = (first - 50..130).map(|i| format!("m{i:03}")).collect();
+    assert_eq!(texts, all, "page then view: no gap, no repeat");
+    r.stop().await;
+}
+
+/// Final M-A: a page answered after the app gave up changes nothing in the agent: the next
+/// ask for the same page gets the same page.
+#[tokio::test(start_paused = true)]
+async fn a_page_nobody_waits_for_changes_nothing() {
+    let mut r = rig_with(|hub, _| {
+        hub.seed_conversation("c-1", "Serie");
+        for i in 0..90 {
+            hub.seed_history("c-1", "user", &format!("m{i:03}"));
+        }
+    });
+    r.ready().await;
+    r.open("c-1").await;
+    let shown = r.health.conversation();
+    let (tx, rx) = oneshot::channel();
+    r.agent
+        .cmds
+        .send(Command::LoadOlder(None, tx))
+        .await
+        .unwrap();
+    // The call is out; then the app gives up on it.
+    eventually("asked", || {
+        r.calls("GET", "/conversations/c-1/messages?")
+            .iter()
+            .any(|c| c.path.contains("before="))
+    })
+    .await;
+    drop(rx);
+    tokio::time::sleep(Duration::from_secs(30)).await;
+    assert_eq!(r.health.conversation(), shown);
+    let p = r.older().await.unwrap().unwrap();
+    let want: Vec<String> = (0..50).map(|i| format!("m{i:03}")).collect();
+    assert_eq!(page_texts(&p), want);
+    r.stop().await;
+}
+
+/// T2-L1: history the view's bounds push out while live is older history: `has_older` turns on
+/// and `older_from` follows the oldest history entry still shown.
+#[tokio::test(start_paused = true)]
+async fn history_pushed_out_is_older_history() {
+    let mut r = rig_with(|hub, _| {
+        hub.seed_conversation("c-1", "Serie");
+        for i in 0..30 {
+            let role = if i % 2 == 0 { "user" } else { "assistant" };
+            hub.seed_history("c-1", role, &format!("m{i:03}"));
+        }
+    });
+    r.ready().await;
+    r.open("c-1").await;
+    let shown = r.health.conversation();
+    assert!(!shown.has_older);
+    let ids = history_ids(&shown.entries);
+    for i in 0..6 {
+        r.send(&format!("v{i}")).await.unwrap().unwrap();
+        let mine = format!("v{i}");
+        eventually("answered", || {
+            r.shown()
+                .last()
+                .is_some_and(|(m, a)| *m == mine && !a.is_empty())
+                && r.last_turn().is_some_and(|t| t.outcome.is_some())
+        })
+        .await;
+    }
+    let v = r.health.conversation();
+    assert!(v.has_older, "history left the view");
+    let now = history_ids(&v.entries);
+    assert_eq!(v.older_from, now[0]);
+    assert_eq!(v.older_from, ids[2], "two exchanges' worth went");
     r.stop().await;
 }
 
@@ -1482,7 +1596,8 @@ async fn older_page_fits_one_frame() {
         "right before the view"
     );
     assert!(n1.windows(2).all(|w| w[1] == w[0] + 1));
-    let p2 = r.older().await.unwrap().unwrap();
+    assert_eq!(p1.next, history_ids(&p1.entries)[0], "next = oldest sent");
+    let p2 = r.older_before(p1.next.as_deref()).await.unwrap().unwrap();
     let n2: Vec<usize> = page_texts(&p2).iter().map(|t| num(t)).collect();
     assert_eq!(
         *n2.last().unwrap(),
@@ -1768,7 +1883,7 @@ async fn run_steps(steps: Vec<Step>) -> (bool, Alone) {
             Step::Notify(on) => ask(Command::SetNotify(on, reply(&mut keep))),
             Step::Send(now) => ask(Command::SendText("hola".into(), now, reply(&mut keep))),
             Step::Withdraw => ask(Command::Withdraw("run-1".into(), reply(&mut keep))),
-            Step::Older => ask(Command::LoadOlder(reply(&mut keep))),
+            Step::Older => ask(Command::LoadOlder(None, reply(&mut keep))),
             Step::New => ask(Command::New(None, reply(&mut keep))),
             Step::Open => ask(Command::Open("c-1".into(), reply(&mut keep))),
             Step::Wait(ms) => tokio::time::sleep(Duration::from_millis(ms)).await,

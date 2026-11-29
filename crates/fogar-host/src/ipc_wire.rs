@@ -91,7 +91,7 @@ pub enum WireRequest {
     OpenConversation(WireOpen),
     NewConversation(WireNewConversation),
     Withdraw(WireWithdraw),
-    LoadOlder,
+    LoadOlder(WireLoadOlder),
     SetNotifyDevice(WireSetNotifyDevice),
 }
 
@@ -138,6 +138,14 @@ pub struct WireWithdraw {
 #[serde(deny_unknown_fields)]
 pub struct WireSetNotifyDevice {
     pub on: bool,
+}
+
+#[cfg_attr(typeshare, typeshare)]
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WireLoadOlder {
+    /// A page's `next`; `null` or absent: from the view's `older_from`.
+    pub before: Option<String>,
 }
 
 #[cfg_attr(typeshare, typeshare)]
@@ -325,6 +333,8 @@ pub struct WireTurn {
     pub tool: Option<String>,
     pub outcome: Option<WireOutcome>,
     pub error_code: Option<String>,
+    /// From history: its id (v7).
+    pub history_id: Option<String>,
 }
 
 impl std::fmt::Debug for WireTurn {
@@ -358,6 +368,8 @@ pub struct WireMessage {
     pub from_name: Option<String>,
     pub state: WireMessageState,
     pub error_code: Option<String>,
+    /// From history: its id (v7).
+    pub history_id: Option<String>,
 }
 
 impl std::fmt::Debug for WireMessage {
@@ -396,6 +408,7 @@ pub struct WireConversation {
     pub default_agent: Option<String>,
     pub notify_device: Option<bool>,
     pub has_older: bool,
+    pub older_from: Option<String>,
 }
 
 #[cfg_attr(typeshare, typeshare)]
@@ -405,6 +418,7 @@ pub struct WireOlderPage {
     pub conversation: String,
     pub entries: Vec<WireEntry>,
     pub has_more: bool,
+    pub next: Option<String>,
 }
 
 impl std::fmt::Debug for WireOlderPage {
@@ -680,7 +694,7 @@ pub fn decode_request(body: &[u8]) -> Result<IpcRequest, IpcError> {
             WireRequest::Withdraw(w) => IpcRequest::Withdraw {
                 message_id: w.message_id,
             },
-            WireRequest::LoadOlder => IpcRequest::LoadOlder,
+            WireRequest::LoadOlder(l) => IpcRequest::LoadOlder { before: l.before },
             WireRequest::SetNotifyDevice(s) => IpcRequest::SetNotifyDevice { on: s.on },
         },
     )
@@ -738,7 +752,9 @@ pub fn encode_request(r: &IpcRequest) -> Result<Zeroizing<Vec<u8>>, IpcError> {
         IpcRequest::Withdraw { message_id } => WireRequest::Withdraw(WireWithdraw {
             message_id: message_id.clone(),
         }),
-        IpcRequest::LoadOlder => WireRequest::LoadOlder,
+        IpcRequest::LoadOlder { before } => WireRequest::LoadOlder(WireLoadOlder {
+            before: before.clone(),
+        }),
         IpcRequest::SetNotifyDevice { on } => {
             WireRequest::SetNotifyDevice(WireSetNotifyDevice { on: *on })
         }
@@ -960,6 +976,7 @@ fn turn_to_wire(t: TurnView) -> WireTurn {
             _ => WireOutcome::Error,
         }),
         error_code: t.error_code,
+        history_id: t.history_id,
     }
 }
 
@@ -990,6 +1007,7 @@ fn turn_from_wire(t: WireTurn) -> TurnView {
         WireOutcome::Closed => TurnOutcome::Closed,
     });
     v.error_code = t.error_code;
+    v.history_id = t.history_id;
     v
 }
 
@@ -1008,6 +1026,7 @@ fn entry_to_wire(e: ViewEntry) -> Option<WireEntry> {
                 _ => WireMessageState::Delivered,
             },
             error_code: m.error_code,
+            history_id: m.history_id,
         }),
         ViewEntry::Turn(t) => WireEntry::Turn(turn_to_wire(t)),
         // A future kind of entry this wire version cannot carry.
@@ -1030,6 +1049,7 @@ fn entry_from_wire(e: WireEntry) -> ViewEntry {
                 WireMessageState::Failed => MessageState::Failed,
             };
             v.error_code = m.error_code;
+            v.history_id = m.history_id;
             ViewEntry::Message(v)
         }
         WireEntry::Turn(t) => ViewEntry::Turn(turn_from_wire(t)),
@@ -1081,6 +1101,7 @@ fn conversation_to_wire(c: ConversationView) -> WireConversation {
         default_agent: c.default_agent,
         notify_device: c.notify_device,
         has_older: c.has_older,
+        older_from: c.older_from,
     }
 }
 
@@ -1108,6 +1129,7 @@ fn conversation_from_wire(c: WireConversation) -> ConversationView {
     v.default_agent = c.default_agent;
     v.notify_device = c.notify_device;
     v.has_older = c.has_older;
+    v.older_from = c.older_from;
     v
 }
 
@@ -1116,7 +1138,21 @@ fn older_from_wire(p: WireOlderPage) -> OlderPage {
     o.conversation = p.conversation;
     o.entries = p.entries.into_iter().map(entry_from_wire).collect();
     o.has_more = p.has_more;
+    o.next = p.next;
     o
+}
+
+fn history_id(e: &WireEntry) -> Option<&String> {
+    match e {
+        WireEntry::Message(m) => m.history_id.as_ref(),
+        WireEntry::Turn(t) => t.history_id.as_ref(),
+    }
+}
+
+/// The oldest entries of `entries` were dropped to fit a frame: paging now starts before the
+/// oldest history entry still there (none left: unknown), so the app never skips what went.
+fn oldest_history_id(entries: &[WireEntry]) -> Option<String> {
+    entries.iter().find_map(history_id).cloned()
 }
 
 /// The longest text of `entries` (a message's text or a turn's reply), if any is non-empty.
@@ -1133,8 +1169,37 @@ fn longest_text(entries: &mut [WireEntry]) -> Option<&mut String> {
 
 /// Encodes an older page so the frame ALWAYS fits: the oldest entries go first (then
 /// `has_more`, so the app can still ask for them), then the longest text is halved. Like the
-/// view, lossy only in the extreme: the core bounds a page well below a frame.
+/// view, lossy only in the extreme: the core bounds a page well below a frame. `next` always
+/// follows the oldest entry sent, so the app goes on from there.
 fn encode_older(mut p: WireOlderPage) -> Result<Vec<u8>, IpcError> {
+    // Each entry is sized once (one comma each) and the oldest are dropped until the sum fits;
+    // the loop below re-checks the whole frame.
+    let sizes = p
+        .entries
+        .iter()
+        .map(|e| serde_json::to_vec(e).map(|b| b.len() + 1))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| IpcError::Malformed)?;
+    let shell = WireOlderPage {
+        conversation: p.conversation.clone(),
+        entries: Vec::new(),
+        has_more: true,
+        next: p.next.clone(),
+    };
+    let mut total = serde_json::to_vec(&WireResponse::OlderPage(shell))
+        .map_err(|_| IpcError::Malformed)?
+        .len()
+        + sizes.iter().sum::<usize>();
+    let mut drop = 0;
+    while p.entries.len() - drop > 1 && total > MAX_FRAME_BYTES {
+        total -= sizes[drop];
+        drop += 1;
+    }
+    if drop > 0 {
+        p.entries.drain(..drop);
+        p.has_more = true;
+        p.next = oldest_history_id(&p.entries);
+    }
     loop {
         let body = serde_json::to_vec(&WireResponse::OlderPage(p.clone()))
             .map_err(|_| IpcError::Malformed)?;
@@ -1144,6 +1209,7 @@ fn encode_older(mut p: WireOlderPage) -> Result<Vec<u8>, IpcError> {
         if p.entries.len() > 1 {
             p.entries.remove(0);
             p.has_more = true;
+            p.next = oldest_history_id(&p.entries);
             continue;
         }
         if let Some(longest) = longest_text(&mut p.entries) {
@@ -1154,6 +1220,7 @@ fn encode_older(mut p: WireOlderPage) -> Result<Vec<u8>, IpcError> {
         if !p.entries.is_empty() {
             p.entries.clear();
             p.has_more = true;
+            p.next = None;
         } else if !p.conversation.is_empty() {
             p.conversation.clear();
         } else {
@@ -1185,7 +1252,11 @@ fn encode_conversation(mut c: WireConversation) -> Result<Vec<u8>, IpcError> {
             return Ok(body);
         }
         if c.entries.len() > 1 {
-            c.entries.remove(0);
+            if history_id(&c.entries.remove(0)).is_some() {
+                // History left the view: it is older history now, and paging starts after it.
+                c.has_older = true;
+                c.older_from = oldest_history_id(&c.entries);
+            }
             continue;
         }
         let mut fields: Vec<&mut String> = vec![&mut c.live];
@@ -1210,6 +1281,7 @@ fn encode_conversation(mut c: WireConversation) -> Result<Vec<u8>, IpcError> {
         // forever (the core bounds them, so this is defence in depth).
         if !c.entries.is_empty() {
             c.entries.clear();
+            c.older_from = None;
         } else if !c.agents.is_empty() || c.default_agent.is_some() {
             c.agents.clear();
             c.default_agent = None;
@@ -1333,12 +1405,14 @@ pub fn encode_response(r: IpcResponse) -> Result<Vec<u8>, IpcError> {
                 conversation,
                 entries,
                 has_more,
+                next,
                 ..
             } = *p;
             return encode_older(WireOlderPage {
                 conversation,
                 entries: entries.into_iter().filter_map(entry_to_wire).collect(),
                 has_more,
+                next,
             });
         }
         IpcResponse::NotifyDeviceSet => WireResponse::NotifyDeviceSet,
@@ -1472,6 +1546,7 @@ mod tests {
         c.default_agent = Some("main".into());
         c.notify_device = Some(true);
         c.has_older = true;
+        c.older_from = Some("h-9".into());
         c
     }
 
@@ -1480,13 +1555,16 @@ mod tests {
         m.text = "¿y ayer?".into();
         m.mine = true;
         m.state = MessageState::Past;
+        m.history_id = Some("h-7".into());
         let mut t = TurnView::default();
         t.reply = "Llovió.".into();
         t.outcome = Some(TurnOutcome::Done);
+        t.history_id = Some("h-8".into());
         let mut p = OlderPage::default();
         p.conversation = "0b9d".into();
         p.entries = vec![ViewEntry::Message(m), ViewEntry::Turn(t)];
         p.has_more = true;
+        p.next = Some("h-7".into());
         p
     }
 
@@ -1502,7 +1580,9 @@ mod tests {
             IpcRequest::Withdraw {
                 message_id: "run-7".into(),
             },
-            IpcRequest::LoadOlder,
+            IpcRequest::LoadOlder {
+                before: Some("h-7".into()),
+            },
             IpcRequest::SetNotifyDevice { on: true },
             IpcRequest::SetNotifyDevice { on: false },
         ]
@@ -1617,6 +1697,23 @@ mod tests {
                 IpcRequest::NewConversation { agent: None }
             );
         }
+        // `before` absent (what the Swift app sends for nil) or null: from the view's start.
+        for none in [
+            &br#"{"type":"load_older","data":{}}"#[..],
+            br#"{"type":"load_older","data":{"before":null}}"#,
+        ] {
+            assert_eq!(
+                decode_request(none).unwrap(),
+                IpcRequest::LoadOlder { before: None }
+            );
+        }
+        // T1-L2: a v7 request with a body needs it, even when every field may be absent.
+        for bare in [
+            &br#"{"type":"new_conversation"}"#[..],
+            br#"{"type":"load_older"}"#,
+        ] {
+            assert!(decode_request(bare).is_err());
+        }
         // v4 vocabulary is closed too.
         for bad in [
             &br#"{"type":"send_text","data":{"text":"x","agent":"root"}}"#[..],
@@ -1635,7 +1732,7 @@ mod tests {
             br#"{"type":"send_text","data":{"text":"x","interrupt":"yes"}}"#,
             br#"{"type":"withdraw"}"#,
             br#"{"type":"withdraw","data":{"message_id":"m","all":true}}"#,
-            br#"{"type":"load_older","data":{"before":"h-1"}}"#,
+            br#"{"type":"load_older","data":{"before":"h-1","limit":500}}"#,
             br#"{"type":"set_notify_device"}"#,
             br#"{"type":"set_notify_device","data":{"on":true,"client_id":"x"}}"#,
         ] {
@@ -1799,6 +1896,29 @@ mod tests {
                 assert!(!back.entries.is_empty(), "the newest entry survives");
             }
         }
+        // History entries the frame cannot hold leave the view: they are older history, and
+        // paging starts right before the oldest one still sent.
+        let mut hist = conversation();
+        hist.has_older = false;
+        hist.entries = (0..40)
+            .map(|i| {
+                let mut t = TurnView::default();
+                t.reply = format!("{i}{}", "\u{1}".repeat(1024));
+                t.outcome = Some(TurnOutcome::Done);
+                t.history_id = Some(format!("h{i}"));
+                ViewEntry::Turn(t)
+            })
+            .collect();
+        hist.older_from = Some("h0".into());
+        let body = encode_response(IpcResponse::Conversation(hist)).unwrap();
+        let IpcResponse::Conversation(back) = decode_response(&body).unwrap() else {
+            panic!()
+        };
+        let ViewEntry::Turn(oldest) = &back.entries[0] else {
+            panic!()
+        };
+        assert!(back.entries.len() < 40 && back.has_older);
+        assert_eq!(back.older_from, oldest.history_id);
         // Gateway-controlled ids, names and codes (70 KB each) never block a push either.
         let huge = "\u{1}".repeat(70 * 1024);
         let mut ids = conversation();
@@ -1833,13 +1953,24 @@ mod tests {
         let turn = |reply: &str| {
             let mut t = TurnView::default();
             t.reply = reply.to_owned();
+            t.history_id = Some(format!("h{}", reply.len() % 1000));
             ViewEntry::Turn(t)
         };
         let mut many = older();
         many.has_more = false;
-        many.entries = (0..40).map(|i| turn(&format!("{i}{controls}"))).collect();
+        many.next = None;
+        many.entries = (0..40)
+            .map(|i| {
+                let mut e = turn(&format!("{i}{controls}"));
+                if let ViewEntry::Turn(t) = &mut e {
+                    t.history_id = Some(format!("h{i}"));
+                }
+                e
+            })
+            .collect();
         let mut one = older();
         one.has_more = false;
+        one.next = None;
         one.entries = vec![turn(&controls)];
         for (page, newest) in [(many, "39"), (one, "")] {
             let body = encode_response(IpcResponse::OlderPage(Box::new(page))).unwrap();
@@ -1854,6 +1985,11 @@ mod tests {
             assert!(last.reply.starts_with(newest));
             if back.entries.len() < 40 && newest == "39" {
                 assert!(back.has_more, "dropped entries are still older history");
+                // The app goes on right before the oldest entry it got: nothing skipped.
+                let ViewEntry::Turn(oldest) = &back.entries[0] else {
+                    panic!()
+                };
+                assert_eq!(back.next, oldest.history_id);
             }
         }
         let small = older();
@@ -1939,7 +2075,7 @@ mod tests {
                 .unwrap();
         assert_eq!(
             s,
-            r#"{"type":"conversation","data":{"id":"0b9d","activity":"recording","live":"pon la","draft":"borrador","entries":[{"type":"message","data":{"id":"r-1","text":"¿qué tiempo hace?","mine":false,"from_name":"Cocina","state":"pending","error_code":null}},{"type":"turn","data":{"turn_id":"t-3","source":"mine","by_name":"Cocina","by_self":false,"reply":"Soleado.","progress":"tool","tool":"ha_call_service","outcome":null,"error_code":null}},{"type":"turn","data":{"turn_id":"t-4","source":"push","by_name":null,"by_self":false,"reply":"Recuerda la cita.","progress":null,"tool":null,"outcome":"error","error_code":"TURN_ERROR"}},{"type":"message","data":{"id":"","text":"otra","mine":true,"from_name":null,"state":"failed","error_code":"missing_scope"}}],"mic":"granted","transcriber":"degraded","notice":"silence_cut","read_only":true,"agents":["main","cocina"],"default_agent":"main","notify_device":true,"has_older":true}}"#
+            r#"{"type":"conversation","data":{"id":"0b9d","activity":"recording","live":"pon la","draft":"borrador","entries":[{"type":"message","data":{"id":"r-1","text":"¿qué tiempo hace?","mine":false,"from_name":"Cocina","state":"pending","error_code":null,"history_id":null}},{"type":"turn","data":{"turn_id":"t-3","source":"mine","by_name":"Cocina","by_self":false,"reply":"Soleado.","progress":"tool","tool":"ha_call_service","outcome":null,"error_code":null,"history_id":null}},{"type":"turn","data":{"turn_id":"t-4","source":"push","by_name":null,"by_self":false,"reply":"Recuerda la cita.","progress":null,"tool":null,"outcome":"error","error_code":"TURN_ERROR","history_id":null}},{"type":"message","data":{"id":"","text":"otra","mine":true,"from_name":null,"state":"failed","error_code":"missing_scope","history_id":null}}],"mic":"granted","transcriber":"degraded","notice":"silence_cut","read_only":true,"agents":["main","cocina"],"default_agent":"main","notify_device":true,"has_older":true,"older_from":"h-9"}}"#
         );
         for (resp, json) in [
             (
@@ -2012,7 +2148,7 @@ mod tests {
             r#"{"type":"send_text","data":{"text":"ya","interrupt":true}}"#,
             r#"{"type":"new_conversation","data":{"agent":"cocina"}}"#,
             r#"{"type":"withdraw","data":{"message_id":"run-7"}}"#,
-            r#"{"type":"load_older"}"#,
+            r#"{"type":"load_older","data":{"before":"h-7"}}"#,
             r#"{"type":"set_notify_device","data":{"on":true}}"#,
             r#"{"type":"set_notify_device","data":{"on":false}}"#,
         ]) {
@@ -2029,7 +2165,7 @@ mod tests {
             ),
             (
                 IpcResponse::OlderPage(Box::new(older())),
-                r#"{"type":"older_page","data":{"conversation":"0b9d","entries":[{"type":"message","data":{"id":"","text":"¿y ayer?","mine":true,"from_name":null,"state":"past","error_code":null}},{"type":"turn","data":{"turn_id":"","source":"mine","by_name":null,"by_self":false,"reply":"Llovió.","progress":null,"tool":null,"outcome":"done","error_code":null}}],"has_more":true}}"#,
+                r#"{"type":"older_page","data":{"conversation":"0b9d","entries":[{"type":"message","data":{"id":"","text":"¿y ayer?","mine":true,"from_name":null,"state":"past","error_code":null,"history_id":"h-7"}},{"type":"turn","data":{"turn_id":"","source":"mine","by_name":null,"by_self":false,"reply":"Llovió.","progress":null,"tool":null,"outcome":"done","error_code":null,"history_id":"h-8"}}],"has_more":true,"next":"h-7"}}"#,
             ),
             (
                 IpcResponse::ActionRefused(ActionRefusal::AgentNotAllowed),

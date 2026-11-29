@@ -276,9 +276,9 @@ actor StandIn {
             if let en = r.en, r.entregado { responder(a: t.text, en: en) }
         case .withdraw(let w):
             respuesta = sim.quitar(w.message_id)
-        case .loadOlder:
+        case .loadOlder(let l):
             try? await Task.sleep(for: .milliseconds(600)) // the gateway call
-            respuesta = sim.masAntiguos()
+            respuesta = sim.masAntiguos(antes: l.before)
         case .setNotifyDevice(let s):
             try? await Task.sleep(for: .milliseconds(400))
             respuesta = sim.avisos(s.on)

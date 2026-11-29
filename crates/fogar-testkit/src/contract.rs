@@ -1058,7 +1058,7 @@ pub mod ipc_server {
                 IpcRequest::Withdraw { message_id } if message_id == "r-9" => {
                     IpcResponse::Withdrawn
                 }
-                IpcRequest::LoadOlder => IpcResponse::OlderPage(Box::new(older())),
+                IpcRequest::LoadOlder { .. } => IpcResponse::OlderPage(Box::new(older())),
                 IpcRequest::SetNotifyDevice { on: true } => IpcResponse::NotifyDeviceSet,
                 IpcRequest::SetNotifyDevice { on: false } => {
                     IpcResponse::ActionRefused(ActionRefusal::NotReady)
@@ -1116,6 +1116,7 @@ pub mod ipc_server {
         v.default_agent = Some("main".into());
         v.notify_device = Some(false);
         v.has_older = true;
+        v.older_from = Some("h-0".into());
         v
     }
 
@@ -1125,13 +1126,16 @@ pub mod ipc_server {
         m.text = USER_TEXT.into();
         m.mine = true;
         m.state = MessageState::Past;
+        m.history_id = Some("h-1".into());
         let mut t = TurnView::default();
         t.reply = USER_TEXT.into();
         t.outcome = Some(TurnOutcome::Done);
+        t.history_id = Some("h-2".into());
         let mut p = OlderPage::default();
         p.conversation = "c-9".into();
         p.entries = vec![ViewEntry::Message(m), ViewEntry::Turn(t)];
         p.has_more = true;
+        p.next = Some("h-1".into());
         p
     }
 
@@ -1184,7 +1188,9 @@ pub mod ipc_server {
                     IpcResponse::Withdrawn,
                 ),
                 (
-                    IpcRequest::LoadOlder,
+                    IpcRequest::LoadOlder {
+                        before: Some("h-1".into()),
+                    },
                     IpcResponse::OlderPage(Box::new(older())),
                 ),
                 (

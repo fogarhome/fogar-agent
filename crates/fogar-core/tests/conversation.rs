@@ -119,7 +119,7 @@ async fn uid_only_peers_are_refused_even_with_the_pairing_opt_in() {
         IpcRequest::Withdraw {
             message_id: "run-1".into(),
         },
-        IpcRequest::LoadOlder,
+        IpcRequest::LoadOlder { before: None },
         IpcRequest::SetNotifyDevice { on: true },
     ] {
         assert_eq!(
@@ -310,7 +310,7 @@ async fn v7_actions_over_ipc() {
         Some(IpcResponse::ActionRefused(ActionRefusal::NotReady))
     );
     assert_eq!(
-        answer(&mut c, IpcRequest::LoadOlder).await,
+        answer(&mut c, IpcRequest::LoadOlder { before: None }).await,
         Some(IpcResponse::ActionRefused(ActionRefusal::NotReady))
     );
     assert_eq!(
@@ -335,7 +335,7 @@ async fn v7_actions_over_ipc() {
         t0.elapsed() >= Duration::from_secs(8),
         "waited for the gateway"
     );
-    match answer(&mut c, IpcRequest::LoadOlder).await {
+    match answer(&mut c, IpcRequest::LoadOlder { before: None }).await {
         Some(IpcResponse::OlderPage(p)) => {
             assert_eq!(
                 (p.conversation.as_str(), p.entries.len(), p.has_more),

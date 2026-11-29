@@ -270,7 +270,7 @@ final class Conversacion {
         aviso = nil
         defer { cargandoAntiguos = false }
         do {
-            switch try await link.pedirAparte(.loadOlder, plazo: Self.plazoAccion) {
+            switch try await link.pedirAparte(.loadOlder(WireLoadOlder(before: nil)), plazo: Self.plazoAccion) {
             case .olderPage(let p):
                 // Only for the conversation still open, and still joined up to what is kept.
                 guard p.conversation == abierta, vista?.id == abierta, generacion == gen else { return }

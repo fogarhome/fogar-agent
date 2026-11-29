@@ -50,7 +50,8 @@ public struct ConversacionSimulada: Sendable {
     public private(set) var agenteNueva: String?
     /// This Mac is the person's notification device (unknown while not ready).
     public var avisosAqui = false
-    /// Older history per conversation, oldest first, not served yet (`masAntiguos`).
+    /// Older history per conversation than what is on screen, oldest first (what the bounds push
+    /// out of the screen joins it). Pages are cut from it by history id: nothing is consumed.
     private var antiguos: [String: [WireEntry]] = [:]
     private var siguiente = 1
 
@@ -62,26 +63,37 @@ public struct ConversacionSimulada: Sendable {
         self.listo = listo
         if ejemplos {
             crear("conv-compra", titulo: "Lista de la compra", privada: true, cuando: "2026-11-26T19:12:00Z")
-            hilos["conv-compra"] = [
-                .message(WireMessage(id: "", text: "Añade leche y huevos", mine: false, from_name: nil, state: .past, error_code: nil)),
-                .turn(WireTurn(turn_id: "", source: .mine, by_name: nil, by_self: false, reply: "Añadidos: leche y huevos.",
-                               progress: nil, tool: nil, outcome: .done, error_code: nil)),
-            ]
+            hilos["conv-compra"] = Self.pasado("Añade leche y huevos", "Añadidos: leche y huevos.", "compra", 26)
             // Two pages and a bit of older history, for «Ver más antiguos».
-            antiguos["conv-compra"] = (1...25).flatMap { n -> [WireEntry] in [
-                .message(WireMessage(id: "", text: "Apunta el producto \(n)", mine: n % 2 == 0, from_name: nil,
-                                     state: .past, error_code: nil)),
-                .turn(WireTurn(turn_id: "", source: .mine, by_name: nil, by_self: false, reply: "Apuntado el producto \(n).",
-                               progress: nil, tool: nil, outcome: .done, error_code: nil)),
-            ] }
+            antiguos["conv-compra"] = (1...25).flatMap { n in
+                Self.pasado("Apunta el producto \(n)", "Apuntado el producto \(n).", "compra", n)
+            }
             crear("conv-serie", titulo: "La serie de esta noche", privada: false, cuando: "2026-11-27T09:40:00Z")
-            hilos["conv-serie"] = [
-                .message(WireMessage(id: "", text: "Pon la serie en el salón", mine: false, from_name: nil, state: .past, error_code: nil)),
-                .turn(WireTurn(turn_id: "", source: .mine, by_name: nil, by_self: false, reply: "Puesta en la tele del salón.",
-                               progress: nil, tool: nil, outcome: .done, error_code: nil)),
-            ]
+            hilos["conv-serie"] = Self.pasado("Pon la serie en el salón", "Puesta en la tele del salón.", "serie", 1)
         }
     }
+
+    /// Exchange `n` of history (ids `<conv>-<n>q` / `<conv>-<n>a`): like the core, history never
+    /// says which device sent a message (`mine: false`).
+    static func pasado(_ texto: String, _ respuesta: String, _ conv: String, _ n: Int) -> [WireEntry] {
+        [
+            .message(WireMessage(id: "", text: texto, mine: false, from_name: nil, state: .past, error_code: nil,
+                                 history_id: "\(conv)-\(n)q")),
+            .turn(WireTurn(turn_id: "", source: .mine, by_name: nil, by_self: false, reply: respuesta, progress: nil,
+                           tool: nil, outcome: .done, error_code: nil, history_id: "\(conv)-\(n)a")),
+        ]
+    }
+
+    /// The history id of an entry from history.
+    static func historia(_ e: WireEntry) -> String? {
+        switch e {
+        case .message(let m): m.history_id
+        case .turn(let t): t.history_id
+        }
+    }
+
+    /// Where older pages of `conv` start: its oldest history entry on screen.
+    func desde(_ conv: String) -> String? { (hilos[conv] ?? []).lazy.compactMap(Self.historia).first }
 
     public var entries: [WireEntry] { abierta.flatMap { hilos[$0] } ?? [] }
 
@@ -89,7 +101,8 @@ public struct ConversacionSimulada: Sendable {
         WireConversation(id: abierta, activity: activity, live: live, draft: draft, entries: entries, mic: mic,
                          transcriber: transcriber, notice: notice, read_only: soloLectura,
                          agents: agentes, default_agent: agentePorDefecto, notify_device: listo ? avisosAqui : nil,
-                         has_older: abierta.map { !(antiguos[$0] ?? []).isEmpty } ?? false)
+                         has_older: abierta.map { !(antiguos[$0] ?? []).isEmpty } ?? false,
+                         older_from: abierta.flatMap(desde))
     }
 
     public func turno(_ id: String) -> WireTurn? {
@@ -151,7 +164,7 @@ public struct ConversacionSimulada: Sendable {
         let id = "m\(siguiente)"
         siguiente += 1
         anadir(.message(WireMessage(id: id, text: texto, mine: mio, from_name: mio ? nil : nombre,
-                                    state: entregado ? .delivered : .pending, error_code: nil)), en: conv)
+                                    state: entregado ? .delivered : .pending, error_code: nil, history_id: nil)), en: conv)
         return entregado
     }
 
@@ -254,14 +267,18 @@ public struct ConversacionSimulada: Sendable {
         return .withdrawn
     }
 
-    /// `load_older`: the page before what the open conversation shows (oldest first).
-    public mutating func masAntiguos() -> WireResponse {
+    /// `load_older`: the page of history before `antes` (a page's `next`; `nil`: the view's
+    /// `older_from`), oldest first. Stateless, like the core.
+    public func masAntiguos(antes: String? = nil) -> WireResponse {
         guard listo, let conv = abierta else { return .actionRefused(WireActionRefused(reason: .notReady)) }
-        var resto = antiguos[conv] ?? []
-        let pagina = Array(resto.suffix(LimitesConversacion.paginaAntiguos))
-        resto.removeLast(pagina.count)
-        antiguos[conv] = resto
-        return .olderPage(WireOlderPage(conversation: conv, entries: pagina, has_more: !resto.isEmpty))
+        let todo = (antiguos[conv] ?? []) + (hilos[conv] ?? []).filter { Self.historia($0) != nil }
+        guard let antes = antes ?? desde(conv), let i = todo.firstIndex(where: { Self.historia($0) == antes }) else {
+            return .actionRefused(WireActionRefused(reason: .noHistoryId))
+        }
+        let pagina = Array(todo[..<i].suffix(LimitesConversacion.paginaAntiguos))
+        let mas = i > pagina.count
+        return .olderPage(WireOlderPage(conversation: conv, entries: pagina, has_more: mas,
+                                        next: mas ? pagina.first.flatMap(Self.historia) : nil))
     }
 
     /// `set_notify_device`.
@@ -286,7 +303,7 @@ public struct ConversacionSimulada: Sendable {
         siguiente += 1
         anadir(.turn(WireTurn(turn_id: id, source: source, by_name: source == .push ? nil : nombre,
                               by_self: source == .mine && nombre == nil, reply: "", progress: .preparing,
-                              tool: nil, outcome: nil, error_code: nil)), en: conv)
+                              tool: nil, outcome: nil, error_code: nil, history_id: nil)), en: conv)
         marcar(conv, enMarcha: true)
         return id
     }
@@ -316,7 +333,7 @@ public struct ConversacionSimulada: Sendable {
               case .message(let m)? = hilos[conv]?[i]
         else { return nil }
         hilos[conv]?[i] = .message(WireMessage(id: m.id, text: m.text, mine: m.mine, from_name: m.from_name,
-                                               state: .delivered, error_code: nil))
+                                               state: .delivered, error_code: nil, history_id: nil))
         return m.text
     }
 
@@ -340,9 +357,17 @@ public struct ConversacionSimulada: Sendable {
         var h = hilos[conv] ?? []
         h.append(e)
         // Bounded like the core's store: at most 40 entries and 48 KB of text, oldest first.
-        while h.count > LimitesConversacion.entradasMax { h.removeFirst() }
-        while h.count > 1, h.reduce(0, { $0 + Self.bytes($1) }) > LimitesConversacion.textoVistaMaxBytes { h.removeFirst() }
+        while h.count > LimitesConversacion.entradasMax { quitarPrimera(&h, de: conv) }
+        while h.count > 1, h.reduce(0, { $0 + Self.bytes($1) }) > LimitesConversacion.textoVistaMaxBytes {
+            quitarPrimera(&h, de: conv)
+        }
         hilos[conv] = h
+    }
+
+    /// The bounds push the oldest entry off the screen; history that goes is older history now.
+    private mutating func quitarPrimera(_ h: inout [WireEntry], de conv: String) {
+        let e = h.removeFirst()
+        if Self.historia(e) != nil { antiguos[conv, default: []].append(e) }
     }
 
     static func bytes(_ e: WireEntry) -> Int {
@@ -363,7 +388,7 @@ public struct ConversacionSimulada: Sendable {
         hilos[conv] = h
         // The text bound holds as replies grow, too.
         while h.count > 1, h.reduce(0, { $0 + Self.bytes($1) }) > LimitesConversacion.textoVistaMaxBytes {
-            h.removeFirst()
+            quitarPrimera(&h, de: conv)
             hilos[conv] = h
         }
     }
@@ -384,6 +409,6 @@ struct Turno {
 
     var wire: WireTurn {
         WireTurn(turn_id: w.turn_id, source: w.source, by_name: w.by_name, by_self: w.by_self, reply: reply,
-                 progress: progress, tool: tool, outcome: outcome, error_code: error_code)
+                 progress: progress, tool: tool, outcome: outcome, error_code: error_code, history_id: w.history_id)
     }
 }

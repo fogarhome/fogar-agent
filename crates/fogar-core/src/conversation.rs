@@ -67,10 +67,11 @@ pub const BUFFER_BYTES: usize = 64 * 1024;
 /// History asked for when opening (PR 3 carry-over), and per older page.
 pub const HISTORY_LIMIT: u16 = 50;
 /// An older page's budget: each entry's text as escaped JSON plus [`OLDER_ENTRY_OVERHEAD`].
-/// Well inside `MAX_FRAME_BYTES` (64 KiB), so the wire never trims a page the cursor counted.
+/// Well inside `MAX_FRAME_BYTES` (64 KiB), so the wire's own trim (which moves `next` along
+/// with it) is only for the extreme.
 pub const OLDER_PAGE_BYTES: usize = 48 * 1024;
-/// What one page entry costs beyond its text (field names, state, ids).
-pub const OLDER_ENTRY_OVERHEAD: usize = 256;
+/// What one page entry costs beyond its text (field names, state, its history id).
+pub const OLDER_ENTRY_OVERHEAD: usize = 384;
 // A quarter of the frame stays for the envelope and anything the overhead underestimates.
 const _: () = assert!(OLDER_PAGE_BYTES <= fogar_ports::ipc::MAX_FRAME_BYTES * 3 / 4);
 /// Agents kept from `GET /conversations/agents`, and the longest name (the gateway's
@@ -310,9 +311,8 @@ pub struct OpenConv {
     /// Oldest first.
     pub entries: Vec<Entry>,
     phase: Phase,
-    /// The history id the next older page starts before (`None`: unknown, `NoHistoryId`).
-    cursor: Option<String>,
-    /// There is older history than what was shown or paged.
+    /// There is older history than the view shows (the gateway said so, or the view's bounds
+    /// left history out). Paging itself is stateless: the app holds its cursor.
     has_older: bool,
 }
 
@@ -322,7 +322,6 @@ impl std::fmt::Debug for OpenConv {
             .field("id", &self.id)
             .field("entries", &self.entries)
             .field("phase", &self.phase)
-            .field("cursor", &self.cursor)
             .field("has_older", &self.has_older)
             .finish()
     }
@@ -463,6 +462,19 @@ impl Entry {
     }
 }
 
+fn history_count(entries: &[Entry]) -> usize {
+    entries.iter().filter(|e| e.is_history()).count()
+}
+
+/// The history id of the oldest history entry (history always comes first): older pages start
+/// before it. `None` when it has none (live only, or OpenClaw's `id: null`).
+fn older_from(entries: &[Entry]) -> Option<&str> {
+    entries
+        .iter()
+        .find(|e| e.is_history())
+        .and_then(Entry::hist_id)
+}
+
 /// Bytes `s` takes as a JSON string (serde_json's escaping), quotes included.
 fn json_len(s: &str) -> usize {
     2 + s
@@ -476,11 +488,10 @@ fn json_len(s: &str) -> usize {
 }
 
 /// One older page (`LoadOlder`), cut by the agent itself to [`OLDER_PAGE_BYTES`] (each entry
-/// charged its escaped text plus [`OLDER_ENTRY_OVERHEAD`]) so the frame never needs the wire's
-/// own trim, which would make the cursor skip entries. The newest of the reply are kept;
-/// `has_more` is set when any was left out. Also returns the next cursor: the history id of
-/// the oldest message SENT (`None`: it has none).
-pub fn older_page(conv: &str, h: History) -> (OlderPage, Option<String>) {
+/// charged its escaped text plus [`OLDER_ENTRY_OVERHEAD`]) so the frame rarely needs the
+/// wire's own trim. The newest of the reply are kept; `has_more` is set when any was left out,
+/// and then `next` is the history id of the oldest message SENT (`None`: it has none).
+pub fn older_page(conv: &str, h: History) -> OlderPage {
     let mut msgs = h.messages;
     let mut has_more = h.has_more;
     let extra = msgs.len().saturating_sub(usize::from(HISTORY_LIMIT));
@@ -506,11 +517,12 @@ pub fn older_page(conv: &str, h: History) -> (OlderPage, Option<String>) {
             (OLDER_PAGE_BYTES - OLDER_ENTRY_OVERHEAD - 2) / 6,
         );
     }
-    let cursor = msgs
+    let mut page = OlderPage::default();
+    page.next = msgs
         .first()
+        .filter(|_| has_more)
         .and_then(|m| m.id.as_deref())
         .map(|i| bounded(i).to_owned());
-    let mut page = OlderPage::default();
     page.conversation = bounded(conv).to_owned();
     page.entries = msgs
         .into_iter()
@@ -518,7 +530,7 @@ pub fn older_page(conv: &str, h: History) -> (OlderPage, Option<String>) {
         .map(|e| view_entry(&e))
         .collect();
     page.has_more = has_more;
-    (page, cursor)
+    page
 }
 
 fn outcome(r: Option<TurnEndReason>) -> TurnOutcome {
@@ -731,31 +743,18 @@ impl Chat {
             phase: Phase::State {
                 buf: Buffer::default(),
             },
-            // Paging starts over from what the history shows.
-            cursor: None,
             has_older: false,
         });
         true
     }
 
-    /// Where the next older page of the open conversation starts: `None` = nothing open (or
-    /// still opening); else the cursor and whether there is older history.
+    /// Where older pages of the open conversation start (the view's `older_from`): `None` =
+    /// nothing open (or still opening); else that history id and whether there is older history.
     pub fn older(&self) -> Option<(Option<&str>, bool)> {
         self.open
             .as_ref()
             .filter(|o| o.is_live())
-            .map(|o| (o.cursor.as_deref(), o.has_older))
-    }
-
-    /// An older page of `conv` was sent: the next one starts before its oldest message.
-    pub fn paged(&mut self, conv: &str, cursor: Option<String>, has_more: bool) -> bool {
-        match self.open.as_mut().filter(|o| o.id == bounded(conv)) {
-            None => false,
-            Some(o) => {
-                o.cursor = cursor;
-                set(&mut o.has_older, has_more)
-            }
-        }
+            .map(|o| (older_from(&o.entries), o.has_older))
     }
 
     /// Forgets every running mark (`GET /conversations` has none; after a resync or a fresh
@@ -936,15 +935,8 @@ impl Chat {
                 apply(&mut entries, e);
             }
         }
-        // Older pages start before the oldest history entry shown (Review M2); history the
-        // view's bounds left out is older history too.
-        let kept = entries.iter().filter(|e| e.is_history()).count();
-        open.has_older = has_more || kept < from_history;
-        open.cursor = entries
-            .first()
-            .filter(|e| e.is_history())
-            .and_then(Entry::hist_id)
-            .map(str::to_owned);
+        // History the view's bounds left out is older history too.
+        open.has_older = has_more || history_count(&entries) < from_history;
         open.entries = entries;
         open.phase = Phase::Live { as_of };
         true
@@ -1098,7 +1090,12 @@ impl Chat {
                 }
                 Phase::Live { as_of } => {
                     if id.is_none_or(|i| i > *as_of) {
+                        let before = history_count(&o.entries);
                         fx.view = apply(&mut o.entries, &ev);
+                        // The bounds pushed history out of the view: it is older history now.
+                        if history_count(&o.entries) < before {
+                            o.has_older = true;
+                        }
                     }
                 }
             }
@@ -1120,9 +1117,15 @@ impl Chat {
         };
         let out: Vec<ViewEntry> = entries.iter().map(view_entry).collect();
         let older = self.open.as_ref().is_some_and(|o| o.has_older);
+        let from = self
+            .open
+            .as_ref()
+            .and_then(|o| older_from(&o.entries))
+            .map(str::to_owned);
         set(&mut v.id, self.open.as_ref().map(|o| o.id.clone()))
             | set(&mut v.entries, out)
             | set(&mut v.has_older, older)
+            | set(&mut v.older_from, from)
     }
 
     /// The list as the UI draws it. Compared before it is built: a token never allocates here.
@@ -1170,6 +1173,7 @@ fn view_entry(e: &Entry) -> ViewEntry {
                 MsgStatus::Failed => MessageState::Failed,
             };
             v.error_code = m.error_code.clone();
+            v.history_id = m.hist_id.clone();
             ViewEntry::Message(v)
         }
         Entry::Turn(t) => {
@@ -1187,6 +1191,7 @@ fn view_entry(e: &Entry) -> ViewEntry {
             v.tool = t.tool.clone();
             v.outcome = t.outcome;
             v.error_code = t.error_code.clone();
+            v.history_id = t.hist_id.clone();
             ViewEntry::Turn(v)
         }
     }

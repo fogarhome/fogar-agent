@@ -87,8 +87,9 @@ pub(crate) enum Command {
     /// Nothing open: the next text starts a new conversation, with this agent (one of the
     /// view's `agents`; `None`: the gateway's default).
     New(Option<String>, oneshot::Sender<Result<(), ActionRefusal>>),
-    /// The page of history before the open conversation's cursor; answered after the call.
-    LoadOlder(OlderReply),
+    /// The page of history before `before` (`None`: the view's `older_from`); answered after
+    /// the call.
+    LoadOlder(Option<String>, OlderReply),
     /// Make this Mac the person's notification device (or clear it); answered after the call.
     SetNotify(bool, oneshot::Sender<Result<(), ActionRefusal>>),
     /// The person pressed the microphone button (only `ipc.rs` can build the `Start`). `owner`
@@ -116,7 +117,10 @@ impl std::fmt::Debug for Command {
                 let agent = agent.as_deref().map(conversation::bounded);
                 write!(f, "New({agent:?})")
             }
-            Command::LoadOlder(_) => f.write_str("LoadOlder"),
+            Command::LoadOlder(before, _) => {
+                let before = before.as_deref().map(conversation::bounded);
+                write!(f, "LoadOlder({before:?})")
+            }
             Command::SetNotify(on, _) => write!(f, "SetNotify({on})"),
             Command::CaptureStart { start, .. } => write!(f, "CaptureStart({start:?})"),
             Command::CaptureEnd(then, _) => write!(f, "CaptureEnd({then:?})"),
@@ -149,10 +153,9 @@ enum Job {
     List,
     Me,
     Agents,
-    /// An older page of `conv` (opened as `seq`); the waiting replies are in `State`.
+    /// An older page of `conv`; the waiting replies are in `State`.
     Older {
         conv: String,
-        seq: u64,
     },
     State {
         id: String,
@@ -231,8 +234,9 @@ struct State {
     agents_again: bool,
     /// The agent chosen with «Nueva» for the next create (`None`: the default).
     new_agent: Option<String>,
-    /// One older page at a time; the `LoadOlder`s asked meanwhile wait for the same page
-    /// (≤ `IPC_MAX_CONNS`, more are refused busy).
+    /// One older page at a time: `(conversation, before)` of the one in flight; the `LoadOlder`s
+    /// for that same page wait for it (≤ `IPC_MAX_CONNS`), any other is refused busy.
+    older_in_flight: Option<(String, String)>,
     older_waiters: Vec<OlderReply>,
     /// This Mac is (`Some(true)`) the person's notification device, per the last `/auth/me`.
     notify: Option<bool>,
@@ -287,6 +291,7 @@ impl<C: Clock, H: GatewayHttp> Engine<C, H> {
             agents_in_flight: false,
             agents_again: false,
             new_agent: None,
+            older_in_flight: None,
             older_waiters: Vec::new(),
             notify: None,
             notify_waiters: Vec::new(),
@@ -510,30 +515,30 @@ impl<C: Clock, H: GatewayHttp> Engine<C, H> {
         st.agents_in_flight = self.call(st, Job::Agents, HttpCall::ListAgents, None);
     }
 
-    /// `LoadOlder`: the page before the cursor, one call at a time.
-    fn load_older(&self, st: &mut State, reply: OlderReply) {
-        if !st.older_waiters.is_empty() {
-            if st.older_waiters.len() < queues::IPC_MAX_CONNS {
-                st.older_waiters.push(reply);
-            } else {
-                let _ = reply.send(Err(ActionRefusal::Busy));
-            }
-            return;
-        }
+    /// `LoadOlder`: the page before `before` (a page's `next`), or before the view's
+    /// `older_from`. Stateless: nothing here remembers what was paged. One call in flight; the
+    /// same page asked meanwhile waits for it, another one is refused busy.
+    fn load_older(&self, st: &mut State, before: Option<String>, reply: OlderReply) {
         let (id, older) = {
             let chat = self.chat.borrow();
             let id = chat.open_id().map(str::to_owned);
             let older = chat
                 .older()
-                .map(|(cursor, more)| (cursor.map(PathId::new), more));
+                .map(|(from, more)| (from.map(str::to_owned), more));
             (id, older)
         };
-        let (Some(id), Some((cursor, more)), true) = (id, older, st.online) else {
+        let (Some(id), Some((from, more)), true) = (id, older, st.online) else {
             let _ = reply.send(Err(ActionRefusal::NotReady));
             return;
         };
+        // From the view's start there may be nothing older; a `next` says there is.
+        let more = more || before.is_some();
         // GUESSED: a history id outside the path-safe set cannot be a cursor either.
-        let (Some(Some(before)), Some(path)) = (cursor, PathId::new(&id)) else {
+        let Some(before) = before.or(from) else {
+            let _ = reply.send(Err(ActionRefusal::NoHistoryId));
+            return;
+        };
+        let (Some(at), Some(path)) = (PathId::new(&before), PathId::new(&id)) else {
             let _ = reply.send(Err(ActionRefusal::NoHistoryId));
             return;
         };
@@ -543,16 +548,25 @@ impl<C: Clock, H: GatewayHttp> Engine<C, H> {
             let _ = reply.send(Ok(Box::new(page)));
             return;
         }
+        let key = (id, before);
+        if let Some(flying) = &st.older_in_flight {
+            if *flying == key && st.older_waiters.len() < queues::IPC_MAX_CONNS {
+                st.older_waiters.push(reply);
+            } else {
+                let _ = reply.send(Err(ActionRefusal::Busy));
+            }
+            return;
+        }
         let call = HttpCall::GetMessages {
             id: path,
-            before: Some(before),
+            before: Some(at),
             limit: HISTORY_LIMIT,
         };
         let job = Job::Older {
-            conv: id,
-            seq: st.open_seq,
+            conv: key.0.clone(),
         };
         if self.call(st, job, call, None) {
+            st.older_in_flight = Some(key);
             st.older_waiters.push(reply);
         } else {
             let _ = reply.send(Err(ActionRefusal::NotReady));
@@ -755,9 +769,9 @@ impl<C: Clock, H: GatewayHttp> Engine<C, H> {
                 self.open(st, &id);
                 let _ = reply.send(());
             }
-            Command::LoadOlder(reply) => {
+            Command::LoadOlder(before, reply) => {
                 if !reply.is_closed() {
-                    self.load_older(st, reply);
+                    self.load_older(st, before, reply);
                 }
             }
             Command::SetNotify(on, reply) => {
@@ -884,6 +898,7 @@ impl<C: Clock, H: GatewayHttp> Engine<C, H> {
                     st.agents_again = false;
                     st.new_agent = None;
                     // The page of a lost epoch is never answered (its call is dropped).
+                    st.older_in_flight = None;
                     st.older_waiters.clear();
                     st.notify_waiters.clear();
                     st.notify = None;
@@ -934,6 +949,7 @@ impl<C: Clock, H: GatewayHttp> Engine<C, H> {
                 st.agents_in_flight = false;
                 st.agents_again = false;
                 st.new_agent = None;
+                st.older_in_flight = None;
                 st.older_waiters.clear();
                 st.notify_waiters.clear();
                 st.notify = None;
@@ -1061,21 +1077,11 @@ impl<C: Clock, H: GatewayHttp> Engine<C, H> {
                     self.refresh_agents(st);
                 }
             }
-            Job::Older { conv, seq } => {
+            Job::Older { conv } => {
+                st.older_in_flight = None;
                 let waiters = std::mem::take(&mut st.older_waiters);
                 let answer = match reply.as_ref().and_then(decode::<History>) {
-                    Some(h) => {
-                        let (page, cursor) = conversation::older_page(&conv, h);
-                        // Still the same opening of it: the next page starts after this one.
-                        if seq == st.open_seq {
-                            let more = page.has_more;
-                            self.store(|c| {
-                                let changed = c.paged(&conv, cursor, more);
-                                ((), changed)
-                            });
-                        }
-                        Ok(Box::new(page))
-                    }
+                    Some(h) => Ok(Box::new(conversation::older_page(&conv, h))),
                     None if class == HttpClass::MissingScope => Err(ActionRefusal::MissingScope),
                     None => Err(ActionRefusal::NotReady),
                 };

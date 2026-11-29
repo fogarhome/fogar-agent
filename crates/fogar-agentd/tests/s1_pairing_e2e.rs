@@ -365,7 +365,8 @@ async fn writing_for_real(chat: &mut App, gw: &mut RealGateway) {
             })
     })
     .await;
-    let IpcResponse::OlderPage(page) = chat.ask(IpcRequest::LoadOlder).await else {
+    let IpcResponse::OlderPage(page) = chat.ask(IpcRequest::LoadOlder { before: None }).await
+    else {
         panic!("not a page");
     };
     assert_eq!(page.conversation, conv);
@@ -375,9 +376,7 @@ async fn writing_for_real(chat: &mut App, gw: &mut RealGateway) {
             .any(|e| matches!(e, ViewEntry::Message(m) if m.text == "hold")),
         "the oldest message is on the older page"
     );
-    assert!(!page.has_more);
-    chat.until("nothing older left", long, |a| !a.view.has_older)
-        .await;
+    assert_eq!((page.has_more, page.next.as_deref()), (false, None));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

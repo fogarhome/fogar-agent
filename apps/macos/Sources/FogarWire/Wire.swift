@@ -168,8 +168,9 @@ public struct WireConversation: Codable, Sendable, Equatable, Hashable {
 	public let default_agent: String?
 	public let notify_device: Bool?
 	public let has_older: Bool
+	public let older_from: String?
 
-	public init(id: String?, activity: WireActivity, live: String, draft: String?, entries: [WireEntry], mic: WireMic, transcriber: WireService, notice: WireNotice?, read_only: Bool, agents: [String], default_agent: String?, notify_device: Bool?, has_older: Bool) {
+	public init(id: String?, activity: WireActivity, live: String, draft: String?, entries: [WireEntry], mic: WireMic, transcriber: WireService, notice: WireNotice?, read_only: Bool, agents: [String], default_agent: String?, notify_device: Bool?, has_older: Bool, older_from: String?) {
 		self.id = id
 		self.activity = activity
 		self.live = live
@@ -183,6 +184,7 @@ public struct WireConversation: Codable, Sendable, Equatable, Hashable {
 		self.default_agent = default_agent
 		self.notify_device = notify_device
 		self.has_older = has_older
+		self.older_from = older_from
 	}
 }
 
@@ -239,6 +241,15 @@ public struct WireHello: Codable, Sendable, Equatable, Hashable {
 
 	public init(version: UInt32) {
 		self.version = version
+	}
+}
+
+public struct WireLoadOlder: Codable, Sendable, Equatable, Hashable {
+	/// A page's `next`; `null` or absent: from the view's `older_from`.
+	public let before: String?
+
+	public init(before: String?) {
+		self.before = before
 	}
 }
 
@@ -299,14 +310,17 @@ public struct WireMessage: Codable, Sendable, Equatable, Hashable {
 	public let from_name: String?
 	public let state: WireMessageState
 	public let error_code: String?
+	/// From history: its id (v7).
+	public let history_id: String?
 
-	public init(id: String, text: String, mine: Bool, from_name: String?, state: WireMessageState, error_code: String?) {
+	public init(id: String, text: String, mine: Bool, from_name: String?, state: WireMessageState, error_code: String?, history_id: String?) {
 		self.id = id
 		self.text = text
 		self.mine = mine
 		self.from_name = from_name
 		self.state = state
 		self.error_code = error_code
+		self.history_id = history_id
 	}
 }
 
@@ -331,11 +345,13 @@ public struct WireOlderPage: Codable, Sendable, Equatable, Hashable {
 	public let conversation: String
 	public let entries: [WireEntry]
 	public let has_more: Bool
+	public let next: String?
 
-	public init(conversation: String, entries: [WireEntry], has_more: Bool) {
+	public init(conversation: String, entries: [WireEntry], has_more: Bool, next: String?) {
 		self.conversation = conversation
 		self.entries = entries
 		self.has_more = has_more
+		self.next = next
 	}
 }
 
@@ -462,8 +478,10 @@ public struct WireTurn: Codable, Sendable, Equatable, Hashable {
 	public let tool: String?
 	public let outcome: WireOutcome?
 	public let error_code: String?
+	/// From history: its id (v7).
+	public let history_id: String?
 
-	public init(turn_id: String, source: WireSource, by_name: String?, by_self: Bool, reply: String, progress: WireProgress?, tool: String?, outcome: WireOutcome?, error_code: String?) {
+	public init(turn_id: String, source: WireSource, by_name: String?, by_self: Bool, reply: String, progress: WireProgress?, tool: String?, outcome: WireOutcome?, error_code: String?, history_id: String?) {
 		self.turn_id = turn_id
 		self.source = source
 		self.by_name = by_name
@@ -473,6 +491,7 @@ public struct WireTurn: Codable, Sendable, Equatable, Hashable {
 		self.tool = tool
 		self.outcome = outcome
 		self.error_code = error_code
+		self.history_id = history_id
 	}
 }
 
@@ -502,7 +521,7 @@ public enum WireRequest: Codable, Sendable, Equatable, Hashable {
 	case openConversation(WireOpen)
 	case newConversation(WireNewConversation)
 	case withdraw(WireWithdraw)
-	case loadOlder
+	case loadOlder(WireLoadOlder)
 	case setNotifyDevice(WireSetNotifyDevice)
 
 	enum CodingKeys: String, CodingKey, Codable {
@@ -603,8 +622,10 @@ public enum WireRequest: Codable, Sendable, Equatable, Hashable {
 					return
 				}
 			case .loadOlder:
-				self = .loadOlder
-				return
+				if let content = try? container.decode(WireLoadOlder.self, forKey: .data) {
+					self = .loadOlder(content)
+					return
+				}
 			case .setNotifyDevice:
 				if let content = try? container.decode(WireSetNotifyDevice.self, forKey: .data) {
 					self = .setNotifyDevice(content)
@@ -660,8 +681,9 @@ public enum WireRequest: Codable, Sendable, Equatable, Hashable {
 		case .withdraw(let content):
 			try container.encode(CodingKeys.withdraw, forKey: .type)
 			try container.encode(content, forKey: .data)
-		case .loadOlder:
+		case .loadOlder(let content):
 			try container.encode(CodingKeys.loadOlder, forKey: .type)
+			try container.encode(content, forKey: .data)
 		case .setNotifyDevice(let content):
 			try container.encode(CodingKeys.setNotifyDevice, forKey: .type)
 			try container.encode(content, forKey: .data)

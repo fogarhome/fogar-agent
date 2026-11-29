@@ -6,12 +6,12 @@ import Testing
 
 nonisolated func turno(_ id: String, _ source: WireSource = .mine, outcome: WireOutcome? = nil, reply: String = "") -> WireTurn {
     WireTurn(turn_id: id, source: source, by_name: nil, by_self: source == .mine, reply: reply,
-             progress: outcome == nil ? .thinking : nil, tool: nil, outcome: outcome, error_code: nil)
+             progress: outcome == nil ? .thinking : nil, tool: nil, outcome: outcome, error_code: nil, history_id: nil)
 }
 
 nonisolated func mensaje(_ texto: String, _ state: WireMessageState = .delivered, mio: Bool = true,
                          de: String? = nil, codigo: String? = nil) -> WireMessage {
-    WireMessage(id: "m-\(texto)", text: texto, mine: mio, from_name: de, state: state, error_code: codigo)
+    WireMessage(id: "m-\(texto)", text: texto, mine: mio, from_name: de, state: state, error_code: codigo, history_id: nil)
 }
 
 /// A view: `entradas` in order (messages and turns), or just `turns`.
@@ -19,15 +19,16 @@ nonisolated func vista(_ turns: [WireTurn] = [], entradas: [WireEntry] = [], id:
                        activity: WireActivity = .idle, live: String = "", draft: String? = nil,
                        mic: WireMic = .granted, transcriber: WireService = .up, notice: WireNotice? = nil,
                        soloLectura: Bool = false, agentes: [String] = [], porDefecto: String? = nil,
-                       avisos: Bool? = nil, masAntiguos: Bool = false) -> WireConversation {
+                       avisos: Bool? = nil, masAntiguos: Bool = false, desde: String? = nil) -> WireConversation {
     WireConversation(id: id, activity: activity, live: live, draft: draft, entries: entradas + turns.map { .turn($0) },
                      mic: mic, transcriber: transcriber, notice: notice, read_only: soloLectura,
-                     agents: agentes, default_agent: porDefecto, notify_device: avisos, has_older: masAntiguos)
+                     agents: agentes, default_agent: porDefecto, notify_device: avisos, has_older: masAntiguos,
+                     older_from: desde)
 }
 
-/// A history entry (no id), as the agent's view and the older pages carry them.
+/// A history entry (its history id is its text), as the agent's view and the older pages carry them.
 nonisolated func pasado(_ texto: String) -> WireEntry {
-    .message(WireMessage(id: "", text: texto, mine: true, from_name: nil, state: .past, error_code: nil))
+    .message(WireMessage(id: "", text: texto, mine: false, from_name: nil, state: .past, error_code: nil, history_id: texto))
 }
 
 nonisolated func resumen(_ id: String, _ titulo: String?, enMarcha: Bool = false) -> WireSummary {
@@ -94,14 +95,14 @@ nonisolated func resumen(_ id: String, _ titulo: String?, enMarcha: Bool = false
         #expect(Textos.progreso(.tool, herramienta: "Tu Mac está en peligro, llama al 900") == "Usando una herramienta…")
         #expect(Textos.progreso(.tool, herramienta: String(repeating: "a", count: 65)) == "Usando una herramienta…")
         let raro = WireTurn(turn_id: "t", source: .mine, by_name: nil, by_self: true, reply: "", progress: nil, tool: nil,
-                            outcome: .error, error_code: "x\ny")
+                            outcome: .error, error_code: "x\ny", history_id: nil)
         #expect(Textos.desenlace(raro) == "Algo falló en el gateway.")
     }
 
     @Test func erroresDelOrquestadorConSuFrase() {
         func turno(_ code: String) -> WireTurn {
             WireTurn(turn_id: "t", source: .mine, by_name: nil, by_self: true, reply: "", progress: nil, tool: nil,
-                     outcome: .error, error_code: code)
+                     outcome: .error, error_code: code, history_id: nil)
         }
         let codigos = ["orchestrator_auth_failed", "orchestrator_model_unavailable", "orchestrator_rate_limited",
                        "orchestrator_timeout", "orchestrator_agent_unavailable"]
@@ -636,10 +637,10 @@ nonisolated func agenteConversacion(_ registro: Registro, inicial: WireConversat
             switch req {
             case .loadOlder:
                 registro.anotar(req)
-                switch registro.cuantos(.loadOlder) {
-                case 1: return [.olderPage(WireOlderPage(conversation: "c1", entries: [pasado("viejo1"), pasado("viejo2")], has_more: true))]
-                case 2: return [.olderPage(WireOlderPage(conversation: "c9", entries: [pasado("de otra")], has_more: true))]
-                default: return [.olderPage(WireOlderPage(conversation: "c1", entries: (0..<499).map { pasado("p\($0)") }, has_more: true))]
+                switch registro.cuantos(.loadOlder(WireLoadOlder(before: nil))) {
+                case 1: return [.olderPage(WireOlderPage(conversation: "c1", entries: [pasado("viejo1"), pasado("viejo2")], has_more: true, next: "viejo1"))]
+                case 2: return [.olderPage(WireOlderPage(conversation: "c9", entries: [pasado("de otra")], has_more: true, next: "de otra"))]
+                default: return [.olderPage(WireOlderPage(conversation: "c1", entries: (0..<499).map { pasado("p\($0)") }, has_more: true, next: "p0"))]
                 }
             case .withdraw, .setNotifyDevice:
                 registro.anotar(req)
