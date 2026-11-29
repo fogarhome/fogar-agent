@@ -809,7 +809,7 @@ struct Alone {
     chat: watch::Receiver<Chat>,
     conv: watch::Receiver<ConversationView>,
     /// What the engine asks of the link (`/events?audio=1`).
-    audio: watch::Receiver<bool>,
+    audio: watch::Receiver<Option<String>>,
     mic: FakeMic,
     speaker: FakeSpeaker,
     stats: Arc<Stats>,
@@ -825,7 +825,7 @@ fn alone(routes: &HttpRoutes) -> Alone {
     let (conv_tx, conv) = watch::channel(ConversationView::default());
     let (chat_tx, chat) = watch::channel(Chat::default());
     let (list_tx, _list) = watch::channel(Vec::new());
-    let (audio_tx, audio) = watch::channel(false);
+    let (audio_tx, audio) = watch::channel(None);
     let engine = Engine {
         clock: Arc::new(TestClock::new()),
         cfg: cfg.clone(),
@@ -1097,7 +1097,7 @@ async fn no_gateway_sequence_opens_the_microphone_or_sounds() {
             conv: conv_tx,
             chat: chat_tx,
             list: list_tx,
-            audio: watch::channel(false).0,
+            audio: watch::channel(None).0,
         };
         let mic = FakeMic::healthy();
         let speaker = FakeSpeaker::healthy();
@@ -2131,7 +2131,7 @@ async fn run_steps(steps: Vec<Step>) -> (bool, Alone) {
             Step::Wait(ms) => tokio::time::sleep(Duration::from_millis(ms)).await,
         }
         tokio::task::yield_now().await;
-        was_on |= *a.audio.borrow();
+        was_on |= a.audio.borrow().is_some();
     }
     tokio::time::sleep(Duration::from_secs(30)).await;
     assert_eq!(budget.in_use(), 0, "every charge released");
@@ -2205,7 +2205,7 @@ async fn the_property_reaches_notify_on() {
     .await;
     assert!(was_on);
     // The commands do reach the engine (and the gateway): notify went off again.
-    assert!(!*a.audio.borrow());
+    assert!(a.audio.borrow().is_none());
     assert_eq!(a.conv.borrow().notify_device, Some(false));
     assert_eq!(a.speaker.snapshot().opens, 0);
     a.stop().await;

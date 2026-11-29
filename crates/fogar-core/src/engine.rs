@@ -147,7 +147,7 @@ pub(crate) struct Engine<C, H> {
     pub(crate) list: watch::Sender<Vec<ConversationSummary>>,
     /// This Mac is the notification device: the link opens `/events?audio=1`. Push audio is
     /// still dropped by the link (S4b); nothing here feeds the playback gate.
-    pub(crate) audio: watch::Sender<bool>,
+    pub(crate) audio: watch::Sender<Option<String>>,
 }
 
 /// What a REST call was for. Holds the user's text for a write (never printed).
@@ -411,14 +411,17 @@ impl<C: Clock, H: GatewayHttp> Engine<C, H> {
         // Unknown (a fresh link before its `/auth/me`) keeps the stream as it is: one reopen
         // less when nothing changed. A sign-out clears it (`set_audio`).
         if let Some(on) = st.notify {
-            self.set_audio(on);
+            let me = st.api.as_ref().map(|a| a.client_id.clone());
+            self.set_audio(me.filter(|_| on));
         }
     }
 
-    fn set_audio(&self, on: bool) {
+    /// Names the notification device for the link (`None`: none); the link asks for push
+    /// audio only on that device's own stream.
+    fn set_audio(&self, device: Option<String>) {
         self.audio.send_if_modified(|a| {
-            let changed = *a != on;
-            *a = on;
+            let changed = *a != device;
+            *a = device;
             changed
         });
     }
@@ -1046,7 +1049,7 @@ impl<C: Clock, H: GatewayHttp> Engine<C, H> {
                 self.close_take(st);
                 self.publish_read_only(st);
                 self.publish_notify(st);
-                self.set_audio(false);
+                self.set_audio(None);
                 self.conv
                     .send_if_modified(|v| conversation::set_agents(v, None));
                 self.store(|c| ((), c.clear()));
