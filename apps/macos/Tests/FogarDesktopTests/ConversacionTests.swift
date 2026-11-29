@@ -601,8 +601,17 @@ nonisolated func agenteConversacion(_ registro: Registro, inicial: WireConversat
         let a = pasado("a"), b = pasado("b"), c = pasado("c")
         #expect(Conversacion.caidas(antes: [a, b], ahora: [a, b, c]) == [])
         #expect(Conversacion.caidas(antes: [a, b, c], ahora: [c, pasado("d")]) == [a, b])
-        // The agent may cut its first entry's text.
-        #expect(Conversacion.caidas(antes: [a, pasado("bbbb")], ahora: [pasado("bb")]) == [a])
+        // By history id, never by text: the agent may cut its first entry's text, and two
+        // entries may say the same.
+        let corta = WireEntry.message(WireMessage(id: "", text: "b", mine: false, from_name: nil, state: .past,
+                                                  error_code: nil, history_id: "bbbb"))
+        #expect(Conversacion.caidas(antes: [a, pasado("bbbb")], ahora: [corta]) == [a])
+        let mismoTexto = WireEntry.message(WireMessage(id: "", text: "a", mine: false, from_name: nil, state: .past,
+                                                       error_code: nil, history_id: "otra"))
+        #expect(Conversacion.caidas(antes: [a, b], ahora: [mismoTexto]) == nil)
+        // A view that holds what the app already kept: the history was read again.
+        #expect(Conversacion.releida([b, c], anteriores: [a, b]))
+        #expect(!Conversacion.releida([c], anteriores: [a, b]))
         // A pending one that went (withdrawn, or delivered and moved to the end) is never kept.
         #expect(Conversacion.caidas(antes: [a, .message(mensaje("p", .pending)), b], ahora: [b]) == [a])
         // Not following on: nothing joins up.
@@ -625,21 +634,25 @@ nonisolated func agenteConversacion(_ registro: Registro, inicial: WireConversat
 }
 
 @Suite(.serialized) struct EscribirDeVerdad {
-    /// Withdraw, older pages and the notification device wait on the gateway in the agent: each on
-    /// a connection of its own. A page joins up with what the view left out since; a page of
-    /// another conversation is dropped; at the bound no more are offered.
+    /// Final review M-A / M1: the app holds where paging is (the agent keeps nothing). The first
+    /// page starts at the view's `older_from`, the next at the last page's `next`; what the view
+    /// leaves out joins what is kept, matched by history id; a page of another conversation is
+    /// dropped; at the bound no more are offered. Withdraw, older pages and the notification device
+    /// wait on the gateway in the agent: each on a connection of its own.
     @Test func masAntiguosQuitarYAvisos() async throws {
         let registro = Registro()
         let pendiente = mensaje("espera", .pending, mio: false, de: "Cocina")
-        let inicial = vista(entradas: [pasado("a"), pasado("b"), .message(pendiente)], avisos: false, masAntiguos: true)
+        let inicial = vista(entradas: [pasado("a"), pasado("b"), .message(pendiente)], avisos: false,
+                            masAntiguos: true, desde: "a")
         let base = agenteConversacion(registro, inicial: inicial)
         let agent = try FakeAgent { req in
             switch req {
-            case .loadOlder:
+            case .loadOlder(let l):
                 registro.anotar(req)
-                switch registro.cuantos(.loadOlder(WireLoadOlder(before: nil))) {
-                case 1: return [.olderPage(WireOlderPage(conversation: "c1", entries: [pasado("viejo1"), pasado("viejo2")], has_more: true, next: "viejo1"))]
-                case 2: return [.olderPage(WireOlderPage(conversation: "c9", entries: [pasado("de otra")], has_more: true, next: "de otra"))]
+                switch l.before {
+                case "a": return [.olderPage(WireOlderPage(conversation: "c1", entries: [pasado("viejo1"), pasado("viejo2")], has_more: true, next: "viejo1"))]
+                case "viejo1" where registro.cuantos(req) == 1:
+                    return [.olderPage(WireOlderPage(conversation: "c9", entries: [pasado("de otra")], has_more: true, next: "de otra"))]
                 default: return [.olderPage(WireOlderPage(conversation: "c1", entries: (0..<499).map { pasado("p\($0)") }, has_more: true, next: "p0"))]
                 }
             case .withdraw, .setNotifyDevice:
@@ -648,7 +661,8 @@ nonisolated func agenteConversacion(_ registro: Registro, inicial: WireConversat
             case .sendText:
                 registro.anotar(req)
                 // The view grew and left out its oldest entry.
-                let siguiente = vista(entradas: [pasado("b"), .message(pendiente), .message(mensaje("nuevo"))], avisos: false, masAntiguos: true)
+                let siguiente = vista(entradas: [pasado("b"), .message(pendiente), .message(mensaje("nuevo"))], avisos: false,
+                                      masAntiguos: true, desde: "b")
                 return [.textAccepted, .conversation(siguiente)]
             default:
                 return base(req)
@@ -659,13 +673,16 @@ nonisolated func agenteConversacion(_ registro: Registro, inicial: WireConversat
         #expect(await esperar { conv.hayMasAntiguos })
         let conexiones = agent.accepted
         await conv.verMasAntiguos()
+        #expect(registro.pedidos.last == .loadOlder(WireLoadOlder(before: "a")), "from the view's start")
         #expect(conv.anteriores == [pasado("viejo1"), pasado("viejo2")] && conv.anclaPagina == 0)
         conv.texto = "nuevo"
         await conv.enviar()
         #expect(await esperar { conv.anteriores == [pasado("viejo1"), pasado("viejo2"), pasado("a")] })
         await conv.verMasAntiguos()
+        #expect(registro.pedidos.last == .loadOlder(WireLoadOlder(before: "viejo1")), "from the last page, not the view")
         #expect(conv.anteriores.count == 3, "another conversation's page is dropped")
         await conv.verMasAntiguos()
+        #expect(registro.pedidos.last == .loadOlder(WireLoadOlder(before: "viejo1")), "still where it was")
         #expect(conv.anteriores.count == Conversacion.anterioresMax && !conv.hayMasAntiguos)
         #expect(Array(conv.anteriores.suffix(3)) == [pasado("viejo1"), pasado("viejo2"), pasado("a")])
         await conv.quitar(pendiente.id)
@@ -674,9 +691,85 @@ nonisolated func agenteConversacion(_ registro: Registro, inicial: WireConversat
         #expect(registro.pedidos.contains(.withdraw(WireWithdraw(message_id: pendiente.id))))
         #expect(registro.pedidos.contains(.setNotifyDevice(WireSetNotifyDevice(on: true))))
         #expect(agent.accepted == conexiones + 5, "each on a connection of its own")
+        // A relaunched app (nothing kept, the agent's view) starts at that view's start: no gap.
+        let (link2, conv2) = try await conectar(agent)
+        defer { link2.stop() }
+        #expect(await esperar { conv2.hayMasAntiguos })
+        await conv2.verMasAntiguos()
+        #expect(registro.pedidos.last == .loadOlder(WireLoadOlder(before: "a")))
+        link2.stop()
         // Another conversation: what was kept goes with it.
         await conv.abrir("c2")
         #expect(await esperar { conv.vista?.id == "c2" && conv.anteriores.isEmpty })
+    }
+
+    /// Entries the view leaves before any page: the next page starts where the view did then,
+    /// never at the newer `older_from` (that would repeat them). A re-read after a resync (the view
+    /// holds what was kept) starts over, so nothing repeats. No `older_from`: no button.
+    @Test func elCursorSigueLoQueLaVistaDeja() async throws {
+        let registro = Registro()
+        let base = agenteConversacion(registro, inicial: vista(entradas: [pasado("a"), pasado("b")], masAntiguos: false, desde: "a"))
+        let vistas = [
+            // The view left "a" out: it is older history now.
+            vista(entradas: [pasado("b"), .message(mensaje("uno"))], masAntiguos: true, desde: "b"),
+            // Read again (a resync): "a" is back on screen, and older.
+            vista(entradas: [pasado("z"), pasado("a"), pasado("b")], masAntiguos: true, desde: "z"),
+            // Live only: nothing to page from.
+            vista(entradas: [.message(mensaje("dos"))], masAntiguos: true, desde: nil),
+        ]
+        let agent = try FakeAgent { req in
+            switch req {
+            case .sendText:
+                registro.anotar(req)
+                let n = registro.pedidos.filter { if case .sendText = $0 { true } else { false } }.count
+                return [.textAccepted, .conversation(vistas[min(n, vistas.count) - 1])]
+            case .loadOlder:
+                registro.anotar(req)
+                return [.olderPage(WireOlderPage(conversation: "c1", entries: [], has_more: false, next: nil))]
+            default:
+                return base(req)
+            }
+        }
+        let (link, conv) = try await conectar(agent)
+        defer { link.stop() }
+        #expect(await esperar { conv.vivo && conv.vista?.older_from == "a" })
+        #expect(!conv.hayMasAntiguos, "the agent has nothing older")
+        conv.texto = "uno"
+        await conv.enviar()
+        #expect(await esperar { conv.anteriores == [pasado("a")] && conv.hayMasAntiguos == false })
+        conv.texto = "otra"
+        await conv.enviar()
+        #expect(await esperar { conv.vista?.older_from == "z" })
+        #expect(conv.anteriores.isEmpty, "read again: what was kept starts over")
+        #expect(conv.hayMasAntiguos)
+        await conv.verMasAntiguos()
+        #expect(registro.pedidos.last == .loadOlder(WireLoadOlder(before: "z")))
+        conv.texto = "dos"
+        await conv.enviar()
+        #expect(await esperar { conv.vista?.older_from == nil && conv.vista?.has_older == true })
+        #expect(conv.anteriores.isEmpty && !conv.hayMasAntiguos, "no dead button")
+    }
+
+    /// Quick repeated side requests go one at a time: never more than one extra connection.
+    @Test func lasPeticionesAparteVanDeUnaEnUna() async throws {
+        let registro = Registro()
+        let base = agenteConversacion(registro)
+        let agent = try FakeAgent(pausa: { req in
+            if case .withdraw = req { return .milliseconds(300) }
+            return nil
+        }) { req in
+            if case .withdraw = req { registro.anotar(req); return [.withdrawn] }
+            return base(req)
+        }
+        let (link, conv) = try await conectar(agent)
+        defer { link.stop() }
+        let inicio = ContinuousClock.now
+        async let x: Void = conv.quitar("m1")
+        async let y: Void = conv.quitar("m2")
+        async let z: Void = conv.quitar("m3")
+        _ = await (x, y, z)
+        #expect(registro.pedidos.filter { if case .withdraw = $0 { true } else { false } }.count == 3)
+        #expect(ContinuousClock.now - inicio >= .milliseconds(900), "one after another")
     }
 
     @Test func enviarYaSoloMientrasFogarContesta() async throws {
