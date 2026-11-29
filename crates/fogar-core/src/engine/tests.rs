@@ -1583,6 +1583,77 @@ async fn history_pushed_out_is_older_history() {
     r.stop().await;
 }
 
+/// The view's bounds pushed out ALL its history (a long session) and the app lost its cursor
+/// (relaunched): asked from the view, the agent reads the conversation again (state + history)
+/// and answers an empty page with `has_more`; the view read again pages back with no gap and
+/// no repeat (the gateway's history is the truth).
+#[tokio::test(start_paused = true)]
+async fn all_history_pushed_out_reads_it_again() {
+    let mut r = rig_with(|hub, _| {
+        hub.seed_conversation("c-1", "Serie");
+        for i in 0..4 {
+            hub.seed_history("c-1", "user", &format!("m{i:03}"));
+        }
+    });
+    r.ready().await;
+    r.open("c-1").await;
+    for i in 0..22 {
+        r.send(&format!("v{i:03}")).await.unwrap().unwrap();
+        let mine = format!("v{i:03}");
+        eventually("answered", || {
+            r.shown()
+                .last()
+                .is_some_and(|(m, a)| *m == mine && !a.is_empty())
+                && r.last_turn().is_some_and(|t| t.outcome.is_some())
+        })
+        .await;
+    }
+    let v = r.health.conversation();
+    assert!(v.has_older);
+    assert!(
+        history_ids(&v.entries).iter().all(Option::is_none),
+        "no history left"
+    );
+    assert_eq!(v.older_from, None);
+    let gets = r.calls("GET", "/conversations/c-1").len();
+    let p = r.older().await.unwrap().unwrap();
+    assert!(
+        p.entries.is_empty() && p.has_more && p.next.is_none(),
+        "{p:?}"
+    );
+    eventually("read again", || {
+        r.health.conversation().older_from.is_some()
+    })
+    .await;
+    assert!(r.calls("GET", "/conversations/c-1").len() > gets);
+    let mine = |es: &[ViewEntry]| -> Vec<String> {
+        es.iter()
+            .filter_map(|e| match e {
+                ViewEntry::Message(m) => Some(m.text.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+    let v = r.health.conversation();
+    let mut all = mine(&v.entries);
+    let mut before = v.older_from.clone();
+    let mut more = v.has_older;
+    while more {
+        let p = r.older_before(before.as_deref()).await.unwrap().unwrap();
+        let mut page = mine(&p.entries);
+        page.extend(all);
+        all = page;
+        more = p.has_more;
+        before = p.next.clone();
+    }
+    let want: Vec<String> = (0..4)
+        .map(|i| format!("m{i:03}"))
+        .chain((0..22).map(|i| format!("v{i:03}")))
+        .collect();
+    assert_eq!(all, want, "no gap, no repeat");
+    r.stop().await;
+}
+
 /// Review focus 3 / M2: a page of big messages is cut by the engine to its own budget (so the
 /// 64 KiB frame never needs the wire's trim), keeps `has_more`, and the next page goes on from
 /// the oldest message it SENT.

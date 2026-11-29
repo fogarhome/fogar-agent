@@ -562,18 +562,30 @@ impl<C: Clock, H: GatewayHttp> Engine<C, H> {
     /// `older_from`. Stateless: nothing here remembers what was paged. One call in flight; the
     /// same page asked meanwhile waits for it, another one is refused busy.
     fn load_older(&self, st: &mut State, before: Option<String>, reply: OlderReply) {
-        let (id, older) = {
+        let (id, older, history) = {
             let chat = self.chat.borrow();
             let id = chat.open_id().map(str::to_owned);
             let older = chat
                 .older()
                 .map(|(from, more)| (from.map(str::to_owned), more));
-            (id, older)
+            (id, older, chat.shows_history())
         };
         let (Some(id), Some((from, more)), true) = (id, older, st.online) else {
             let _ = reply.send(Err(ActionRefusal::NotReady));
             return;
         };
+        // The view's bounds pushed out all its history and the app has no cursor (it was
+        // relaunched): read the conversation again, whose fresh history is a cursor with no gap
+        // (the live entries that left are history at the gateway by now). The empty page says
+        // there is more; the view read again says from where.
+        if before.is_none() && more && !history {
+            self.reopen(st);
+            let mut page = OlderPage::default();
+            page.conversation = id;
+            page.has_more = true;
+            let _ = reply.send(Ok(Box::new(page)));
+            return;
+        }
         // From the view's start there may be nothing older; a `next` says there is.
         let more = more || before.is_some();
         // GUESSED: a history id outside the path-safe set cannot be a cursor either.

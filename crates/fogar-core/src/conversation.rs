@@ -769,6 +769,13 @@ impl Chat {
             .map(|o| (older_from(&o.entries), o.has_older))
     }
 
+    /// The open conversation still shows some history (with or without an id).
+    pub fn shows_history(&self) -> bool {
+        self.open
+            .as_ref()
+            .is_some_and(|o| o.entries.iter().any(Entry::is_history))
+    }
+
     /// Forgets every running mark (`GET /conversations` has none; after a resync or a fresh
     /// link the marks may be stale; the open one's state marks it again).
     pub fn forget_running(&mut self) -> bool {
