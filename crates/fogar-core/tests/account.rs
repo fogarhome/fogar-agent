@@ -845,29 +845,31 @@ async fn discover_finds_gateways_on_tailnet_peers() {
     assert!(rig.agent.shutdown(Duration::from_secs(4)).await.clean);
 }
 
-/// 5.1 §0 step 3: a named peer is probed by its `.ts.net` name, `https` and `http` at once
-/// (`https` wins when both answer); a peer without a usable name, by IP over `http`.
+/// 5.1 §0 step 3: a named peer is probed at `https://<name>` and `http://<ip>` at once
+/// (`https` wins when both answer); a peer without a usable name, by IP over `http`. Clear text
+/// goes only to the IP Tailscale reported, never to a name (a LAN resolver could answer it).
 #[tokio::test(start_paused = true)]
 async fn discover_probes_tailnet_names_over_https_then_http() {
     let mut b = signed_out();
     b.http_addrs = vec![
-        // HTTPS-only (plain HTTP answers 400 on 5.1 with `access setup`): found by name only.
+        // HTTPS-only (plain HTTP answers 400 on 5.1 with `access setup`): found by name.
         "https://green-house.tailf2c275.ts.net:8004",
         // Both answer: listed once, as https.
         "https://both.tailf2c275.ts.net:8004",
-        "http://both.tailf2c275.ts.net:8004",
-        // Plain only (an older gateway).
+        "100.64.0.11:8004",
+        // Plain http by name only: never probed, so not found.
         "http://old.tailf2c275.ts.net:8004",
         // No usable name: by IP.
         "100.64.0.13:8004",
-        // Named peers are never probed by IP.
-        "100.64.0.10:8004",
+        // "Use Tailscale DNS" off: the name does not resolve, the IP serves plain http.
+        "100.64.0.14:8004",
     ];
     b.tailnet = FakeTailnet::with_named_peers(&[
         ("100.64.0.10", Some("green-house.tailf2c275.ts.net.")),
         ("100.64.0.11", Some("both.tailf2c275.ts.net.")),
         ("100.64.0.12", Some("old.tailf2c275.ts.net.")),
         ("100.64.0.13", Some("printer.lan.")),
+        ("100.64.0.14", Some("ghost.tailf2c275.ts.net.")),
     ]);
     let budget = b.cfg.tailnet_timeout + b.cfg.probe_timeout;
     let rig = b.start();
@@ -886,8 +888,8 @@ async fn discover_probes_tailnet_names_over_https_then_http() {
         [
             "https://green-house.tailf2c275.ts.net:8004",
             "https://both.tailf2c275.ts.net:8004",
-            "http://old.tailf2c275.ts.net:8004",
             "http://100.64.0.13:8004",
+            "http://100.64.0.14:8004",
         ]
     );
     // What the UI shows (no name in the well-known): the host as probed.

@@ -88,7 +88,8 @@ impl<C: Clock, H: GatewayHttp, T: TailnetPeers> Account<C, H, T> {
     }
 
     /// The addresses of one candidate, probed at once (one `probe_timeout`): the first that is a
-    /// Fogar wins (`https` before `http` for a tailnet name, client-protocol 5.1 §0 step 3).
+    /// Fogar wins (`https` by name before `http` by IP for a tailnet peer, client-protocol 5.1
+    /// §0 step 3).
     async fn probe_any(&self, addrs: Vec<GatewayAddr>) -> Option<(GatewayAddr, WellKnown)> {
         let (first, second) = match addrs.as_slice() {
             [a] => (self.probe(a).await, Probe::Unreachable),
@@ -105,14 +106,15 @@ impl<C: Clock, H: GatewayHttp, T: TailnetPeers> Account<C, H, T> {
     }
 
     /// Saved address, this machine, then each tailnet peer (spec §0 steps 1–3; manual entry is
-    /// the UI's). A peer with a `.ts.net` name is probed by it, `https://<name>:8004` and
-    /// `http://<name>:8004` at once (5.1: a gateway serving HTTPS on the tailnet refuses plain
-    /// HTTP, and its certificate is for the name); a peer without one, by IP over `http`. The
-    /// tailnet is asked only for a `SameSigner` app (`with_tailnet`): only it may sign in, and it
-    /// keeps uid-only peers from making the agent run a child process. Every candidate is probed
-    /// at once (at most `MAX_TAILNET_PEERS + 2` tasks and twice that many HTTP calls, see
-    /// `queues`); the first two start before the tailnet answers, so the whole call takes at
-    /// most `tailnet_timeout + probe_timeout`. Every Fogar that answers is returned, in that
+    /// the UI's). A peer with a `.ts.net` name is probed at `https://<name>:8004` and
+    /// `http://<ip>:8004` at once (5.1: a gateway serving HTTPS on the tailnet refuses plain
+    /// HTTP, and its certificate is for the name; with Tailscale DNS off the name does not
+    /// resolve, and an older gateway is still found by IP); a peer without one, by IP over
+    /// `http`. The tailnet is asked only for a `SameSigner` app (`with_tailnet`): only it may
+    /// sign in, and it keeps uid-only peers from making the agent run a child process. Every
+    /// candidate is probed at once (at most `MAX_TAILNET_PEERS + 2` tasks and twice that many
+    /// HTTP calls, see `queues`); the first two start before the tailnet answers, so the whole
+    /// call takes at most `tailnet_timeout + probe_timeout`. Every Fogar that answers is returned, in that
     /// order, with the address that answered.
     pub(crate) async fn discover(&self, with_tailnet: bool) -> Vec<GatewayCandidate> {
         let saved = load(&*self.secrets)
@@ -144,21 +146,16 @@ impl<C: Clock, H: GatewayHttp, T: TailnetPeers> Account<C, H, T> {
                 .unwrap_or_default();
             // The adapter promises the cap; the core does not rely on it.
             for peer in peers.into_iter().take(MAX_TAILNET_PEERS) {
-                let by_name = peer.dns_name().map(|n| {
-                    ["https", "http"]
-                        .iter()
-                        .filter_map(|s| {
-                            GatewayAddr::parse(&format!("{s}://{n}:{DEFAULT_GATEWAY_PORT}")).ok()
-                        })
-                        .collect::<Vec<_>>()
-                });
-                let addrs = match by_name {
-                    Some(a) if !a.is_empty() => a,
-                    _ => {
-                        let ip = SocketAddr::new(peer.ip(), DEFAULT_GATEWAY_PORT).to_string();
-                        GatewayAddr::parse(&ip).into_iter().collect()
-                    }
-                };
+                // Clear text only to the IP Tailscale reported (`secure_enough` checks it
+                // against the peer list), never to a name a LAN resolver could answer.
+                let by_ip = SocketAddr::new(peer.ip(), DEFAULT_GATEWAY_PORT).to_string();
+                let addrs = peer
+                    .dns_name()
+                    .map(|n| format!("https://{n}:{DEFAULT_GATEWAY_PORT}"))
+                    .into_iter()
+                    .chain([by_ip])
+                    .filter_map(|a| GatewayAddr::parse(&a).ok())
+                    .collect();
                 start(addrs, &mut probes);
             }
         }
