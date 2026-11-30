@@ -44,6 +44,30 @@ impl fmt::Debug for Handshake<'_> {
     }
 }
 
+/// First frame of `/speech/dictation` (client-protocol §16): only the protocol and the token, no
+/// `type` tag, and no `ready` follows (the audio goes right after it). CERTAIN (gateway 5.0.0,
+/// `api/dictation_routes.py::_handshake`).
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DictationHandshake<'a> {
+    /// Writers set `PROTOCOL_VERSION`; a decoder (the fake gateway) reads a missing one as 0,
+    /// which a 5.0 gateway refuses with 4003.
+    #[serde(default)]
+    pub protocol: u32,
+    /// The account token (`conversations:write`).
+    #[serde(borrow)]
+    pub token: Cow<'a, str>,
+}
+
+/// Redacting `Debug`: the token is a bearer credential (fogar-secure-rust LOG-1).
+impl fmt::Debug for DictationHandshake<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DictationHandshake")
+            .field("protocol", &self.protocol)
+            .field("token", &"<redacted>")
+            .finish()
+    }
+}
+
 /// CERTAIN.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]

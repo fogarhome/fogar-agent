@@ -6,7 +6,7 @@ use core::fmt;
 use serde::Deserialize;
 
 use crate::{
-    client::{ClientMsg, Handshake},
+    client::{ClientMsg, DictationHandshake, Handshake},
     limits::{HANDSHAKE_MAX_CHARS, WS_MAX_FRAME_BYTES},
     server::ServerMsg,
 };
@@ -110,6 +110,24 @@ pub fn encode_client(msg: &ClientMsg<'_>) -> Result<String, EncodeError> {
         return Err(EncodeError::TooLarge { len: s.len() });
     }
     Ok(s)
+}
+
+/// Encodes the `/speech/dictation` handshake, with the same 4096-character limit.
+pub fn encode_dictation_handshake(h: &DictationHandshake<'_>) -> Result<String, EncodeError> {
+    let s = serde_json::to_string(h).map_err(|_| EncodeError::Serialize)?;
+    let chars = s.chars().count();
+    if chars > HANDSHAKE_MAX_CHARS {
+        return Err(EncodeError::HandshakeTooLarge { chars });
+    }
+    Ok(s)
+}
+
+/// Decodes a `/speech/dictation` handshake (used by the fake gateway; the agent never needs it).
+pub fn decode_dictation_handshake(text: &str) -> Result<DictationHandshake<'_>, DecodeError> {
+    if text.len() > WS_MAX_FRAME_BYTES {
+        return Err(DecodeError::TooLarge { len: text.len() });
+    }
+    serde_json::from_str(text).map_err(|_| DecodeError::Invalid)
 }
 
 /// Encodes the handshake and enforces the gateway's 4096-character limit.

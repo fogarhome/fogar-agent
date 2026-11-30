@@ -37,7 +37,8 @@ pub use audio::{
 pub use client::{ClientMsg, Handshake, InputMode, OutputMode};
 pub use close::{CloseAction, classify_close};
 pub use codec::{
-    DecodeError, EncodeError, decode_client, decode_server, encode_client, encode_handshake,
+    DecodeError, EncodeError, decode_client, decode_dictation_handshake, decode_server,
+    encode_client, encode_dictation_handshake, encode_handshake,
 };
 pub use server::ServerMsg;
 

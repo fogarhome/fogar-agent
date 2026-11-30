@@ -855,3 +855,47 @@ fn secrets_are_redacted() {
     assert!(!dbg.contains("sekret"), "{dbg}");
     assert!(dbg.contains("redacted"), "{dbg}");
 }
+
+// ---- /speech/dictation (S4 PR 5a) -------------------------------------------------------------
+
+use fogar_proto::client::DictationHandshake;
+use fogar_proto::close::CLOSE_SPEECH_UNAVAILABLE;
+use fogar_proto::{decode_dictation_handshake, encode_dictation_handshake};
+
+/// The dictation socket's first frame is exactly `{protocol, token}`: no `type`, no modes
+/// (gateway 5.0.0 `dictation_routes.py::_handshake`). The 4096-char limit holds, `Debug` never
+/// shows the token, and the fake gateway reads it back.
+#[test]
+fn dictation_handshake_is_protocol_and_token_only() {
+    let h = DictationHandshake {
+        protocol: PROTOCOL_VERSION,
+        token: Cow::Borrowed("t-secreto"),
+    };
+    let s = encode_dictation_handshake(&h).unwrap();
+    let v: serde_json::Value = serde_json::from_str(&s).unwrap();
+    assert_eq!(v, serde_json::json!({"protocol": 5, "token": "t-secreto"}));
+    assert!(!format!("{h:?}").contains("t-secreto"));
+    assert_eq!(decode_dictation_handshake(&s).unwrap(), h);
+    let long = "a".repeat(4100);
+    let big = DictationHandshake {
+        protocol: PROTOCOL_VERSION,
+        token: Cow::Borrowed(&long),
+    };
+    assert!(encode_dictation_handshake(&big).is_err());
+    // A missing protocol reads as 0 (refused 4003 by a 5.0 gateway); junk is an error.
+    assert_eq!(
+        decode_dictation_handshake(r#"{"token":"t"}"#)
+            .unwrap()
+            .protocol,
+        0
+    );
+    assert!(decode_dictation_handshake("[1]").is_err());
+    assert!(decode_dictation_handshake(r#"{"protocol":5}"#).is_err());
+}
+
+/// 4901 `speech unavailable` (dictation only) keeps the range rule: retry with a wait.
+#[test]
+fn speech_unavailable_is_4901_and_retries_later() {
+    assert_eq!(CLOSE_SPEECH_UNAVAILABLE, 4901);
+    assert_eq!(classify_close(4901, ""), CloseAction::RetryBackoff);
+}

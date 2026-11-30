@@ -20,6 +20,10 @@
 //! The chat over HTTP (5.0, §16) is [`EventsHub`]: a stateful `GET /events` + conversations
 //! gateway installed into the same `HttpRoutes` (`EventsHub::install`), so `FakeGatewayHttp`
 //! and `MockHttpServer` serve it alike.
+//! `/speech/dictation` (5.0, §16) is its own server (`dictation.rs`, after gateway 5.0.0's
+//! `dictation_routes.py`): handshake `{protocol, token}` without `ready`, partials and finals,
+//! 1000 after `end`, 4901 with the STT off or a sentence left without its final, the 10 s / 120 s
+//! ends of a take and one dictation per device; both transports pick it by route.
 //! NOT modelled: STT/barge-in from audio partials, conversations, tool calls, pipeline events,
 //! `phrase_interrupted`.
 //!
@@ -33,6 +37,7 @@ pub const SPEC_GATEWAY_COMMIT: &str = "290efa0f8df7c72dec453ca491b6117225f5a2f9"
 /// `git hash-object docs/client-protocol.md` at [`SPEC_GATEWAY_COMMIT`].
 pub const SPEC_BLOB: &str = "55168f0e78f4f563a4e5c05efcd692541a7582a2";
 
+mod dictation;
 mod driver;
 mod events;
 mod http;
