@@ -497,3 +497,6 @@ ws:// LAN + wss:// rustls, macOS UDS IPC with peer check, SwiftUI menu-bar app i
 - Mock: cancel turn_id semantics; "" text -> FastAPI 422 list, spaces -> empty_message.
   Pins: SPEC 3f88571 (blob 8a0b30e), GATEWAY_REF 3f88571, GATEWAY_LATEST main.
 - Verified / NOT verified: see features.json s4-pr5c-gateway-51.
+- macOS adapter: MacTailnet parses each peer's DNSName and builds TailnetPeer::new(ip, name);
+  shortcut removed. Unit tests cover .ts.net (trailing dot, case), non-.ts.net, "" and missing.
+  NOT verified: real Tailscale CLI on this Mac, green-house over the real tailnet/HTTPS, the M2.

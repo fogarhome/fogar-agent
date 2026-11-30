@@ -1,5 +1,6 @@
 //! `TailnetPeers` from the Tailscale app: runs its bundled CLI, `Tailscale status --json`, and
-//! keeps one tailnet address per online peer of this user. No unsafe, no LocalAPI (the App Store
+//! keeps one tailnet address per online peer of this user, with its MagicDNS `DNSName` when it is
+//! a `.ts.net` name (an HTTPS gateway answers only by name). No unsafe, no LocalAPI (the App Store
 //! build has no fixed socket path; the CLI finds it).
 //!
 //! - Absolute path only, never a PATH lookup. Empty environment except `TAILSCALE_BE_CLI=1`:
@@ -84,13 +85,7 @@ impl TailnetPeers for MacTailnet {
             // The CLI exits non-zero when it cannot reach the Tailscale service.
             return Err(TailnetError::NotRunning);
         }
-        // shortcut: no `DNSName` yet (peers reachable by IP only, so an HTTPS-only tailnet
-        // gateway is not found); parse it and pass it to `TailnetPeer::new` in the next PR.
-        let ips = parse_status(&out)?;
-        Ok(ips
-            .into_iter()
-            .map(|ip| TailnetPeer::new(ip, None))
-            .collect())
+        parse_status(&out)
     }
 }
 
@@ -113,11 +108,14 @@ struct Node {
     ips: Option<Vec<IpAddr>>,
     #[serde(rename = "Online", default)]
     online: bool,
+    /// MagicDNS name with a trailing dot; `TailnetPeer::new` keeps it only if it is `.ts.net`.
+    #[serde(rename = "DNSName", default)]
+    dns_name: Option<String>,
 }
 
-/// One address per online peer of this user (IPv4 preferred), tailnet ranges only, unique,
-/// capped.
-fn parse_status(json: &[u8]) -> Result<Vec<IpAddr>, TailnetError> {
+/// One address per online peer of this user (IPv4 preferred), tailnet ranges only, unique by
+/// address, capped; each with its MagicDNS name when usable.
+fn parse_status(json: &[u8]) -> Result<Vec<TailnetPeer>, TailnetError> {
     let s: Status = serde_json::from_slice(json).map_err(|_| TailnetError::Malformed)?;
     if s.backend_state != "Running" {
         return Err(TailnetError::NotRunning);
@@ -127,7 +125,7 @@ fn parse_status(json: &[u8]) -> Result<Vec<IpAddr>, TailnetError> {
         s.me.and_then(|n| n.user_id)
             .ok_or(TailnetError::Malformed)?;
     let mine = |p: &Node| p.online && p.user_id == Some(me);
-    let mut out: Vec<IpAddr> = Vec::new();
+    let mut out: Vec<TailnetPeer> = Vec::new();
     for p in s.peer.unwrap_or_default().into_values().filter(mine) {
         let ips: Vec<IpAddr> = p
             .ips
@@ -137,9 +135,9 @@ fn parse_status(json: &[u8]) -> Result<Vec<IpAddr>, TailnetError> {
             .collect();
         let pick = ips.iter().find(|ip| ip.is_ipv4()).or(ips.first());
         if let Some(&ip) = pick
-            && !out.contains(&ip)
+            && !out.iter().any(|q| q.ip() == ip)
         {
-            out.push(ip);
+            out.push(TailnetPeer::new(ip, p.dns_name.as_deref()));
             if out.len() == MAX_TAILNET_PEERS {
                 break;
             }
@@ -162,18 +160,28 @@ mod tests {
     fn keeps_online_peers_of_this_user_ipv4_first() {
         let json = br#"{"BackendState":"Running","Self":{"UserID":7,"TailscaleIPs":["100.64.0.2"]},
           "Peer":{
-            "a":{"UserID":7,"HostName":"green-house","TailscaleIPs":["100.64.0.10","fd7a:115c:a1e0::10"],"Online":true},
+            "a":{"UserID":7,"HostName":"green-house","DNSName":"Green-House.tailf2c275.ts.net.","TailscaleIPs":["100.64.0.10","fd7a:115c:a1e0::10"],"Online":true},
             "b":{"UserID":7,"TailscaleIPs":["100.64.0.11"],"Online":false},
-            "c":{"UserID":7,"TailscaleIPs":["fd7a:115c:a1e0::12"],"Online":true},
+            "c":{"UserID":7,"DNSName":"printer.lan.","TailscaleIPs":["fd7a:115c:a1e0::12"],"Online":true},
             "d":{"UserID":7,"TailscaleIPs":["8.8.8.8","192.168.1.19"],"Online":true},
-            "e":{"UserID":7,"TailscaleIPs":["100.64.0.10"],"Online":true},
+            "e":{"UserID":7,"DNSName":"other.tailf2c275.ts.net.","TailscaleIPs":["100.64.0.10"],"Online":true},
             "f":{"UserID":7,"Online":true},
             "g":{"UserID":8,"HostName":"green-house","TailscaleIPs":["100.100.1.1"],"Online":true},
-            "h":{"TailscaleIPs":["100.100.1.2"],"Online":true}
+            "h":{"TailscaleIPs":["100.100.1.2"],"Online":true},
+            "i":{"UserID":7,"DNSName":"","TailscaleIPs":["100.64.0.13"],"Online":true},
+            "j":{"UserID":7,"TailscaleIPs":["100.64.0.14"],"Online":true}
           }}"#;
+        let peers = parse_status(json).unwrap();
+        let got: Vec<_> = peers.iter().map(|p| (p.ip(), p.dns_name())).collect();
+        let ip = |s: &str| s.parse::<IpAddr>().unwrap();
         assert_eq!(
-            parse_status(json).unwrap(),
-            ips(&["100.64.0.10", "fd7a:115c:a1e0::12"])
+            got,
+            vec![
+                (ip("100.64.0.10"), Some("green-house.tailf2c275.ts.net")),
+                (ip("fd7a:115c:a1e0::12"), None),
+                (ip("100.64.0.13"), None),
+                (ip("100.64.0.14"), None),
+            ]
         );
     }
 
@@ -184,7 +192,7 @@ mod tests {
         assert_eq!(parse_status(b"nope"), Err(TailnetError::Malformed));
         assert_eq!(
             parse_status(br#"{"BackendState":"Running","Self":{"UserID":7}}"#).unwrap(),
-            Vec::<IpAddr>::new()
+            Vec::<TailnetPeer>::new()
         );
         assert_eq!(
             parse_status(br#"{"BackendState":"Running"}"#),
@@ -237,14 +245,21 @@ mod tests {
         let cli = stand_in(
             "ok",
             r#"[ "$TAILSCALE_BE_CLI" = 1 ] && [ -z "$HOME" ] && [ "$1 $2" = "status --json" ] || exit 3
-echo '{"BackendState":"Running","Self":{"UserID":1},"Peer":{"a":{"UserID":1,"TailscaleIPs":["100.64.0.10"],"Online":true}}}'"#,
+echo '{"BackendState":"Running","Self":{"UserID":1},"Peer":{"a":{"UserID":1,"DNSName":"gw.example.ts.net.","TailscaleIPs":["100.64.0.10"],"Online":true}}}'"#,
         );
         let t = MacTailnet::with_cli(&cli);
-        let got = t
-            .peers()
-            .await
-            .map(|p| p.iter().map(TailnetPeer::ip).collect());
-        assert_eq!(got, Ok(ips(&["100.64.0.10"])));
+        let got = t.peers().await.map(|p| {
+            p.iter()
+                .map(|p| (p.ip(), p.dns_name().map(str::to_owned)))
+                .collect()
+        });
+        assert_eq!(
+            got,
+            Ok(vec![(
+                ips(&["100.64.0.10"])[0],
+                Some("gw.example.ts.net".to_owned())
+            )])
+        );
     }
 
     #[tokio::test]
