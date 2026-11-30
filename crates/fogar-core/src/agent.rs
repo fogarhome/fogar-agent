@@ -182,7 +182,7 @@ impl<C: Clock> Agent<C> {
         // IPC reconnect -> parked link (`queues`: watch, coalescing).
         let (reconnect_tx, reconnect_rx) = watch::channel(());
         // This Mac is the notification device -> `/events?audio=1` (`queues`: watch, coalescing).
-        let (audio_tx, audio_rx) = watch::channel(false);
+        let (audio_tx, audio_rx) = watch::channel(None);
         let (in_tx, in_rx) = mpsc::channel::<Inbound>(queues::INBOUND);
         let (cmd_tx, cmd_rx) = mpsc::channel(queues::ENGINE_COMMANDS);
         #[cfg(test)]

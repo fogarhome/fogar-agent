@@ -56,7 +56,7 @@ nonisolated enum Tecla: Equatable, Sendable {
     }
 }
 
-/// Where «Ver más antiguos» goes on: the `before` of the next page (`nil`: no history id to ask
+/// Where the older history goes on: the `before` of the next page (`nil`: no history id to ask
 /// from) and whether there is more.
 struct CursorAntiguos: Equatable {
     var antes: String?
@@ -92,7 +92,7 @@ final class Conversacion {
     /// Bumped when the draft lands in the box (the view focuses the field).
     private(set) var borradorNuevo = 0
     /// The open conversation's older entries this app already showed, oldest first: the pages of
-    /// «Ver más antiguos» and what the agent's bounded view left out since. Memory only.
+    /// older history loaded and what the agent's bounded view left out since. Memory only.
     private(set) var anteriores: [WireEntry] = []
     /// A page is on its way.
     private(set) var cargandoAntiguos = false
@@ -178,11 +178,23 @@ final class Conversacion {
     /// The agents «Nueva» offers (only names safe to show; empty = just «Nueva»).
     var agentes: [String] { vivo ? (vista?.agents ?? []).compactMap(Textos.nombreSeguro) : [] }
 
-    /// Older entries can be asked for: there are more, a history id to ask from, and room here.
+    /// Older entries can be asked for: there are more, room here, and a history id to ask from
+    /// (or, from the view itself, none: the agent then reads the conversation again).
     var hayMasAntiguos: Bool {
         guard vivo, vista?.id != nil, anteriores.count < Self.anterioresMax, let c = desde else { return false }
-        return c.mas && c.antes != nil
+        return c.mas && (c.antes != nil || (cursor == nil && !(vista?.entries.contains(where: Self.esHistoria) ?? false)))
     }
+
+    /// History, as the agent's: a past message or a turn without a run id.
+    static func esHistoria(_ e: WireEntry) -> Bool {
+        switch e {
+        case .message(let m): m.state == .past
+        case .turn(let t): t.turn_id.isEmpty
+        }
+    }
+
+    /// Changes whenever another page may be asked for (the history scrolled to the top asks again).
+    var claveAntiguos: String { "\(vista?.id ?? "")|\(desde?.antes ?? "")|\(anteriores.count)|\(hayMasAntiguos)" }
 
     /// Where the next page starts now.
     private var desde: CursorAntiguos? { cursor ?? vista.map(CursorAntiguos.init) }
@@ -285,13 +297,16 @@ final class Conversacion {
         if anclaPagina != nil { anclaPagina = nil }
     }
 
-    /// «Ver más antiguos»: the page before the cursor, always named (`before`), so the agent
-    /// never guesses. Its own connection: it waits on the gateway, and a Cancel never waits
+    /// The page before the cursor (scrolled to the top of the history), named (`before`) so the
+    /// agent never guesses; `nil` only from the view with none of its history left (the agent
+    /// reads it again). Its own connection: it waits on the gateway, and a Cancel never waits
     /// behind it.
     func verMasAntiguos() async {
-        guard hayMasAntiguos, !cargandoAntiguos, let abierta = vista?.id, let antes = desde?.antes else { return }
+        guard hayMasAntiguos, !cargandoAntiguos, let abierta = vista?.id else { return }
+        let antes = desde?.antes
+        // Automatic (scrolled to the top): never clears another notice, and a passing state
+        // (busy, not ready) says nothing; the next scroll to the top asks again.
         cargandoAntiguos = true
-        aviso = nil
         defer { cargandoAntiguos = false }
         do {
             switch try await link.pedirAparte(.loadOlder(WireLoadOlder(before: antes)), plazo: Self.plazoAccion) {
@@ -302,6 +317,10 @@ final class Conversacion {
                 guardarAnteriores(p.entries + anteriores)
                 cursor = CursorAntiguos(antes: p.next, mas: p.has_more)
                 if !p.entries.isEmpty { anclaPagina = arriba }
+            // Nothing to page from (history without ids): stop quietly, the load was automatic.
+            case .actionRefused(let r) where r.reason == .noHistoryId:
+                if vista?.id == abierta, desde?.antes == antes { cursor = CursorAntiguos(antes: nil, mas: false) }
+            case .actionRefused(let r) where r.reason == .busy || r.reason == .notReady: break
             case .actionRefused(let r): aviso = Textos.rechazoAccion(r.reason)
             case .refused(let r): aviso = Textos.rechazo(r.reason)
             default: aviso = Textos.fallo(CommandError.unexpected)

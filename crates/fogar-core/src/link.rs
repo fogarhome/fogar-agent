@@ -172,11 +172,12 @@ pub(crate) struct LinkCtx<C, H> {
     pub(crate) reconnect: watch::Receiver<()>,
     /// Same reason as `_account_keep` (and there is no IPC sender at all without an IPC port).
     pub(crate) _reconnect_keep: watch::Sender<()>,
-    /// `true`: open `/events?audio=1` (this Mac is the notification device; set by the engine).
-    /// A change reopens the stream like a planned rotation (no `Down`).
-    pub(crate) audio: watch::Receiver<bool>,
+    /// The notification device's `client_id` (set by the engine): `/events?audio=1` only when it
+    /// names the account the stream is for, so a choice left from another account never
+    /// carries over. A change reopens the stream like a planned rotation (no `Down`).
+    pub(crate) audio: watch::Receiver<Option<String>>,
     /// Same reason as `_account_keep`.
-    pub(crate) _audio_keep: watch::Sender<bool>,
+    pub(crate) _audio_keep: watch::Sender<Option<String>>,
 }
 
 /// Why an attempt ended.
@@ -234,6 +235,13 @@ struct Stream<B> {
     rest: Vec<Item>,
     /// Opened with `?audio=1`.
     audio: bool,
+    /// The account's `client_id` (empty: the development key, never the notification device).
+    device: String,
+}
+
+/// The engine's choice names `device` (an empty id names nothing).
+fn names(choice: &Option<String>, device: &str) -> bool {
+    !device.is_empty() && choice.as_deref() == Some(device)
 }
 
 /// How a read loop ended.
@@ -543,7 +551,7 @@ impl<C: Clock, H: GatewayHttp> LinkCtx<C, H> {
         let clock = &*self.clock;
         let mut account = self.account.clone();
         let resume = last_id.map(|n| n.to_string());
-        let audio = *self.audio.borrow();
+        let audio = names(&self.audio.borrow(), record.client_id());
         let call = HttpCall::Events { audio };
         let open = self.http.open_stream(
             record.address(),
@@ -626,6 +634,7 @@ impl<C: Clock, H: GatewayHttp> LinkCtx<C, H> {
                 ready_id: id,
                 rest,
                 audio,
+                device: record.client_id().to_owned(),
             });
         }
     }
@@ -651,7 +660,7 @@ impl<C: Clock, H: GatewayHttp> LinkCtx<C, H> {
             // A switch waits until the stream lasted `stable_stream` (T2-L2): quick on/off/on
             // never churns streams, and a gateway that drops young streams is not hammered.
             let mut ripe = None;
-            if *audio.borrow_and_update() != s.audio {
+            if names(&audio.borrow_and_update(), &s.device) != s.audio {
                 let at = s.opened.saturating_add(self.cfg.stable_stream);
                 if clock.now().0 >= at.0 {
                     return ReadEnd::Switch;
@@ -850,6 +859,9 @@ mod tests {
         view_rx: watch::Receiver<LinkView>,
         /// Signals "the account changed" (as `Login` does).
         account: watch::Sender<()>,
+        /// The engine's push-audio choice.
+        audio: watch::Sender<Option<String>>,
+        routes: HttpRoutes,
     }
 
     /// `in_cap`: inbound queue capacity; `prefill`: messages already queued (an engine that
@@ -868,12 +880,12 @@ mod tests {
         });
         let (account_keep, account) = watch::channel(());
         let (reconnect_keep, reconnect) = watch::channel(());
-        let (audio_keep, audio) = watch::channel(false);
+        let (audio_keep, audio) = watch::channel(None);
         let ctx = LinkCtx {
             audio,
             _audio_keep: audio_keep,
             clock: clock.clone(),
-            http: Arc::new(FakeGatewayHttp::new(routes)),
+            http: Arc::new(FakeGatewayHttp::new(routes.clone())),
             secrets,
             random: Arc::new(SeededRandom::new(7)),
             cfg: Arc::new(Config::default()),
@@ -886,6 +898,7 @@ mod tests {
             _reconnect_keep: reconnect_keep,
         };
         let account_tx = ctx._account_keep.clone();
+        let audio_tx = ctx._audio_keep.clone();
         let (in_tx, in_rx) = mpsc::channel(in_cap);
         for _ in 0..prefill {
             in_tx.try_send(Inbound::Down).unwrap();
@@ -904,7 +917,43 @@ mod tests {
             tasks,
             view_rx,
             account: account_tx,
+            audio: audio_tx,
+            routes,
         }
+    }
+
+    /// PR 4c: push audio is asked for the device the engine names, never another: a choice
+    /// left from the previous account (its `client_id`) does not reach the next account's
+    /// first `/events`, and naming this device switches its stream to `?audio=1`.
+    #[tokio::test(start_paused = true)]
+    async fn audio_is_asked_only_for_the_device_it_names() {
+        let store = Arc::new(MemorySecretStore::default());
+        let mut r = start(8, 0, store.clone());
+        r.audio.send_replace(Some("dev-old".into()));
+        let record = AccountRecord::new(
+            GatewayAddr::parse("127.0.0.1:8004").unwrap(),
+            "dev-new".into(),
+            "k".to_owned().into(),
+        );
+        account::store_for_test(&*store, &record);
+        r.account.send_replace(());
+        while !matches!(r.in_rx.recv().await, Some(Inbound::Up { .. })) {}
+        let events = |r: &Run| -> Vec<String> {
+            r.routes
+                .seen()
+                .into_iter()
+                .filter(|q| q.path.starts_with("/events"))
+                .map(|q| q.path)
+                .collect()
+        };
+        assert_eq!(events(&r), ["/events"]);
+        r.audio.send_replace(Some("dev-new".into()));
+        r.clock.sleep(Duration::from_secs(120)).await;
+        assert_eq!(
+            events(&r).last().map(String::as_str),
+            Some("/events?audio=1")
+        );
+        stop(r).await;
     }
 
     /// Review L2 (security): a `SignedOut` the stalled engine missed is not lost: it arrives

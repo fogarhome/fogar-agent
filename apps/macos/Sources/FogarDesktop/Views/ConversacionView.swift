@@ -88,8 +88,8 @@ struct ConversacionView: View {
 
 /// The messages and Fogar's turns, newest at the bottom, in a reading column. Follows new text
 /// only while the person is at the bottom: scrolled up to read, it stays put. Tokens scroll
-/// without animation. Above the agent's view, the older entries this app kept (`anteriores`),
-/// and «Ver más antiguos» while there are more.
+/// without animation. Above the agent's view, the older entries this app kept (`anteriores`);
+/// scrolled up to the top, the page before loads by itself while there are more.
 private struct Hilo: View {
     let vista: WireConversation?
     @Environment(Conversacion.self) private var conv
@@ -107,11 +107,17 @@ private struct Hilo: View {
                         Vacio().padding(.top, 96)
                     }
                     if conv.hayMasAntiguos {
-                        Button { conv.verMasAntiguosAhora() } label: { Text("Ver más antiguos") }
-                            .buttonStyle(Pildora(pequena: true, ocupado: conv.cargandoAntiguos))
-                            .disabled(conv.cargandoAntiguos)
-                            .frame(maxWidth: .infinity)
-                            .help("Cargar los mensajes de antes")
+                        // On screen (the top of the history): the page before loads, as in any chat.
+                        // The spinner exists only while a page loads (an idle one would keep animating).
+                        ZStack {
+                            if conv.cargandoAntiguos {
+                                ProgressView()
+                                    .controlSize(.small)
+                                    .accessibilityLabel("Cargando mensajes anteriores")
+                            }
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 16)
+                        .task(id: conv.claveAntiguos) { conv.verMasAntiguosAhora() }
                     }
                     // By position: history entries have no id of their own. The kept ones count
                     // back from the view's first (…, -2, -1), so a page added on top or an entry

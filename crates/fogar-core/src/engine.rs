@@ -147,7 +147,7 @@ pub(crate) struct Engine<C, H> {
     pub(crate) list: watch::Sender<Vec<ConversationSummary>>,
     /// This Mac is the notification device: the link opens `/events?audio=1`. Push audio is
     /// still dropped by the link (S4b); nothing here feeds the playback gate.
-    pub(crate) audio: watch::Sender<bool>,
+    pub(crate) audio: watch::Sender<Option<String>>,
 }
 
 /// What a REST call was for. Holds the user's text for a write (never printed).
@@ -222,6 +222,10 @@ struct State {
     epoch: u64,
     /// Bumped on every open: older open steps are dropped.
     open_seq: u64,
+    /// The open a `LoadOlder` with no cursor read again: once until a re-read brings history
+    /// back (`Job::History` clears it), so a gateway whose history never comes back cannot loop
+    /// the app's automatic loads into re-reads.
+    reread_seq: Option<u64>,
     rest: JoinSet<Done>,
     writes: usize,
     open_step: Option<AbortHandle>,
@@ -316,6 +320,7 @@ impl<C: Clock, H: GatewayHttp> Engine<C, H> {
             api: None,
             epoch: 0,
             open_seq: 0,
+            reread_seq: None,
             rest: JoinSet::new(),
             writes: 0,
             open_step: None,
@@ -411,14 +416,17 @@ impl<C: Clock, H: GatewayHttp> Engine<C, H> {
         // Unknown (a fresh link before its `/auth/me`) keeps the stream as it is: one reopen
         // less when nothing changed. A sign-out clears it (`set_audio`).
         if let Some(on) = st.notify {
-            self.set_audio(on);
+            let me = st.api.as_ref().map(|a| a.client_id.clone());
+            self.set_audio(me.filter(|_| on));
         }
     }
 
-    fn set_audio(&self, on: bool) {
+    /// Names the notification device for the link (`None`: none); the link asks for push
+    /// audio only on that device's own stream.
+    fn set_audio(&self, device: Option<String>) {
         self.audio.send_if_modified(|a| {
-            let changed = *a != on;
-            *a = on;
+            let changed = *a != device;
+            *a = device;
             changed
         });
     }
@@ -562,18 +570,36 @@ impl<C: Clock, H: GatewayHttp> Engine<C, H> {
     /// `older_from`. Stateless: nothing here remembers what was paged. One call in flight; the
     /// same page asked meanwhile waits for it, another one is refused busy.
     fn load_older(&self, st: &mut State, before: Option<String>, reply: OlderReply) {
-        let (id, older) = {
+        let (id, older, history) = {
             let chat = self.chat.borrow();
             let id = chat.open_id().map(str::to_owned);
             let older = chat
                 .older()
                 .map(|(from, more)| (from.map(str::to_owned), more));
-            (id, older)
+            (id, older, chat.shows_history())
         };
         let (Some(id), Some((from, more)), true) = (id, older, st.online) else {
             let _ = reply.send(Err(ActionRefusal::NotReady));
             return;
         };
+        // The view's bounds pushed out all its history and the app has no cursor (it was
+        // relaunched): read the conversation again, whose fresh history is a cursor with no gap
+        // (the live entries that left are history at the gateway by now). The empty page says
+        // there is more; the view read again says from where.
+        if before.is_none() && more && !history {
+            if st.reread_seq == Some(st.open_seq) {
+                // Read again already, and still no history: nothing to page from.
+                let _ = reply.send(Err(ActionRefusal::NoHistoryId));
+                return;
+            }
+            self.reopen(st);
+            st.reread_seq = Some(st.open_seq);
+            let mut page = OlderPage::default();
+            page.conversation = id;
+            page.has_more = true;
+            let _ = reply.send(Ok(Box::new(page)));
+            return;
+        }
         // From the view's start there may be nothing older; a `next` says there is.
         let more = more || before.is_some();
         // GUESSED: a history id outside the path-safe set cannot be a cursor either.
@@ -697,7 +723,12 @@ impl<C: Clock, H: GatewayHttp> Engine<C, H> {
                     let _ = reply.send(Err(ActionRefusal::MissingScope));
                     return;
                 }
-                let open = self.chat.borrow().open_id().and_then(PathId::new);
+                let open = {
+                    let chat = self.chat.borrow();
+                    chat.open_id()
+                        .filter(|_| chat.has_live_msg(&message))
+                        .and_then(PathId::new)
+                };
                 let (Some(id), Some(message), true) = (open, PathId::new(&message), st.online)
                 else {
                     let _ = reply.send(Err(ActionRefusal::NotReady));
@@ -1029,7 +1060,7 @@ impl<C: Clock, H: GatewayHttp> Engine<C, H> {
                 self.close_take(st);
                 self.publish_read_only(st);
                 self.publish_notify(st);
-                self.set_audio(false);
+                self.set_audio(None);
                 self.conv
                     .send_if_modified(|v| conversation::set_agents(v, None));
                 self.store(|c| ((), c.clear()));
@@ -1242,6 +1273,11 @@ impl<C: Clock, H: GatewayHttp> Engine<C, H> {
                             let changed = c.on_history(&id, h);
                             (changed, changed)
                         });
+                        // History is back: a later loss of it may be read again (the guard is
+                        // only for re-reads that bring none).
+                        if self.chat.borrow().shows_history() {
+                            st.reread_seq = None;
+                        }
                     }
                     None => self.open_failed(st, class),
                 }

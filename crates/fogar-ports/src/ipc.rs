@@ -190,7 +190,10 @@ pub enum IpcRequest {
     /// «Ver más antiguos»: the page of history of the open conversation before the history id
     /// `before` (a page's `next`), or before the view's `older_from` when `None`. Answered with
     /// `OlderPage` or `ActionRefused`. Stateless: the agent keeps no pages and no cursor, so the
-    /// app holds where it is (a relaunch starts again from the view's `older_from`).
+    /// app holds where it is (a relaunch starts again from the view's `older_from`). With no
+    /// `before` while the view has older history but none of its own (its bounds pushed it all
+    /// out), the agent reads the conversation again and answers an empty page with `has_more`:
+    /// the view read again carries the `older_from` to go on from.
     LoadOlder { before: Option<String> },
     /// «Recibir avisos en este Mac»: make this device the person's notification device (`on`)
     /// or clear it. Answered with `NotifyDeviceSet` (the view's `notify_device` follows) or

@@ -809,7 +809,7 @@ struct Alone {
     chat: watch::Receiver<Chat>,
     conv: watch::Receiver<ConversationView>,
     /// What the engine asks of the link (`/events?audio=1`).
-    audio: watch::Receiver<bool>,
+    audio: watch::Receiver<Option<String>>,
     mic: FakeMic,
     speaker: FakeSpeaker,
     stats: Arc<Stats>,
@@ -825,7 +825,7 @@ fn alone(routes: &HttpRoutes) -> Alone {
     let (conv_tx, conv) = watch::channel(ConversationView::default());
     let (chat_tx, chat) = watch::channel(Chat::default());
     let (list_tx, _list) = watch::channel(Vec::new());
-    let (audio_tx, audio) = watch::channel(false);
+    let (audio_tx, audio) = watch::channel(None);
     let engine = Engine {
         clock: Arc::new(TestClock::new()),
         cfg: cfg.clone(),
@@ -1097,7 +1097,7 @@ async fn no_gateway_sequence_opens_the_microphone_or_sounds() {
             conv: conv_tx,
             chat: chat_tx,
             list: list_tx,
-            audio: watch::channel(false).0,
+            audio: watch::channel(None).0,
         };
         let mic = FakeMic::healthy();
         let speaker = FakeSpeaker::healthy();
@@ -1263,6 +1263,28 @@ async fn withdraw_mine_disappears() {
     .await;
     tokio::time::sleep(Duration::from_secs(10)).await;
     assert_eq!(msgs_with(&r, "dos"), 0, "never comes back");
+    r.stop().await;
+}
+
+/// Only a live message of the open conversation is withdrawn: an id that is not one (another
+/// conversation's, made up) is refused without a call.
+#[tokio::test(start_paused = true)]
+async fn withdraw_only_a_live_message_of_the_open_one() {
+    let mut r = rig();
+    r.hub.set_reply(&["a", "b", "c"], Duration::from_secs(2));
+    r.ready().await;
+    r.open("c-1").await;
+    r.send("uno").await.unwrap().unwrap();
+    r.send("dos").await.unwrap().unwrap();
+    eventually("pending", || r.msg_id("dos").is_some()).await;
+    assert_eq!(
+        r.withdraw("run-otra").await,
+        Some(Err(ActionRefusal::NotReady))
+    );
+    assert!(
+        r.calls("DELETE", "/").is_empty(),
+        "no call for an unknown id"
+    );
     r.stop().await;
 }
 
@@ -1558,6 +1580,138 @@ async fn history_pushed_out_is_older_history() {
     let now = history_ids(&v.entries);
     assert_eq!(v.older_from, now[0]);
     assert_eq!(v.older_from, ids[2], "two exchanges' worth went");
+    r.stop().await;
+}
+
+/// The view's bounds pushed out ALL its history (a long session) and the app lost its cursor
+/// (relaunched): asked from the view, the agent reads the conversation again (state + history)
+/// and answers an empty page with `has_more`; the view read again pages back with no gap and
+/// no repeat (the gateway's history is the truth).
+#[tokio::test(start_paused = true)]
+async fn all_history_pushed_out_reads_it_again() {
+    let mut r = rig_with(|hub, _| {
+        hub.seed_conversation("c-1", "Serie");
+        for i in 0..4 {
+            hub.seed_history("c-1", "user", &format!("m{i:03}"));
+        }
+    });
+    r.ready().await;
+    r.open("c-1").await;
+    for i in 0..22 {
+        r.send(&format!("v{i:03}")).await.unwrap().unwrap();
+        let mine = format!("v{i:03}");
+        eventually("answered", || {
+            r.shown()
+                .last()
+                .is_some_and(|(m, a)| *m == mine && !a.is_empty())
+                && r.last_turn().is_some_and(|t| t.outcome.is_some())
+        })
+        .await;
+    }
+    let v = r.health.conversation();
+    assert!(v.has_older);
+    assert!(
+        history_ids(&v.entries).iter().all(Option::is_none),
+        "no history left"
+    );
+    assert_eq!(v.older_from, None);
+    let gets = r.calls("GET", "/conversations/c-1").len();
+    let p = r.older().await.unwrap().unwrap();
+    assert!(
+        p.entries.is_empty() && p.has_more && p.next.is_none(),
+        "{p:?}"
+    );
+    eventually("read again", || {
+        r.health.conversation().older_from.is_some()
+    })
+    .await;
+    assert!(r.calls("GET", "/conversations/c-1").len() > gets);
+    // Messages by their text, Fogar's replies as one mark each: a lost or repeated reply shows.
+    let mine = |es: &[ViewEntry]| -> Vec<String> {
+        es.iter()
+            .map(|e| match e {
+                ViewEntry::Message(m) => m.text.clone(),
+                _ => "turn".to_owned(),
+            })
+            .collect()
+    };
+    let v = r.health.conversation();
+    let mut all = mine(&v.entries);
+    let mut before = v.older_from.clone();
+    let mut more = v.has_older;
+    while more {
+        let p = r.older_before(before.as_deref()).await.unwrap().unwrap();
+        let mut page = mine(&p.entries);
+        page.extend(all);
+        all = page;
+        more = p.has_more;
+        before = p.next.clone();
+    }
+    let want: Vec<String> = (0..4)
+        .map(|i| format!("m{i:03}"))
+        .chain((0..22).flat_map(|i| [format!("v{i:03}"), "turn".to_owned()]))
+        .collect();
+    assert_eq!(all, want, "no gap, no repeat");
+    // Re-review M: the re-read brought history back, so losing it again in the same open (a
+    // second long stretch, another relaunch) is read again too, never `NoHistoryId`.
+    for i in 22..44 {
+        r.send(&format!("v{i:03}")).await.unwrap().unwrap();
+        let mine = format!("v{i:03}");
+        eventually("answered", || {
+            r.shown()
+                .last()
+                .is_some_and(|(m, a)| *m == mine && !a.is_empty())
+                && r.last_turn().is_some_and(|t| t.outcome.is_some())
+        })
+        .await;
+    }
+    assert_eq!(r.health.conversation().older_from, None);
+    let p = r.older().await.unwrap().unwrap();
+    assert!(p.has_more, "read again once more");
+    r.stop().await;
+}
+
+/// Security review L2: a gateway whose history never comes back (empty, but `has_more`) gets
+/// one re-read per open for a `LoadOlder` with no cursor, then `NoHistoryId`: the app's
+/// automatic loads never loop into re-reads.
+#[tokio::test(start_paused = true)]
+async fn a_cursorless_re_read_happens_once_per_open() {
+    let mut r = rig_with(|hub, _| {
+        hub.seed_conversation("c-1", "Serie");
+        for i in 0..4 {
+            hub.seed_history("c-1", "user", &format!("m{i:03}"));
+        }
+    });
+    r.ready().await;
+    r.open("c-1").await;
+    for i in 0..22 {
+        r.send(&format!("v{i:03}")).await.unwrap().unwrap();
+        let mine = format!("v{i:03}");
+        eventually("answered", || {
+            r.shown()
+                .last()
+                .is_some_and(|(m, a)| *m == mine && !a.is_empty())
+                && r.last_turn().is_some_and(|t| t.outcome.is_some())
+        })
+        .await;
+    }
+    // From now on the gateway's history is empty but says there is more.
+    r.routes.set(
+        "GET",
+        "/conversations/c-1/messages?limit=50",
+        200,
+        r#"{"conversation_id":"c-1","messages":[],"has_more":true}"#,
+    );
+    let states = || r.calls("GET", "/conversations/c-1").len();
+    let before = states();
+    assert!(r.older().await.unwrap().unwrap().has_more);
+    eventually("read again", || {
+        states() > before && r.health.chat().open.as_ref().is_some_and(|o| o.is_live())
+    })
+    .await;
+    let after = states();
+    assert_eq!(r.older().await, Some(Err(ActionRefusal::NoHistoryId)));
+    assert_eq!(states(), after, "no second re-read");
     r.stop().await;
 }
 
@@ -2038,7 +2192,7 @@ async fn run_steps(steps: Vec<Step>) -> (bool, Alone) {
             Step::Wait(ms) => tokio::time::sleep(Duration::from_millis(ms)).await,
         }
         tokio::task::yield_now().await;
-        was_on |= *a.audio.borrow();
+        was_on |= a.audio.borrow().is_some();
     }
     tokio::time::sleep(Duration::from_secs(30)).await;
     assert_eq!(budget.in_use(), 0, "every charge released");
@@ -2112,7 +2266,7 @@ async fn the_property_reaches_notify_on() {
     .await;
     assert!(was_on);
     // The commands do reach the engine (and the gateway): notify went off again.
-    assert!(!*a.audio.borrow());
+    assert!(a.audio.borrow().is_none());
     assert_eq!(a.conv.borrow().notify_device, Some(false));
     assert_eq!(a.speaker.snapshot().opens, 0);
     a.stop().await;

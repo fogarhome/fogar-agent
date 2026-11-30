@@ -728,6 +728,18 @@ impl Chat {
         self.open.as_ref().map(|o| o.id.as_str())
     }
 
+    /// `id` is a live message of the open conversation (waiting, or already started: its
+    /// «Quitar» is then a quiet no-op at the gateway). Never matches an empty id.
+    pub fn has_live_msg(&self, id: &str) -> bool {
+        !id.is_empty()
+            && self.open.as_ref().is_some_and(|o| {
+                o.entries.iter().any(|e| {
+                    matches!(e, Entry::Msg(m) if m.id == id
+                        && matches!(m.status, MsgStatus::Pending | MsgStatus::Delivered))
+                })
+            })
+    }
+
     /// Starts opening `id` (its state is asked next). Another conversation's entries go; the
     /// same one's stay on screen until its history replaces them (a resync, a retry).
     pub fn open(&mut self, id: &str) -> bool {
@@ -755,6 +767,13 @@ impl Chat {
             .as_ref()
             .filter(|o| o.is_live())
             .map(|o| (older_from(&o.entries), o.has_older))
+    }
+
+    /// The open conversation still shows some history (with or without an id).
+    pub fn shows_history(&self) -> bool {
+        self.open
+            .as_ref()
+            .is_some_and(|o| o.entries.iter().any(Entry::is_history))
     }
 
     /// Forgets every running mark (`GET /conversations` has none; after a resync or a fresh

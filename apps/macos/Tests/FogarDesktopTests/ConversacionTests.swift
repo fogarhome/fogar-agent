@@ -705,7 +705,9 @@ nonisolated func agenteConversacion(_ registro: Registro, inicial: WireConversat
 
     /// Entries the view leaves before any page: the next page starts where the view did then,
     /// never at the newer `older_from` (that would repeat them). A re-read after a resync (the view
-    /// holds what was kept) starts over, so nothing repeats. No `older_from`: no button.
+    /// holds what was kept) starts over, so nothing repeats. Older history but none in the view (its
+    /// bounds pushed it all out): asked once from the view, the agent reads it again, and the view
+    /// read again says where to go on from.
     @Test func elCursorSigueLoQueLaVistaDeja() async throws {
         let registro = Registro()
         let base = agenteConversacion(registro, inicial: vista(entradas: [pasado("a"), pasado("b")], masAntiguos: false, desde: "a"))
@@ -714,8 +716,10 @@ nonisolated func agenteConversacion(_ registro: Registro, inicial: WireConversat
             vista(entradas: [pasado("b"), .message(mensaje("uno"))], masAntiguos: true, desde: "b"),
             // Read again (a resync): "a" is back on screen, and older.
             vista(entradas: [pasado("z"), pasado("a"), pasado("b")], masAntiguos: true, desde: "z"),
-            // Live only: nothing to page from.
+            // Live only, older history at the gateway: nothing to page from in the view.
             vista(entradas: [.message(mensaje("dos"))], masAntiguos: true, desde: nil),
+            // Read again by the agent: history with an id is back.
+            vista(entradas: [pasado("y"), .message(mensaje("dos"))], masAntiguos: true, desde: "y"),
         ]
         let agent = try FakeAgent { req in
             switch req {
@@ -723,9 +727,10 @@ nonisolated func agenteConversacion(_ registro: Registro, inicial: WireConversat
                 registro.anotar(req)
                 let n = registro.pedidos.filter { if case .sendText = $0 { true } else { false } }.count
                 return [.textAccepted, .conversation(vistas[min(n, vistas.count) - 1])]
-            case .loadOlder:
+            case .loadOlder(let l):
                 registro.anotar(req)
-                return [.olderPage(WireOlderPage(conversation: "c1", entries: [], has_more: false, next: nil))]
+                // As the agent: from the view with none of its history left, an empty page with more.
+                return [.olderPage(WireOlderPage(conversation: "c1", entries: [], has_more: l.before == nil, next: nil))]
             default:
                 return base(req)
             }
@@ -747,7 +752,64 @@ nonisolated func agenteConversacion(_ registro: Registro, inicial: WireConversat
         conv.texto = "dos"
         await conv.enviar()
         #expect(await esperar { conv.vista?.older_from == nil && conv.vista?.has_older == true })
-        #expect(conv.anteriores.isEmpty && !conv.hayMasAntiguos, "no dead button")
+        #expect(conv.anteriores.isEmpty && conv.hayMasAntiguos, "asked from the view")
+        await conv.verMasAntiguos()
+        #expect(registro.pedidos.last == .loadOlder(WireLoadOlder(before: nil)))
+        #expect(!conv.hayMasAntiguos, "not again until the view says from where")
+        conv.texto = "tres"
+        await conv.enviar()
+        #expect(await esperar { conv.vista?.older_from == "y" && conv.hayMasAntiguos })
+    }
+
+    /// History the gateway gave no id: nothing to page from, so nothing is asked (the agent would
+    /// page from its own `older_from`, which the frame may have left out). A `no_history_id` answer
+    /// to an automatic load stops it quietly (no notice popping up on its own).
+    @Test func sinIdDeHistorialSeParaSinAviso() async throws {
+        let registro = Registro()
+        let sinId = WireEntry.message(WireMessage(id: "", text: "viejo", mine: false, from_name: nil, state: .past,
+                                                  error_code: nil, history_id: nil))
+        let base = agenteConversacion(registro, inicial: vista(entradas: [sinId], masAntiguos: true, desde: nil))
+        let agent = try FakeAgent { req in
+            if case .loadOlder = req {
+                registro.anotar(req)
+                return [.actionRefused(WireActionRefused(reason: .noHistoryId))]
+            }
+            return base(req)
+        }
+        let (link, conv) = try await conectar(agent)
+        defer { link.stop() }
+        #expect(await esperar { conv.vista?.has_older == true })
+        #expect(!conv.hayMasAntiguos)
+        await conv.verMasAntiguos()
+        #expect(!registro.pedidos.contains { if case .loadOlder = $0 { true } else { false } }, "nothing asked")
+        #expect(conv.aviso == nil)
+    }
+
+    /// Automatic loads stay quiet: `busy` keeps paging on (no notice), `no_history_id` stops it
+    /// (no notice), and neither clears a notice already shown.
+    @Test func lasCargasAutomaticasNoAvisan() async throws {
+        let registro = Registro()
+        let base = agenteConversacion(registro, inicial: vista(entradas: [.message(mensaje("dos"))], masAntiguos: true, desde: nil))
+        let agent = try FakeAgent { req in
+            if case .sendText = req { return [.refused(WireRefused(reason: "not_ready"))] }
+            if case .loadOlder = req {
+                registro.anotar(req)
+                let n = registro.pedidos.filter { if case .loadOlder = $0 { true } else { false } }.count
+                return [.actionRefused(WireActionRefused(reason: n == 1 ? .busy : .noHistoryId))]
+            }
+            return base(req)
+        }
+        let (link, conv) = try await conectar(agent)
+        defer { link.stop() }
+        #expect(await esperar { conv.hayMasAntiguos })
+        conv.texto = "uno"
+        await conv.enviar()
+        let antes = conv.aviso
+        #expect(antes != nil, "a notice of its own")
+        await conv.verMasAntiguos()
+        #expect(conv.aviso == antes && conv.hayMasAntiguos, "busy: quiet, still on")
+        await conv.verMasAntiguos()
+        #expect(conv.aviso == antes && !conv.hayMasAntiguos, "no_history_id: quiet, stopped")
     }
 
     /// Quick repeated side requests go one at a time: never more than one extra connection.

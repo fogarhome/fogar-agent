@@ -281,13 +281,8 @@ async fn v7_actions_over_ipc() {
     b.hub.set_config(|c| c.device_id = "client-1".into());
     b.hub.seed_conversation("c-1", "Serie");
     b.hub.seed_history("c-1", "user", "hola");
-    b.routes.set_delayed(
-        "DELETE",
-        "/conversations/c-1/messages/run-1",
-        204,
-        "",
-        Duration::from_secs(8),
-    );
+    // Another device's message keeps a turn running: it is live, so it may be withdrawn.
+    b.hub.set_reply(&["a"], Duration::from_secs(120));
     let mut rig = b.start();
     wait_ready(&mut rig.health).await;
     tokio::time::sleep(Duration::from_millis(200)).await;
@@ -326,9 +321,21 @@ async fn v7_actions_over_ipc() {
         rig.health.chat().open.is_some_and(|o| o.is_live())
     })
     .await;
+    let run = rig.hub.other_device_send("c-1", "de la cocina");
+    eventually(Duration::from_secs(10), || {
+        rig.health.chat().has_live_msg(&run)
+    })
+    .await;
+    rig.routes.set_delayed(
+        "DELETE",
+        &format!("/conversations/c-1/messages/{run}"),
+        204,
+        "",
+        Duration::from_secs(8),
+    );
     let t0 = tokio::time::Instant::now();
     assert_eq!(
-        answer(&mut c, withdraw()).await,
+        answer(&mut c, IpcRequest::Withdraw { message_id: run }).await,
         Some(IpcResponse::Withdrawn)
     );
     assert!(
