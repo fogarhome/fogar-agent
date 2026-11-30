@@ -291,7 +291,7 @@ impl<C: Clock, H: GatewayHttp, T: TailnetPeers> Account<C, H, T> {
         deadline(&*self.clock, self.cfg.tailnet_timeout, self.tailnet.peers())
             .await
             .and_then(Result::ok)
-            .is_some_and(|peers| peers.into_iter().any(|p| unmap_ipv4(p) == ip))
+            .is_some_and(|peers| peers.into_iter().any(|p| unmap_ipv4(p.ip()) == ip))
     }
 
     pub(crate) async fn login(

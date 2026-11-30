@@ -123,8 +123,8 @@ impl<C: Clock, H: GatewayHttp, T: TailnetPeers> Account<C, H, T> {
                 .and_then(Result::ok)
                 .unwrap_or_default();
             // The adapter promises the cap; the core does not rely on it.
-            for ip in peers.into_iter().take(MAX_TAILNET_PEERS) {
-                let addr = SocketAddr::new(ip, DEFAULT_GATEWAY_PORT).to_string();
+            for peer in peers.into_iter().take(MAX_TAILNET_PEERS) {
+                let addr = SocketAddr::new(peer.ip(), DEFAULT_GATEWAY_PORT).to_string();
                 if let Ok(addr) = GatewayAddr::parse(&addr) {
                     start(addr, &mut probes);
                 }

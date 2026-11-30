@@ -442,7 +442,7 @@ impl TailnetPeers for NoTailnet {
     fn capabilities(&self) -> fogar_ports::Support {
         fogar_ports::Support::Unsupported
     }
-    async fn peers(&self) -> Result<Vec<std::net::IpAddr>, TailnetError> {
+    async fn peers(&self) -> Result<Vec<fogar_ports::tailnet::TailnetPeer>, TailnetError> {
         Err(TailnetError::Unavailable)
     }
 }

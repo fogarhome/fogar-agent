@@ -18,7 +18,7 @@
 
 use fogar_ports::{
     Support,
-    tailnet::{MAX_TAILNET_PEERS, TailnetError, TailnetPeers, is_tailnet_ip},
+    tailnet::{MAX_TAILNET_PEERS, TailnetError, TailnetPeer, TailnetPeers, is_tailnet_ip},
 };
 use serde::Deserialize;
 use std::{collections::BTreeMap, net::IpAddr, path::PathBuf, process::Stdio};
@@ -54,7 +54,7 @@ impl TailnetPeers for MacTailnet {
         Support::Native
     }
 
-    async fn peers(&self) -> Result<Vec<IpAddr>, TailnetError> {
+    async fn peers(&self) -> Result<Vec<TailnetPeer>, TailnetError> {
         if !self.cli.is_file() {
             return Err(TailnetError::Unavailable);
         }
@@ -84,7 +84,13 @@ impl TailnetPeers for MacTailnet {
             // The CLI exits non-zero when it cannot reach the Tailscale service.
             return Err(TailnetError::NotRunning);
         }
-        parse_status(&out)
+        // shortcut: no `DNSName` yet (peers reachable by IP only, so an HTTPS-only tailnet
+        // gateway is not found); parse it and pass it to `TailnetPeer::new` in the next PR.
+        let ips = parse_status(&out)?;
+        Ok(ips
+            .into_iter()
+            .map(|ip| TailnetPeer::new(ip, None))
+            .collect())
     }
 }
 
@@ -234,7 +240,11 @@ mod tests {
 echo '{"BackendState":"Running","Self":{"UserID":1},"Peer":{"a":{"UserID":1,"TailscaleIPs":["100.64.0.10"],"Online":true}}}'"#,
         );
         let t = MacTailnet::with_cli(&cli);
-        assert_eq!(t.peers().await, Ok(ips(&["100.64.0.10"])));
+        let got = t
+            .peers()
+            .await
+            .map(|p| p.iter().map(TailnetPeer::ip).collect());
+        assert_eq!(got, Ok(ips(&["100.64.0.10"])));
     }
 
     #[tokio::test]

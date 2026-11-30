@@ -1481,7 +1481,9 @@ pub mod ipc_server {
 }
 
 pub mod tailnet {
-    use fogar_ports::tailnet::{MAX_TAILNET_PEERS, TailnetError, TailnetPeers, is_tailnet_ip};
+    use fogar_ports::tailnet::{
+        MAX_TAILNET_PEERS, TailnetError, TailnetPeers, is_tailnet_ip, tailnet_dns_name,
+    };
     use std::time::Duration;
 
     async fn bounded<F: std::future::Future>(f: F) -> F::Output {
@@ -1490,18 +1492,23 @@ pub mod tailnet {
             .expect("tailnet clause timed out")
     }
 
-    /// Unsupported answers `Unavailable`; any list is bounded, unique and tailnet-only.
+    /// Unsupported answers `Unavailable`; any list is bounded, unique and tailnet-only, and every
+    /// name is a clean `.ts.net` hostname (what `TailnetPeer::new` keeps).
     pub async fn answer_matches_caps_and_bounds<T: TailnetPeers>(t: &T) {
         let caps = t.capabilities();
         let r = bounded(t.peers()).await;
         if !caps.is_available() {
             assert_eq!(r, Err(TailnetError::Unavailable));
         }
-        if let Ok(ips) = r {
-            assert!(ips.len() <= MAX_TAILNET_PEERS, "{} peers", ips.len());
+        if let Ok(peers) = r {
+            assert!(peers.len() <= MAX_TAILNET_PEERS, "{} peers", peers.len());
+            let ips: Vec<_> = peers.iter().map(|p| p.ip()).collect();
             assert!(ips.iter().all(|ip| is_tailnet_ip(*ip)), "{ips:?}");
             let unique: std::collections::BTreeSet<_> = ips.iter().collect();
             assert_eq!(unique.len(), ips.len(), "duplicates: {ips:?}");
+            for name in peers.iter().filter_map(|p| p.dns_name()) {
+                assert_eq!(tailnet_dns_name(name).as_deref(), Some(name), "{name:?}");
+            }
         }
         assert_eq!(caps, t.capabilities(), "caps must not change");
     }
