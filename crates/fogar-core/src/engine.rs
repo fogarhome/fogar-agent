@@ -14,7 +14,8 @@
 //! - `SendText`: with a conversation open `POST …/messages`; with none `POST /conversations
 //!   {message}` and the new one opens. Answered once the call is admitted (`TextAccepted` =
 //!   "accepted by the agent"); my text then appears from its `message` event (no local echo); a
-//!   failed post shows as a failed message. `CancelTurn`: `POST …/cancel` of the open one.
+//!   failed post shows as a failed message. `CancelTurn`: `POST …/cancel` of the open one, with
+//!   `{"turn_id"}` of its running turn when one is known (5.1: only that turn stops).
 //! - `403 missing_scope` on a write (or `/auth/me` without `conversations:write`) is
 //!   remembered: later texts are refused `MissingScope` without a call; the view says
 //!   `read_only`.
@@ -60,7 +61,8 @@ use fogar_proto::{
     account::{ApiError, Me, Scope, UpdateMe},
     close::CLOSE_SPEECH_UNAVAILABLE,
     conversations::{
-        Agents, Conversation, ConversationState, CreateConversation, History, PostMessage,
+        Agents, CancelTurn, Conversation, ConversationState, CreateConversation, History,
+        PostMessage,
     },
     encode_upload_f32le,
     events::Event,
@@ -946,7 +948,15 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
                         let _ = reply.send(false);
                     }
                     Some(id) if !st.write_denied => {
-                        if self.call(st, Job::Cancel, HttpCall::Cancel { id }, None) {
+                        // 5.1: with the running turn's id the gateway stops only that turn, so a
+                        // turn that just ended never takes the next pending message with it.
+                        let body = self
+                            .chat
+                            .borrow()
+                            .running_turn_id()
+                            .and_then(CancelTurn::new)
+                            .and_then(|b| serde_json::to_vec(&b).ok());
+                        if self.call(st, Job::Cancel, HttpCall::Cancel { id }, body) {
                             Stats::inc(&self.stats.cancels_sent);
                             let _ = reply.send(true);
                         }

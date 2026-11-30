@@ -730,6 +730,22 @@ impl Chat {
         self.open.as_ref().map(|o| o.id.as_str())
     }
 
+    /// The id of the open conversation's running turn as `/events` (or its state) gave it, if
+    /// one is running: the latest one when two overlap (a spoken turn's end can come late).
+    pub fn running_turn_id(&self) -> Option<&str> {
+        self.open
+            .as_ref()?
+            .entries
+            .iter()
+            .rev()
+            .find_map(|e| match e {
+                Entry::Turn(t) if !t.turn_id.is_empty() && t.outcome.is_none() => {
+                    Some(t.turn_id.as_str())
+                }
+                _ => None,
+            })
+    }
+
     /// `id` is a live message of the open conversation (waiting, or already started: its
     /// «Quitar» is then a quiet no-op at the gateway). Never matches an empty id.
     pub fn has_live_msg(&self, id: &str) -> bool {

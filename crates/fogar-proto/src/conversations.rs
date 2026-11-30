@@ -155,6 +155,27 @@ impl fmt::Debug for PostMessage<'_> {
     }
 }
 
+/// `POST /conversations/{id}/cancel {"turn_id"}` (5.1 §16): stops only THAT turn; when it is no
+/// longer the open one the gateway stops nothing (`{"cancelled": false}`). The gateway takes
+/// 1..=[`CANCEL_TURN_ID_MAX`] chars and no other field. Without a turn id, send no body.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CancelTurn<'a> {
+    pub turn_id: Cow<'a, str>,
+}
+
+/// Longest `turn_id` the gateway accepts in [`CancelTurn`] (`max_length=64`).
+pub const CANCEL_TURN_ID_MAX: usize = 64;
+
+impl<'a> CancelTurn<'a> {
+    /// `None` when the gateway would refuse this id (empty or too long): cancel without a body.
+    pub fn new(turn_id: &'a str) -> Option<Self> {
+        let n = turn_id.chars().count();
+        (1..=CANCEL_TURN_ID_MAX).contains(&n).then_some(Self {
+            turn_id: Cow::Borrowed(turn_id),
+        })
+    }
+}
+
 /// `202` of `POST …/messages`: the id its `message` event carries.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct Accepted {
