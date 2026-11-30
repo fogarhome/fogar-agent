@@ -26,9 +26,9 @@
 // and is answered next; «Cancelar» withdraws it, `withdraw` withdraws one, «Enviar ya» cuts the
 // turn. Agents `main` (default) and `cocina`; older pages in «Lista de la compra»; the
 // notification device switch. Text with «error» ends in an error, «lento» in a
-// timeout. Dictation is off until PR 5 (the transcriber is `unknown`: takes are refused
-// `no_transcriber`); `--transcriber up` brings the scripted take back to develop its look: partials
-// of a phrase, then 5 s later the agent cuts it to review (silence_cut). `--mic-deny` answers the
+// timeout. Dictation works like the agent's (the transcriber is `up`): a scripted take gives
+// partials of a phrase, then 5 s later the agent cuts it to review (silence_cut);
+// `--transcriber down` shows the microphone without a transcriber. `--mic-deny` answers the
 // permission prompt with «no».
 // More stdin words: `push` (Fogar writes on its own), `otro <texto>` (another device, «Cocina»,
 // writes in the open conversation), `solo_lectura` / `escritura` (the account's write scope),
@@ -52,7 +52,7 @@ struct Options {
     var old = false
     var mic = WireMic.notDetermined
     var micDeny = false
-    var transcriber = WireService.unknown
+    var transcriber = WireService.up
     var tts = WireService.unknown
     /// How long the «system prompt» takes to answer `request_mic_permission`.
     var micPromptSecs = 0.7

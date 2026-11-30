@@ -108,11 +108,11 @@ the list; «Nueva» leaves nothing open and the next text creates one (its menu 
 reply (preparing → thinking → «Usando ha_call_service…» → text); the conversation shows «en marcha»
 and goes to the top meanwhile. A text sent while a reply runs waits («Pendiente», with «Quitar») and
 is answered next; «Enviar ya» cuts the reply (`interrupted`) instead; «Cancelar» withdraws what
-waits (it disappears). «Lista de la compra» has older history for «Ver más antiguos» (pages of 20),
+waits (it disappears). «Lista de la compra» has older history that loads when you scroll to the top (pages of 20),
 and Ajustes → Avisos switches this Mac as the notification device. Text with «error» or «lento» ends in an error or a
-timeout. Nothing plays, and dictation is off until PR 5 (the microphone says «sin transcriptor»);
-`--transcriber up` brings the scripted take back to work on its look: partials of a phrase, then
-5 s later the agent cuts it to review. `--mic not_determined|granted|denied|restricted` (default
+timeout. Nothing plays. Dictation works like the agent's: a scripted take gives partials of a
+phrase, then 5 s later the agent cuts it to review; `--transcriber down` shows the microphone
+without a transcriber. `--mic not_determined|granted|denied|restricted` (default
 `not_determined`), `--mic-deny` (the permission prompt says no), `--mic-prompt-secs N` (how long the
 prompt takes), `--no-mic`, `--transcriber up|down`, `--tts up|down` (status only).
 On stdin: `push` (Fogar writes on its own), `otro <texto>` (another device, «Cocina», writes in the

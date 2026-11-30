@@ -79,7 +79,7 @@ extension Textos {
         case .listo: "Pulsa para hablar: verás el texto mientras hablas."
         case .sinConexion: "Sin conexión con Fogar: ahora no se puede grabar."
         case .soloAppFirmada: "La conversación solo funciona con la app de Fogar firmada como el agente."
-        case .sinTranscriptor: "Sin transcriptor: dictar llegará más adelante. De momento, escribe."
+        case .sinTranscriptor: "El gateway no puede transcribir ahora. Escribe, o prueba a dictar en un rato."
         case .pedirPermiso: "Fogar necesita tu permiso para usar el micrófono."
         case .denegado: microDenegado
         case .desconocido: "Fogar aún no sabe si puede usar el micrófono de este Mac. Puedes escribir."

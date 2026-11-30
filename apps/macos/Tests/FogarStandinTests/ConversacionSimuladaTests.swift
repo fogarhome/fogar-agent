@@ -82,7 +82,7 @@ import Testing
         #expect(c.pedirPermiso(concede: false) == .micPermission(WireMicPermission(state: .denied)))
         #expect(c.empezarToma(conexion: 1, suscrita: true) == .captureRefused(WireCaptureRefused(reason: .permissionDenied)))
         c.mic = .granted
-        // Dictation is off until PR 5: no transcriber reported `up` refuses every take.
+        // No transcriber reported `up` refuses every take.
         for t in [WireService.down, .unknown] {
             c.transcriber = t
             #expect(c.empezarToma(conexion: 1, suscrita: true) == .captureRefused(WireCaptureRefused(reason: .noTranscriber)))

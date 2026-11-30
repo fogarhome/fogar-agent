@@ -3,8 +3,8 @@ import FogarWire
 import SwiftUI
 
 /// Conversación: the conversations with Fogar, like Claude or Gemini. The list on the left
-/// («Nueva», «en marcha»), the open one on the right: a text box with a microphone (off until the
-/// gateway has a transcriber again), each message with where it stands (pending, from another
+/// («Nueva», «en marcha»), the open one on the right: a text box with a microphone (dictation:
+/// the agent transcribes each take through the gateway), each message with where it stands (pending, from another
 /// device, not sent), the reply as it arrives, what Fogar is doing meanwhile, and a way to cancel,
 /// to send now («Enviar ya») and to withdraw a pending message («Quitar»). Everything on screen is
 /// the agent's view, plus the older entries already shown (in memory only); nothing is logged.

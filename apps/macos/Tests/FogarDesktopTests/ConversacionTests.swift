@@ -80,7 +80,7 @@ nonisolated func resumen(_ id: String, _ titulo: String?, enMarcha: Bool = false
             (.viva, vista(mic: .restricted), true, .denegado),
             (.viva, vista(mic: .unknown), true, .desconocido),
             (.viva, vista(transcriber: .down), true, .sinTranscriptor),
-            // Dictation is off until PR 5: no transcriber reported `up`, no take offered.
+            // Only a transcriber the agent reports `up` offers a take.
             (.viva, vista(transcriber: .unknown), true, .sinTranscriptor),
             (.viva, vista(), true, .listo),
         ]
