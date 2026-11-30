@@ -486,3 +486,14 @@ ws:// LAN + wss:// rustls, macOS UDS IPC with peer check, SwiftUI menu-bar app i
 - Verified locally: core lib + capture tests, agentd E2E vs mock and vs real gateway 290efa0
   (no STT: 4901), swift test 123.
 - NOT verified: a real STT (green-house), the app by eye, the M2.
+
+## 2026-11-30 · S4 PR 5c (gateway 5.1.1 on the tailnet), all but the macOS adapter and the app
+- Contract: TailnetPeers::peers -> Vec<TailnetPeer{ip, dns_name}>; names only through
+  TailnetPeer::new / tailnet_dns_name (.ts.net, trailing dot stripped, lower-case, hostname
+  labels, <= 253). Fake + contract clause. macOS adapter still returns dns_name None
+  (`// shortcut:`; parsing DNSName is the next PR's).
+- Discovery: a named peer is probed by name, https and http at once, https wins; else IP/http.
+- Cancel sends {"turn_id"} of the running turn when known (1..=64 chars), else no body.
+- Mock: cancel turn_id semantics; "" text -> FastAPI 422 list, spaces -> empty_message.
+  Pins: SPEC 3f88571 (blob 8a0b30e), GATEWAY_REF 3f88571, GATEWAY_LATEST main.
+- Verified / NOT verified: see features.json s4-pr5c-gateway-51.
