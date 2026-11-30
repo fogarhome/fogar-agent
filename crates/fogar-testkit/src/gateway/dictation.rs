@@ -6,12 +6,16 @@
 //!   (`MockConfig::voice = false`); NO `ready`: audio may follow at once;
 //! - binary f32 frames; `transcription_partial` every `partial_every_frames`, a `transcription`
 //!   (a whole sentence) every `dictation_final_every_frames`; anything else in text is ignored;
-//! - `end`, `dictation_idle` without audio or `dictation_max` end the take: the sentence still
-//!   open gets its partial and final and the socket closes 1000 (no audio since the last final:
-//!   1000 after `dictation_settle`, nothing repeated); with `dictation_hang_final` the final never
-//!   comes and the close is 4901 after `dictation_final_wait`;
+//! - `end`, `dictation_idle` without a frame or `dictation_max` end the take: an open sentence
+//!   gets its partial and final and the socket closes 1000 (GUESSED: the mock's STT finishes it);
+//!   nothing open: 1000 after `dictation_settle`, nothing repeated. With `dictation_hang_final` the
+//!   STT finishes nothing: a partial already said waits `dictation_final_wait` and closes 4901,
+//!   otherwise 1000 after `dictation_settle` (the gateway's `pending`);
 //! - one dictation per device: a new one closes the previous with 4901; `Ctl::Close` plays a
-//!   revocation (4200) or anything else.
+//!   revocation (4200) or anything else, also during the wait after the take.
+//!
+//! Source: fogar-gateway `d77a805` (v5.0.0), `api/dictation_routes.py` and `core/config.py`.
+//! NOT modelled: 1011 (an STT failure mid-take, or an unreadable device config).
 
 use super::driver::{ClientIn, Ctl, MockConfig, ServerOut, ServerTransport, SharedLog};
 use fogar_proto::{
@@ -29,6 +33,10 @@ use tokio::{sync::mpsc, time::Instant};
 pub(crate) type DictationSlot = Arc<Mutex<Option<mpsc::Sender<Ctl>>>>;
 
 const SPEECH_UNAVAILABLE: &str = "speech unavailable";
+/// `Close.NORMAL`'s reason.
+const NORMAL: &str = "session ended";
+/// `CREDENTIAL_MAX_LEN`: a longer token is an invalid handshake (4000).
+const TOKEN_MAX_CHARS: usize = 1024;
 
 /// How the take loop ended.
 enum Ended {
@@ -130,7 +138,7 @@ impl Dictation {
         let Ok(hs) = decode_dictation_handshake(&text) else {
             return self.refuse(t, 4000, "invalid handshake").await;
         };
-        if hs.token.is_empty() {
+        if hs.token.is_empty() || hs.token.chars().count() > TOKEN_MAX_CHARS {
             return self.refuse(t, 4000, "invalid handshake").await;
         }
         if hs.token != self.cfg.client_key {
@@ -166,14 +174,17 @@ impl Dictation {
         let mut frames: u64 = 0;
         // Audio since the last final: the sentence still open.
         let mut open = false;
+        // The last thing said was a partial (the gateway's `pending`).
+        let mut pending = false;
+        let mut idle = (Instant::now() + self.cfg.dictation_idle).min(deadline);
         let ended = loop {
-            let idle = (Instant::now() + self.cfg.dictation_idle).min(deadline);
             let inp = tokio::select! {
                 biased;
                 cmd = ctl.recv() => {
                     match cmd {
                         Some(Ctl::Close { code, reason }) => self.close(t, code, &reason).await,
                         Some(Ctl::Abort) | None => {}
+                        // Not a dictation thing: ignored, the idle clock keeps running.
                         Some(Ctl::Push) => continue,
                     }
                     break Ended::Gone;
@@ -181,6 +192,8 @@ impl Dictation {
                 inp = t.recv() => inp,
                 () = tokio::time::sleep_until(idle) => break Ended::Take,
             };
+            // Any client frame resets the idle clock (`wait_for(receive, min(left, IDLE_S))`).
+            idle = (Instant::now() + self.cfg.dictation_idle).min(deadline);
             match inp {
                 Some(ClientIn::Binary(b)) => {
                     {
@@ -192,12 +205,14 @@ impl Dictation {
                     open = true;
                     let every =
                         |n: Option<u64>| n.is_some_and(|n| n > 0 && frames.is_multiple_of(n));
-                    if every(self.cfg.partial_every_frames)
-                        && !self
+                    if every(self.cfg.partial_every_frames) {
+                        if !self
                             .say(t, &ServerMsg::TranscriptionPartial(self.sentence()))
                             .await
-                    {
-                        break Ended::Gone;
+                        {
+                            break Ended::Gone;
+                        }
+                        pending = true;
                     }
                     if every(self.cfg.dictation_final_every_frames) {
                         if !self
@@ -207,6 +222,7 @@ impl Dictation {
                             break Ended::Gone;
                         }
                         open = false;
+                        pending = false;
                     }
                 }
                 Some(ClientIn::Text(s)) => {
@@ -236,29 +252,57 @@ impl Dictation {
         if matches!(ended, Ended::Gone) {
             return;
         }
-        if !open {
-            // Nothing half-said: a moment in case the last audio still gives a final, then 1000.
-            tokio::time::sleep(self.cfg.dictation_settle).await;
-            self.close(t, 1000, "").await;
+        // GUESSED (the mock's STT): an open sentence (audio since the last final) is finished at
+        // the end of the take, its partial then its final, unless `dictation_hang_final`.
+        if open && !self.cfg.dictation_hang_final {
+            if self
+                .say(t, &ServerMsg::TranscriptionPartial(self.sentence()))
+                .await
+                && self
+                    .say(t, &ServerMsg::Transcription(self.sentence()))
+                    .await
+            {
+                self.close(t, 1000, NORMAL).await;
+            }
             return;
         }
-        if !self
-            .say(t, &ServerMsg::TranscriptionPartial(self.sentence()))
-            .await
-        {
-            return;
-        }
-        if self.cfg.dictation_hang_final {
-            tokio::time::sleep(self.cfg.dictation_final_wait).await;
-            self.close(t, CLOSE_SPEECH_UNAVAILABLE, SPEECH_UNAVAILABLE)
-                .await;
-            return;
-        }
-        if self
-            .say(t, &ServerMsg::Transcription(self.sentence()))
-            .await
-        {
-            self.close(t, 1000, "").await;
+        // As the gateway: a half-said sentence (a partial without its final) waits `FINAL_S`
+        // and then closes 4901; nothing half-said waits `SETTLE_S` and closes 1000. Either wait
+        // still hears a revocation, a new dictation (4901 at once) or the client leaving.
+        let (wait, code, reason) = if pending {
+            (
+                self.cfg.dictation_final_wait,
+                CLOSE_SPEECH_UNAVAILABLE,
+                SPEECH_UNAVAILABLE,
+            )
+        } else {
+            (self.cfg.dictation_settle, 1000, NORMAL)
+        };
+        let until = Instant::now() + wait;
+        loop {
+            tokio::select! {
+                biased;
+                cmd = ctl.recv() => match cmd {
+                    Some(Ctl::Close { code, reason }) => {
+                        self.close(t, code, &reason).await;
+                        return;
+                    }
+                    Some(Ctl::Push) => {}
+                    Some(Ctl::Abort) | None => return,
+                },
+                inp = t.recv() => match inp {
+                    Some(ClientIn::Closed) => {
+                        self.log.lock().unwrap().client_closes += 1;
+                        return;
+                    }
+                    None => return,
+                    Some(_) => {} // after the take: ignored
+                },
+                () = tokio::time::sleep_until(until) => {
+                    self.close(t, code, reason).await;
+                    return;
+                }
+            }
         }
     }
 }

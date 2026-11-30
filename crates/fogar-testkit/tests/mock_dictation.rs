@@ -125,13 +125,16 @@ async fn stt_off_is_4901_at_the_handshake() {
     assert_eq!(link.log().handshakes_rejected, 1);
 }
 
-/// A half-said sentence that never gets its final: 4901 after the final wait (10 s).
+/// The gateway's `pending`: a partial already said whose final never comes closes 4901 after
+/// the final wait (10 s); with no partial said, 1000 after the settle wait (1.5 s), nothing
+/// made up.
 #[tokio::test(start_paused = true)]
-async fn a_sentence_without_its_final_is_4901() {
+async fn a_sentence_without_its_final_is_4901_only_after_a_partial() {
     let mut cfg = MockConfig::default();
     cfg.dictation_hang_final = true;
+    cfg.partial_every_frames = Some(1);
     let t0 = tokio::time::Instant::now();
-    let (seen, _) = take(cfg, HELLO, vec![audio(), end()]).await;
+    let (seen, _) = take(cfg.clone(), HELLO, vec![audio(), end()]).await;
     assert_eq!(
         seen,
         Seen {
@@ -139,7 +142,66 @@ async fn a_sentence_without_its_final_is_4901() {
             close: Some(4901)
         }
     );
-    assert!(t0.elapsed() >= Duration::from_secs(10));
+    let at = t0.elapsed();
+    assert!(
+        at >= Duration::from_secs(10) && at < Duration::from_secs(11),
+        "{at:?}"
+    );
+    cfg.partial_every_frames = None;
+    let t0 = tokio::time::Instant::now();
+    let (seen, _) = take(cfg, HELLO, vec![audio(), end()]).await;
+    assert_eq!(
+        seen,
+        Seen {
+            said: vec![],
+            close: Some(1000)
+        }
+    );
+    let at = t0.elapsed();
+    assert!(
+        at >= Duration::from_millis(1500) && at < Duration::from_secs(2),
+        "{at:?}"
+    );
+}
+
+/// The wait after the take still hears a revocation (4200 at once) and a new dictation of the
+/// same device (4901 at once), as the gateway's `stop()` does.
+#[tokio::test(start_paused = true)]
+async fn the_wait_after_the_take_hears_revocation_and_a_new_dictation() {
+    let mut cfg = MockConfig::default();
+    cfg.dictation_hang_final = true;
+    cfg.partial_every_frames = Some(1);
+    let link = FakeGatewayLink::new(cfg);
+    let mut a = link
+        .connect(&link.addr(), WsRoute::Dictation)
+        .await
+        .unwrap();
+    a.send(Frame::Text(HELLO.into())).await.unwrap();
+    a.send(audio()).await.unwrap();
+    a.send(end()).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let t0 = tokio::time::Instant::now();
+    assert_eq!(link.close_all(4200, "credential revoked"), 1);
+    assert_eq!(read_all(&mut a).await.close, Some(4200));
+    assert!(t0.elapsed() < Duration::from_secs(1));
+    let mut b = link
+        .connect(&link.addr(), WsRoute::Dictation)
+        .await
+        .unwrap();
+    b.send(Frame::Text(HELLO.into())).await.unwrap();
+    b.send(end()).await.unwrap(); // nothing said: settling for 1.5 s
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let t0 = tokio::time::Instant::now();
+    let mut c = link
+        .connect(&link.addr(), WsRoute::Dictation)
+        .await
+        .unwrap();
+    c.send(Frame::Text(HELLO.into())).await.unwrap();
+    assert_eq!(read_all(&mut b).await.close, Some(4901));
+    assert!(
+        t0.elapsed() < Duration::from_secs(1),
+        "at once, not after the settle wait"
+    );
 }
 
 /// 10 s without audio, or 120 s in all, end the take like `end` (final, then 1000).
@@ -199,10 +261,27 @@ async fn handshake_refusals() {
         let (seen, _) = take(MockConfig::default(), hello, vec![]).await;
         assert_eq!(seen.close, Some(want), "{hello}");
     }
+    let long = format!(r#"{{"protocol":5,"token":"{}"}}"#, "a".repeat(1025));
+    assert_eq!(
+        take(MockConfig::default(), &long, vec![]).await.0.close,
+        Some(4000)
+    );
+    let huge = format!(r#"{{"protocol":5,"token":"{}"}}"#, "a".repeat(5000));
+    assert_eq!(
+        take(MockConfig::default(), &huge, vec![]).await.0.close,
+        Some(4002)
+    );
     let mut cfg = MockConfig::default();
     cfg.missing_scope = true;
     let (seen, _) = take(cfg, HELLO, vec![]).await;
     assert_eq!(seen.close, Some(4011));
+    // No handshake within 5 s: 4900.
+    let link = FakeGatewayLink::new(MockConfig::default());
+    let mut s = link
+        .connect(&link.addr(), WsRoute::Dictation)
+        .await
+        .unwrap();
+    assert_eq!(read_all(&mut s).await.close, Some(4900));
     let link = FakeGatewayLink::new(MockConfig::default());
     let mut s = link
         .connect(&link.addr(), WsRoute::Dictation)
@@ -246,33 +325,37 @@ fn a_take_over_a_real_socket() {
     use futures_util::{SinkExt, StreamExt};
     use tokio_tungstenite::tungstenite::Message;
     fogar_testkit::run_async(async {
-        let gw = MockGateway::start(MockConfig::default()).await.unwrap();
-        let url = gw.url().replace("/ws/stream", "/speech/dictation");
-        let (mut ws, _) = tokio_tungstenite::connect_async(url).await.unwrap();
-        ws.send(Message::Text(HELLO.into())).await.unwrap();
-        ws.send(Message::Binary(vec![0u8; 1280].into()))
-            .await
-            .unwrap();
-        ws.send(Message::Text(r#"{"type":"end"}"#.into()))
-            .await
-            .unwrap();
-        let mut said = Vec::new();
-        let mut close = None;
-        while let Some(Ok(m)) = ws.next().await {
-            match m {
-                Message::Text(t) => {
-                    let v: serde_json::Value = serde_json::from_str(t.as_str()).unwrap();
-                    said.push(v["type"].as_str().unwrap().to_owned());
+        let ok = tokio::time::timeout(Duration::from_secs(20), async {
+            let gw = MockGateway::start(MockConfig::default()).await.unwrap();
+            let url = gw.url().replace("/ws/stream", "/speech/dictation");
+            let (mut ws, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+            ws.send(Message::Text(HELLO.into())).await.unwrap();
+            ws.send(Message::Binary(vec![0u8; 1280].into()))
+                .await
+                .unwrap();
+            ws.send(Message::Text(r#"{"type":"end"}"#.into()))
+                .await
+                .unwrap();
+            let mut said = Vec::new();
+            let mut close = None;
+            while let Some(Ok(m)) = ws.next().await {
+                match m {
+                    Message::Text(t) => {
+                        let v: serde_json::Value = serde_json::from_str(t.as_str()).unwrap();
+                        said.push(v["type"].as_str().unwrap().to_owned());
+                    }
+                    Message::Close(f) => {
+                        close = f.map(|f| u16::from(f.code));
+                        break;
+                    }
+                    _ => {}
                 }
-                Message::Close(f) => {
-                    close = f.map(|f| u16::from(f.code));
-                    break;
-                }
-                _ => {}
             }
-        }
-        assert_eq!(said, ["transcription_partial", "transcription"]);
-        assert_eq!(close, Some(1000));
-        assert_eq!(gw.routes_used(), [WsRoute::Dictation]);
+            assert_eq!(said, ["transcription_partial", "transcription"]);
+            assert_eq!(close, Some(1000));
+            assert_eq!(gw.routes_used(), [WsRoute::Dictation]);
+        })
+        .await;
+        assert!(ok.is_ok(), "the take over a real socket never ended");
     });
 }
