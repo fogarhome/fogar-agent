@@ -1492,8 +1492,10 @@ pub mod tailnet {
             .expect("tailnet clause timed out")
     }
 
-    /// Unsupported answers `Unavailable`; any list is bounded, unique and tailnet-only, and every
-    /// name is a clean `.ts.net` hostname (what `TailnetPeer::new` keeps).
+    /// Unsupported answers `Unavailable`; any list is bounded, unique and tailnet-only. Names
+    /// need no adapter check: `TailnetPeer::new` is the only constructor and keeps only clean
+    /// `.ts.net` hostnames, so the type is the guard (the name assert below is a tripwire for a
+    /// future second constructor, it cannot fail today).
     pub async fn answer_matches_caps_and_bounds<T: TailnetPeers>(t: &T) {
         let caps = t.capabilities();
         let r = bounded(t.peers()).await;
