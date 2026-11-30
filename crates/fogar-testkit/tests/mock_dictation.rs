@@ -359,6 +359,7 @@ fn a_take_over_a_real_socket() {
             assert_eq!(said, ["transcription_partial", "transcription"]);
             assert_eq!(close, Some(1000));
             assert_eq!(gw.routes_used(), [WsRoute::Dictation]);
+            assert_eq!(gw.request_targets(), ["/speech/dictation"]);
         })
         .await;
         assert!(ok.is_ok(), "the take over a real socket never ended");
