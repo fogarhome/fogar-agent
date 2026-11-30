@@ -747,7 +747,9 @@ impl Chat {
                 }
                 _ => None,
             })
-            .filter(|id| id.len() < ID_MAX_BYTES)
+            // `cut` leaves at least `ID_MAX_BYTES - 3` bytes; a whole id that long is dropped
+            // too (safe side: no body stops whatever runs).
+            .filter(|id| id.len() < ID_MAX_BYTES - 3)
     }
 
     /// `id` is a live message of the open conversation (waiting, or already started: its
@@ -2055,13 +2057,15 @@ mod tests {
         c.open("c-1"); // resync: the entries stay on screen
         assert_eq!(c.running_turn_id(), None);
         // An id the store may have cut is never sent (it would name another turn).
-        let mut c = Chat::default();
-        c.set_list(&[conv("c-1")]);
-        c.open("c-1");
-        let long = "ñ".repeat(ID_MAX_BYTES);
-        c.on_state("c-1", state("c-1", 5, Some((&long, "hola")), &[]));
-        c.on_history("c-1", history("c-1", &[]));
-        assert!(c.open_id().is_some() && c.running_turn_id().is_none());
+        // 2- and 3-byte chars: the cut ends at 128 or 126 bytes, under the gateway's 64 chars.
+        for long in ["ñ".repeat(ID_MAX_BYTES), "€".repeat(50)] {
+            let mut c = Chat::default();
+            c.set_list(&[conv("c-1")]);
+            c.open("c-1");
+            c.on_state("c-1", state("c-1", 5, Some((&long, "hola")), &[]));
+            c.on_history("c-1", history("c-1", &[]));
+            assert!(c.open_id().is_some() && c.running_turn_id().is_none());
+        }
     }
 
     /// Review L4: the open buffer is charged by the SSE data length.
