@@ -6,8 +6,9 @@
 
 mod common;
 use common::*;
-use fogar_core::LinkState;
+use fogar_core::{AccountRecord, LinkState};
 use fogar_ports::{
+    gateway::GatewayAddr,
     ipc::{
         IPC_VERSION, IpcRequest, IpcResponse, LinkPhase, LoginFailure, LoginForm, Password,
         ServiceState, StatusReport,
@@ -895,6 +896,44 @@ async fn discover_probes_tailnet_names_over_https_then_http() {
     // What the UI shows (no name in the well-known): the host as probed.
     assert_eq!(found[0].name, "green-house.tailf2c275.ts.net");
     assert!(rig.agent.shutdown(Duration::from_secs(4)).await.clean);
+}
+
+/// Review L: the saved gateway is listed once, not again as the tailnet peer it is (by its IP
+/// or by its name), unless the saved address itself no longer answers.
+#[tokio::test(start_paused = true)]
+async fn discover_lists_the_saved_gateway_once() {
+    const IP: &str = "http://100.64.0.10:8004";
+    const NAME: &str = "https://gh.tailf2c275.ts.net:8004";
+    for (saved, serving, expected) in [
+        (IP, vec![IP, NAME], IP),
+        (NAME, vec![IP, NAME], NAME),
+        // The saved http address no longer answers (the gateway moved to https).
+        (IP, vec![NAME], NAME),
+    ] {
+        let mock = MockConfig::default();
+        let mut b = RigBuilder::fake(mock.clone());
+        b.with_ipc = true;
+        let store = MemorySecretStore::default();
+        let rec = AccountRecord::new(
+            GatewayAddr::parse(saved).unwrap(),
+            "client-1".into(),
+            mock.client_key.clone().into(),
+        );
+        store.put(SecretKey::GatewayAccount, rec.encode()).unwrap();
+        b.secrets = Arc::new(store);
+        b.http_addrs = serving;
+        b.tailnet =
+            FakeTailnet::with_named_peers(&[("100.64.0.10", Some("gh.tailf2c275.ts.net."))]);
+        let rig = b.start();
+        let mut c = client(&rig).await;
+        let r = c.request(IpcRequest::Discover).await;
+        let Some(IpcResponse::Discovered(found)) = r else {
+            panic!("{r:?}")
+        };
+        let addrs: Vec<&str> = found.iter().map(|g| g.address.as_str()).collect();
+        assert_eq!(addrs, [expected], "saved {saved}");
+        assert!(rig.agent.shutdown(Duration::from_secs(4)).await.clean);
+    }
 }
 
 #[tokio::test(start_paused = true)]
