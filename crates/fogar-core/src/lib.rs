@@ -20,6 +20,7 @@ pub mod stats;
 pub mod vad;
 
 mod capture;
+mod dictation;
 mod discovery;
 mod engine;
 mod ipc;

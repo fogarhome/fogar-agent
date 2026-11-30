@@ -78,6 +78,8 @@ const _: () = assert!(OLDER_PAGE_BYTES <= fogar_ports::ipc::MAX_FRAME_BYTES * 3 
 /// `AGENT_ID_PATTERN` allows 64).
 pub const AGENTS_MAX: usize = 32;
 pub const AGENT_MAX_BYTES: usize = 64;
+/// The live line (a `transcription_partial`) as the view shows it.
+pub const LIVE_MAX_BYTES: usize = 4 * 1024;
 
 /// `s` cut to [`ID_MAX_BYTES`] at a char boundary (a gateway id as the store and the view keep
 /// it; the playback gate follows turns by it).
@@ -86,7 +88,7 @@ pub(crate) fn bounded(s: &str) -> &str {
 }
 
 /// `s` cut to `max` bytes at a char boundary.
-fn cut(s: &str, max: usize) -> &str {
+pub(crate) fn cut(s: &str, max: usize) -> &str {
     if s.len() <= max {
         return s;
     }
@@ -1291,6 +1293,38 @@ pub fn set_activity(v: &mut ConversationView, a: fogar_ports::ipc::UserActivity)
     set(&mut v.activity, a)
 }
 
+pub fn set_transcriber(v: &mut ConversationView, s: fogar_ports::ipc::ServiceState) -> bool {
+    set(&mut v.transcriber, s)
+}
+
+/// A take opened: the live line starts empty, and the last notice and an old draft go (a new
+/// action).
+pub fn take_started(v: &mut ConversationView) -> bool {
+    let changed = !v.live.is_empty() || v.notice.is_some() || v.draft.is_some();
+    v.live.clear();
+    v.notice = None;
+    v.draft = None;
+    changed
+}
+
+/// A `transcription_partial` while recording: the live line (bounded).
+pub fn partial(v: &mut ConversationView, text: &str) -> bool {
+    let text = cut(text, LIVE_MAX_BYTES);
+    if v.live == text {
+        return false;
+    }
+    v.live.clear();
+    v.live.push_str(text);
+    true
+}
+
+/// The transcript of a take ended with `Review` goes to the text box (bounded to what
+/// `SendText` accepts back).
+pub fn draft(v: &mut ConversationView, text: &str) -> bool {
+    let text = cut(text, fogar_ports::ipc::SEND_TEXT_MAX_BYTES);
+    set(&mut v.draft, Some(text.to_owned()))
+}
+
 /// The take ended: no live line; `notice` says why when it was cut automatically.
 pub fn take_ended(v: &mut ConversationView, notice: Option<Notice>) -> bool {
     let mut changed = !v.live.is_empty();
@@ -2000,5 +2034,36 @@ mod tests {
             reopen |= c.on_event_sized(Some(i), small.clone(), 8 * 1024).reopen;
         }
         assert!(reopen, "20 x 8 KiB of data overflow 64 KiB");
+    }
+
+    /// S4 PR 5b: the take's own fields of the view (live line, draft, transcriber).
+    #[test]
+    fn the_take_fields_of_the_view() {
+        use fogar_ports::ipc::{SEND_TEXT_MAX_BYTES, ServiceState};
+        let mut v = ConversationView::default();
+        v.notice = Some(Notice::SafetyCut);
+        v.draft = Some("antes".into());
+        assert!(take_started(&mut v), "a new action clears the notice");
+        assert_eq!((v.notice, v.draft.as_deref()), (None, None));
+        assert!(!take_started(&mut v));
+
+        assert!(partial(&mut v, "pon la"));
+        assert!(!partial(&mut v, "pon la"), "a repeat changes nothing");
+        let long = "é".repeat(LIVE_MAX_BYTES);
+        assert!(partial(&mut v, &long));
+        assert!(v.live.len() <= LIVE_MAX_BYTES && long.starts_with(&v.live));
+        assert!(take_ended(&mut v, None));
+        assert!(v.live.is_empty());
+
+        let long = "é".repeat(SEND_TEXT_MAX_BYTES);
+        assert!(draft(&mut v, &long));
+        let d = v.draft.as_deref().unwrap();
+        assert!(d.len() <= SEND_TEXT_MAX_BYTES && long.starts_with(d));
+        assert!(draft(&mut v, "pon la serie"));
+        assert!(!draft(&mut v, "pon la serie"));
+
+        assert!(set_transcriber(&mut v, ServiceState::Up));
+        assert!(!set_transcriber(&mut v, ServiceState::Up));
+        assert_eq!(v.transcriber, ServiceState::Up);
     }
 }

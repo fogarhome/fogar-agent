@@ -51,8 +51,8 @@ use tokio_util::{sync::CancellationToken, task::TaskTracker};
 #[allow(missing_debug_implementations)] // holds trait objects without Debug
 pub struct AgentPorts<C, L, I, H = NoHttp, T = NoTailnet> {
     pub clock: Arc<C>,
-    /// The voice WebSocket. Not used since S4 PR 4a (the chat goes over `http`); kept for the
-    /// voice link of PR 5.
+    /// The voice WebSocket: one `/speech/dictation` per take (S4 PR 5b; the chat goes over
+    /// `http`).
     pub link: L,
     /// `None` = no local UI socket on this platform/build.
     pub ipc: Option<I>,
@@ -220,6 +220,7 @@ impl<C: Clock> Agent<C> {
             cfg: cfg.clone(),
             stats: stats.clone(),
             http: http.clone(),
+            link: Arc::new(ports.link),
             in_rx,
             cmd_rx,
             conv: conv_tx,
@@ -389,7 +390,11 @@ pub(crate) fn start_for_test(
 ) -> Agent<fogar_testkit::TestClock> {
     let ports: AgentPorts<_, _, NoIpc, _, NoTailnet> = AgentPorts {
         clock: Arc::new(fogar_testkit::TestClock::new()),
-        link: fogar_testkit::FakeGatewayLink::new(fogar_testkit::MockConfig::default()),
+        // The dictation's key is the account's (`"k"` in the engine tests).
+        link: fogar_testkit::FakeGatewayLink::new(fogar_testkit::MockConfig {
+            client_key: "k".into(),
+            ..fogar_testkit::MockConfig::default()
+        }),
         ipc: None,
         http,
         tailnet: NoTailnet,

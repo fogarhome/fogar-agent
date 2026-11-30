@@ -17,8 +17,8 @@ use fogar_ports::{
 };
 use fogar_proto::events::decode_event;
 use fogar_testkit::{
-    EventsHub, FakeGatewayHttp, FakeMic, FakeSpeaker, HttpRoutes, MemorySecretStore, Scope,
-    TestClock, gateway::SeenRequest,
+    EventsHub, FakeGatewayHttp, FakeGatewayLink, FakeMic, FakeSpeaker, HttpRoutes,
+    MemorySecretStore, MockConfig, Scope, TestClock, gateway::SeenRequest,
 };
 use std::convert::Infallible;
 use std::time::Duration;
@@ -590,10 +590,10 @@ async fn abandoned_command_is_not_run_late() {
     r.stop().await;
 }
 
-/// Dictation is off until PR 5: with the link up a take is refused (no transcriber) and the
-/// microphone never opens.
+/// S4 PR 5b: with the link up the transcriber is up and a take opens (one dictation), then
+/// discarding it closes the microphone.
 #[tokio::test(start_paused = true)]
-async fn dictation_is_refused_until_pr5() {
+async fn a_take_opens_once_the_link_is_up() {
     let mut r = rig();
     r.ready().await;
     let (_owner, owner) = oneshot::channel::<Infallible>();
@@ -605,8 +605,15 @@ async fn dictation_is_refused_until_pr5() {
             reply,
         })
         .await;
-    assert_eq!(got, Some(Err(CaptureRefusal::NoTranscriber)));
-    assert_eq!(r.mic.opens(), 0);
+    assert_eq!(got, Some(Ok(())));
+    assert_eq!(r.mic.opens(), 1);
+    assert_eq!(r.health.conversation().transcriber, ServiceState::Up);
+    assert_eq!(r.health.snapshot().stats.dictations_started, 1);
+    let ended = r
+        .cmd(|reply| Command::CaptureEnd(CaptureThen::Discard, reply))
+        .await;
+    assert_eq!(ended, Some(()));
+    eventually("the microphone closes", || !r.mic.is_open()).await;
     r.stop().await;
 }
 
@@ -834,6 +841,11 @@ fn alone(routes: &HttpRoutes) -> Alone {
             routes.clone(),
             GatewayAddr::parse(GW).unwrap(),
         )),
+        // The dictation's key is `up()`'s token.
+        link: Arc::new(FakeGatewayLink::new(MockConfig {
+            client_key: "t".into(),
+            ..MockConfig::default()
+        })),
         in_rx,
         cmd_rx,
         conv: conv_tx,
@@ -1092,6 +1104,7 @@ async fn no_gateway_sequence_opens_the_microphone_or_sounds() {
             cfg: cfg.clone(),
             stats: stats.clone(),
             http: Arc::new(crate::NoHttp),
+            link: Arc::new(FakeGatewayLink::new(MockConfig::default())),
             in_rx,
             cmd_rx,
             conv: conv_tx,
