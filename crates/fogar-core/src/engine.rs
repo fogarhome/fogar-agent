@@ -241,6 +241,9 @@ struct Dictation {
     finish: Option<oneshot::Sender<Finish>>,
     /// `None` while recording; then what the person asked and the take's notice.
     ended: Option<(CaptureThen, Option<Notice>)>,
+    /// Dropping the handle (discard, link down, sign-out, agent stop) stops the task in any
+    /// phase: it closes its socket within `close_timeout` and ends.
+    _stop: tokio_util::sync::DropGuard,
 }
 
 struct State {
@@ -475,6 +478,7 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
         let r = st.write_denied;
         self.conv
             .send_if_modified(|v| conversation::set_read_only(v, r));
+        self.publish_transcriber(st);
     }
 
     /// The view says whether this Mac is the notification device (unknown while offline); the
@@ -557,9 +561,12 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
     }
 
     /// Up while online (a take may open), down for `stt_cooldown` after a 4901 that came
-    /// before anything was heard, unknown offline.
+    /// before anything was heard, unknown offline. Also unknown for a read-only account
+    /// (`write_denied`): `/speech/dictation` refuses it (4011) before it checks the STT, so the
+    /// agent cannot know, and the consent gate refuses its takes `NoTranscriber` before the
+    /// microphone opens.
     fn publish_transcriber(&self, st: &State) {
-        let s = match (st.online, st.stt_down_until) {
+        let s = match (st.online && !st.write_denied, st.stt_down_until) {
             (false, _) => ServiceState::Unknown,
             (true, Some(_)) => ServiceState::Down,
             (true, None) => ServiceState::Up,
@@ -1002,7 +1009,7 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
                 }
                 // The previous take's dictation is still open (waiting for its final, or
                 // closing): a new connect would close it with 4901 and lose its words.
-                if !st.dictations.is_empty() {
+                if st.dictations.len() >= queues::DICTATIONS {
                     Stats::inc(&self.stats.captures_refused_busy);
                     let _ = reply.send(Err(CaptureRefusal::Busy));
                     return;
@@ -1047,6 +1054,7 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
                 st.take_seq += 1;
                 let (audio, audio_rx) = mpsc::channel(queues::DICTATION_AUDIO);
                 let (finish, finish_rx) = oneshot::channel();
+                let stop = CancellationToken::new();
                 let task = dictation::Task {
                     clock: self.clock.clone(),
                     link: self.link.clone(),
@@ -1063,6 +1071,7 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
                     audio: audio_rx,
                     finish: finish_rx,
                     partials: st.partials_tx.clone(),
+                    stop: stop.clone(),
                 };
                 let handle = st.dictations.spawn(task.run());
                 st.dictation = Some(Dictation {
@@ -1071,6 +1080,7 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
                     audio,
                     finish: Some(finish),
                     ended: None,
+                    _stop: stop.drop_guard(),
                 });
                 Stats::inc(&self.stats.dictations_started);
                 // Issue #26: the recording view is published BEFORE `CaptureStarted` goes back,
@@ -1194,6 +1204,12 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
                     st.stt_down_until = Some(now.saturating_add(self.cfg.stt_cooldown));
                     self.publish_transcriber(st);
                 }
+            }
+            // A read-only account (no `conversations:write`): like a REST `403 missing_scope`.
+            Ending::Closed(CLOSE_MISSING_SCOPE) => {
+                Stats::inc(&self.stats.dictation_failures);
+                st.write_denied = true;
+                self.publish_read_only(st);
             }
             Ending::TimedOut => Stats::inc(&self.stats.transcriptions_timed_out),
             Ending::Closed(_) | Ending::Failed => Stats::inc(&self.stats.dictation_failures),
@@ -1600,6 +1616,10 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
         }
     }
 }
+
+/// `/speech/dictation` closes a device without `conversations:write` with this (before the STT
+/// check), like `/ws/stream` (`fogar_proto::close`).
+const CLOSE_MISSING_SCOPE: u16 = 4011;
 
 /// What the person is doing: recording, waiting for the take's transcript, or nothing.
 fn activity(st: &State) -> UserActivity {

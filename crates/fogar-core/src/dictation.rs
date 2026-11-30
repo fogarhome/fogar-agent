@@ -33,6 +33,7 @@ use fogar_proto::{
 use secrecy::{ExposeSecret, SecretString, zeroize::Zeroizing};
 use std::{borrow::Cow, sync::Arc, time::Duration};
 use tokio::sync::{mpsc, oneshot};
+use tokio_util::sync::CancellationToken;
 
 /// On agent stop, how long the discarded dictations get to close their socket before they are
 /// aborted (inside the ingress phase, next to the capture release).
@@ -122,6 +123,9 @@ pub(crate) struct Task<C, L> {
     pub(crate) finish: oneshot::Receiver<Finish>,
     /// `(take, partial)` to the engine's live line.
     pub(crate) partials: mpsc::Sender<(u64, String)>,
+    /// Cancelled by the engine (its handle dropped: a discard, the link down, a sign-out, the
+    /// agent stopping): the task closes the socket and ends, in every phase, `end` sent or not.
+    pub(crate) stop: CancellationToken,
 }
 
 impl<C: Clock, L: GatewayLink> Task<C, L> {
@@ -149,6 +153,10 @@ impl<C: Clock, L: GatewayLink> Task<C, L> {
             loop {
                 tokio::select! {
                     biased;
+                    () = self.stop.cancelled() => {
+                        out.ending = Ending::Discarded;
+                        return out;
+                    }
                     f = &mut self.finish, if !ended => match f {
                         Ok(Finish::End) => ended = true,
                         Ok(Finish::Discard) | Err(_) => {
@@ -163,7 +171,12 @@ impl<C: Clock, L: GatewayLink> Task<C, L> {
                 }
             }
         };
-        out.ending = self.session(&mut s, ended, &mut out).await;
+        let stop = self.stop.clone();
+        out.ending = tokio::select! {
+            biased;
+            () = stop.cancelled() => Ending::Discarded,
+            e = self.session(&mut s, ended, &mut out) => e,
+        };
         let _ = deadline(&*clock, self.limits.close, s.close(1000, "")).await;
         out
     }
@@ -173,6 +186,25 @@ impl<C: Clock, L: GatewayLink> Task<C, L> {
             deadline(&*self.clock, self.limits.write, s.send(f)).await,
             Some(Ok(()))
         )
+    }
+
+    /// `end` (after the queued audio), all of it within `end_wait`: returns when the wait for
+    /// the close runs out, or how the dictation ended already.
+    async fn send_end<S: LinkSession>(
+        &mut self,
+        s: &mut S,
+        out: &mut Outcome,
+    ) -> Result<Mono, Ending> {
+        let by = self.clock.now().saturating_add(self.limits.end_wait);
+        let clock = self.clock.clone();
+        match deadline(&*clock, self.limits.end_wait, self.end(s)).await {
+            None => Err(Ending::TimedOut),
+            Some(false) => Err(Ending::Failed),
+            Some(true) => {
+                out.sent_end = true;
+                Ok(by)
+            }
+        }
     }
 
     /// The queued audio, then `end`. `false`: a write failed.
@@ -231,25 +263,25 @@ impl<C: Clock, L: GatewayLink> Task<C, L> {
         let mut finish_open = !ended;
         let mut audio_open = true;
         if ended {
-            if !self.end(s).await {
-                return Ending::Failed;
+            match self.send_end(s, out).await {
+                Ok(by) => end_by = Some(by),
+                Err(e) => return e,
             }
-            out.sent_end = true;
-            end_by = Some(self.clock.now().saturating_add(self.limits.end_wait));
         }
         loop {
             tokio::select! {
                 biased;
+                // Before the gateway: a peer that never stops talking cannot hold the wait open.
+                () = sleep_until_opt(&*self.clock, end_by), if end_by.is_some() => {
+                    return Ending::TimedOut;
+                }
                 f = &mut self.finish, if finish_open => {
                     finish_open = false;
                     match f {
-                        Ok(Finish::End) => {
-                            if !self.end(s).await {
-                                return Ending::Failed;
-                            }
-                            out.sent_end = true;
-                            end_by = Some(self.clock.now().saturating_add(self.limits.end_wait));
-                        }
+                        Ok(Finish::End) => match self.send_end(s, out).await {
+                            Ok(by) => end_by = Some(by),
+                            Err(e) => return e,
+                        },
                         Ok(Finish::Discard) | Err(_) => return Ending::Discarded,
                     }
                 }
@@ -268,9 +300,6 @@ impl<C: Clock, L: GatewayLink> Task<C, L> {
                     // The engine dropped the handle: its finish (dropped too) ends the task.
                     None => audio_open = false,
                 },
-                () = sleep_until_opt(&*self.clock, end_by), if end_by.is_some() => {
-                    return Ending::TimedOut;
-                }
             }
         }
     }
@@ -288,6 +317,7 @@ mod tests {
         partials: mpsc::Receiver<(u64, String)>,
         task: tokio::task::JoinHandle<Outcome>,
         link: FakeGatewayLink,
+        stop: CancellationToken,
     }
 
     fn limits() -> Limits {
@@ -304,6 +334,7 @@ mod tests {
         let (audio, audio_rx) = mpsc::channel(150);
         let (finish, finish_rx) = oneshot::channel();
         let (ptx, partials) = mpsc::channel(8);
+        let stop = CancellationToken::new();
         let t = Task {
             clock: Arc::new(TestClock::new()),
             link: Arc::new(link.clone()),
@@ -315,6 +346,7 @@ mod tests {
             audio: audio_rx,
             finish: finish_rx,
             partials: ptx,
+            stop: stop.clone(),
         };
         Run {
             audio,
@@ -322,6 +354,7 @@ mod tests {
             partials,
             task: tokio::spawn(t.run()),
             link,
+            stop,
         }
     }
 
@@ -420,6 +453,7 @@ mod tests {
             audio: audio_rx,
             finish: finish_rx,
             partials: ptx,
+            stop: CancellationToken::new(),
         }
         .run()
         .await;
@@ -464,6 +498,122 @@ mod tests {
         assert!(
             waited >= Duration::from_secs(15) && waited < Duration::from_secs(17),
             "{waited:?}"
+        );
+    }
+
+    /// Review M1: stopped after `end` (the link down, a sign-out, the agent stopping), the task
+    /// closes the socket at once instead of waiting for the final.
+    #[tokio::test(start_paused = true)]
+    async fn a_stop_after_end_closes_at_once() {
+        let mut r = start(
+            MockConfig {
+                partial_every_frames: Some(5),
+                dictation_hang_final: true,
+                ..MockConfig::default()
+            },
+            KEY,
+        );
+        speak(&r, 10).await;
+        r.finish.take().unwrap().send(Finish::End).unwrap();
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let t0 = tokio::time::Instant::now();
+        r.stop.cancel();
+        let o = r.task.await.unwrap();
+        assert_eq!((o.ending, o.sent_end), (Ending::Discarded, true));
+        assert!(t0.elapsed() <= limits().close, "{:?}", t0.elapsed());
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(
+            (r.link.log().client_closes, r.link.live_server_tasks()),
+            (1, 0)
+        );
+    }
+
+    /// A gateway that floods frames after `end`.
+    #[derive(Clone)]
+    struct Flood(Arc<std::sync::Mutex<Option<mpsc::Receiver<LinkEvent>>>>);
+
+    struct FloodSession {
+        rx: mpsc::Receiver<LinkEvent>,
+        closes: usize,
+    }
+
+    impl LinkSession for FloodSession {
+        fn max_frame(&self) -> usize {
+            1 << 20
+        }
+        async fn send(&mut self, _f: Frame) -> Result<(), fogar_ports::gateway::LinkError> {
+            Ok(())
+        }
+        async fn recv(&mut self) -> Option<LinkEvent> {
+            self.rx.recv().await
+        }
+        async fn close(
+            &mut self,
+            _c: u16,
+            _r: &str,
+        ) -> Result<(), fogar_ports::gateway::LinkError> {
+            self.closes += 1;
+            Ok(())
+        }
+    }
+
+    impl GatewayLink for Flood {
+        type Session = FloodSession;
+        async fn connect(
+            &self,
+            _a: &GatewayAddr,
+            _r: WsRoute,
+        ) -> Result<FloodSession, fogar_ports::gateway::LinkError> {
+            let rx = self.0.lock().unwrap().take().unwrap();
+            Ok(FloodSession { rx, closes: 0 })
+        }
+    }
+
+    /// Review M1: frames that never stop after `end` cannot hold the wait open: the end
+    /// deadline wins over the gateway (frames are still queued when it fires).
+    #[tokio::test(start_paused = true)]
+    async fn a_flood_after_end_still_times_out() {
+        const FRAMES: usize = 200_000;
+        let (tx, rx) = mpsc::channel(FRAMES);
+        let partial = r#"{"type":"transcription_partial","text":"pon"}"#;
+        for _ in 0..FRAMES {
+            tx.try_send(LinkEvent::Frame(Frame::Text(partial.into())))
+                .unwrap();
+        }
+        let link = Flood(Arc::new(std::sync::Mutex::new(Some(rx))));
+        let (_audio, audio_rx) = mpsc::channel(4);
+        let (finish, finish_rx) = oneshot::channel();
+        let (ptx, _p) = mpsc::channel(1);
+        let task = tokio::spawn(
+            Task {
+                clock: Arc::new(TestClock::new()),
+                link: Arc::new(link),
+                stats: Arc::new(Stats::default()),
+                limits: limits(),
+                take: 1,
+                addr: GatewayAddr::parse("127.0.0.1").unwrap(),
+                token: KEY.to_owned().into(),
+                audio: audio_rx,
+                finish: finish_rx,
+                partials: ptx,
+                stop: CancellationToken::new(),
+            }
+            .run(),
+        );
+        finish.send(Finish::End).unwrap();
+        // The task always has a frame ready: only the coop budget lets this test run, and the
+        // clock moves only when it is moved.
+        let mut queued = FRAMES;
+        while !task.is_finished() {
+            // Frames still queued (once the task ends its receiver is gone and this reads 0).
+            queued = tx.max_capacity() - tx.capacity();
+            tokio::time::advance(Duration::from_secs(1)).await;
+        }
+        let o = task.await.unwrap();
+        assert_eq!((o.ending, o.sent_end), (Ending::TimedOut, true));
+        assert!(
+            queued > FRAMES / 2,
+            "ended before the flood ran dry: {queued} left"
         );
     }
 }
