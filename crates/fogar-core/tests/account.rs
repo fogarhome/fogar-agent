@@ -845,6 +845,56 @@ async fn discover_finds_gateways_on_tailnet_peers() {
     assert!(rig.agent.shutdown(Duration::from_secs(4)).await.clean);
 }
 
+/// 5.1 §0 step 3: a named peer is probed by its `.ts.net` name, `https` and `http` at once
+/// (`https` wins when both answer); a peer without a usable name, by IP over `http`.
+#[tokio::test(start_paused = true)]
+async fn discover_probes_tailnet_names_over_https_then_http() {
+    let mut b = signed_out();
+    b.http_addrs = vec![
+        // HTTPS-only (plain HTTP answers 400 on 5.1 with `access setup`): found by name only.
+        "https://green-house.tailf2c275.ts.net:8004",
+        // Both answer: listed once, as https.
+        "https://both.tailf2c275.ts.net:8004",
+        "http://both.tailf2c275.ts.net:8004",
+        // Plain only (an older gateway).
+        "http://old.tailf2c275.ts.net:8004",
+        // No usable name: by IP.
+        "100.64.0.13:8004",
+        // Named peers are never probed by IP.
+        "100.64.0.10:8004",
+    ];
+    b.tailnet = FakeTailnet::with_named_peers(&[
+        ("100.64.0.10", Some("green-house.tailf2c275.ts.net.")),
+        ("100.64.0.11", Some("both.tailf2c275.ts.net.")),
+        ("100.64.0.12", Some("old.tailf2c275.ts.net.")),
+        ("100.64.0.13", Some("printer.lan.")),
+    ]);
+    let budget = b.cfg.tailnet_timeout + b.cfg.probe_timeout;
+    let rig = b.start();
+    let mut c = client(&rig).await;
+    let r = within(
+        budget + Duration::from_secs(1),
+        c.request(IpcRequest::Discover),
+    )
+    .await;
+    let Some(IpcResponse::Discovered(found)) = r else {
+        panic!("{r:?}")
+    };
+    let addrs: Vec<&str> = found.iter().map(|g| g.address.as_str()).collect();
+    assert_eq!(
+        addrs,
+        [
+            "https://green-house.tailf2c275.ts.net:8004",
+            "https://both.tailf2c275.ts.net:8004",
+            "http://old.tailf2c275.ts.net:8004",
+            "http://100.64.0.13:8004",
+        ]
+    );
+    // What the UI shows (no name in the well-known): the host as probed.
+    assert_eq!(found[0].name, "green-house.tailf2c275.ts.net");
+    assert!(rig.agent.shutdown(Duration::from_secs(4)).await.clean);
+}
+
 #[tokio::test(start_paused = true)]
 async fn discover_asks_the_tailnet_only_for_the_signed_app() {
     // A uid-only peer (another local app) cannot make the agent run the tailnet client.
