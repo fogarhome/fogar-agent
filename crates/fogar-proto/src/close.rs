@@ -38,6 +38,10 @@ pub enum CloseAction {
 pub const CLOSE_ABNORMAL: u16 = 1006;
 /// Normal closure; what the agent sends on shutdown.
 pub const CLOSE_NORMAL: u16 = 1000;
+/// `/speech/dictation` only (client-protocol §16): the STT is `off`, a half-said sentence got no
+/// final after `end`, or the same device opened another dictation. Range rule: retry with a wait.
+/// CERTAIN (gateway 5.0.0).
+pub const CLOSE_SPEECH_UNAVAILABLE: u16 = 4901;
 
 pub fn classify_close(code: u16, reason: &str) -> CloseAction {
     match code {
