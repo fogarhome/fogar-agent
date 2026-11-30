@@ -31,11 +31,11 @@
 //! (`FOGAR_GATEWAY_DIR`) has a different `docs/client-protocol.md`: review the diff, update the
 //! mock, then bump both constants.
 
-/// fogar-gateway commit (`origin/next/5.0`, gateway 5.0) whose `docs/client-protocol.md` this mock was last
-/// checked against.
-pub const SPEC_GATEWAY_COMMIT: &str = "290efa0f8df7c72dec453ca491b6117225f5a2f9";
+/// fogar-gateway commit (`origin/main`, gateway v5.1.1) whose `docs/client-protocol.md` this mock
+/// was last checked against.
+pub const SPEC_GATEWAY_COMMIT: &str = "3f885713c1c6aa90622529667f6492f3c9acad5a";
 /// `git hash-object docs/client-protocol.md` at [`SPEC_GATEWAY_COMMIT`].
-pub const SPEC_BLOB: &str = "55168f0e78f4f563a4e5c05efcd692541a7582a2";
+pub const SPEC_BLOB: &str = "8a0b30e39fe5dc324e5189bbf35aeab4a88ab86d";
 
 mod dictation;
 mod driver;
