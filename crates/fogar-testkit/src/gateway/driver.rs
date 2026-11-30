@@ -71,7 +71,8 @@ pub struct MockConfig {
     /// A whole sentence (`transcription`) every this many audio frames; `None` = only the one at
     /// the end of the take.
     pub dictation_final_every_frames: Option<u64>,
-    /// The STT never closes the half-said sentence: 4901 after `dictation_final_wait`.
+    /// At the end of the take the STT closes nothing: a partial already said gets 4901 after
+    /// `dictation_final_wait`, otherwise 1000 after `dictation_settle`.
     pub dictation_hang_final: bool,
 }
 

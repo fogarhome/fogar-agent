@@ -261,6 +261,11 @@ async fn handshake_refusals() {
         let (seen, _) = take(MockConfig::default(), hello, vec![]).await;
         assert_eq!(seen.close, Some(want), "{hello}");
     }
+    let at_limit = format!(r#"{{"protocol":5,"token":"{}"}}"#, "a".repeat(1024));
+    assert_eq!(
+        take(MockConfig::default(), &at_limit, vec![]).await.0.close,
+        Some(4010)
+    );
     let long = format!(r#"{{"protocol":5,"token":"{}"}}"#, "a".repeat(1025));
     assert_eq!(
         take(MockConfig::default(), &long, vec![]).await.0.close,

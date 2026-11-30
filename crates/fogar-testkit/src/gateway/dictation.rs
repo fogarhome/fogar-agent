@@ -9,7 +9,7 @@
 //! - `end`, `dictation_idle` without a frame or `dictation_max` end the take: an open sentence
 //!   gets its partial and final and the socket closes 1000 (GUESSED: the mock's STT finishes it);
 //!   nothing open: 1000 after `dictation_settle`, nothing repeated. With `dictation_hang_final` the
-//!   STT finishes nothing: a partial already said waits `dictation_final_wait` and closes 4901,
+//!   STT finishes nothing at the end of the take: a partial already said waits `dictation_final_wait` and closes 4901,
 //!   otherwise 1000 after `dictation_settle` (the gateway's `pending`);
 //! - one dictation per device: a new one closes the previous with 4901; `Ctl::Close` plays a
 //!   revocation (4200) or anything else, also during the wait after the take.
@@ -189,8 +189,10 @@ impl Dictation {
                     }
                     break Ended::Gone;
                 }
-                inp = t.recv() => inp,
+                // Before the client: a client that always has a frame ready cannot hold off the
+                // 120 s maximum (the gateway checks `left` on every loop).
                 () = tokio::time::sleep_until(idle) => break Ended::Take,
+                inp = t.recv() => inp,
             };
             // Any client frame resets the idle clock (`wait_for(receive, min(left, IDLE_S))`).
             idle = (Instant::now() + self.cfg.dictation_idle).min(deadline);
@@ -290,6 +292,11 @@ impl Dictation {
                     Some(Ctl::Push) => {}
                     Some(Ctl::Abort) | None => return,
                 },
+                // Before the client: the gateway does not read at all during this wait.
+                () = tokio::time::sleep_until(until) => {
+                    self.close(t, code, reason).await;
+                    return;
+                }
                 inp = t.recv() => match inp {
                     Some(ClientIn::Closed) => {
                         self.log.lock().unwrap().client_closes += 1;
@@ -298,10 +305,6 @@ impl Dictation {
                     None => return,
                     Some(_) => {} // after the take: ignored
                 },
-                () = tokio::time::sleep_until(until) => {
-                    self.close(t, code, reason).await;
-                    return;
-                }
             }
         }
     }
