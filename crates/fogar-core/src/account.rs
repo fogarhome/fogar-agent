@@ -6,8 +6,8 @@
 //! Invariants:
 //! - the record holds address + token as ONE item, so the token never meets another gateway;
 //! - the record is written and READ BACK before the UI hears `LoggedIn`;
-//! - option B (NV-1): the password only leaves for an address that is `https`, a `.ts.net` name
-//!   or a tailnet IP that Tailscale lists (this machine only with the development
+//! - option B (NV-1): the password only leaves for an address that is `https` (a `.ts.net` name
+//!   only so) or a tailnet IP that Tailscale lists (this machine only with the development
 //!   `Config::login_over_loopback`) ([`Account::secure_enough`]), checked before any request; the
 //!   adapter re-checks every resolved IP (`secret_cleartext_allowed`);
 //! - a 201 we cannot keep is undone with a best-effort `POST /auth/logout` (no orphan device);
@@ -263,7 +263,7 @@ impl<C, H, T> Clone for Account<C, H, T> {
 }
 
 impl<C: Clock, H: GatewayHttp, T: TailnetPeers> Account<C, H, T> {
-    /// Option B, without sending anything to `addr`: `https`; a `.ts.net` name; or a tailnet IP
+    /// Option B, without sending anything to `addr`: `https` (a `.ts.net` name too); or a tailnet IP
     /// literal that Tailscale lists as a peer (CGNAT operators use 100.64/10 too). This machine
     /// (loopback literal or `localhost`) only with `Config::login_over_loopback` (development):
     /// another local user can listen on 127.0.0.1:8004 and receive the password and the token.
@@ -272,10 +272,9 @@ impl<C: Clock, H: GatewayHttp, T: TailnetPeers> Account<C, H, T> {
         if addr.scheme() == Scheme::Tls {
             return true;
         }
+        // A `.ts.net` name in clear is refused: with Tailscale DNS off the LAN's resolver answers
+        // it. Names go over `https` (above); clear text only to a listed tailnet IP (below).
         let host = addr.host();
-        if host.ends_with(".ts.net") {
-            return true;
-        }
         if host == "localhost" {
             return self.cfg.login_over_loopback;
         }

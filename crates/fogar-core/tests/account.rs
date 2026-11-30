@@ -472,16 +472,17 @@ async fn tailnet_ip_needs_tailscale_to_list_it() {
     }
 }
 
-/// The core's check passes (a `.ts.net` name), but the name resolves to the LAN: the adapter
-/// refuses the login before sending it, and the person hears `NeedsSecureAddress`.
+/// The core's check passes (`localhost`, development `login_over_loopback`), but the name
+/// resolves to the LAN: the adapter refuses the login before sending it, and the person hears
+/// `NeedsSecureAddress`.
 #[tokio::test(start_paused = true)]
 async fn adapter_refusal_after_the_core_check_needs_secure() {
     let mut b = signed_out();
-    b.http_addrs = vec!["gw.tail1234.ts.net:8004"];
+    b.http_addrs = vec!["localhost:8004"];
     b.names_resolve_to_lan = true;
     let rig = b.start();
     let mut c = client(&rig).await;
-    let r = c.request(login_ok("gw.tail1234.ts.net:8004")).await;
+    let r = c.request(login_ok("localhost:8004")).await;
     assert_eq!(
         r,
         Some(IpcResponse::LoginFailed(LoginFailure::NeedsSecureAddress))
@@ -500,7 +501,7 @@ async fn ts_net_and_https_and_loopback_are_accepted() {
         "127.0.0.1:8004",
         "[::1]:8004",
         "localhost:8004",
-        "gw.tail1234.ts.net:8004",
+        "https://gw.tail1234.ts.net:8004",
         "https://fogar.example.com",
     ] {
         let mut b = signed_out();
@@ -517,17 +518,23 @@ async fn ts_net_and_https_and_loopback_are_accepted() {
         );
         assert!(rig.agent.shutdown(Duration::from_secs(4)).await.clean);
     }
-    // A name that only contains `ts.net` is not a tailnet name.
-    let mut b = signed_out();
-    b.http_addrs = vec!["evil-ts.net:8004"];
-    let rig = b.start();
-    let mut c = client(&rig).await;
-    let r = c.request(login_ok("evil-ts.net:8004")).await;
-    assert_eq!(
-        r,
-        Some(IpcResponse::LoginFailed(LoginFailure::NeedsSecureAddress))
-    );
-    assert!(rig.agent.shutdown(Duration::from_secs(4)).await.clean);
+    // A name that only contains `ts.net` is not a tailnet name; a real `.ts.net` name in clear
+    // is refused too: the resolver (the LAN's, with Tailscale DNS off) picks where it goes, so
+    // clear text only goes to a tailnet IP that Tailscale lists.
+    for address in ["evil-ts.net:8004", "gw.tail1234.ts.net:8004"] {
+        let mut b = signed_out();
+        b.http_addrs = vec![address];
+        let rig = b.start();
+        let mut c = client(&rig).await;
+        let r = c.request(login_ok(address)).await;
+        assert_eq!(
+            r,
+            Some(IpcResponse::LoginFailed(LoginFailure::NeedsSecureAddress)),
+            "{address}"
+        );
+        assert_eq!(posts(&rig.routes), 0, "{address}");
+        assert!(rig.agent.shutdown(Duration::from_secs(4)).await.clean);
+    }
 }
 
 #[tokio::test(start_paused = true)]
