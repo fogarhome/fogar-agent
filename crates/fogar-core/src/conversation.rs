@@ -732,9 +732,12 @@ impl Chat {
 
     /// The id of the open conversation's running turn as `/events` (or its state) gave it, if
     /// one is running: the latest one when two overlap (a spoken turn's end can come late).
+    /// `None` while opening or resyncing (the entries may be stale) and for an id [`bounded`]
+    /// may have cut (it would name another turn).
     pub fn running_turn_id(&self) -> Option<&str> {
         self.open
-            .as_ref()?
+            .as_ref()
+            .filter(|o| o.is_live())?
             .entries
             .iter()
             .rev()
@@ -744,6 +747,7 @@ impl Chat {
                 }
                 _ => None,
             })
+            .filter(|id| id.len() < ID_MAX_BYTES)
     }
 
     /// `id` is a live message of the open conversation (waiting, or already started: its
@@ -2036,6 +2040,28 @@ mod tests {
         let ids: Vec<_> = c.list.iter().map(|i| (i.id.as_str(), i.running)).collect();
         assert_eq!(ids, [("c-2", true), ("c-3", true), ("c-1", false)]);
         assert!(!c.on_event(Some(5), token("c-3", "t-1", "y")).list, "once");
+    }
+
+    /// PR 5c review: Stop names the running turn only while the view is live; during a
+    /// resync the entries may be stale, so Stop sends no body (stop whatever runs).
+    #[test]
+    fn the_running_turn_id_is_given_only_while_live() {
+        let mut c = Chat::default();
+        c.set_list(&[conv("c-1")]);
+        c.open("c-1");
+        c.on_state("c-1", state("c-1", 5, Some(("t-1", "hola")), &[]));
+        c.on_history("c-1", history("c-1", &[]));
+        assert_eq!(c.running_turn_id(), Some("t-1"));
+        c.open("c-1"); // resync: the entries stay on screen
+        assert_eq!(c.running_turn_id(), None);
+        // An id the store may have cut is never sent (it would name another turn).
+        let mut c = Chat::default();
+        c.set_list(&[conv("c-1")]);
+        c.open("c-1");
+        let long = "ñ".repeat(ID_MAX_BYTES);
+        c.on_state("c-1", state("c-1", 5, Some((&long, "hola")), &[]));
+        c.on_history("c-1", history("c-1", &[]));
+        assert!(c.open_id().is_some() && c.running_turn_id().is_none());
     }
 
     /// Review L4: the open buffer is charged by the SSE data length.
