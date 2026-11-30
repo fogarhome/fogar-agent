@@ -1,6 +1,7 @@
 //! Protocol-v1 mock gateway over a REAL local WebSocket (127.0.0.1, ephemeral port).
 
 use super::{
+    dictation::{DictationSlot, run_dictation},
     driver::{
         ClientIn, Ctl, GatewayLog, MockConfig, ServerOut, ServerTransport, SharedLog, run_conn,
     },
@@ -71,6 +72,7 @@ impl MockGateway {
             gw.cancel.clone(),
             gw.tasks.clone(),
         );
+        let dictation = DictationSlot::default();
         gw.tasks.spawn(async move {
             loop {
                 let (sock, _) = tokio::select! {
@@ -79,6 +81,7 @@ impl MockGateway {
                 };
                 let (log, cfg, cancel) = (log.clone(), cfg.lock().unwrap().clone(), cancel.clone());
                 let (ctls, routes, used) = (ctls.clone(), routes.clone(), used.clone());
+                let dictation = dictation.clone();
                 tasks.spawn(async move {
                     let _ = sock.set_nodelay(true);
                     // Same port as the real gateway: `/ws/...` upgrades, anything else is REST.
@@ -96,13 +99,21 @@ impl MockGateway {
                     // Recorded before the upgrade reply, so the client sees it once connected.
                     used.lock().unwrap().push(route);
                     let (ctl_tx, ctl_rx) = mpsc::channel(8);
-                    ctls.lock().unwrap().push(ctl_tx);
+                    ctls.lock().unwrap().push(ctl_tx.clone());
                     let Ok(ws) = tokio_tungstenite::accept_async(sock).await else {
                         return;
                     };
-                    tokio::select! {
-                        () = cancel.cancelled() => {}
-                        () = run_conn(WsTransport { ws }, cfg, log, ctl_rx) => {}
+                    let t = WsTransport { ws };
+                    if route == WsRoute::Dictation {
+                        tokio::select! {
+                            () = cancel.cancelled() => {}
+                            () = run_dictation(t, cfg, log, dictation, ctl_tx, ctl_rx) => {}
+                        }
+                    } else {
+                        tokio::select! {
+                            () = cancel.cancelled() => {}
+                            () = run_conn(t, cfg, log, ctl_rx) => {}
+                        }
                     }
                 });
             }
@@ -151,7 +162,7 @@ impl MockGateway {
 
 /// Peeks (without consuming) until the request line is in: which WebSocket route does it ask
 /// for (`None` = plain HTTP)? Bounded: a client that never finishes its request line counts as
-/// HTTP and gets dropped there. Both routes are served by the same protocol driver for now.
+/// HTTP and gets dropped there. `/ws/stream` runs the protocol driver, `/speech/dictation` its own.
 async fn ws_route(sock: &TcpStream) -> Option<WsRoute> {
     let mut buf = [0u8; 64];
     for _ in 0..500 {

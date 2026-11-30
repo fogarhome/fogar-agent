@@ -59,6 +59,20 @@ pub struct MockConfig {
     /// 5.0 (CERTAIN, M22): a valid key whose device lacks `conversations:write` is closed with
     /// 4011 `missing scope` instead of getting `ready`. Default `false`.
     pub missing_scope: bool,
+    /// `/speech/dictation` (5.0.0 `dictation_routes.py`): a take ends after this long without
+    /// audio (`IDLE_S`, 10 s) ...
+    pub dictation_idle: Duration,
+    /// ... or this long in all (`MAX_S`, 120 s).
+    pub dictation_max: Duration,
+    /// After the take, the wait for the final of a half-said sentence (`FINAL_S`, 10 s).
+    pub dictation_final_wait: Duration,
+    /// After the take with nothing half-said, the wait before 1000 (`SETTLE_S`, 1.5 s).
+    pub dictation_settle: Duration,
+    /// A whole sentence (`transcription`) every this many audio frames; `None` = only the one at
+    /// the end of the take.
+    pub dictation_final_every_frames: Option<u64>,
+    /// The STT never closes the half-said sentence: 4901 after `dictation_final_wait`.
+    pub dictation_hang_final: bool,
 }
 
 impl Default for MockConfig {
@@ -83,6 +97,12 @@ impl Default for MockConfig {
             partial_every_frames: None,
             voice: true,
             missing_scope: false,
+            dictation_idle: Duration::from_secs(10),
+            dictation_max: Duration::from_secs(120),
+            dictation_final_wait: Duration::from_secs(10),
+            dictation_settle: Duration::from_millis(1500),
+            dictation_final_every_frames: None,
+            dictation_hang_final: false,
         }
     }
 }

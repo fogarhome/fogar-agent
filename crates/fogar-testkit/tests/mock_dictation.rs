@@ -1,0 +1,278 @@
+//! The mock gateway's `/speech/dictation` (S4 PR 5a), as gateway 5.0.0's `dictation_routes.py`
+//! runs it: handshake `{protocol, token}` with no `ready`, partials and finals, 1000 after `end`,
+//! 4901 with the STT off or a sentence left without its final, the 10 s / 120 s ends of a take,
+//! and one dictation per device. Paused time over the in-memory link; one real socket.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::field_reassign_with_default
+)]
+
+use fogar_ports::gateway::{Frame, GatewayLink, LinkEvent, LinkSession, WsRoute};
+use fogar_proto::{ServerMsg, decode_server};
+use fogar_testkit::{FakeGatewayLink, MockConfig, MockGateway, RouteLog};
+use std::time::Duration;
+
+const HELLO: &str = r#"{"protocol":5,"token":"test-client-key"}"#;
+
+/// What the client saw: the texts of partials (`P:`) and finals (`F:`), then the close code.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Seen {
+    said: Vec<String>,
+    close: Option<u16>,
+}
+
+async fn read_all<S: LinkSession>(s: &mut S) -> Seen {
+    let mut seen = Seen::default();
+    while let Ok(Some(ev)) = tokio::time::timeout(Duration::from_secs(300), s.recv()).await {
+        match ev {
+            LinkEvent::Frame(Frame::Text(t)) => match decode_server(&t).unwrap() {
+                ServerMsg::TranscriptionPartial(x) => seen.said.push(format!("P:{}", x.text)),
+                ServerMsg::Transcription(x) => seen.said.push(format!("F:{}", x.text)),
+                other => panic!("unexpected on a dictation: {other:?}"),
+            },
+            LinkEvent::Frame(Frame::Binary(_)) => panic!("no binary on a dictation"),
+            LinkEvent::Closed { code, .. } => {
+                seen.close = Some(code);
+                break;
+            }
+        }
+    }
+    seen
+}
+
+fn audio() -> Frame {
+    Frame::Binary(vec![0; 1280]) // 20 ms of f32 at 16 kHz
+}
+
+fn end() -> Frame {
+    Frame::Text(r#"{"type":"end"}"#.into())
+}
+
+/// Opens a dictation, sends `hello` then `frames`, and reads until the close.
+async fn take(cfg: MockConfig, hello: &str, frames: Vec<Frame>) -> (Seen, FakeGatewayLink) {
+    let link = FakeGatewayLink::new(cfg);
+    let mut s = link
+        .connect(&link.addr(), WsRoute::Dictation)
+        .await
+        .unwrap();
+    s.send(Frame::Text(hello.into())).await.unwrap();
+    for f in frames {
+        s.send(f).await.unwrap();
+    }
+    (read_all(&mut s).await, link)
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_take_gets_its_partials_and_final_then_1000() {
+    let mut cfg = MockConfig::default();
+    cfg.partial_every_frames = Some(2);
+    let (seen, link) = take(cfg, HELLO, vec![audio(), audio(), audio(), end()]).await;
+    assert_eq!(
+        seen,
+        Seen {
+            said: vec![
+                "P:pon la serie".into(),
+                "P:pon la serie".into(),
+                "F:pon la serie".into()
+            ],
+            close: Some(1000),
+        }
+    );
+    let log = link.log();
+    assert_eq!((log.handshakes_ok, log.audio_frames), (1, 3));
+    assert_eq!(log.client_msgs, ["end"]);
+    assert_eq!(link.routes_used(), [WsRoute::Dictation]);
+}
+
+/// Several sentences come as several finals; a final already sent before `end` is not repeated,
+/// and a take without speech closes 1000 with nothing.
+#[tokio::test(start_paused = true)]
+async fn finals_are_per_sentence_and_never_repeated() {
+    let mut cfg = MockConfig::default();
+    cfg.dictation_final_every_frames = Some(2);
+    let (seen, _) = take(
+        cfg.clone(),
+        HELLO,
+        vec![audio(), audio(), audio(), audio(), end()],
+    )
+    .await;
+    assert_eq!(seen.said, ["F:pon la serie", "F:pon la serie"]);
+    assert_eq!(seen.close, Some(1000));
+    let (seen, _) = take(cfg, HELLO, vec![end()]).await;
+    assert_eq!(
+        seen,
+        Seen {
+            said: vec![],
+            close: Some(1000)
+        }
+    );
+}
+
+/// STT off: 4901 right after the handshake (before any audio is heard).
+#[tokio::test(start_paused = true)]
+async fn stt_off_is_4901_at_the_handshake() {
+    let mut cfg = MockConfig::default();
+    cfg.voice = false;
+    let (seen, link) = take(cfg, HELLO, vec![]).await;
+    assert_eq!(
+        seen,
+        Seen {
+            said: vec![],
+            close: Some(4901)
+        }
+    );
+    assert_eq!(link.log().handshakes_rejected, 1);
+}
+
+/// A half-said sentence that never gets its final: 4901 after the final wait (10 s).
+#[tokio::test(start_paused = true)]
+async fn a_sentence_without_its_final_is_4901() {
+    let mut cfg = MockConfig::default();
+    cfg.dictation_hang_final = true;
+    let t0 = tokio::time::Instant::now();
+    let (seen, _) = take(cfg, HELLO, vec![audio(), end()]).await;
+    assert_eq!(
+        seen,
+        Seen {
+            said: vec!["P:pon la serie".into()],
+            close: Some(4901)
+        }
+    );
+    assert!(t0.elapsed() >= Duration::from_secs(10));
+}
+
+/// 10 s without audio, or 120 s in all, end the take like `end` (final, then 1000).
+#[tokio::test(start_paused = true)]
+async fn idle_and_the_maximum_end_the_take() {
+    let t0 = tokio::time::Instant::now();
+    let (seen, _) = take(MockConfig::default(), HELLO, vec![audio()]).await;
+    assert_eq!(
+        seen,
+        Seen {
+            said: vec!["P:pon la serie".into(), "F:pon la serie".into()],
+            close: Some(1000)
+        }
+    );
+    let idle = t0.elapsed();
+    assert!(
+        idle >= Duration::from_secs(10) && idle < Duration::from_secs(12),
+        "{idle:?}"
+    );
+    // Audio every 5 s never idles: the 120 s maximum ends it.
+    let link = FakeGatewayLink::new(MockConfig::default());
+    let mut s = link
+        .connect(&link.addr(), WsRoute::Dictation)
+        .await
+        .unwrap();
+    s.send(Frame::Text(HELLO.into())).await.unwrap();
+    let t0 = tokio::time::Instant::now();
+    s.send(audio()).await.unwrap();
+    let closed = loop {
+        match tokio::time::timeout(Duration::from_secs(5), s.recv()).await {
+            Ok(Some(LinkEvent::Closed { code, .. })) => break code,
+            Ok(Some(_)) => {} // the closing partial and final
+            Err(_) => s.send(audio()).await.unwrap(),
+            Ok(None) => panic!("transport gone"),
+        }
+    };
+    assert_eq!(closed, 1000);
+    let at = t0.elapsed();
+    assert!(
+        at >= Duration::from_secs(120) && at < Duration::from_secs(126),
+        "{at:?}"
+    );
+}
+
+/// The handshake's closes are `/ws/stream`'s: protocol (4003, before the token), invalid (4000),
+/// wrong token (4010), missing scope (4011), binary first (4001).
+#[tokio::test(start_paused = true)]
+async fn handshake_refusals() {
+    for (hello, want) in [
+        (r#"{"protocol":4,"token":"test-client-key"}"#, 4003),
+        (r#"{"protocol":4,"token":"otra"}"#, 4003),
+        (r#"{"protocol":5}"#, 4000),
+        (r#"{"protocol":5,"token":""}"#, 4000),
+        (r#"{"protocol":5,"token":"otra"}"#, 4010),
+        ("no es json", 4000),
+    ] {
+        let (seen, _) = take(MockConfig::default(), hello, vec![]).await;
+        assert_eq!(seen.close, Some(want), "{hello}");
+    }
+    let mut cfg = MockConfig::default();
+    cfg.missing_scope = true;
+    let (seen, _) = take(cfg, HELLO, vec![]).await;
+    assert_eq!(seen.close, Some(4011));
+    let link = FakeGatewayLink::new(MockConfig::default());
+    let mut s = link
+        .connect(&link.addr(), WsRoute::Dictation)
+        .await
+        .unwrap();
+    s.send(audio()).await.unwrap();
+    assert_eq!(read_all(&mut s).await.close, Some(4001));
+}
+
+/// One dictation per device: a new one closes the open one with 4901 (the new one goes on);
+/// a revocation closes it with 4200.
+#[tokio::test(start_paused = true)]
+async fn one_dictation_per_device_and_revocation() {
+    let link = FakeGatewayLink::new(MockConfig::default());
+    let mut a = link
+        .connect(&link.addr(), WsRoute::Dictation)
+        .await
+        .unwrap();
+    a.send(Frame::Text(HELLO.into())).await.unwrap();
+    a.send(audio()).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(10)).await;
+    let mut b = link
+        .connect(&link.addr(), WsRoute::Dictation)
+        .await
+        .unwrap();
+    b.send(Frame::Text(HELLO.into())).await.unwrap();
+    assert_eq!(read_all(&mut a).await.close, Some(4901));
+    b.send(audio()).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(10)).await;
+    assert_eq!(
+        link.close_all(4200, "credential revoked"),
+        1,
+        "only the open one is live"
+    );
+    assert_eq!(read_all(&mut b).await.close, Some(4200));
+}
+
+/// Over a real local WebSocket too: `/speech/dictation` reaches the dictation server.
+#[test]
+fn a_take_over_a_real_socket() {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::Message;
+    fogar_testkit::run_async(async {
+        let gw = MockGateway::start(MockConfig::default()).await.unwrap();
+        let url = gw.url().replace("/ws/stream", "/speech/dictation");
+        let (mut ws, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+        ws.send(Message::Text(HELLO.into())).await.unwrap();
+        ws.send(Message::Binary(vec![0u8; 1280].into()))
+            .await
+            .unwrap();
+        ws.send(Message::Text(r#"{"type":"end"}"#.into()))
+            .await
+            .unwrap();
+        let mut said = Vec::new();
+        let mut close = None;
+        while let Some(Ok(m)) = ws.next().await {
+            match m {
+                Message::Text(t) => {
+                    let v: serde_json::Value = serde_json::from_str(t.as_str()).unwrap();
+                    said.push(v["type"].as_str().unwrap().to_owned());
+                }
+                Message::Close(f) => {
+                    close = f.map(|f| u16::from(f.code));
+                    break;
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(said, ["transcription_partial", "transcription"]);
+        assert_eq!(close, Some(1000));
+        assert_eq!(gw.routes_used(), [WsRoute::Dictation]);
+    });
+}
