@@ -154,8 +154,10 @@ async fn login_lifecycle_against_the_mock_gateway() {
 /// the first frame), ends with Send, and its transcript is posted like a typed text.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn dictation_against_the_mock_gateway() {
-    let mut cfg = MockConfig::default();
-    cfg.client_key = "key-1".into();
+    let cfg = MockConfig {
+        client_key: "key-1".into(),
+        ..MockConfig::default()
+    };
     let gw = MockGateway::start(cfg).await.unwrap();
     let hub = EventsHub::new();
     hub.install(&gw.routes());
