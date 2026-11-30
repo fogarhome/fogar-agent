@@ -117,8 +117,19 @@ pub(crate) fn start_agent() -> (Agent<TokioClock>, Arc<CountingStore>, FakeIpc) 
     start_agent_with(fast_config())
 }
 
+/// [`start_agent`] with `mic` (keep a clone to push its audio): dictation.
+pub(crate) fn start_agent_dictating(
+    mic: FakeMic,
+) -> (Agent<TokioClock>, Arc<CountingStore>, FakeIpc) {
+    start_agent_on(fast_config(), mic)
+}
+
 /// [`start_agent`] with its own config.
 pub(crate) fn start_agent_with(cfg: Config) -> (Agent<TokioClock>, Arc<CountingStore>, FakeIpc) {
+    start_agent_on(cfg, FakeMic::minimal())
+}
+
+fn start_agent_on(cfg: Config, mic: FakeMic) -> (Agent<TokioClock>, Arc<CountingStore>, FakeIpc) {
     let secrets = Arc::new(CountingStore::default());
     let ipc = FakeIpc::signed();
     let ports = AgentPorts {
@@ -129,7 +140,7 @@ pub(crate) fn start_agent_with(cfg: Config) -> (Agent<TokioClock>, Arc<CountingS
         tailnet: fogar_core::NoTailnet,
         secrets: secrets.clone(),
         random: Arc::new(SeededRandom::new(11)),
-        audio_in: Arc::new(FakeMic::minimal()),
+        audio_in: Arc::new(mic),
         audio_out: Arc::new(FakeSpeaker::minimal()),
         probe: None,
     };
