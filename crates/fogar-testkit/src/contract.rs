@@ -326,7 +326,7 @@ pub mod secret_store {
 }
 
 pub mod audio_source {
-    use super::audio_timing::{CLOSED_WITHIN, DROP_PROMPT, OPENED_WITHIN, poll_once};
+    use super::audio_timing::{CLOSED_WITHIN, DROP_PROMPT, poll_once, retry_busy};
     use fogar_ports::audio::{AudioError, AudioSource, MicPermission};
     use std::{num::NonZeroUsize, time::Duration};
 
@@ -357,9 +357,7 @@ pub mod audio_source {
     /// closed again, within `CLOSE_MAX`.
     async fn open_and_check(a: &dyn AudioSource) {
         let perm = a.mic_permission();
-        let r = tokio::time::timeout(OPENED_WITHIN, a.open(NonZeroUsize::new(8).unwrap()))
-            .await
-            .expect("open must resolve within OPEN_MAX");
+        let r = retry_busy(|| a.open(NonZeroUsize::new(8).unwrap())).await;
         match (a.capabilities().capture.is_available(), r) {
             (false, Err(AudioError::Unsupported(_))) => {}
             (false, other) => panic!(
@@ -404,8 +402,7 @@ pub mod audio_source {
     /// device stops; nothing keeps listening).
     pub fn drop_stops_capture(a: &dyn AudioSource) {
         crate::run_async(async {
-            let Ok(Ok((cap, mut stream))) =
-                tokio::time::timeout(OPENED_WITHIN, a.open(NonZeroUsize::new(4).unwrap())).await
+            let Ok((cap, mut stream)) = retry_busy(|| a.open(NonZeroUsize::new(4).unwrap())).await
             else {
                 return;
             };
@@ -426,8 +423,7 @@ pub mod audio_source {
     /// `close` resolves within `CLOSE_MAX` and the chunk stream has ended by then.
     pub fn close_stops_capture(a: &dyn AudioSource) {
         crate::run_async(async {
-            let Ok(Ok((cap, mut stream))) =
-                tokio::time::timeout(OPENED_WITHIN, a.open(NonZeroUsize::new(4).unwrap())).await
+            let Ok((cap, mut stream)) = retry_busy(|| a.open(NonZeroUsize::new(4).unwrap())).await
             else {
                 return;
             };
@@ -557,7 +553,7 @@ pub mod audio_source {
 
 /// Shared bounds of the audio clauses (issue #31).
 pub mod audio_timing {
-    use fogar_ports::audio::{CLOSE_MAX, OPEN_MAX};
+    use fogar_ports::audio::{AudioError, CLOSE_MAX, OPEN_MAX};
     use std::{future::Future, pin::Pin, time::Duration};
 
     /// Slack over the port bounds for loaded CI runners.
@@ -566,6 +562,26 @@ pub mod audio_timing {
     pub const CLOSED_WITHIN: Duration = CLOSE_MAX.saturating_add(SLACK);
     /// A drop only signals the device: it must come back far sooner than a close may take.
     pub const DROP_PROMPT: Duration = Duration::from_millis(250);
+
+    /// One open within `OPEN_MAX`, retried while it fails with `DeviceBusy` for up to
+    /// `CLOSE_MAX`: a device whose handle was just dropped (another clause, running in
+    /// parallel on the same real device) may still be stopping (port contract).
+    pub async fn retry_busy<T>(
+        mut open: impl FnMut() -> Pin<Box<dyn Future<Output = Result<T, AudioError>> + Send>>,
+    ) -> Result<T, AudioError> {
+        let t0 = std::time::Instant::now();
+        loop {
+            let r = tokio::time::timeout(OPENED_WITHIN, open())
+                .await
+                .expect("open must resolve within OPEN_MAX");
+            match r {
+                Err(AudioError::DeviceBusy) if t0.elapsed() < CLOSED_WITHIN => {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+                r => return r,
+            }
+        }
+    }
 
     /// Polls `fut` exactly once: `Some` if it resolved on that poll.
     pub async fn poll_once<T>(fut: &mut Pin<Box<dyn Future<Output = T> + Send>>) -> Option<T> {
@@ -580,17 +596,14 @@ pub mod audio_timing {
 }
 
 pub mod audio_sink {
-    use super::audio_timing::{CLOSED_WITHIN, DROP_PROMPT, OPENED_WITHIN, poll_once};
+    use super::audio_timing::{CLOSED_WITHIN, DROP_PROMPT, poll_once, retry_busy};
     use fogar_ports::audio::{ActivePlayback, AudioError, AudioFormat, AudioSink};
 
     const F: AudioFormat = AudioFormat::mono(24_000);
 
     /// Opens at 24 kHz within `OPEN_MAX`: `None` when playback is Unsupported (checked).
     async fn open(s: &dyn AudioSink) -> Option<Box<dyn ActivePlayback>> {
-        let r = tokio::time::timeout(OPENED_WITHIN, s.open(F))
-            .await
-            .expect("open must resolve within OPEN_MAX");
-        match r {
+        match retry_busy(|| s.open(F)).await {
             Err(AudioError::Unsupported(_)) => {
                 assert!(!s.capabilities().playback.is_available());
                 assert!(
