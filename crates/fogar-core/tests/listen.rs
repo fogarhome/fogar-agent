@@ -531,3 +531,49 @@ async fn a_live_reply_is_named_by_both_ids() {
     );
     assert!(rig.agent.shutdown(Duration::from_secs(5)).await.clean);
 }
+
+/// A stalled stream given up while what came still plays out (the speaker never drained) is
+/// counted as failed even if the person stops it before the play-out ends.
+#[tokio::test(start_paused = true)]
+async fn a_stalled_stream_stopped_during_play_out_counts_as_failed() {
+    let (rig, mut c, reply) = open_rig(|h| h.set_config(|c| c.speech_stall_after = Some(2))).await;
+    answer(&mut c, by_history(&reply)).await;
+    eventually(Duration::from_secs(5), || {
+        rig.speaker.played_samples().len() == 2 * 2400 + 1
+    })
+    .await;
+    tokio::time::sleep(IDLE + Duration::from_secs(1)).await;
+    assert_eq!(state(&rig), Some(ListenState::Playing), "still playing out");
+    assert_eq!(
+        rig.routes.disconnects(),
+        1,
+        "the stalled stream was given up"
+    );
+    answer(&mut c, IpcRequest::CancelTurn).await;
+    assert_eq!(state(&rig), None);
+    let s = rig.health.snapshot().stats;
+    assert_eq!((s.listens_started, s.listens_failed), (1, 1));
+    assert!(rig.agent.shutdown(Duration::from_secs(5)).await.clean);
+}
+
+/// A speaker that opens but reports `!is_alive()` (issue #25): what waited for it is dropped
+/// like after a failed open, so the gate never holds the stream back for good; the body is
+/// read to its end and the listen, heard by nobody, ends `Failed` (not `Playing` forever with
+/// `/speech` open and the device reopened forever).
+#[tokio::test(start_paused = true)]
+async fn a_speaker_that_opens_dead_fails_the_listen() {
+    let speaker = FakeSpeaker::healthy();
+    speaker.set_open_dead(true);
+    let (rig, mut c, reply) =
+        open_rig_with(speaker, |h| h.set_config(|c| c.speech_ms = 5_000)).await;
+    answer(&mut c, by_history(&reply)).await;
+    eventually(Duration::from_secs(60), || {
+        state(&rig) == Some(ListenState::Failed)
+    })
+    .await;
+    assert!(rig.speaker.played_samples().is_empty());
+    let s = rig.health.snapshot().stats;
+    assert!(s.playback_dead > 0, "the dead outputs were seen");
+    assert_eq!((s.listens_started, s.listens_failed), (1, 1));
+    assert!(rig.agent.shutdown(Duration::from_secs(5)).await.clean);
+}

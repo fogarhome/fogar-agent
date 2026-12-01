@@ -1766,6 +1766,10 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
     /// Silence the reply being listened to (and forget a failed one shown).
     fn stop_listen(&self, st: &mut State) {
         if let Some(l) = st.listen.take() {
+            // A cut stream still playing out has not been counted yet (`listen_tick` would).
+            if l.cut && matches!(l.state, ListenState::Loading | ListenState::Playing) {
+                Stats::inc(&self.stats.listens_failed);
+            }
             l.task.abort();
             let now = self.clock.now();
             st.playback.stop(now);

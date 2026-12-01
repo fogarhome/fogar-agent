@@ -22,8 +22,8 @@
 //! released, never used, and no open starts while a release still runs.
 //!
 //! **A dead output recovers (issue #25).** Before writing, the gate asks `is_alive()`. A dead
-//! playback is released off the runtime and a new one is opened (lazily, when there is audio to
-//! play) with backoff ([`OPEN_BACKOFF_BASE`] doubling up to [`OPEN_BACKOFF_CAP`]), without
+//! playback is released off the runtime, what waited for it is dropped (as after a failed open)
+//! and a new one is opened (lazily, when there is audio to play) with backoff ([`OPEN_BACKOFF_BASE`] doubling up to [`OPEN_BACKOFF_CAP`]), without
 //! waiting for `SessionDown`. `tts_frames_played` counts only frames a live output accepted (at
 //! least one sample); everything else goes to `tts_samples_dropped`.
 //!
@@ -455,6 +455,9 @@ impl PlaybackGate {
                     self.release(d);
                 }
                 self.failures = self.failures.saturating_add(1);
+                // Like a failed open: what waited will not play in time. Kept, it would hold a
+                // listen's stream back (`listen::AHEAD`) for good while the device stays dead.
+                self.drop_confirmed();
                 false
             }
             None => false,
