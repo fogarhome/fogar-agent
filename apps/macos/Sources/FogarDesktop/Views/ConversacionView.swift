@@ -247,9 +247,10 @@ private struct MensajeVista: View {
 }
 
 /// One of Fogar's turns: the reply (plain text on the left, like a page), what it is doing while
-/// no text arrives, and how it ended when that is news.
+/// no text arrives, how it ended when that is news, and «Escuchar» once it is finished.
 private struct TurnoVista: View {
     let turno: WireTurn
+    @Environment(Conversacion.self) private var conv
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -270,6 +271,9 @@ private struct TurnoVista: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .accessibilityLabel("Fogar: \(turno.reply)")
                 }
+                if conv.puedeEscuchar(turno) {
+                    BotonEscuchar(turno: turno)
+                }
                 if turno.outcome == nil, let p = turno.progress {
                     HStack(spacing: 10) {
                         Brasa(tam: 8)
@@ -288,6 +292,53 @@ private struct TurnoVista: View {
                     .accessibilityElement(children: .combine)
                 }
             }
+        }
+    }
+}
+
+/// «Escuchar» under a finished reply: the agent plays its voice. While it loads (spinner) or
+/// plays it is «Parar». What went wrong stays as a quiet note until the next Escuchar or Parar.
+private struct BotonEscuchar: View {
+    let turno: WireTurn
+    @Environment(Conversacion.self) private var conv
+    @State private var hover = false
+
+    var body: some View {
+        let estado = conv.escucha(de: turno)
+        let sonando = estado == .loading || estado == .playing
+        VStack(alignment: .leading, spacing: 6) {
+            Button {
+                if sonando { conv.pararEscuchaAhora() } else { conv.escucharAhora(turno) }
+            } label: {
+                HStack(spacing: 6) {
+                    ZStack {
+                        if estado == .loading {
+                            Giro().frame(width: 11, height: 11)
+                        } else {
+                            Image(systemName: sonando ? "stop.fill" : "speaker.wave.2").font(.system(size: 11, weight: .semibold))
+                        }
+                    }
+                    .frame(width: 14, height: 14)
+                    Text(sonando ? "Parar" : "Escuchar").font(Tipo.texto(13, peso: 550))
+                }
+                .foregroundStyle(hover ? Color.hueso : Color.huesoSuave)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(Pulsable())
+            .disabled(conv.pidiendoEscucha)
+            .onHover { hover = $0 }
+            .help(sonando ? "Parar la voz" : "Escuchar esta respuesta")
+            .accessibilityLabel(estado == .loading ? "Preparando la voz. Parar" : sonando ? "Parar la voz" : "Escuchar esta respuesta")
+            if let nota = estado.flatMap(Textos.escucha) {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    EstadoIcono(tono: .off, tam: 11)
+                    Text(nota).meta()
+                }
+                .accessibilityElement(children: .combine)
+            }
+        }
+        .onChange(of: estado) { _, e in
+            if let nota = e.flatMap(Textos.escucha) { AccessibilityNotification.Announcement(nota).post() }
         }
     }
 }
