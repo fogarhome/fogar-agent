@@ -57,6 +57,16 @@ extension Textos {
         }
     }
 
+    /// The quiet note under a reply whose voice could not play (`nil`: nothing to say).
+    static func escucha(_ e: WireListenState) -> String? {
+        switch e {
+        case .loading, .playing: nil
+        case .unavailable: "No se puede escuchar esta respuesta"
+        case .noVoice: "La voz no está disponible ahora"
+        case .failed: "No se ha podido reproducir"
+        }
+    }
+
     static let avisosEnEsteMac = "Recibir avisos en este Mac"
     static let avisosVozDespues = "Cuando Fogar te escriba por su cuenta, lo verás en la conversación. La voz de los avisos llegará más adelante."
     static let avisosSinSaber = "Sin conexión con Fogar no se sabe si este Mac recibe los avisos."

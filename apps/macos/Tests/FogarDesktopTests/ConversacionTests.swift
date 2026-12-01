@@ -19,11 +19,12 @@ nonisolated func vista(_ turns: [WireTurn] = [], entradas: [WireEntry] = [], id:
                        activity: WireActivity = .idle, live: String = "", draft: String? = nil,
                        mic: WireMic = .granted, transcriber: WireService = .up, notice: WireNotice? = nil,
                        soloLectura: Bool = false, agentes: [String] = [], porDefecto: String? = nil,
-                       avisos: Bool? = nil, masAntiguos: Bool = false, desde: String? = nil) -> WireConversation {
+                       avisos: Bool? = nil, masAntiguos: Bool = false, desde: String? = nil,
+                       escucha: WireListenView? = nil) -> WireConversation {
     WireConversation(id: id, activity: activity, live: live, draft: draft, entries: entradas + turns.map { .turn($0) },
                      mic: mic, transcriber: transcriber, notice: notice, read_only: soloLectura,
                      agents: agentes, default_agent: porDefecto, notify_device: avisos, has_older: masAntiguos,
-                     older_from: desde, listen: nil)
+                     older_from: desde, listen: escucha)
 
 }
 
@@ -34,6 +35,55 @@ nonisolated func pasado(_ texto: String) -> WireEntry {
 
 nonisolated func resumen(_ id: String, _ titulo: String?, enMarcha: Bool = false) -> WireSummary {
     WireSummary(id: id, title: titulo, private: true, last_turn_at: nil, running: enMarcha)
+}
+
+/// «Escuchar» (v8): which replies offer it, and which one the view's `listen` names.
+@Suite struct EscucharRespuestas {
+    func historia(_ id: String, reply: String = "Hecho.") -> WireTurn {
+        WireTurn(turn_id: "", source: .mine, by_name: nil, by_self: false, reply: reply, progress: nil, tool: nil,
+                 outcome: .done, error_code: nil, history_id: id)
+    }
+
+    @Test func soloRespuestasTerminadasConTexto() {
+        #expect(Conversacion.escuchable(turno("t1", outcome: .done, reply: "Hola")))
+        #expect(Conversacion.escuchable(historia("h1")))
+        #expect(Conversacion.escuchable(turno("t1", outcome: .interrupted, reply: "A medias")))
+        #expect(!Conversacion.escuchable(turno("t1", reply: "Escribiendo")), "still running")
+        #expect(!Conversacion.escuchable(turno("t1", outcome: .cancelled)), "no text")
+        #expect(!Conversacion.escuchable(turno("t1", outcome: .error)), "no text")
+        #expect(!Conversacion.escuchable(historia("", reply: "x").sinIds), "nothing to name it by")
+    }
+
+    @Test func laEscuchaSeEmparejaPorSuId() {
+        let vivo = turno("t3", outcome: .done, reply: "Hola")
+        let viejo = historia("h7")
+        let suena = WireListenView(turn_id: "t3", history_id: nil, state: .playing)
+        #expect(Conversacion.escucha(de: vivo, en: suena) == .playing)
+        #expect(Conversacion.escucha(de: viejo, en: suena) == nil)
+        let deHistoria = WireListenView(turn_id: nil, history_id: "h7", state: .noVoice)
+        #expect(Conversacion.escucha(de: viejo, en: deHistoria) == .noVoice)
+        #expect(Conversacion.escucha(de: vivo, en: deHistoria) == nil)
+        #expect(Conversacion.escucha(de: vivo, en: nil) == nil)
+        // Empty ids never match each other.
+        #expect(Conversacion.escucha(de: historia("h1"), en: WireListenView(turn_id: "", history_id: nil, state: .playing)) == nil)
+        // The request names history by its history id, a live reply by its run id.
+        #expect(Conversacion.peticionEscucha(viejo, en: "c1") == WireListen(conversation: "c1", turn_id: nil, history_id: "h7"))
+        #expect(Conversacion.peticionEscucha(vivo, en: "c1") == WireListen(conversation: "c1", turn_id: "t3", history_id: nil))
+    }
+
+    @Test func frases() {
+        #expect(Textos.escucha(.unavailable) == "No se puede escuchar esta respuesta")
+        #expect(Textos.escucha(.noVoice) == "La voz no está disponible ahora")
+        #expect(Textos.escucha(.failed) == "No se ha podido reproducir")
+        #expect(Textos.escucha(.loading) == nil && Textos.escucha(.playing) == nil)
+    }
+}
+
+extension WireTurn {
+    var sinIds: WireTurn {
+        WireTurn(turn_id: "", source: source, by_name: by_name, by_self: by_self, reply: reply, progress: progress,
+                 tool: tool, outcome: outcome, error_code: error_code, history_id: nil)
+    }
 }
 
 @Suite struct Cancelar {
@@ -631,6 +681,55 @@ nonisolated func agenteConversacion(_ registro: Registro, inicial: WireConversat
         // A create the gateway refused for its agent (422) shows as a failed message.
         #expect(Textos.notaMensaje(mensaje("hola", .failed, codigo: "agent_not_permitted")) == Textos.agenteNoDisponible)
         #expect(Textos.notaMensaje(mensaje("hola", .failed, codigo: "agent_not_available")) == Textos.agenteNoDisponible)
+    }
+}
+
+@Suite(.serialized) struct EscucharDeVerdad {
+    /// «Escuchar» goes on the subscribed connection (the listen belongs to the connection that
+    /// asked); the button's state is the view's `listen`; a refusal is said in the line.
+    @Test func escucharPararYRechazos() async throws {
+        let registro = Registro()
+        let respuesta = turno("t3", outcome: .done, reply: "Hecho.")
+        let base = agenteConversacion(registro, inicial: vista([respuesta]))
+        let agent = try FakeAgent { req in
+            switch req {
+            case .listen(let l) where l.turn_id == "t3":
+                registro.anotar(req)
+                return [.listenStarted, .conversation(vista([respuesta], escucha: WireListenView(turn_id: "t3", history_id: nil, state: .playing)))]
+            case .listen:
+                registro.anotar(req)
+                return [.actionRefused(WireActionRefused(reason: .busy))]
+            case .stopListening:
+                registro.anotar(req)
+                return [.listenStopped, .conversation(vista([respuesta]))]
+            default: return base(req)
+            }
+        }
+        let (link, conv) = try await conectar(agent)
+        defer { link.stop() }
+        #expect(await esperar { conv.vista?.entries.count == 1 })
+        let conexiones = agent.accepted
+        #expect(conv.puedeEscuchar(respuesta))
+        await conv.escuchar(respuesta)
+        #expect(registro.pedidos.contains(.listen(WireListen(conversation: "c1", turn_id: "t3", history_id: nil))))
+        #expect(await esperar { conv.escucha(de: respuesta) == .playing })
+        #expect(conv.aviso == nil)
+        await conv.pararEscucha()
+        #expect(registro.pedidos.last == .stopListening)
+        #expect(await esperar { conv.escucha(de: respuesta) == nil })
+        #expect(agent.accepted == conexiones, "on the subscribed connection, not one of its own")
+        await conv.escuchar(turno("t9", outcome: .done, reply: "Otra."))
+        #expect(conv.aviso == Textos.rechazoAccion(.busy))
+    }
+
+    @Test func soloLecturaNoOfreceEscuchar() async throws {
+        let registro = Registro()
+        let respuesta = turno("t3", outcome: .done, reply: "Hecho.")
+        let agent = try FakeAgent(agenteConversacion(registro, inicial: vista([respuesta], soloLectura: true)))
+        let (link, conv) = try await conectar(agent)
+        defer { link.stop() }
+        #expect(await esperar { conv.vista?.read_only == true })
+        #expect(!conv.puedeEscuchar(respuesta))
     }
 }
 
