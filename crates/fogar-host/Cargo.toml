@@ -10,7 +10,7 @@ description = "Portable adapters shared by every OS: tokio clock, WebSocket gate
 [dependencies]
 fogar-ports = { workspace = true }
 fogar-proto = { workspace = true }
-tokio = { workspace = true, features = ["time", "net", "io-util"] }
+tokio = { workspace = true, features = ["time", "net", "io-util", "rt"] }
 tokio-tungstenite = { workspace = true, features = ["handshake"] }
 futures-util = { workspace = true, features = ["sink", "std"] }
 serde = { workspace = true, features = ["derive", "std"] }

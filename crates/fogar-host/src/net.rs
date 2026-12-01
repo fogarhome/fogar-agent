@@ -113,14 +113,33 @@ pub(crate) async fn dial<R: Resolver>(
     let Some((cfg, name)) = tls else {
         return Ok(Box::new(tcp));
     };
-    // shortcut: on macOS the platform verifier runs SecTrustEvaluateWithError synchronously
-    // inside this poll and may fetch revocation data online, blocking the (current_thread)
-    // runtime and this deadline with it; upgrade per fogarhome/fogar-agent#8 once measured.
-    let handshake = tokio_rustls::TlsConnector::from(cfg.clone()).connect(name, tcp);
-    match tokio::time::timeout(per_attempt, handshake).await {
-        Ok(Ok(s)) => Ok(Box::new(s)),
-        Ok(Err(e)) => Err(DialError::Tls(e)),
-        Err(_) => Err(DialError::Tls(io::ErrorKind::TimedOut.into())),
+    // FGA-8 (fogarhome/fogar-agent#8): on macOS the platform verifier runs
+    // SecTrustEvaluateWithError synchronously inside the handshake poll and may fetch revocation
+    // data online. The handshake therefore runs on a blocking-pool thread, so the runtime thread
+    // (current_thread in fogar-agentd) keeps serving IPC and timers and the deadline below fires.
+    // `Handle::block_on` there works because the runtime thread stays inside `Runtime::block_on`
+    // and drives I/O and timers for it. Verification itself is untouched: a stream comes back
+    // only after rustls finished verifying, and one that finishes after the deadline is dropped.
+    // shortcut: a SecTrust call that never returns keeps its blocking thread until it does
+    // (bounded by `max_blocking_threads`; fogar-agentd's `shutdown_timeout` leaves it behind on
+    // exit); upgrade to a single dedicated verifier thread if M2 measurements show pile-ups.
+    let rt =
+        tokio::runtime::Handle::try_current().map_err(|e| DialError::Tls(io::Error::other(e)))?;
+    let connector = tokio_rustls::TlsConnector::from(cfg.clone());
+    let mut tasks = tokio::task::JoinSet::new();
+    tasks.spawn_blocking(move || {
+        // Inner deadline: frees this thread when the handshake stalls on the network.
+        rt.block_on(tokio::time::timeout(
+            per_attempt,
+            connector.connect(name, tcp),
+        ))
+    });
+    match tokio::time::timeout(per_attempt, tasks.join_next()).await {
+        Ok(Some(Ok(Ok(Ok(s))))) => Ok(Box::new(s)),
+        Ok(Some(Ok(Ok(Err(e))))) => Err(DialError::Tls(e)),
+        Ok(Some(Err(e))) => Err(DialError::Tls(io::Error::other(e))),
+        // Our deadline, the inner one, or (never) an empty set: a timeout either way.
+        Err(_) | Ok(Some(Ok(Err(_))) | None) => Err(DialError::Tls(io::ErrorKind::TimedOut.into())),
     }
 }
 
