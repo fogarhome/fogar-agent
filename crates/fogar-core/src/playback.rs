@@ -272,6 +272,34 @@ impl PlaybackGate {
         self.rearm(now);
     }
 
+    /// Samples waiting to sound: queued in the device plus waiting in the gate. The engine
+    /// reads a listened reply's stream only while this is low (backpressure on the stream).
+    pub(crate) fn queued_samples(&self) -> usize {
+        self.device
+            .as_ref()
+            .map_or(0, |d| d.queued_samples())
+            .saturating_add(self.pending.len())
+    }
+
+    /// PCM16 little-endian samples (`pcm.len()` even; the caller carries an odd byte) of the
+    /// turn `turn_seq` (S4 PR 6: a reply listened to on demand).
+    pub(crate) fn on_pcm(&mut self, turn_seq: u16, pcm: &[u8], now: Mono) {
+        self.scratch.clear();
+        self.scratch.extend(pcm.chunks_exact(2).map(|s| {
+            i16::from_le_bytes([
+                s.first().copied().unwrap_or(0),
+                s.get(1).copied().unwrap_or(0),
+            ])
+        }));
+        let n = self.scratch.len();
+        if n == 0 {
+            return;
+        }
+        self.take_frame(turn_seq, n, now);
+        wipe(&mut self.scratch);
+        self.rearm(now);
+    }
+
     /// One TTS frame of the current turn (the engine already checked its `turn_seq`).
     // shortcut: nothing feeds the gate in S4 PR 4a (no audio is played); PR 5 calls it again.
     #[cfg_attr(not(test), allow(dead_code))]

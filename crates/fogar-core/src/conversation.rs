@@ -742,6 +742,31 @@ impl Chat {
             })
     }
 
+    /// A finished reply of the open conversation `conv`, named as the view names it
+    /// (`history_id` first, else the live `turn_id`): its history id (`None` for a live one)
+    /// and its text. `None`: not there, still running, empty, or not a reply.
+    pub fn finished_reply(
+        &self,
+        conv: &str,
+        turn_id: Option<&str>,
+        history_id: Option<&str>,
+    ) -> Option<(Option<String>, String)> {
+        let o = self.open.as_ref().filter(|o| o.id == conv)?;
+        o.entries.iter().rev().find_map(|e| match e {
+            Entry::Turn(t)
+                if t.outcome.is_some()
+                    && match (history_id, turn_id) {
+                        (Some(h), _) => t.hist_id.as_deref() == Some(h),
+                        (None, Some(id)) => !id.is_empty() && t.turn_id == id,
+                        (None, None) => false,
+                    } =>
+            {
+                Some((t.hist_id.clone(), t.reply.clone()))
+            }
+            _ => None,
+        })
+    }
+
     /// Starts opening `id` (its state is asked next). Another conversation's entries go; the
     /// same one's stay on screen until its history replaces them (a resync, a retry).
     pub fn open(&mut self, id: &str) -> bool {
@@ -1279,6 +1304,10 @@ pub fn set_agents(v: &mut ConversationView, a: Option<&Agents>) -> bool {
 
 pub fn set_notify(v: &mut ConversationView, n: Option<bool>) -> bool {
     set(&mut v.notify_device, n)
+}
+
+pub fn set_listen(v: &mut ConversationView, l: Option<fogar_ports::ipc::ListenView>) -> bool {
+    set(&mut v.listen, l)
 }
 
 pub fn set_read_only(v: &mut ConversationView, r: bool) -> bool {

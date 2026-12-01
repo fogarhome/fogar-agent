@@ -35,9 +35,9 @@ use fogar_ports::{
     clock::Clock,
     gateway_http::GatewayHttp,
     ipc::{
-        CaptureGesture, CaptureRefusal, IPC_VERSION, IpcConn, IpcError, IpcRequest, IpcResponse,
-        IpcServer, LoginForm, PeerCheck, SEND_TEXT_MAX_BYTES, ServiceState, StatusReport,
-        TextRefusal,
+        ActionRefusal, CaptureGesture, CaptureRefusal, IPC_VERSION, IpcConn, IpcError, IpcRequest,
+        IpcResponse, IpcServer, LoginForm, PeerCheck, SEND_TEXT_MAX_BYTES, ServiceState,
+        StatusReport, TextRefusal,
     },
     tailnet::TailnetPeers,
 };
@@ -269,6 +269,9 @@ async fn serve<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers>(mut c: Con
     // Sending half of the owner channel of the take this connection opened: dropping it (the
     // connection closes, or stops being subscribed) ends that take with `Discard`.
     let mut take_owner: Option<oneshot::Sender<Infallible>> = None;
+    // The listen this connection asked for stops when the connection goes (or asks again).
+    // Held only for its drop (`_`: never read).
+    let mut _listen_owner: Option<oneshot::Sender<Infallible>> = None;
     // A request read while this connection waited for its `CaptureStart` answer (review F1:
     // that wait also watches for the peer leaving); served next.
     let mut pipelined: Option<IpcRequest> = None;
@@ -382,6 +385,8 @@ async fn serve<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers>(mut c: Con
             | IpcRequest::Withdraw { .. }
             | IpcRequest::LoadOlder { .. }
             | IpcRequest::SetNotifyDevice { .. }
+            | IpcRequest::Listen { .. }
+            | IpcRequest::StopListening
                 if c.peer_check != PeerCheck::SameSigner =>
             {
                 IpcResponse::Refused {
@@ -417,6 +422,37 @@ async fn serve<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers>(mut c: Con
                     None => BUSY,
                 }
             }
+            // Sound only for the app that shows the conversation.
+            IpcRequest::Listen { .. } if !conv_subscribed => {
+                IpcResponse::ActionRefused(ActionRefusal::NotReady)
+            }
+            IpcRequest::Listen {
+                conversation,
+                turn_id,
+                history_id,
+            } => {
+                let (owner_tx, owner) = oneshot::channel::<Infallible>();
+                _listen_owner = Some(owner_tx);
+
+                match c
+                    .ask(|reply| Command::Listen {
+                        conversation,
+                        turn_id,
+                        history_id,
+                        owner,
+                        reply,
+                    })
+                    .await
+                {
+                    Some(Ok(())) => IpcResponse::ListenStarted,
+                    Some(Err(r)) => IpcResponse::ActionRefused(r),
+                    None => BUSY,
+                }
+            }
+            IpcRequest::StopListening => match c.ask(Command::StopListening).await {
+                Some(()) => IpcResponse::ListenStopped,
+                None => BUSY,
+            },
             IpcRequest::Withdraw { message_id } => {
                 let within = c.limits.rest_wait;
                 match c
