@@ -122,6 +122,9 @@ pub(crate) struct PlaybackGate {
     device: Option<Box<dyn ActivePlayback>>,
     failures: u32,
     retry_at: Option<Mono>,
+    /// First `DeviceBusy` of the current wait for the output: the audio that waits is kept
+    /// only until `OPEN_DEADLINE` after it (review N1 of #31).
+    busy_since: Option<Mono>,
     turn: Option<TurnPlay>,
     /// Audio of `turn` not written yet (unconfirmed, or waiting for the device), with its frame
     /// boundaries. Both bounded by `UNSEEN_MAX_SAMPLES`.
@@ -179,6 +182,7 @@ impl PlaybackGate {
             device: None,
             failures: 0,
             retry_at: None,
+            busy_since: None,
             turn: None,
             pending: Vec::new(),
             pending_frames: Vec::new(),
@@ -556,6 +560,7 @@ impl PlaybackGate {
     }
 
     fn open_failed(&mut self, now: Mono) {
+        self.busy_since = None;
         self.backoff_busy(now);
         // What waited for this device will not play in time.
         self.drop_confirmed();
@@ -734,7 +739,11 @@ impl PlaybackGate {
             // The output is still stopping (e.g. an open abandoned a moment ago): transient.
             // Back off, but keep what waits for it (review M2 of #31); bounded by the turn's
             // own limits.
-            Ok((_, Job::Opened(Err(AudioError::DeviceBusy)))) if wanted => {
+            Ok((_, Job::Opened(Err(AudioError::DeviceBusy))))
+                if wanted
+                    && now.saturating_since(*self.busy_since.get_or_insert(now))
+                        < OPEN_DEADLINE =>
+            {
                 self.backoff_busy(now);
                 return;
             }
@@ -752,6 +761,7 @@ impl PlaybackGate {
                 self.open_failed(now);
             }
             (true, Some(d)) => {
+                self.busy_since = None;
                 Stats::inc(&self.stats.playback_opens);
                 self.device = Some(d);
                 self.pump(now);
@@ -871,6 +881,24 @@ mod tests {
             g.next(&clock).await;
         }
         assert_eq!(spk.snapshot().played, 480, "the waiting frame played");
+    }
+
+    /// Review N1 of #31: a `DeviceBusy` that never clears keeps the waiting audio only for
+    /// `OPEN_DEADLINE`; then it is dropped like after a failed open (a listen can end).
+    #[tokio::test(start_paused = true)]
+    async fn a_busy_output_that_never_clears_drops_the_waiting_audio() {
+        let spk = FakeSpeaker::healthy();
+        spk.set_busy(true);
+        let clock = TestClock::new();
+        let t0 = clock.now();
+        let (mut g, stats) = confirmed_frame(spk.clone(), &clock);
+        while stats.snapshot().tts_samples_dropped == 0 {
+            g.next(&clock).await;
+        }
+        assert!(clock.now().saturating_since(t0) >= OPEN_DEADLINE);
+        assert!(clock.now().saturating_since(t0) < OPEN_DEADLINE * 3);
+        assert!(!g.playing(), "nothing waits any more");
+        assert_eq!(spk.snapshot().opens, 0);
     }
 
     /// A speaker whose playbacks have the wrong format and whose close never resolves by
