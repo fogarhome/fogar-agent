@@ -19,11 +19,11 @@ use fogar_core::LinkState;
 use fogar_ports::{
     ipc::{
         CaptureGesture, CaptureRefusal, CaptureThen, IpcRequest, IpcResponse, LinkPhase,
-        MessageState, ServiceState, TurnOutcome, UserText, ViewEntry,
+        ListenState, MessageState, ServiceState, TurnOutcome, UserText, ViewEntry,
     },
     secrets::SecretKey,
 };
-use fogar_testkit::{EventsHub, FakeMic, MockConfig, MockGateway, tone_chunks};
+use fogar_testkit::{EventsHub, FakeMic, FakeSpeaker, MockConfig, MockGateway, tone_chunks};
 use std::{sync::atomic::Ordering, time::Duration};
 
 /// signed out -> login -> ready -> stream lost -> ready again -> revoked (401) -> account deleted
@@ -215,6 +215,85 @@ async fn dictation_against_the_mock_gateway() {
         "{targets:?}"
     );
     assert!(gw.log().audio_frames > 0, "the take streamed audio");
+    drop(chat);
+    drop(app);
+    assert!(agent.shutdown(Duration::from_secs(5)).await.clean);
+    gw.shutdown().await;
+}
+
+/// S4 PR 6, «Escuchar» end to end on the real HTTP adapter against the mock: a reply from the
+/// history plays through the single output point only when asked (PCM16 over a chunked
+/// `/speech` body with samples split across chunks), then the view goes idle; without TTS the
+/// view says no voice.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn listen_against_the_mock_gateway() {
+    let cfg = MockConfig {
+        client_key: "key-1".into(),
+        ..MockConfig::default()
+    };
+    let gw = MockGateway::start(cfg).await.unwrap();
+    let hub = EventsHub::new();
+    hub.install(&gw.routes());
+    hub.seed_conversation("c-1", "Serie");
+    hub.seed_history("c-1", "user", "hola");
+    let reply = hub.seed_history("c-1", "assistant", "Hola, Sito.").unwrap();
+    hub.set_config(|c| c.speech_ms = 500);
+    gw.routes()
+        .set("POST", "/auth/login", 201, login_ok("key-1"));
+    let speaker = FakeSpeaker::healthy();
+    let (agent, _secrets, ipc) = start_agent_listening(speaker.clone());
+    let mut h = agent.health();
+    let mut app = ipc.client().await;
+    login(&mut app, &gw.addr().to_string(), "sito", "contraseña-1").await;
+    ready(&mut h, 1).await;
+    let mut chat = App::open(&ipc).await;
+    assert_eq!(
+        chat.ask(IpcRequest::OpenConversation { id: "c-1".into() })
+            .await,
+        IpcResponse::ConversationOpened
+    );
+    chat.until("the reply from history", Duration::from_secs(10), |a| {
+        a.view.entries.iter().any(
+            |e| matches!(e, ViewEntry::Turn(t) if t.history_id.as_deref() == Some(reply.as_str())),
+        )
+    })
+    .await;
+    assert!(
+        speaker.played_samples().is_empty(),
+        "nothing sounds unasked"
+    );
+    let listen = IpcRequest::Listen {
+        conversation: "c-1".into(),
+        turn_id: None,
+        history_id: Some(reply.clone()),
+    };
+    assert_eq!(chat.ask(listen.clone()).await, IpcResponse::ListenStarted);
+    chat.until("playing", Duration::from_secs(10), |a| {
+        a.view.listen.as_ref().map(|l| l.state) == Some(ListenState::Playing)
+    })
+    .await;
+    within(Duration::from_secs(10), async {
+        while speaker.played_samples().len() < 12_000 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    assert_eq!(
+        speaker.played_samples().len(),
+        12_000,
+        "half a second, whole samples"
+    );
+    speaker.drain();
+    chat.until("idle again", Duration::from_secs(10), |a| {
+        a.view.listen.is_none()
+    })
+    .await;
+    hub.set_config(|c| c.tts = false);
+    assert_eq!(chat.ask(listen).await, IpcResponse::ListenStarted);
+    chat.until("no voice", Duration::from_secs(10), |a| {
+        a.view.listen.as_ref().map(|l| l.state) == Some(ListenState::NoVoice)
+    })
+    .await;
     drop(chat);
     drop(app);
     assert!(agent.shutdown(Duration::from_secs(5)).await.clean);
@@ -499,6 +578,33 @@ async fn writing_for_real(chat: &mut App, gw: &mut RealGateway) {
     all.extend(shown);
     let want: Vec<String> = (0..SENT).map(|i| format!("m{i:02}")).collect();
     assert_eq!(all, want, "no gap, no repeat");
+
+    // S4 PR 6: «Escuchar» a reply from history. This gateway runs without TTS: the reply is
+    // found (the lookup comes first), then 503 `tts_unavailable`.
+    let reply = chat
+        .view
+        .entries
+        .iter()
+        .rev()
+        .find_map(|e| match e {
+            ViewEntry::Turn(t) if t.outcome.is_some() => t.history_id.clone(),
+            _ => None,
+        })
+        .expect("a reply from history");
+    let listen = |history_id: &str| IpcRequest::Listen {
+        conversation: conv.clone(),
+        turn_id: None,
+        history_id: Some(history_id.to_owned()),
+    };
+    assert_eq!(chat.ask(listen(&reply)).await, IpcResponse::ListenStarted);
+    chat.until("no voice", long, |a| {
+        a.view.listen.as_ref().map(|l| l.state) == Some(ListenState::NoVoice)
+    })
+    .await;
+    assert_eq!(
+        chat.ask(IpcRequest::StopListening).await,
+        IpcResponse::ListenStopped
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -291,10 +291,13 @@ fn arb_server_msg() -> impl Strategy<Value = ServerMsg> {
         )),
         (arb_text(), arb_text())
             .prop_map(|(turn_id, text)| ServerMsg::Token(Token { turn_id, text })),
-        arb_text().prop_map(|turn_id| ServerMsg::TurnEnd(TurnEnd {
-            turn_id,
-            reason: None
-        })),
+        (arb_text(), proptest::option::of(arb_text())).prop_map(|(turn_id, message_id)| {
+            ServerMsg::TurnEnd(TurnEnd {
+                turn_id,
+                reason: None,
+                message_id,
+            })
+        }),
         proptest::option::of(arb_text())
             .prop_map(|turn_id| ServerMsg::Interrupted(Interrupted { turn_id })),
         (arb_text(), arb_text(), proptest::option::of(arb_text())).prop_map(

@@ -199,6 +199,22 @@ pub enum IpcRequest {
     /// or clear it. Answered with `NotifyDeviceSet` (the view's `notify_device` follows) or
     /// `ActionRefused`.
     SetNotifyDevice { on: bool },
+    // ---- listening on demand (v8). Same-signer and conversation-subscribed only: it spends
+    // paid TTS and makes sound. ----
+    /// «Escuchar»: play the voice of a finished reply of the open conversation `conversation`.
+    /// The turn is named as the view names it: `history_id` for a reply from history, else its
+    /// live `turn_id` (when both are given `history_id` wins). Answered with `ListenStarted`
+    /// (what happens shows in `ConversationView::listen`) or `ActionRefused`. One at a time: a
+    /// new `Listen` replaces the one playing. Once started it plays to the end, also when
+    /// another conversation is opened, a turn is cancelled or the link drops; only
+    /// `StopListening`, a take, a sign-out or the asking connection closing stop it.
+    Listen {
+        conversation: String,
+        turn_id: Option<String>,
+        history_id: Option<String>,
+    },
+    /// Stop the reply being listened to (idempotent). Answered with `ListenStopped`.
+    StopListening,
 }
 
 /// Link state as the UI shows it. Mirrors fogar-core's link states without their internals.
@@ -422,6 +438,10 @@ pub enum IpcResponse {
     /// A v7 action (`Withdraw`, `LoadOlder`, `SetNotifyDevice`, `NewConversation` with an
     /// agent) was not done.
     ActionRefused(ActionRefusal),
+    /// `Listen` accepted: `ConversationView::listen` follows it.
+    ListenStarted,
+    /// `StopListening` handled.
+    ListenStopped,
 }
 
 /// IPC protocol version spoken by this build. 2 = S1 (subscribe, discover, pair, unpair);
@@ -429,8 +449,9 @@ pub enum IpcResponse {
 /// pair/unpair removed); 6 = the conversations over `/events` (list, open, new; messages and
 /// turns as separate entries; `TurnVisible`, `speaking`, `awaiting_visible` and the view's
 /// `tts` removed); 7 = writing for real («Enviar ya», «Quitar», the agent of a new
-/// conversation, older pages, this Mac as the notification device).
-pub const IPC_VERSION: u32 = 7;
+/// conversation, older pages, this Mac as the notification device); 8 = listening to a reply on
+/// demand (`Listen`, `StopListening`, `ConversationView::listen`).
+pub const IPC_VERSION: u32 = 8;
 
 /// Why a v7 action was not done. One sentence each in the UI.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -447,6 +468,50 @@ pub enum ActionRefusal {
     MissingScope,
     /// The oldest entry shown has no history id to page from (live-only or `id: null`).
     NoHistoryId,
+}
+
+/// Where the reply being listened to is (`ConversationView::listen`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ListenState {
+    /// Finding the reply or waiting for its first sound.
+    Loading,
+    Playing,
+    /// The gateway has no such reply (not an agent's reply, or out of its history window).
+    Unavailable,
+    /// The gateway has no voice now (TTS off or down).
+    NoVoice,
+    /// Could not be played (no link, no answer, cut before any sound): try again.
+    Failed,
+}
+
+/// The reply being listened to: its conversation and the ids of its entry there (both when
+/// known). Not tied to the open conversation: it keeps playing (and showing here) when the
+/// person opens another one, so the app can offer «Parar» from anywhere. `None` in the view =
+/// nothing is being listened to (also once it finished playing).
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ListenView {
+    pub conversation: String,
+    pub turn_id: Option<String>,
+    pub history_id: Option<String>,
+    pub state: ListenState,
+}
+
+impl ListenView {
+    pub fn new(
+        conversation: String,
+        turn_id: Option<String>,
+        history_id: Option<String>,
+        state: ListenState,
+    ) -> Self {
+        Self {
+            conversation,
+            turn_id,
+            history_id,
+            state,
+        }
+    }
 }
 
 /// One page of older history of a conversation, oldest first (`ViewEntry::Message` in state
@@ -768,6 +833,8 @@ pub struct ConversationView {
     /// The history id of the oldest history entry in `entries` (opaque to the app): where
     /// paging starts. `None` = none has one (`LoadOlder` is refused `NoHistoryId`).
     pub older_from: Option<String>,
+    /// The reply being listened to (v8), in any conversation (not only `id`); `None` = none.
+    pub listen: Option<ListenView>,
 }
 
 impl std::fmt::Debug for ConversationView {
@@ -786,6 +853,7 @@ impl std::fmt::Debug for ConversationView {
             .field("notify_device", &self.notify_device)
             .field("has_older", &self.has_older)
             .field("older_from", &self.older_from)
+            .field("listen", &self.listen)
             .finish_non_exhaustive()
     }
 }

@@ -10,6 +10,8 @@
 //! | dictation audio (S4 PR 5b) | engine (each capture chunk, f32le) -> the take's `/speech/dictation` task | `DICTATION_AUDIO` (3 s of 20 ms chunks) | the engine `try_send`s; FULL cuts the take to Review (counted `dictation_audio_cuts`), never a silent drop; after `end` the task sends what is queued, each write under `write_timeout` and all of it (with the wait for the close) within `dictation_end_wait` |
 //! | dictation partials | dictation task -> engine (the live line) | `DICTATION_PARTIALS` | shed NEWEST and count (`dictation_partials_shed`): the next partial replaces it anyway. Finals never go through a queue: the task joins them (capped at `SEND_TEXT_MAX_BYTES`) and returns them when it ends |
 //! | dictation tasks | engine -> one owned `JoinSet` drained in its `select!` | `DICTATIONS` (one at a time) | admission control: a `CaptureStart` while a dictation is still open (recording, waiting for its final, or closing after a discard) is refused `Busy`, so a new connect never closes the old one with 4901; each task is bounded by its deadlines (`connect_timeout`, `write_timeout`, `dictation_end_wait`, `close_timeout`); never reconnects; the engine's handle holds a cancel guard, so a discard, the link down, a sign-out or the agent stopping make the task close its socket (under `close_timeout`) and end in any phase, `end` sent or not; on stop it gets `dictation::CLOSE_ON_STOP`, then it is aborted |
+//! | listened reply audio (S4 PR 6, «Escuchar») | the listen's `/speech` task -> engine -> playback gate | `LISTEN_AUDIO` pieces (a live reply's history id once found, then chunks, each ≤ `MAX_CHUNK_BYTES`, ~0.33 s), tagged with the listen's sequence | backpressure, never a drop: the task awaits room (`send`), and the engine reads the queue only while the gate holds less than `listen::AHEAD` of audio (polling every `listen::POLL` while it holds more), so the HTTP stream is read at the speaker's pace; chunks of a replaced listen are dropped on arrival; the task's every `chunk()` is under `listen::IDLE` |
+//! | listen tasks | engine -> one owned `JoinSet` drained in its `select!` | `LISTENS` (one at a time) | a new `Listen` aborts the running one (its connection closes); `StopListening`, an accepted take, a sign-out (or revoked credential), a fresh link of another account, the asking connection going away and the agent stopping end it too (opening or leaving the conversation, `CancelTurn`, the link down and a fresh link of the same account do not); each step under `http_timeout`, the body under `listen::IDLE` per chunk |
 //! | `/events` reader (`SseReader`) | stream body -> link | `fogar_proto::sse::MAX_EVENT_BYTES` (128 KiB, GUESSED) per event, one chunk (`MAX_CHUNK_BYTES`) of parsed items at a time | an oversize event is skipped without buffering, counted (`events_oversize`) and turned into a must-deliver `Inbound::Resync` (re-fetch) |
 //! | inbound events (`Inbound`) | link -> engine | `INBOUND` messages AND `INBOUND_BYTES` bytes (each `Event` charged by its data length) | must-deliver: byte charge + `reserve()`, each under `inbound_deadline`; the resume id (`Last-Event-ID`) advances only after the engine accepted the event. On deadline the stream is dropped and resumed after a backoff from the last accepted id (the gateway replays, nothing is lost) |
 //! | push `audio` events | link | none | dropped in the link and counted (`events_audio_dropped`), also on the `?audio=1` stream of the notification device: nothing plays until S4b, and no path feeds the playback gate |
@@ -28,7 +30,7 @@
 //! | conversation store (`Chat`) | engine -> tests | `watch` (1) | coalesce: latest value wins; bounded inside (`LIST_MAX` items, `MAX_ENTRIES` and `CONVERSATION_MAX_TEXT_BYTES` for the open one) |
 //! | account generation | IPC login/logout -> link | `watch` (1) | coalesce: the link only needs "the account changed", then re-reads it |
 //! | reconnect request | IPC reconnect -> parked link | `watch` (1) | coalesce: many clicks are one new attempt; a request seen before the link parked is discarded |
-//! | discovery probes | IPC `Discover` -> gateway `/.well-known` | one `JoinSet` per request, at most `MAX_TAILNET_PEERS + 2` probes (saved, local, tailnet peers) | no queue: every probe runs at once under `probe_timeout`, after the tailnet query under `tailnet_timeout`; a cancelled request drops the set and aborts them |
+//! | discovery probes | IPC `Discover` -> gateway `/.well-known` | one `JoinSet` per request, at most `MAX_TAILNET_PEERS + 2` probe tasks (saved, local, tailnet peers), each with at most 2 HTTP calls at once (a peer's name over `https`, its IP over `http`) | no queue: every probe runs at once under `probe_timeout`, after the tailnet query under `tailnet_timeout`; a cancelled request drops the set and aborts them |
 //! | account operations | IPC connections -> gateway `/auth/login`, `/auth/logout` | `ACCOUNT` in flight | admission control: a second `Login` gets `LoginFailure::Busy` at once (`try_acquire`); `Logout` waits for the running one, which is bounded by its deadlines (tailnet check, probe, `account_timeout`) |
 
 use std::{num::NonZeroUsize, sync::Arc};
@@ -60,6 +62,10 @@ pub const DICTATION_AUDIO: usize = 150;
 pub const DICTATION_PARTIALS: usize = 8;
 /// Dictation tasks at once (recording, waiting for the final, or closing).
 pub const DICTATIONS: usize = 1;
+/// Listened-reply audio chunks queued task -> engine (backpressure, `listen.rs`).
+pub const LISTEN_AUDIO: usize = 8;
+/// Listens at once.
+pub const LISTENS: usize = 1;
 /// Account operations (sign-in / sign-out) in flight: one, so two sign-ins cannot race to store.
 pub const ACCOUNT: usize = 1;
 /// Bytes of inbound frames (JSON text length / binary length) queued link -> engine at once

@@ -1,7 +1,9 @@
 //! `GET /events` (gateway 5.0, `client-protocol.md` §16 at 290efa0): the SSE reader and the event
 //! vocabulary, plus the REST bodies of §16 (conversation state, post a message).
 
-use fogar_proto::conversations::{Accepted, ConversationState, PostMessage};
+use fogar_proto::conversations::{
+    Accepted, CANCEL_TURN_ID_MAX, CancelTurn, ConversationState, PostMessage,
+};
 use fogar_proto::events::{Event, MsgState, decode_event};
 use fogar_proto::server::{TurnEndReason, TurnOrigin};
 use fogar_proto::sse::{MAX_EVENT_BYTES, SseItem, SseReader};
@@ -276,7 +278,17 @@ fn unknown_field_is_dropped() {
         Event::TurnEnd(t) => {
             assert_eq!(t.reason, Some(TurnEndReason::Error));
             assert_eq!(t.conversation.as_deref(), Some("c1"));
+            assert_eq!(t.message_id, None);
         }
+        other => panic!("{other:?}"),
+    }
+    // Gateway 5.1.2: the reply's history id; null or not a string is absent.
+    match decode_event(r#"{"type":"turn_end","turn_id":"t","message_id":"m-1"}"#) {
+        Event::TurnEnd(t) => assert_eq!(t.message_id.as_deref(), Some("m-1")),
+        other => panic!("{other:?}"),
+    }
+    match decode_event(r#"{"type":"turn_end","turn_id":"t","message_id":7}"#) {
+        Event::TurnEnd(t) => assert_eq!(t.message_id, None),
         other => panic!("{other:?}"),
     }
     match decode_event(
@@ -398,4 +410,17 @@ fn post_message_shape() {
     );
     let a: Accepted = serde_json::from_str(r#"{"message_id":"run-9","x":1}"#).unwrap();
     assert_eq!(a.message_id, "run-9");
+}
+
+/// 5.1 §16: `{"turn_id"}` only, 1..=64 chars (`CancelTurn` in `admin_schemas.py` at 3f88571).
+#[test]
+fn cancel_turn_shape() {
+    let c = CancelTurn::new("9f3c-turn").unwrap();
+    assert_eq!(
+        serde_json::to_string(&c).unwrap(),
+        r#"{"turn_id":"9f3c-turn"}"#
+    );
+    assert!(CancelTurn::new("").is_none());
+    assert!(CancelTurn::new(&"ñ".repeat(CANCEL_TURN_ID_MAX)).is_some());
+    assert!(CancelTurn::new(&"a".repeat(CANCEL_TURN_ID_MAX + 1)).is_none());
 }

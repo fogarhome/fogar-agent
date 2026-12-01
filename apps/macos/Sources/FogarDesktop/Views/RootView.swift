@@ -4,6 +4,7 @@ import SwiftUI
 /// The main window: the dashboard's sidebar (BarraLateral) and the selected section on the night.
 struct RootView: View {
     @Environment(AgentLink.self) private var link
+    @Environment(Conversacion.self) private var conv
     @Environment(Navegacion.self) private var nav
     @State private var columnas = NavigationSplitViewVisibility.all
 
@@ -26,6 +27,13 @@ struct RootView: View {
             // sidebar widens the section instead of leaving an empty band on the right.
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .modifier(BarraSinFondo())
+            // A reply the person asked to hear plays to the end wherever they go in the app:
+            // the way to stop it is always in the window's toolbar while it sounds.
+            .toolbar {
+                if conv.sonando {
+                    ToolbarItem(placement: .primaryAction) { PararVoz() }
+                }
+            }
         }
         .frame(minWidth: 940, minHeight: 620)
         .background(Color.noche)
@@ -42,6 +50,21 @@ struct RootView: View {
         }
     }
 
+}
+
+/// «Sonando la respuesta · Parar»: stops the reply's voice (any conversation, any section).
+private struct PararVoz: View {
+    @Environment(Conversacion.self) private var conv
+
+    var body: some View {
+        Button { conv.pararEscuchaAhora() } label: {
+            Label("Sonando la respuesta · Parar", systemImage: "stop.fill")
+                .labelStyle(.titleAndIcon)
+        }
+        .buttonStyle(Pildora(pequena: true))
+        .help("Parar la voz de la respuesta")
+        .accessibilityLabel("Parar la voz de la respuesta")
+    }
 }
 
 /// BarraLateral: the word, the sections, and at the foot what the app knows of the agent.

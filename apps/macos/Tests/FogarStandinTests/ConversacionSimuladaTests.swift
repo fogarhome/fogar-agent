@@ -243,4 +243,44 @@ import Testing
         #expect(c.vista.notify_device == nil, "unknown while not connected")
         #expect(c.avisos(false) == .actionRefused(WireActionRefused(reason: .notReady)))
     }
+
+    /// «Escuchar» (v8): loading → playing → nothing; the view echoes the ids sent; one at a time;
+    /// it belongs to the connection that asked; refusals like the core's.
+    @Test func escucharUnaRespuesta() {
+        var c = ConversacionSimulada(ejemplos: true)
+        _ = c.abrir("conv-compra")
+        let pedida = WireListen(conversation: "conv-compra", turn_id: nil, history_id: "compra-26a")
+        #expect(c.escuchar(pedida, conexion: 1) == .listenStarted)
+        #expect(c.vista.listen == WireListenView(conversation: "conv-compra", turn_id: nil, history_id: "compra-26a", state: .loading))
+        c.sonar()
+        #expect(c.vista.listen?.state == .playing)
+        // Starting to dictate stops it.
+        c.mic = .granted
+        #expect(c.empezarToma(conexion: 1, suscrita: true) == .captureStarted)
+        #expect(c.vista.listen == nil)
+        c.acabarEscucha()
+        #expect(c.vista.listen == nil)
+        // A message, or a reply that is not there: unavailable (stays until the next request).
+        #expect(c.escuchar(WireListen(conversation: "conv-compra", turn_id: nil, history_id: "compra-26q"), conexion: 1) == .listenStarted)
+        #expect(c.vista.listen?.state == .unavailable)
+        #expect(c.pararEscucha() == .listenStopped && c.vista.listen == nil)
+        // The connection that asked goes: so does the listen.
+        _ = c.escuchar(pedida, conexion: 2)
+        c.conexionPerdida(2)
+        #expect(c.vista.listen == nil)
+        c.soloLectura = true
+        #expect(c.escuchar(pedida, conexion: 1) == .actionRefused(WireActionRefused(reason: .missingScope)))
+        c.soloLectura = false
+        c.listo = false
+        #expect(c.escuchar(pedida, conexion: 1) == .actionRefused(WireActionRefused(reason: .notReady)))
+        c.listo = true
+        // It belongs to its conversation and plays on when another is opened (or none).
+        _ = c.escuchar(pedida, conexion: 1)
+        _ = c.abrir("conv-serie")
+        #expect(c.vista.id == "conv-serie" && c.vista.listen?.conversation == "conv-compra")
+        _ = c.nueva()
+        #expect(c.vista.listen?.state == .loading)
+        c.sonar()
+        #expect(c.vista.listen?.state == .playing)
+    }
 }

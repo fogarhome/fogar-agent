@@ -25,6 +25,8 @@ mod discovery;
 mod engine;
 mod ipc;
 mod link;
+mod listen;
+
 mod playback;
 mod time;
 

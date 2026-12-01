@@ -25,9 +25,20 @@
 //! `resolve_agent`'s two 422s; `GET`/`PATCH /auth/me` with the person's `notify_client_id`
 //! (only this device is a valid choice: `422 invalid_notify_device`); a push's `audio` reaches
 //! only the `?audio=1` streams of the notification device.
+//! S4 PR 6, literal (5.1.1 `conversation_routes.py::message_speech`): `POST …/messages/{id}/speech`
+//! needs `conversations:write`; the reply is looked up first (404 `message_not_found` unless it
+//! is an assistant message of the history), then the TTS (503 `tts_unavailable` when
+//! `HubConfig::tts` is off); 200 streams PCM16 LE mono 24 kHz, ending cleanly when done or when
+//! the TTS drops mid-way (`speech_cut_after`). Here the voice is a tone of `speech_ms`, sent in
+//! 100 ms pieces at playback pace, each piece an ODD number of bytes but the last (a sample
+//! split across chunks, as a real socket may split it); `speech_stall_after` keeps the stream
+//! open and silent (a stuck TTS whose 30 s cap has not fired).
+//! 5.1 (3f88571, `CancelTurn`, `MessageCreate`): `cancel {"turn_id"}` stops only that turn
+//! (not the open one: `{"cancelled": false}`, and no `cancel_head`); `""` text (or `message`) is
+//! FastAPI's 422 list, whitespace only is `422 empty_message`.
 //! NOT modelled: several devices (one device id, `other_device_send` is a second sender),
 //! private conversations and the home's notification device (`PATCH /home`: every conversation
-//! uses the person's), `push_enabled`, tool calls and `turn_progress`, `/speech`, `speak`,
+//! uses the person's), `push_enabled`, tool calls and `turn_progress`, `speak`,
 //! steering (`absorbed`), the 502/503 send errors, the title cache, OpenClaw without a roster.
 //!
 //! Keep an `EventsHub` handle alive while the routes are in use: the routes hold the hub weakly,
@@ -39,7 +50,7 @@
 //!
 //! Anything the documents do not say is marked GUESSED below.
 
-use super::http::{HookReply, HttpRoutes, RouteHook, SeenRequest};
+use super::http::{HookReply, HttpRoutes, RouteHook, SeenRequest, StreamStep};
 use serde_json::{Value, json};
 use std::{
     collections::VecDeque,
@@ -94,6 +105,56 @@ pub struct HubConfig {
     /// GUESSED misbehaviour switch: deliver `audio` events to streams that did not ask
     /// (`?audio=1`), to test that a client drops them.
     pub audio_to_all: bool,
+    /// `/speech`: the TTS is on (`false`: 503 `tts_unavailable`).
+    pub tts: bool,
+    /// `/speech`: how long the voice of a reply lasts (a tone).
+    pub speech_ms: u64,
+    /// `/speech`: the TTS drops after this many 100 ms pieces (the body just ends).
+    pub speech_cut_after: Option<usize>,
+    /// `/speech`: after this many pieces the stream stays open and silent until the client goes.
+    pub speech_stall_after: Option<usize>,
+    /// Gateway 5.1.2: a `done` `turn_end` names its reply's history id (`message_id`). `false`:
+    /// omitted, as when the reply reaches the history after the run's final.
+    pub turn_end_message_id: bool,
+}
+
+/// `/speech` audio: 24 kHz mono PCM16 LE.
+const SPEECH_RATE_HZ: usize = 24_000;
+/// One `/speech` piece: 100 ms.
+const SPEECH_PIECE: Duration = Duration::from_millis(100);
+
+/// The voice of a reply in the mock: a 440 Hz tone of `ms`, as `(piece bytes, pause)` steps.
+/// Every piece but the last has one byte more than its share, so samples straddle chunks.
+fn speech_script(ms: u64, cut: Option<usize>, stall: Option<usize>) -> Vec<StreamStep> {
+    let samples = SPEECH_RATE_HZ * usize::try_from(ms).unwrap_or(0) / 1000;
+    let mut pcm = Vec::with_capacity(samples * 2);
+    for i in 0..samples {
+        let t = i as f32 / SPEECH_RATE_HZ as f32;
+        let v = (t * 440.0 * std::f32::consts::TAU).sin() * 8000.0;
+        pcm.extend_from_slice(&(v as i16).to_le_bytes());
+    }
+    let share = SPEECH_RATE_HZ / 10 * 2;
+    let mut steps = Vec::new();
+    let mut at = 0;
+    let mut n = 0;
+    while at < pcm.len() {
+        if cut == Some(n) {
+            return steps;
+        }
+        if stall == Some(n) {
+            steps.push(StreamStep::HoldOpen);
+            return steps;
+        }
+        let end = (at + share + 1).min(pcm.len());
+        steps.push(StreamStep::Bytes(pcm[at..end].to_vec()));
+        steps.push(StreamStep::Wait(SPEECH_PIECE));
+        at = end;
+        n += 1;
+    }
+    if stall.is_some_and(|s| s >= n) {
+        steps.push(StreamStep::HoldOpen);
+    }
+    steps
 }
 
 impl Default for HubConfig {
@@ -107,6 +168,11 @@ impl Default for HubConfig {
             device_id: "dev-mac".into(),
             device_name: "Mac".into(),
             audio_to_all: false,
+            tts: true,
+            speech_ms: 1000,
+            speech_cut_after: None,
+            speech_stall_after: None,
+            turn_end_message_id: true,
         }
     }
 }
@@ -398,9 +464,10 @@ impl State {
         self.convs.len() - 1
     }
 
-    fn add_history(&mut self, ix: usize, role: &'static str, text: &str) {
-        let id = Some(self.next_n("hist"));
-        self.push_history(ix, id, role, text);
+    fn add_history(&mut self, ix: usize, role: &'static str, text: &str) -> String {
+        let id = self.next_n("hist");
+        self.push_history(ix, Some(id.clone()), role, text);
+        id
     }
 
     fn push_history(&mut self, ix: usize, id: Option<String>, role: &'static str, text: &str) {
@@ -515,12 +582,16 @@ impl State {
         };
         if let Some(t) = self.convs[ix].turn.take() {
             let reason = t.reason.unwrap_or("done");
-            if reason == "done" {
-                self.add_history(ix, "assistant", &t.text);
-            }
-            self.publish(&json!({
+            let mut ev = json!({
                 "type": "turn_end", "turn_id": t.id, "conversation": conv_id, "reason": reason,
-            }));
+            });
+            if reason == "done" {
+                let id = self.add_history(ix, "assistant", &t.text);
+                if self.cfg.turn_end_message_id {
+                    ev["message_id"] = json!(id);
+                }
+            }
+            self.publish(&ev);
         }
         let more = !self.convs[ix].queue.is_empty();
         self.convs[ix].driver = more;
@@ -698,12 +769,18 @@ impl EventsHub {
         self.st().new_conv(id.into(), "main", Some(title));
     }
 
-    /// History the conversation already has (no events).
-    pub fn seed_history(&self, conv: &str, role: &'static str, text: &str) {
+    /// History the conversation already has (no events); its history id.
+    pub fn seed_history(&self, conv: &str, role: &'static str, text: &str) -> Option<String> {
         let mut st = self.st();
-        if let Some(ix) = st.conv_ix(conv) {
-            st.add_history(ix, role, text);
-        }
+        let ix = st.conv_ix(conv)?;
+        Some(st.add_history(ix, role, text))
+    }
+
+    /// The history id of the newest message of `conv` (tests address `/speech` with it).
+    pub fn last_history_id(&self, conv: &str) -> Option<String> {
+        let st = self.st();
+        let ix = st.conv_ix(conv)?;
+        st.convs[ix].history.back().and_then(|m| m.id.clone())
     }
 
     /// A history message OpenClaw gave no id (`id: null`).
@@ -758,10 +835,14 @@ impl EventsHub {
                 "type": "audio", "turn_id": turn_id, "conversation": conv, "data": "AAAA",
             }));
         }
-        st.add_history(ix, "assistant", text);
-        st.publish(&json!({
+        let id = st.add_history(ix, "assistant", text);
+        let mut ev = json!({
             "type": "turn_end", "turn_id": turn_id, "conversation": conv, "reason": "done",
-        }));
+        });
+        if st.cfg.turn_end_message_id {
+            ev["message_id"] = json!(id);
+        }
+        st.publish(&ev);
     }
 
     /// Ends every open stream (the client sees a clean end; what follows is buffered).
@@ -863,13 +944,18 @@ enum Route<'a> {
     Cancel(&'a str),
     Me,
     UpdateMe,
+    Speech(&'a str, &'a str),
 }
 
 impl Route<'_> {
     fn needs_write(&self) -> bool {
         matches!(
             self,
-            Route::Create | Route::Post(_) | Route::Withdraw(..) | Route::Cancel(_)
+            Route::Create
+                | Route::Post(_)
+                | Route::Withdraw(..)
+                | Route::Cancel(_)
+                | Route::Speech(..)
         )
     }
     /// `current_caller` only: who you are, no scope.
@@ -984,6 +1070,7 @@ impl RouteHook for Hook {
             ("POST", ["conversations", id, "messages"]) => Route::Post(id),
             ("DELETE", ["conversations", id, "messages", m]) => Route::Withdraw(id, m),
             ("POST", ["conversations", id, "cancel"]) => Route::Cancel(id),
+            ("POST", ["conversations", id, "messages", m, "speech"]) => Route::Speech(id, m),
             ("GET", ["auth", "me"]) => Route::Me,
             ("PATCH", ["auth", "me"]) => Route::UpdateMe,
             _ => return None,
@@ -1035,6 +1122,10 @@ impl RouteHook for Hook {
                 let body: Value = serde_json::from_slice(&req.body).unwrap_or(Value::Null);
                 if let Some(r) = body_error(&body, &["agent", "message"]) {
                     return Some(r);
+                }
+                // `min_length=1`: FastAPI's list, before the handler runs.
+                if body["message"] == "" {
+                    return Some(invalid("message"));
                 }
                 let agent = match st.resolve_agent(&body) {
                     Ok(a) => a,
@@ -1093,6 +1184,8 @@ impl RouteHook for Hook {
                 };
                 match body["text"].as_str() {
                     None => detail(422, "invalid_body"),
+                    // `min_length=1`: `""` is FastAPI's list; only spaces is `empty_message`.
+                    Some("") => invalid("text"),
                     Some(t) if t.trim().is_empty() => detail(422, "empty_message"),
                     Some(t) => {
                         if interrupt {
@@ -1129,8 +1222,35 @@ impl RouteHook for Hook {
                 let Some(ix) = st.conv_ix(id) else {
                     return Some(detail(404, "Conversation not found"));
                 };
+                // 5.1 `CancelTurn | None`: no body, or `{"turn_id"?}` (1..=64 chars).
+                let only = if req.body.is_empty() {
+                    None
+                } else {
+                    let body: Value = serde_json::from_slice(&req.body).unwrap_or(Value::Null);
+                    if let Some(r) = body_error(&body, &["turn_id"]) {
+                        return Some(r);
+                    }
+                    match body.get("turn_id") {
+                        None | Some(Value::Null) => None,
+                        Some(Value::String(s)) if (1..=64).contains(&s.chars().count()) => {
+                            Some(s.clone())
+                        }
+                        Some(_) => return Some(invalid("turn_id")),
+                    }
+                };
                 let c = &mut st.convs[ix];
-                let cancelled = if let Some(t) = c.turn.as_mut() {
+                let cancelled = if let Some(want) = only {
+                    // Only THAT turn: if it is no longer the open one, nothing stops (not even
+                    // the next pending message).
+                    match c.turn.as_mut() {
+                        Some(t) if t.id == want => {
+                            t.reason = Some("cancelled");
+                            t.cancel.cancel();
+                            true
+                        }
+                        _ => false,
+                    }
+                } else if let Some(t) = c.turn.as_mut() {
                     t.reason = Some("cancelled");
                     t.cancel.cancel();
                     true
@@ -1146,7 +1266,32 @@ impl RouteHook for Hook {
                 };
                 ok(200, &json!({ "cancelled": cancelled }))
             }
+            Route::Speech(id, mid) => {
+                let Some(ix) = st.conv_ix(id) else {
+                    return Some(detail(404, "Conversation not found"));
+                };
+                let reply = st.convs[ix]
+                    .history
+                    .iter()
+                    .any(|m| m.id.as_deref() == Some(mid) && m.role == "assistant");
+                if !reply {
+                    return Some(detail(404, "message_not_found"));
+                }
+                let cfg = &st.cfg;
+                if !cfg.tts {
+                    return Some(detail(503, "tts_unavailable"));
+                }
+                HookReply::Script {
+                    status: 200,
+                    steps: speech_script(
+                        cfg.speech_ms,
+                        cfg.speech_cut_after,
+                        cfg.speech_stall_after,
+                    ),
+                }
+            }
             Route::Me => ok(200, &st.me_json()),
+
             Route::UpdateMe => {
                 let body: Value = serde_json::from_slice(&req.body).unwrap_or(Value::Null);
                 if let Some(r) = body_error(&body, &["notify_client_id"]) {

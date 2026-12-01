@@ -1,6 +1,8 @@
 //! The single output point (spec S2, «Punto único de salida de audio», Sito 2026-11-19).
 //!
-//! **Rule: Fogar never sounds without something visible on screen.**
+//! **Rule: Fogar never sounds without something visible on screen.** It binds the audio Fogar
+//! plays on its own (notices, pushes). A reply the person asked to hear («Escuchar») plays to the
+//! end whatever the window shows, and through a link drop (Sito 2026-12-01).
 //! - [`PlaybackGate`] is the only owner of the speaker port: `AgentPorts` hands it the
 //!   `AudioSink` and the engine keeps only the gate (archtest R12: no other file names the port).
 //! - A turn's audio reaches the speaker only after the app confirms it is SHOWING that turn
@@ -22,8 +24,8 @@
 //! released, never used, and no open starts while a release still runs.
 //!
 //! **A dead output recovers (issue #25).** Before writing, the gate asks `is_alive()`. A dead
-//! playback is released off the runtime and a new one is opened (lazily, when there is audio to
-//! play) with backoff ([`OPEN_BACKOFF_BASE`] doubling up to [`OPEN_BACKOFF_CAP`]), without
+//! playback is released off the runtime, what waited for it is dropped (as after a failed open)
+//! and a new one is opened (lazily, when there is audio to play) with backoff ([`OPEN_BACKOFF_BASE`] doubling up to [`OPEN_BACKOFF_CAP`]), without
 //! waiting for `SessionDown`. `tts_frames_played` counts only frames a live output accepted (at
 //! least one sample); everything else goes to `tts_samples_dropped`.
 //!
@@ -206,6 +208,13 @@ impl PlaybackGate {
             .map(|t| t.view_id.as_str())
     }
 
+    /// The output accepted some audio of `view_id` (the current or last followed turn).
+    pub(crate) fn played(&self, view_id: &str) -> bool {
+        self.turn
+            .as_ref()
+            .is_some_and(|t| t.view_id == view_id && t.marked == Some(TurnAudio::Played))
+    }
+
     fn seen(&self) -> bool {
         self.turn
             .as_ref()
@@ -269,6 +278,34 @@ impl PlaybackGate {
             Stats::inc(&self.stats.tts_turns_seen);
             self.pump(now);
         }
+        self.rearm(now);
+    }
+
+    /// Samples waiting to sound: queued in the device plus waiting in the gate. The engine
+    /// reads a listened reply's stream only while this is low (backpressure on the stream).
+    pub(crate) fn queued_samples(&self) -> usize {
+        self.device
+            .as_ref()
+            .map_or(0, |d| d.queued_samples())
+            .saturating_add(self.pending.len())
+    }
+
+    /// PCM16 little-endian samples (`pcm.len()` even; the caller carries an odd byte) of the
+    /// turn `turn_seq` (S4 PR 6: a reply listened to on demand).
+    pub(crate) fn on_pcm(&mut self, turn_seq: u16, pcm: &[u8], now: Mono) {
+        self.scratch.clear();
+        self.scratch.extend(pcm.chunks_exact(2).map(|s| {
+            i16::from_le_bytes([
+                s.first().copied().unwrap_or(0),
+                s.get(1).copied().unwrap_or(0),
+            ])
+        }));
+        let n = self.scratch.len();
+        if n == 0 {
+            return;
+        }
+        self.take_frame(turn_seq, n, now);
+        wipe(&mut self.scratch);
         self.rearm(now);
     }
 
@@ -420,6 +457,9 @@ impl PlaybackGate {
                     self.release(d);
                 }
                 self.failures = self.failures.saturating_add(1);
+                // Like a failed open: what waited will not play in time. Kept, it would hold a
+                // listen's stream back (`listen::AHEAD`) for good while the device stays dead.
+                self.drop_confirmed();
                 false
             }
             None => false,
