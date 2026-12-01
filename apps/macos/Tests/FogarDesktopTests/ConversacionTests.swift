@@ -57,21 +57,21 @@ nonisolated func resumen(_ id: String, _ titulo: String?, enMarcha: Bool = false
     @Test func laEscuchaSeEmparejaPorSuId() {
         let vivo = turno("t3", outcome: .done, reply: "Hola")
         let viejo = historia("h7")
-        let suena = WireListenView(turn_id: "t3", history_id: nil, state: .loading)
+        let suena = WireListenView(conversation: "c1", turn_id: "t3", history_id: nil, state: .loading)
         #expect(Conversacion.escucha(de: vivo, en: suena) == .loading)
         #expect(Conversacion.escucha(de: viejo, en: suena) == nil)
-        let deHistoria = WireListenView(turn_id: nil, history_id: "h7", state: .noVoice)
+        let deHistoria = WireListenView(conversation: "c1", turn_id: nil, history_id: "h7", state: .noVoice)
         #expect(Conversacion.escucha(de: viejo, en: deHistoria) == .noVoice)
         #expect(Conversacion.escucha(de: vivo, en: deHistoria) == nil)
         #expect(Conversacion.escucha(de: vivo, en: nil) == nil)
         // The core echoes both ids once it knows the live reply's history id: either one matches.
-        let ambos = WireListenView(turn_id: "t3", history_id: "h9", state: .playing)
+        let ambos = WireListenView(conversation: "c1", turn_id: "t3", history_id: "h9", state: .playing)
         #expect(Conversacion.escucha(de: vivo, en: ambos) == .playing)
         // The live reply re-read as history (no run id any more) still matches by its history id.
         #expect(Conversacion.escucha(de: historia("h9"), en: ambos) == .playing)
         #expect(Conversacion.escucha(de: viejo, en: ambos) == nil)
         // Empty ids never match each other.
-        #expect(Conversacion.escucha(de: historia("h1"), en: WireListenView(turn_id: "", history_id: "", state: .playing)) == nil)
+        #expect(Conversacion.escucha(de: historia("h1"), en: WireListenView(conversation: "c1", turn_id: "", history_id: "", state: .playing)) == nil)
         // The request names history by its history id, a live reply by its run id.
         #expect(Conversacion.peticionEscucha(viejo, en: "c1") == WireListen(conversation: "c1", turn_id: nil, history_id: "h7"))
         #expect(Conversacion.peticionEscucha(vivo, en: "c1") == WireListen(conversation: "c1", turn_id: "t3", history_id: nil))
@@ -703,7 +703,7 @@ nonisolated func agenteConversacion(_ registro: Registro, inicial: WireConversat
             switch req {
             case .listen(let l) where l.turn_id == "t3":
                 registro.anotar(req)
-                return [.listenStarted, .conversation(vista([respuesta], escucha: WireListenView(turn_id: "t3", history_id: nil, state: .playing)))]
+                return [.listenStarted, .conversation(vista([respuesta], escucha: WireListenView(conversation: "c1", turn_id: "t3", history_id: nil, state: .playing)))]
             case .listen:
                 registro.anotar(req)
                 return [.actionRefused(WireActionRefused(reason: .busy))]
@@ -737,7 +737,7 @@ nonisolated func agenteConversacion(_ registro: Registro, inicial: WireConversat
     func ocultarLaConversacionParaLaVoz(desaparece: Bool) async throws {
         let registro = Registro()
         let respuesta = turno("t3", outcome: .done, reply: "Hecho.")
-        let suena = vista([respuesta], escucha: WireListenView(turn_id: "t3", history_id: nil, state: .playing))
+        let suena = vista([respuesta], escucha: WireListenView(conversation: "c1", turn_id: "t3", history_id: nil, state: .playing))
         let base = agenteConversacion(registro, inicial: suena)
         let agent = try FakeAgent { req in
             if case .stopListening = req { registro.anotar(req); return [.listenStopped, .conversation(vista([respuesta]))] }
@@ -764,7 +764,7 @@ nonisolated func agenteConversacion(_ registro: Registro, inicial: WireConversat
     func ocultarConLaPeticionEnCamino(vistaDespues: Bool) async throws {
         let registro = Registro()
         let respuesta = turno("t3", outcome: .done, reply: "Hecho.")
-        let cargando = vista([respuesta], escucha: WireListenView(turn_id: "t3", history_id: nil, state: .loading))
+        let cargando = vista([respuesta], escucha: WireListenView(conversation: "c1", turn_id: "t3", history_id: nil, state: .loading))
         let base = agenteConversacion(registro, inicial: vista([respuesta]))
         let agent = try FakeAgent(pausa: { if case .listen = $0 { .milliseconds(400) } else { nil } }) { req in
             switch req {
@@ -798,7 +798,7 @@ nonisolated func agenteConversacion(_ registro: Registro, inicial: WireConversat
     @Test func ocultarAntesDeQueLlegueCargando() async throws {
         let registro = Registro()
         let respuesta = turno("t3", outcome: .done, reply: "Hecho.")
-        let cargando = vista([respuesta], escucha: WireListenView(turn_id: "t3", history_id: nil, state: .loading))
+        let cargando = vista([respuesta], escucha: WireListenView(conversation: "c1", turn_id: "t3", history_id: nil, state: .loading))
         let base = agenteConversacion(registro, inicial: vista([respuesta]))
         let agent = try FakeAgent { req in
             switch req {

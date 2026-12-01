@@ -162,13 +162,16 @@ public enum WireListenState: String, Codable, Sendable, Equatable, Hashable {
 	case failed
 }
 
-/// The reply being listened to (v8), as the `listen` request named it.
+/// The reply being listened to (v8): its conversation (not necessarily the open one: it plays
+/// on when another is opened) and its entry's ids there.
 public struct WireListenView: Codable, Sendable, Equatable, Hashable {
+	public let conversation: String
 	public let turn_id: String?
 	public let history_id: String?
 	public let state: WireListenState
 
-	public init(turn_id: String?, history_id: String?, state: WireListenState) {
+	public init(conversation: String, turn_id: String?, history_id: String?, state: WireListenState) {
+		self.conversation = conversation
 		self.turn_id = turn_id
 		self.history_id = history_id
 		self.state = state
@@ -190,7 +193,7 @@ public struct WireConversation: Codable, Sendable, Equatable, Hashable {
 	public let notify_device: Bool?
 	public let has_older: Bool
 	public let older_from: String?
-	/// The reply being listened to (v8); `null` = none.
+	/// The reply being listened to (v8), in any conversation (not only `id`); `null` = none.
 	public let listen: WireListenView?
 
 	public init(id: String?, activity: WireActivity, live: String, draft: String?, entries: [WireEntry], mic: WireMic, transcriber: WireService, notice: WireNotice?, read_only: Bool, agents: [String], default_agent: String?, notify_device: Bool?, has_older: Bool, older_from: String?, listen: WireListenView?) {

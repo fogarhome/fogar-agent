@@ -249,14 +249,14 @@ public struct ConversacionSimulada: Sendable {
             guard case .turn(let t) = $0, t.outcome != nil, !t.reply.isEmpty else { return false }
             return l.history_id.map { $0 == t.history_id } ?? (l.turn_id == t.turn_id && !t.turn_id.isEmpty)
         }
-        escucha = WireListenView(turn_id: l.turn_id, history_id: l.history_id, state: hay ? .loading : .unavailable)
+        escucha = WireListenView(conversation: l.conversation, turn_id: l.turn_id, history_id: l.history_id, state: hay ? .loading : .unavailable)
         escuchaDe = conexion
         return .listenStarted
     }
 
     /// The voice is ready: it plays.
     public mutating func sonar() {
-        if let e = escucha, e.state == .loading { escucha = WireListenView(turn_id: e.turn_id, history_id: e.history_id, state: .playing) }
+        if let e = escucha, e.state == .loading { escucha = WireListenView(conversation: e.conversation, turn_id: e.turn_id, history_id: e.history_id, state: .playing) }
     }
 
     /// Playback ended: nothing is listened to.

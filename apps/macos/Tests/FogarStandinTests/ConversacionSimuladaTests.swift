@@ -251,7 +251,7 @@ import Testing
         _ = c.abrir("conv-compra")
         let pedida = WireListen(conversation: "conv-compra", turn_id: nil, history_id: "compra-26a")
         #expect(c.escuchar(pedida, conexion: 1) == .listenStarted)
-        #expect(c.vista.listen == WireListenView(turn_id: nil, history_id: "compra-26a", state: .loading))
+        #expect(c.vista.listen == WireListenView(conversation: "conv-compra", turn_id: nil, history_id: "compra-26a", state: .loading))
         c.sonar()
         #expect(c.vista.listen?.state == .playing)
         c.acabarEscucha()
