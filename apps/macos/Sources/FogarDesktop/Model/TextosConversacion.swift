@@ -67,6 +67,12 @@ extension Textos {
         }
     }
 
+    /// The start of a reply, to say which one a button is about (VoiceOver).
+    static func inicio(_ s: String) -> String {
+        let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
+        return t.count > 60 ? String(t.prefix(60)) + "…" : t
+    }
+
     static let avisosEnEsteMac = "Recibir avisos en este Mac"
     static let avisosVozDespues = "Cuando Fogar te escriba por su cuenta, lo verás en la conversación. La voz de los avisos llegará más adelante."
     static let avisosSinSaber = "Sin conexión con Fogar no se sabe si este Mac recibe los avisos."

@@ -85,8 +85,10 @@ final class Conversacion {
     /// The system's microphone prompt may be open: no second request meanwhile.
     private(set) var pidiendoPermiso = false
     /// Whether the conversation is on screen (section selected, window visible): Esc and Return
-    /// only end a take then.
-    var aLaVista = false
+    /// only end a take then. Out of sight, no voice plays (`pararVozOculta`).
+    var aLaVista = false {
+        didSet { if oldValue && !aLaVista { pararVozOculta() } }
+    }
     /// The draft last copied into the box, so the same draft is not copied twice.
     @ObservationIgnored private var ultimoBorrador: String?
     /// Bumped when the draft lands in the box (the view focuses the field).
@@ -367,13 +369,13 @@ final class Conversacion {
         return WireListen(conversation: conversacion, turn_id: t.turn_id, history_id: nil)
     }
 
-    /// What the view's `listen` says of reply `t`: it echoes the id the request named.
+    /// What the view's `listen` says of reply `t`. The core echoes the live run id (if any) and
+    /// the history id it plays (once known): either one names the row.
     static func escucha(de t: WireTurn, en l: WireListenView?) -> WireListenState? {
         guard let l else { return nil }
-        let pedida = peticionEscucha(t, en: "")
-        if let h = l.history_id, !h.isEmpty { return h == pedida.history_id ? l.state : nil }
-        if let id = l.turn_id, !id.isEmpty { return id == pedida.turn_id ? l.state : nil }
-        return nil
+        let porTurno = !t.turn_id.isEmpty && t.turn_id == l.turn_id
+        let porHistoria = t.history_id.map { !$0.isEmpty && $0 == l.history_id } ?? false
+        return porTurno || porHistoria ? l.state : nil
     }
 
     func escucha(de t: WireTurn) -> WireListenState? { vivo ? Self.escucha(de: t, en: vista?.listen) : nil }
@@ -540,6 +542,13 @@ final class Conversacion {
         case .abriendo, .abierta: terminar(.review)
         default: break
         }
+        pararVozOculta()
+    }
+
+    /// Nothing sounds without the conversation on screen: a voice loading or playing stops.
+    private func pararVozOculta() {
+        guard vivo, let e = vista?.listen?.state, e == .loading || e == .playing else { return }
+        pararEscuchaAhora()
     }
 
     /// The answer to `capture_start`.
