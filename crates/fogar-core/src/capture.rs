@@ -140,15 +140,17 @@ fn permission_allows(query: Support, p: MicPermission) -> Result<(), CaptureRefu
 /// The device closes in flight of one audio gate, each with its core-side deadline
 /// ([`CLOSE_DEADLINE`]). Shared by the capture and the playback gate.
 #[derive(Debug, Default)]
-pub(crate) struct Releases(Vec<(AbortHandle, Mono)>);
+/// Each entry: the close task, when it started, and whether it was already aborted (then it
+/// only waits to be reaped and no longer has a deadline: `next` must not wake for it again).
+pub(crate) struct Releases(Vec<(AbortHandle, Mono, bool)>);
 
 impl Releases {
     pub(crate) fn push(&mut self, job: AbortHandle, now: Mono) {
-        self.0.push((job, now));
+        self.0.push((job, now, false));
     }
     /// A job finished: `true` if it was one of the closes (now forgotten).
     pub(crate) fn finished(&mut self, id: tokio::task::Id) -> bool {
-        let Some(i) = self.0.iter().position(|(j, _)| j.id() == id) else {
+        let Some(i) = self.0.iter().position(|(j, ..)| j.id() == id) else {
             return false;
         };
         self.0.swap_remove(i);
@@ -161,15 +163,17 @@ impl Releases {
     pub(crate) fn due(&self) -> Option<Mono> {
         self.0
             .iter()
-            .map(|(_, since)| since.saturating_add(CLOSE_DEADLINE))
+            .filter(|(.., aborted)| !aborted)
+            .map(|(_, since, _)| since.saturating_add(CLOSE_DEADLINE))
             .min()
     }
     /// Aborts every close past its deadline; each comes back from the `JoinSet` as cancelled
     /// (and is then [`Releases::finished`]).
-    pub(crate) fn abort_due(&self, now: Mono) {
-        for (job, since) in &self.0 {
-            if now >= since.saturating_add(CLOSE_DEADLINE) {
+    pub(crate) fn abort_due(&mut self, now: Mono) {
+        for (job, since, aborted) in &mut self.0 {
+            if !*aborted && now >= since.saturating_add(CLOSE_DEADLINE) {
                 job.abort();
+                *aborted = true;
             }
         }
     }
@@ -699,6 +703,15 @@ impl CaptureGate {
         };
         let (capture, stream) = match result {
             Ok(opened) => opened,
+            // The device is still stopping (e.g. the build of an open abandoned a moment ago):
+            // transient, an honest `Busy` without backoff (review M2 of #31).
+            Err(Some(AudioError::DeviceBusy)) => {
+                self.count_refusal(CaptureRefusal::Busy);
+                return GateEvent::Refused {
+                    reply,
+                    why: CaptureRefusal::Busy,
+                };
+            }
             Err(e) => {
                 self.open_failed(now);
                 let why = match e {
@@ -956,13 +969,16 @@ mod tests {
         assert!(g.close(t0, CaptureRefusal::Busy).is_some());
         let (_o2, mut a2) = start(&mut g, &clock).await;
         assert!(a2.try_recv().is_err(), "waiting for the close");
+        let mut wakes = 0;
         let opened = loop {
             match g.next(&clock).await {
-                GateEvent::Nothing => continue,
+                GateEvent::Nothing => wakes += 1,
                 GateEvent::Opened { reply } => break reply,
                 other => panic!("{other:?}"),
             }
         };
+        // Deadline (abort), the aborted close reaped: no spin on the aborted entry (review L1).
+        assert!(wakes <= 2, "next() woke {wakes} times");
         opened.send(Ok(())).unwrap();
         assert_eq!(clock.now().saturating_since(t0), CLOSE_DEADLINE);
         assert_eq!((mic.opens(), mic.closes()), (2, 0));
@@ -1055,6 +1071,26 @@ mod tests {
         }
         assert!(matches!(g.next(&clock).await, GateEvent::Nothing));
         assert!(!mic.is_open());
+    }
+
+    /// Review M2 of #31: an open answered `DeviceBusy` (the device of an abandoned open still
+    /// stopping) is an honest `Busy`, with no backoff: the next press opens.
+    #[tokio::test(start_paused = true)]
+    async fn a_busy_device_is_refused_busy_without_backoff() {
+        let mic = FakeMic::healthy();
+        let (mut g, stats) = gate(Arc::new(mic.clone()));
+        let clock = TestClock::new();
+        mic.set_busy(true);
+        let (_o1, _a1) = start(&mut g, &clock).await;
+        match g.next(&clock).await {
+            GateEvent::Refused { why, .. } => assert_eq!(why, CaptureRefusal::Busy),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(stats.snapshot().captures_refused_busy, 1);
+        mic.set_busy(false);
+        let (_o2, _a2) = start(&mut g, &clock).await;
+        assert!(matches!(g.next(&clock).await, GateEvent::Opened { .. }));
+        assert!(mic.is_open());
     }
 
     /// The connection leaves while the open is still pending: the take is abandoned and the

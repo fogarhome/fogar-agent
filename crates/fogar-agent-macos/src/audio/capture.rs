@@ -177,6 +177,9 @@ fn body(ctx: Ctx<()>, sink: EventSink<AudioChunk>) {
     }
     // 0.18: streams do not auto-start.
     if let Err(e) = b.stream.play() {
+        // The stream goes BEFORE the report: the `Ctx` must outlive every CoreAudio call, so
+        // the owner never mistakes a thread still tearing down for one that ended.
+        drop(b);
         return ctx.start_failed(map_cpal(&e, None));
     }
     if !ctx.ready(()) {

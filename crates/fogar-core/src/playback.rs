@@ -556,11 +556,16 @@ impl PlaybackGate {
     }
 
     fn open_failed(&mut self, now: Mono) {
+        self.backoff_busy(now);
+        // What waited for this device will not play in time.
+        self.drop_confirmed();
+    }
+
+    /// A failed open that keeps what waits (the device was only busy).
+    fn backoff_busy(&mut self, now: Mono) {
         Stats::inc(&self.stats.playback_open_failures);
         self.failures = self.failures.saturating_add(1);
         self.retry_at = Some(now.saturating_add(self.backoff()));
-        // What waited for this device will not play in time.
-        self.drop_confirmed();
     }
 
     /// Confirmed audio that waited for the device is lost (failed or late open, no output).
@@ -726,6 +731,13 @@ impl PlaybackGate {
         }
         let wanted = self.open_job.take().is_some_and(|o| o.wanted);
         let result = match j {
+            // The output is still stopping (e.g. an open abandoned a moment ago): transient.
+            // Back off, but keep what waits for it (review M2 of #31); bounded by the turn's
+            // own limits.
+            Ok((_, Job::Opened(Err(AudioError::DeviceBusy)))) if wanted => {
+                self.backoff_busy(now);
+                return;
+            }
             Ok((_, Job::Opened(r))) => r.ok(),
             // A panicking adapter during an open: a failed open.
             Ok((_, Job::Released)) | Err(_) => None,
@@ -841,6 +853,24 @@ mod tests {
         let snap = spk.snapshot();
         assert_eq!((snap.open_calls, snap.opens, snap.open_now), (1, 0, 0));
         assert_eq!(stats.snapshot().playback_opens, 0, "never used");
+    }
+
+    /// Review M2 of #31: an output still stopping (`DeviceBusy`) backs off but keeps the
+    /// confirmed audio waiting, which plays once the device opens.
+    #[tokio::test(start_paused = true)]
+    async fn a_busy_output_keeps_the_waiting_audio() {
+        let spk = FakeSpeaker::healthy();
+        spk.set_busy(true);
+        let clock = TestClock::new();
+        let (mut g, stats) = confirmed_frame(spk.clone(), &clock);
+        g.next(&clock).await;
+        let s = stats.snapshot();
+        assert_eq!((s.playback_open_failures, s.tts_samples_dropped), (1, 0));
+        spk.set_busy(false);
+        while spk.snapshot().played == 0 {
+            g.next(&clock).await;
+        }
+        assert_eq!(spk.snapshot().played, 480, "the waiting frame played");
     }
 
     /// A speaker whose playbacks have the wrong format and whose close never resolves by

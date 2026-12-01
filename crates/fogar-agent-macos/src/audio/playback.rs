@@ -249,6 +249,8 @@ fn body(ctx: Ctx<Ready>, shared: Arc<PlaybackShared>) {
         return; // abandoned: the stream drops here, unstarted
     }
     if let Err(e) = stream.play() {
+        // The stream goes BEFORE the report (see `capture::body`).
+        drop(stream);
         return ctx.start_failed(map_cpal(&e, None));
     }
     if ctx.ready(Ready {

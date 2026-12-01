@@ -162,25 +162,24 @@ impl Worker {
     pub(crate) async fn close(mut self) {
         drop(self.stop.take());
         let _ = tokio::time::timeout(JOIN_DEADLINE, &mut self.done).await;
-        // `Drop` now joins the ended thread, or detaches one that did not stop in time.
+        // `Drop` now lets the ended thread exit, or detaches one that did not stop in time.
     }
 
-    /// Never blocks: signals stop; joins a thread that already ended (its `Ctx` is gone, so
-    /// the join only waits for the thread to exit), else detaches it (counted): it ends on its
-    /// own once the OS call returns, and keeps the direction in flight until then.
+    /// Never blocks, never joins: signals stop and lets the thread go. One that still holds its
+    /// `Ctx` is detached and counted: it ends on its own once the OS call returns, and keeps
+    /// the direction in flight until then. One whose `Ctx` is gone has made its last device
+    /// call (bodies drop the stream before the `Ctx`) and only has to exit.
     fn let_go(&mut self) {
         drop(self.stop.take());
         let Some(t) = self.thread.take() else { return };
-        match self.done.try_recv() {
-            Err(oneshot::error::TryRecvError::Empty) => {
-                COUNTERS.threads_detached.fetch_add(1, Ordering::Relaxed);
-                orphan(&self.owner, self.dir);
-                drop(t);
-            }
-            _ => {
-                let _ = t.join();
-            }
+        if matches!(
+            self.done.try_recv(),
+            Err(oneshot::error::TryRecvError::Empty)
+        ) {
+            COUNTERS.threads_detached.fetch_add(1, Ordering::Relaxed);
+            orphan(&self.owner, self.dir);
         }
+        drop(t);
     }
 }
 
@@ -259,7 +258,9 @@ where
             thread: Some(thread),
         }),
     };
-    let reported = tokio::time::timeout(deadline, ready_rx.recv()).await;
+    // One deadline for the whole open, the wait for a failed thread included (port `OPEN_MAX`).
+    let end = tokio::time::Instant::now() + deadline;
+    let reported = tokio::time::timeout_at(end, ready_rx.recv()).await;
     let (err, worker) = match reported {
         Ok(Some(Ok(r))) => {
             let Some(worker) = pending.keep() else {
@@ -282,7 +283,8 @@ where
         ),
     };
     if let Some(w) = worker {
-        w.close().await;
+        // Out of time: dropped instead (never blocks; detached if it had not ended).
+        let _ = tokio::time::timeout_at(end, w.close()).await;
     }
     Err(err)
 }

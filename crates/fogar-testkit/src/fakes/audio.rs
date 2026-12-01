@@ -62,6 +62,8 @@ struct MicState {
     opens: u32,
     /// `close` futures that resolved.
     closes: u32,
+    /// Opens answer `DeviceBusy` (a device still stopping).
+    busy: bool,
     permission: MicPermission,
     /// What "the person" answers when the OS prompts.
     answer: MicPermission,
@@ -77,6 +79,7 @@ impl MicState {
             open_calls: 0,
             opens: 0,
             closes: 0,
+            busy: false,
             permission,
             answer: MicPermission::Granted,
             requests: 0,
@@ -162,6 +165,10 @@ impl FakeMic {
     /// `open` calls whose future was created (resolved, pending or abandoned).
     pub fn open_calls(&self) -> u32 {
         self.state.lock().unwrap().open_calls
+    }
+    /// While `true`, opens resolve to `DeviceBusy` (an abandoned device still stopping).
+    pub fn set_busy(&self, busy: bool) {
+        self.state.lock().unwrap().busy = busy;
     }
     /// `close` futures that resolved.
     pub fn closes(&self) -> u32 {
@@ -255,6 +262,9 @@ impl AudioSource for FakeMic {
             wait(delays.open).await;
             let (tx, rx) = event_channel(capacity);
             let mut st = state.lock().unwrap();
+            if st.busy {
+                return Err(AudioError::DeviceBusy);
+            }
             st.sink = Some(tx);
             st.opens += 1;
             drop(st);
@@ -298,6 +308,8 @@ struct SpeakerState {
     killed_upto: u32,
     /// New playbacks open already dead (`set_open_dead`).
     open_dead: bool,
+    /// Opens answer `DeviceBusy` (`set_busy`).
+    busy: bool,
 }
 
 /// Fake speaker with a bounded buffer of `capacity` samples. Nothing "plays" by itself: the test
@@ -365,6 +377,10 @@ impl FakeSpeaker {
         let mut st = self.state.lock().unwrap();
         st.killed_upto = st.opens;
         st.queued = 0;
+    }
+    /// While `true`, opens resolve to `DeviceBusy` (an abandoned output still stopping).
+    pub fn set_busy(&self, busy: bool) {
+        self.state.lock().unwrap().busy = busy;
     }
     /// While `true`, every new playback opens dead (a device that stays broken: reopen backoff).
     pub fn set_open_dead(&self, dead: bool) {
@@ -503,6 +519,9 @@ impl AudioSink for FakeSpeaker {
             // Dropped while waiting: the output was never opened.
             wait(delays.open).await;
             let mut st = state.lock().unwrap();
+            if st.busy {
+                return Err(AudioError::DeviceBusy);
+            }
             st.opens += 1;
             st.open_now += 1;
             st.queued = 0;

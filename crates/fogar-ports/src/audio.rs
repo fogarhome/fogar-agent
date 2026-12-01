@@ -20,10 +20,11 @@
 //!   listening. This is what lets the core give up an open nobody waits for (consent: a take
 //!   abandoned while opening never records).
 //! - **Close vs drop.** `close(self: Box<Self>)` stops the device and resolves once it is
-//!   stopped (within [`CLOSE_MAX`]). Dropping a handle (or a `close` future) instead NEVER
-//!   blocks: it only signals the device to stop, which then ends on its own, still bounded. Until
-//!   it has, a new `open` of that direction may fail with `DeviceBusy`; the core closes, so it
-//!   never meets that.
+//!   stopped, or at [`CLOSE_MAX`] if the OS call is stuck (the adapter then abandons it).
+//!   Dropping a handle (or a `close` or `open` future) instead NEVER blocks: it only signals the
+//!   device to stop, which then ends on its own. Until it has, a new `open` of that direction
+//!   may fail with `DeviceBusy`: a transient answer, which the core treats as busy (no backoff
+//!   for capture), never as a missing device.
 //!
 //! How Windows/Linux would do this: cpal over WASAPI / ALSA-PipeWire behind the same adapter
 //! shape (OS thread + ring + chunker); permission is a no-op `Granted` on Linux and the
