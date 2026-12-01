@@ -41,6 +41,15 @@ pub(crate) const AHEAD: usize = 2 * fogar_proto::audio::TTS_RATE_HZ as usize;
 /// ... and looks again this often while it holds more.
 pub(crate) const POLL: Duration = Duration::from_millis(250);
 
+/// What a listen's task sends the engine, in order.
+#[derive(Debug)]
+pub(crate) enum Piece {
+    /// A live reply's history id, found in the history (the view names it from then on).
+    Found(String),
+    /// Whole PCM16 LE samples.
+    Pcm(Vec<u8>),
+}
+
 /// How a listen ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Outcome {
@@ -70,7 +79,7 @@ pub(crate) struct Task<C, H> {
     pub(crate) message: Option<PathId>,
     pub(crate) reply: String,
     pub(crate) seq: u64,
-    pub(crate) audio: mpsc::Sender<(u64, Vec<u8>)>,
+    pub(crate) audio: mpsc::Sender<(u64, Piece)>,
     pub(crate) http_timeout: Duration,
 }
 
@@ -99,7 +108,13 @@ impl<C: Clock, H: GatewayHttp> Task<C, H> {
         let message = match &self.message {
             Some(m) => m.clone(),
             None => match self.find().await {
-                Ok(Some(m)) => m,
+                Ok(Some(m)) => {
+                    let found = Piece::Found(m.as_str().to_owned());
+                    if self.audio.send((self.seq, found)).await.is_err() {
+                        return Outcome::OwnerGone;
+                    }
+                    m
+                }
                 Ok(None) => return Outcome::Unavailable,
                 Err(o) => return o,
             },
@@ -137,7 +152,7 @@ impl<C: Clock, H: GatewayHttp> Task<C, H> {
                 continue;
             }
             // Backpressure: waits for the engine (which reads as the speaker drains).
-            if self.audio.send((self.seq, pcm)).await.is_err() {
+            if self.audio.send((self.seq, Piece::Pcm(pcm))).await.is_err() {
                 return Outcome::OwnerGone;
             }
             sounded = true;

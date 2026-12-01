@@ -277,12 +277,15 @@ struct Dictation {
 /// The reply being listened to.
 struct Listening {
     seq: u64,
-    /// As the `Listen` named it (the view echoes it).
+    /// The matched entry's live turn id, and the history id `/speech` uses (`None` while a live
+    /// reply's is still being looked up). The view shows both: the app matches either.
     turn_id: Option<String>,
     history_id: Option<String>,
     state: ListenState,
     /// The task ended (its audio may still be sounding).
     ended: bool,
+    /// ... cut or stalled after some audio (counted failed once it played out).
+    cut: bool,
     task: AbortHandle,
 }
 
@@ -350,8 +353,8 @@ struct State {
     listen: Option<Listening>,
     listens: JoinSet<(u64, listen::Outcome)>,
     listen_seq: u64,
-    listen_rx: mpsc::Receiver<(u64, Vec<u8>)>,
-    listen_tx: mpsc::Sender<(u64, Vec<u8>)>,
+    listen_rx: mpsc::Receiver<(u64, listen::Piece)>,
+    listen_tx: mpsc::Sender<(u64, listen::Piece)>,
 }
 
 fn decode<T: serde::de::DeserializeOwned>(r: &HttpReply) -> Option<T> {
@@ -475,7 +478,7 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
                 }
                 Some((take, text)) = st.partials_rx.recv() => self.on_partial(&mut st, take, &text),
                 // A listened reply's audio, read only while the speaker has room (backpressure).
-                Some((seq, pcm)) = st.listen_rx.recv(), if room => self.on_listen_pcm(&mut st, seq, &pcm),
+                Some((seq, piece)) = st.listen_rx.recv(), if room => self.on_listen_piece(&mut st, seq, piece),
                 Some(done) = st.listens.join_next(), if !st.listens.is_empty() => {
                     // An aborted (replaced, stopped) listen ends with a `JoinError`: nothing to do.
                     if let Ok((seq, out)) = done {
@@ -1715,14 +1718,14 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
             .clone()
             .filter(|_| st.online)
             .ok_or(ActionRefusal::NotReady)?;
-        let (hist, text) = self
+        let (live, hist, text) = self
             .chat
             .borrow()
             .finished_reply(&conversation, turn_id.as_deref(), history_id.as_deref())
             .ok_or(ActionRefusal::NotReady)?;
         let conv = PathId::new(&conversation).ok_or(ActionRefusal::NotReady)?;
-        let message = match hist {
-            Some(h) => Some(PathId::new(&h).ok_or(ActionRefusal::NotReady)?),
+        let message = match &hist {
+            Some(h) => Some(PathId::new(h).ok_or(ActionRefusal::NotReady)?),
             None => None,
         };
         self.stop_listen(st);
@@ -1748,10 +1751,11 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
         st.playback.visible(&key, now);
         st.listen = Some(Listening {
             seq,
-            turn_id,
-            history_id,
+            turn_id: live,
+            history_id: hist,
             state: ListenState::Loading,
             ended: false,
+            cut: false,
             task,
         });
         Stats::inc(&self.stats.listens_started);
@@ -1779,16 +1783,24 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
             .send_if_modified(|v| conversation::set_listen(v, l));
     }
 
-    fn on_listen_pcm(&self, st: &mut State, seq: u64, pcm: &[u8]) {
+    fn on_listen_piece(&self, st: &mut State, seq: u64, piece: listen::Piece) {
         let Some(l) = st.listen.as_mut().filter(|l| l.seq == seq) else {
             return; // a replaced listen's late audio
+        };
+        let pcm = match piece {
+            listen::Piece::Found(h) => {
+                l.history_id = Some(conversation::bounded(&h).to_owned());
+                self.publish_listen(st);
+                return;
+            }
+            listen::Piece::Pcm(pcm) => pcm,
         };
         if !matches!(l.state, ListenState::Loading | ListenState::Playing) {
             return;
         }
         let first = l.state == ListenState::Loading;
         l.state = ListenState::Playing;
-        st.playback.on_pcm(gate_seq(seq), pcm, self.clock.now());
+        st.playback.on_pcm(gate_seq(seq), &pcm, self.clock.now());
         if first {
             self.publish_listen(st);
         }
@@ -1805,9 +1817,11 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
                 return;
             }
             O::Ended { sounded: true } => None,
-            // Cut or stalled after some sound: what came plays out, counted.
+            // Cut or stalled after some sound: what came plays out, counted then.
             O::Failed { sounded: true } => {
-                Stats::inc(&self.stats.listens_failed);
+                if let Some(l) = st.listen.as_mut() {
+                    l.cut = true;
+                }
                 None
             }
             O::Ended { sounded: false } | O::Failed { sounded: false } => Some(ListenState::Failed),
@@ -1835,17 +1849,30 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
         }
     }
 
-    /// A listened reply whose stream ended goes idle once all of it sounded.
+    /// A listened reply whose stream ended goes idle once all of it sounded; `Failed` if the
+    /// output accepted none of it (no device, or it dropped everything).
     fn listen_tick(&self, st: &mut State) {
-        let done = st.listen.as_ref().is_some_and(|l| {
-            l.ended && matches!(l.state, ListenState::Loading | ListenState::Playing)
-        }) && st.listen_rx.is_empty()
+        let Some(l) = st.listen.as_ref() else {
+            return;
+        };
+        let done = l.ended
+            && matches!(l.state, ListenState::Loading | ListenState::Playing)
+            && st.listen_rx.is_empty()
             && !st.playback.playing();
-        if done {
-            st.listen = None;
-            st.playback.follow(None, self.clock.now());
-            self.publish_listen(st);
+        if !done {
+            return;
         }
+        let heard = st.playback.played(&listen_key(l.seq));
+        if l.cut || !heard {
+            Stats::inc(&self.stats.listens_failed);
+        }
+        st.playback.follow(None, self.clock.now());
+        if heard {
+            st.listen = None;
+        } else if let Some(l) = st.listen.as_mut() {
+            l.state = ListenState::Failed;
+        }
+        self.publish_listen(st);
     }
 
     /// While the speaker is full and audio waits, look again soon (the read branch is off).

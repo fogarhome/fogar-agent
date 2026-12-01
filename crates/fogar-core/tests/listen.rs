@@ -8,12 +8,25 @@
 mod common;
 use common::*;
 use fogar_ports::ipc::{
-    ActionRefusal, IpcRequest, IpcResponse, ListenState, ListenView, TurnView, UserText, ViewEntry,
+    ActionRefusal, CaptureGesture, CaptureThen, IPC_VERSION, IpcRequest, IpcResponse, ListenState,
+    ListenView, TurnView, UserText, ViewEntry,
 };
-use fogar_testkit::{FakeIpcClient, MockConfig};
+use fogar_testkit::{FakeIpcClient, FakeSpeaker, MockConfig};
 use std::time::Duration;
 
 const SECOND: usize = 24_000;
+/// The listen's idle deadline (`listen::IDLE`).
+const IDLE: Duration = Duration::from_secs(35);
+
+/// The mock's voice: a 440 Hz tone, PCM16 at 24 kHz (as `fogar-testkit`'s `speech_script`).
+fn tone(samples: usize) -> Vec<i16> {
+    (0..samples)
+        .map(|i| {
+            let t = i as f32 / SECOND as f32;
+            ((t * 440.0 * std::f32::consts::TAU).sin() * 8000.0) as i16
+        })
+        .collect()
+}
 
 async fn subscribe(rig: &Rig) -> FakeIpcClient {
     let mut c = rig.ipc.as_ref().unwrap().client().await;
@@ -37,7 +50,15 @@ async fn answer(c: &mut FakeIpcClient, r: IpcRequest) -> Option<IpcResponse> {
 /// A rig whose conversation `c-1` has `hola` / `Hola, Sito.` in its history, open on screen.
 /// Returns the reply's history id.
 async fn open_rig(tune: impl FnOnce(&fogar_testkit::EventsHub)) -> (Rig, FakeIpcClient, String) {
+    open_rig_with(FakeSpeaker::healthy(), tune).await
+}
+
+async fn open_rig_with(
+    speaker: FakeSpeaker,
+    tune: impl FnOnce(&fogar_testkit::EventsHub),
+) -> (Rig, FakeIpcClient, String) {
     let mut b = RigBuilder::fake(MockConfig::default());
+    b.speaker = speaker;
     b.with_ipc = true;
     b.hub.seed_conversation("c-1", "Serie");
     b.hub.seed_history("c-1", "user", "hola");
@@ -101,7 +122,11 @@ async fn listen_plays_the_reply_then_goes_idle() {
         rig.speaker.played_samples().len() == SECOND
     })
     .await;
-    assert!(rig.speaker.played_samples().iter().any(|s| s.abs() > 1000));
+    assert_eq!(
+        rig.speaker.played_samples(),
+        tone(SECOND),
+        "the samples, in order"
+    );
     // Still sounding until the speaker drained.
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert_eq!(state(&rig), Some(ListenState::Playing));
@@ -309,20 +334,24 @@ async fn a_cut_stream_plays_what_came_and_a_stalled_one_gives_up() {
     .await;
     rig.speaker.drain();
     eventually(Duration::from_secs(5), || state(&rig).is_none()).await;
-    // Stalled after two pieces: the idle deadline (35 s) ends it; what came played.
+    // Stalled after two pieces (4801 whole samples): the idle deadline ends it, counted from the
+    // last byte; what came played (the speaker is drained, so only the deadline holds it).
     rig.hub.set_config(|c| {
         c.speech_cut_after = None;
         c.speech_stall_after = Some(2);
     });
+    let before = rig.speaker.played_samples().len();
     answer(&mut c, by_history(&reply)).await;
     eventually(Duration::from_secs(5), || {
-        state(&rig) == Some(ListenState::Playing)
+        rig.speaker.played_samples().len() == before + 2 * 2400 + 1
     })
     .await;
-    tokio::time::sleep(Duration::from_secs(30)).await;
-    assert_eq!(state(&rig), Some(ListenState::Playing), "still waiting");
+    let t0 = tokio::time::Instant::now();
     rig.speaker.drain();
-    eventually(Duration::from_secs(10), || state(&rig).is_none()).await;
+    tokio::time::sleep_until(t0 + IDLE - Duration::from_millis(200)).await;
+    assert_eq!(state(&rig), Some(ListenState::Playing), "still waiting");
+    tokio::time::sleep_until(t0 + IDLE + Duration::from_millis(200)).await;
+    assert_eq!(state(&rig), None, "given up at the idle deadline");
     assert_eq!(rig.routes.disconnects(), 1, "the stalled stream was closed");
     let s = rig.health.snapshot().stats;
     assert_eq!((s.listens_started, s.listens_failed), (2, 1));
@@ -342,6 +371,163 @@ async fn missing_scope_makes_the_account_read_only() {
     assert_eq!(
         answer(&mut c, by_history(&reply)).await,
         Some(IpcResponse::ActionRefused(ActionRefusal::MissingScope))
+    );
+    assert!(rig.agent.shutdown(Duration::from_secs(5)).await.clean);
+}
+
+/// Playing `reply` (a 20 s voice) on `c`.
+async fn playing(rig: &Rig, c: &mut FakeIpcClient, reply: &str) {
+    assert_eq!(
+        answer(c, by_history(reply)).await,
+        Some(IpcResponse::ListenStarted)
+    );
+    eventually(Duration::from_secs(5), || {
+        state(rig) == Some(ListenState::Playing)
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_refused_listen_leaves_the_one_playing() {
+    let (rig, mut c, reply) = open_rig(|h| h.set_config(|c| c.speech_ms = 20_000)).await;
+    playing(&rig, &mut c, &reply).await;
+    assert_eq!(
+        answer(&mut c, by_history("nope")).await,
+        Some(IpcResponse::ActionRefused(ActionRefusal::NotReady))
+    );
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(state(&rig), Some(ListenState::Playing), "A keeps playing");
+    assert!(rig.agent.shutdown(Duration::from_secs(5)).await.clean);
+}
+
+#[tokio::test(start_paused = true)]
+async fn another_ipc_version_stops_the_listen() {
+    let (rig, mut c, reply) = open_rig(|h| h.set_config(|c| c.speech_ms = 20_000)).await;
+    playing(&rig, &mut c, &reply).await;
+    assert!(matches!(
+        answer(
+            &mut c,
+            IpcRequest::Hello {
+                version: IPC_VERSION + 1
+            }
+        )
+        .await,
+        Some(IpcResponse::Hello { .. })
+    ));
+    eventually(Duration::from_secs(5), || state(&rig).is_none()).await;
+    assert!(rig.agent.shutdown(Duration::from_secs(5)).await.clean);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_view_names_the_entry_not_the_request() {
+    let (rig, mut c, reply) = open_rig(|_| {}).await;
+    answer(
+        &mut c,
+        IpcRequest::Listen {
+            conversation: "c-1".into(),
+            turn_id: Some("bogus".into()),
+            history_id: Some(reply.clone()),
+        },
+    )
+    .await;
+    assert_eq!(
+        rig.health.conversation().listen,
+        Some(ListenView::new(None, Some(reply), ListenState::Loading))
+    );
+    assert!(rig.agent.shutdown(Duration::from_secs(5)).await.clean);
+}
+
+#[tokio::test(start_paused = true)]
+async fn nothing_heard_is_a_failed_listen() {
+    let (rig, mut c, reply) = open_rig_with(FakeSpeaker::minimal(), |_| {}).await;
+    answer(&mut c, by_history(&reply)).await;
+    eventually(Duration::from_secs(10), || {
+        state(&rig) == Some(ListenState::Failed)
+    })
+    .await;
+    let s = rig.health.snapshot().stats;
+    assert_eq!((s.listens_started, s.listens_failed), (1, 1));
+    assert!(rig.agent.shutdown(Duration::from_secs(5)).await.clean);
+}
+
+#[tokio::test(start_paused = true)]
+async fn cancel_turn_stops_the_listen() {
+    let (rig, mut c, reply) = open_rig(|h| h.set_config(|c| c.speech_ms = 20_000)).await;
+    playing(&rig, &mut c, &reply).await;
+    answer(&mut c, IpcRequest::CancelTurn).await;
+    assert_eq!(state(&rig), None);
+    rig.speaker.drain();
+    let after = rig.speaker.played_samples().len();
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(rig.speaker.played_samples().len(), after, "silent");
+    assert!(rig.agent.shutdown(Duration::from_secs(5)).await.clean);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_take_stops_the_listen_and_refuses_a_new_one() {
+    let (rig, mut c, reply) = open_rig(|h| h.set_config(|c| c.speech_ms = 20_000)).await;
+    playing(&rig, &mut c, &reply).await;
+    assert_eq!(
+        answer(
+            &mut c,
+            IpcRequest::CaptureStart {
+                gesture: CaptureGesture::Toggle
+            }
+        )
+        .await,
+        Some(IpcResponse::CaptureStarted)
+    );
+    assert_eq!(state(&rig), None, "the microphone never hears the reply");
+    assert_eq!(
+        answer(&mut c, by_history(&reply)).await,
+        Some(IpcResponse::ActionRefused(ActionRefusal::Busy))
+    );
+    assert_eq!(
+        answer(
+            &mut c,
+            IpcRequest::CaptureEnd {
+                then: CaptureThen::Discard
+            }
+        )
+        .await,
+        Some(IpcResponse::CaptureEnded)
+    );
+    assert!(rig.agent.shutdown(Duration::from_secs(5)).await.clean);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_live_reply_is_named_by_both_ids() {
+    let (rig, mut c, _) = open_rig(|h| h.set_config(|c| c.speech_ms = 20_000)).await;
+    let send = IpcRequest::SendText {
+        text: UserText("hola otra vez".into()),
+        interrupt: false,
+    };
+    assert_eq!(answer(&mut c, send).await, Some(IpcResponse::TextAccepted));
+    eventually(Duration::from_secs(10), || last_live_turn(&rig).is_some()).await;
+    let t = last_live_turn(&rig).unwrap();
+    let hist = rig.hub.last_history_id("c-1").unwrap();
+    answer(
+        &mut c,
+        IpcRequest::Listen {
+            conversation: "c-1".into(),
+            turn_id: Some(t.turn_id.clone()),
+            history_id: None,
+        },
+    )
+    .await;
+    eventually(Duration::from_secs(5), || {
+        state(&rig) == Some(ListenState::Playing)
+    })
+    .await;
+    // Both ids: the live turn's, and the history id `/speech` used (found in the history), so
+    // the app still matches the row once a history read turns it into `{turn_id: "", h}`.
+    assert_eq!(
+        rig.health.conversation().listen,
+        Some(ListenView::new(
+            Some(t.turn_id.clone()),
+            Some(hist.clone()),
+            ListenState::Playing
+        ))
     );
     assert!(rig.agent.shutdown(Duration::from_secs(5)).await.clean);
 }

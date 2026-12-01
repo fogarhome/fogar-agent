@@ -743,14 +743,14 @@ impl Chat {
     }
 
     /// A finished reply of the open conversation `conv`, named as the view names it
-    /// (`history_id` first, else the live `turn_id`): its history id (`None` for a live one)
-    /// and its text. `None`: not there, still running, empty, or not a reply.
+    /// (`history_id` first, else the live `turn_id`): its live turn id (`None` once it is only
+    /// history), its history id (`None` for a live one) and its text. `None`: not there, still running, empty, or not a reply.
     pub fn finished_reply(
         &self,
         conv: &str,
         turn_id: Option<&str>,
         history_id: Option<&str>,
-    ) -> Option<(Option<String>, String)> {
+    ) -> Option<(Option<String>, Option<String>, String)> {
         let o = self.open.as_ref().filter(|o| o.id == conv)?;
         o.entries.iter().rev().find_map(|e| match e {
             Entry::Turn(t)
@@ -761,7 +761,8 @@ impl Chat {
                         (None, None) => false,
                     } =>
             {
-                Some((t.hist_id.clone(), t.reply.clone()))
+                let live = (!t.turn_id.is_empty()).then(|| t.turn_id.clone());
+                Some((live, t.hist_id.clone(), t.reply.clone()))
             }
             _ => None,
         })

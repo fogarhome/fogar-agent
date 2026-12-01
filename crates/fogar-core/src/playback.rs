@@ -206,6 +206,13 @@ impl PlaybackGate {
             .map(|t| t.view_id.as_str())
     }
 
+    /// The output accepted some audio of `view_id` (the current or last followed turn).
+    pub(crate) fn played(&self, view_id: &str) -> bool {
+        self.turn
+            .as_ref()
+            .is_some_and(|t| t.view_id == view_id && t.marked == Some(TurnAudio::Played))
+    }
+
     fn seen(&self) -> bool {
         self.turn
             .as_ref()
