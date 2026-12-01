@@ -1623,10 +1623,13 @@ async fn all_history_pushed_out_reads_it_again() {
     }
     let v = r.health.conversation();
     assert!(v.has_older);
-    assert!(
-        history_ids(&v.entries).iter().all(Option::is_none),
-        "no history left"
-    );
+    // Live replies carry their `turn_end` history id (gateway 5.1.2); no history entry is left.
+    let past = v.entries.iter().any(|e| match e {
+        ViewEntry::Message(m) => m.state == fogar_ports::ipc::MessageState::Past,
+        ViewEntry::Turn(t) => t.turn_id.is_empty(),
+        _ => false,
+    });
+    assert!(!past, "no history left");
     assert_eq!(v.older_from, None);
     let gets = r.calls("GET", "/conversations/c-1").len();
     let p = r.older().await.unwrap().unwrap();

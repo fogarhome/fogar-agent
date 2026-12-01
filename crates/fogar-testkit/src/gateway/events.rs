@@ -110,6 +110,9 @@ pub struct HubConfig {
     pub speech_cut_after: Option<usize>,
     /// `/speech`: after this many pieces the stream stays open and silent until the client goes.
     pub speech_stall_after: Option<usize>,
+    /// Gateway 5.1.2: a `done` `turn_end` names its reply's history id (`message_id`). `false`:
+    /// omitted, as when the reply reaches the history after the run's final.
+    pub turn_end_message_id: bool,
 }
 
 /// `/speech` audio: 24 kHz mono PCM16 LE.
@@ -166,6 +169,7 @@ impl Default for HubConfig {
             speech_ms: 1000,
             speech_cut_after: None,
             speech_stall_after: None,
+            turn_end_message_id: true,
         }
     }
 }
@@ -575,12 +579,16 @@ impl State {
         };
         if let Some(t) = self.convs[ix].turn.take() {
             let reason = t.reason.unwrap_or("done");
-            if reason == "done" {
-                self.add_history(ix, "assistant", &t.text);
-            }
-            self.publish(&json!({
+            let mut ev = json!({
                 "type": "turn_end", "turn_id": t.id, "conversation": conv_id, "reason": reason,
-            }));
+            });
+            if reason == "done" {
+                let id = self.add_history(ix, "assistant", &t.text);
+                if self.cfg.turn_end_message_id {
+                    ev["message_id"] = json!(id);
+                }
+            }
+            self.publish(&ev);
         }
         let more = !self.convs[ix].queue.is_empty();
         self.convs[ix].driver = more;
@@ -824,10 +832,14 @@ impl EventsHub {
                 "type": "audio", "turn_id": turn_id, "conversation": conv, "data": "AAAA",
             }));
         }
-        st.add_history(ix, "assistant", text);
-        st.publish(&json!({
+        let id = st.add_history(ix, "assistant", text);
+        let mut ev = json!({
             "type": "turn_end", "turn_id": turn_id, "conversation": conv, "reason": "done",
-        }));
+        });
+        if st.cfg.turn_end_message_id {
+            ev["message_id"] = json!(id);
+        }
+        st.publish(&ev);
     }
 
     /// Ends every open stream (the client sees a clean end; what follows is buffered).

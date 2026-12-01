@@ -276,7 +276,17 @@ fn unknown_field_is_dropped() {
         Event::TurnEnd(t) => {
             assert_eq!(t.reason, Some(TurnEndReason::Error));
             assert_eq!(t.conversation.as_deref(), Some("c1"));
+            assert_eq!(t.message_id, None);
         }
+        other => panic!("{other:?}"),
+    }
+    // Gateway 5.1.2: the reply's history id; null or not a string is absent.
+    match decode_event(r#"{"type":"turn_end","turn_id":"t","message_id":"m-1"}"#) {
+        Event::TurnEnd(t) => assert_eq!(t.message_id.as_deref(), Some("m-1")),
+        other => panic!("{other:?}"),
+    }
+    match decode_event(r#"{"type":"turn_end","turn_id":"t","message_id":7}"#) {
+        Event::TurnEnd(t) => assert_eq!(t.message_id, None),
         other => panic!("{other:?}"),
     }
     match decode_event(

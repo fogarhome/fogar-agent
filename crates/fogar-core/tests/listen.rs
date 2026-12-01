@@ -270,9 +270,57 @@ fn last_live_turn(rig: &Rig) -> Option<TurnView> {
         })
 }
 
+fn history_reads(rig: &Rig) -> usize {
+    rest(&rig.routes)
+        .iter()
+        .filter(|r| r.path.starts_with("/conversations/c-1/messages?"))
+        .count()
+}
+
+/// Gateway 5.1.2: the `turn_end` names the reply's history id; `/speech` takes it directly.
+#[tokio::test(start_paused = true)]
+async fn a_live_reply_uses_the_id_its_turn_end_named() {
+    let (rig, mut c, _) = open_rig(|_| {}).await;
+    let send = IpcRequest::SendText {
+        text: UserText("hola otra vez".into()),
+        interrupt: false,
+    };
+    assert_eq!(answer(&mut c, send).await, Some(IpcResponse::TextAccepted));
+    eventually(Duration::from_secs(10), || last_live_turn(&rig).is_some()).await;
+    let t = last_live_turn(&rig).unwrap();
+    let hist = rig.hub.last_history_id("c-1").unwrap();
+    assert_eq!(
+        t.history_id.as_deref(),
+        Some(hist.as_str()),
+        "from turn_end"
+    );
+    let reads = history_reads(&rig);
+    answer(
+        &mut c,
+        IpcRequest::Listen {
+            conversation: "c-1".into(),
+            turn_id: Some(t.turn_id.clone()),
+            history_id: None,
+        },
+    )
+    .await;
+    eventually(Duration::from_secs(5), || {
+        rig.speaker.played_samples().len() == SECOND
+    })
+    .await;
+    assert!(
+        rest(&rig.routes)
+            .iter()
+            .any(|r| r.path == format!("/conversations/c-1/messages/{hist}/speech")),
+    );
+    assert_eq!(history_reads(&rig), reads, "no history read");
+    assert!(rig.agent.shutdown(Duration::from_secs(5)).await.clean);
+}
+
+/// Fallback: a `turn_end` without `message_id` (the reply reached the history late).
 #[tokio::test(start_paused = true)]
 async fn a_live_reply_is_found_in_the_history() {
-    let (rig, mut c, _) = open_rig(|_| {}).await;
+    let (rig, mut c, _) = open_rig(|h| h.set_config(|c| c.turn_end_message_id = false)).await;
     let send = IpcRequest::SendText {
         text: UserText("hola otra vez".into()),
         interrupt: false,

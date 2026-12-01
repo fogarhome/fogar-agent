@@ -3,9 +3,10 @@
 //! listen into its own `JoinSet` (one at a time: a new listen aborts the old one) and plays what
 //! it sends through the playback gate, the single output point.
 //!
-//! - A live reply has no history id: the task reads the newest history page once (under
-//!   `http_timeout`) and takes the newest assistant message whose text is the reply's
-//!   ([`same_reply`]); none is `Unavailable`.
+//! - A live reply's history id comes in its `turn_end` (`message_id`, gateway 5.1.2). Only when
+//!   that is absent (the reply reached the history after the run's final, or an older gateway)
+//!   the task reads the newest history page once (under `http_timeout`) and takes the newest
+//!   assistant message whose text is the reply's ([`same_reply`]); none is `Unavailable`.
 //! - `POST …/messages/{id}/speech` is opened under `http_timeout`; every `chunk()` runs under
 //!   [`IDLE`] (a bit above the gateway's own 30 s cap without TTS progress). The body is PCM16 LE
 //!   mono 24 kHz; an odd byte is carried to the next chunk, so the engine only sees whole samples.
@@ -75,7 +76,8 @@ pub(crate) struct Task<C, H> {
     pub(crate) addr: GatewayAddr,
     pub(crate) token: SecretString,
     pub(crate) conv: PathId,
-    /// The reply's history id; `None`: a live reply, found by `reply` in the history.
+    /// The reply's history id; `None`: a live reply whose `turn_end` had none, found by `reply`
+    /// in the history.
     pub(crate) message: Option<PathId>,
     pub(crate) reply: String,
     pub(crate) seq: u64,
@@ -84,8 +86,9 @@ pub(crate) struct Task<C, H> {
 }
 
 /// The history text is the reply's. Compared trimmed (the live text came as tokens). A reply
-/// cut by the view's text bounds matches the history text it starts. GUESSED: the gateway's
-/// history text equals what its tokens streamed.
+/// cut by the view's text bounds matches the history text it starts. Fallback only, for a
+/// `turn_end` without `message_id`. GUESSED: the gateway's history text equals what its tokens
+/// streamed.
 pub(crate) fn same_reply(history: &str, reply: &str) -> bool {
     let (h, r) = (history.trim(), reply.trim());
     !r.is_empty() && (h == r || (r.len() >= 1024 && h.starts_with(r)))

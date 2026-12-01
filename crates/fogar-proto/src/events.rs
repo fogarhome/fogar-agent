@@ -276,6 +276,10 @@ pub struct TurnEndEv {
     pub conversation: Option<String>,
     #[serde(default, deserialize_with = "lenient_end_reason")]
     pub reason: Option<TurnEndReason>,
+    /// Gateway 5.1.2: the history id of the turn's assistant reply (`/speech` takes it). Absent
+    /// when the reply reached the history after the run's final; never invented.
+    #[serde(default, deserialize_with = "lenient_opt_string")]
+    pub message_id: Option<String>,
 }
 
 // --- a nested object that may be `null` or the wrong shape -----------------------------------
