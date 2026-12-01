@@ -58,20 +58,23 @@ nonisolated func resumen(_ id: String, _ titulo: String?, enMarcha: Bool = false
         let vivo = turno("t3", outcome: .done, reply: "Hola")
         let viejo = historia("h7")
         let suena = WireListenView(conversation: "c1", turn_id: "t3", history_id: nil, state: .loading)
-        #expect(Conversacion.escucha(de: vivo, en: suena) == .loading)
-        #expect(Conversacion.escucha(de: viejo, en: suena) == nil)
+        #expect(Conversacion.escucha(de: vivo, en: suena, conversacion: "c1") == .loading)
+        #expect(Conversacion.escucha(de: viejo, en: suena, conversacion: "c1") == nil)
         let deHistoria = WireListenView(conversation: "c1", turn_id: nil, history_id: "h7", state: .noVoice)
-        #expect(Conversacion.escucha(de: viejo, en: deHistoria) == .noVoice)
-        #expect(Conversacion.escucha(de: vivo, en: deHistoria) == nil)
-        #expect(Conversacion.escucha(de: vivo, en: nil) == nil)
+        #expect(Conversacion.escucha(de: viejo, en: deHistoria, conversacion: "c1") == .noVoice)
+        #expect(Conversacion.escucha(de: vivo, en: deHistoria, conversacion: "c1") == nil)
+        #expect(Conversacion.escucha(de: vivo, en: nil, conversacion: "c1") == nil)
         // The core echoes both ids once it knows the live reply's history id: either one matches.
         let ambos = WireListenView(conversation: "c1", turn_id: "t3", history_id: "h9", state: .playing)
-        #expect(Conversacion.escucha(de: vivo, en: ambos) == .playing)
+        #expect(Conversacion.escucha(de: vivo, en: ambos, conversacion: "c1") == .playing)
         // The live reply re-read as history (no run id any more) still matches by its history id.
-        #expect(Conversacion.escucha(de: historia("h9"), en: ambos) == .playing)
-        #expect(Conversacion.escucha(de: viejo, en: ambos) == nil)
+        #expect(Conversacion.escucha(de: historia("h9"), en: ambos, conversacion: "c1") == .playing)
+        #expect(Conversacion.escucha(de: viejo, en: ambos, conversacion: "c1") == nil)
+        // Another conversation's listen never names a row here (it plays on there).
+        #expect(Conversacion.escucha(de: vivo, en: suena, conversacion: "c2") == nil)
+        #expect(Conversacion.escucha(de: vivo, en: suena, conversacion: nil) == nil)
         // Empty ids never match each other.
-        #expect(Conversacion.escucha(de: historia("h1"), en: WireListenView(conversation: "c1", turn_id: "", history_id: "", state: .playing)) == nil)
+        #expect(Conversacion.escucha(de: historia("h1"), en: WireListenView(conversation: "c1", turn_id: "", history_id: "", state: .playing), conversacion: "c1") == nil)
         // The request names history by its history id, a live reply by its run id.
         #expect(Conversacion.peticionEscucha(viejo, en: "c1") == WireListen(conversation: "c1", turn_id: nil, history_id: "h7"))
         #expect(Conversacion.peticionEscucha(vivo, en: "c1") == WireListen(conversation: "c1", turn_id: "t3", history_id: nil))
@@ -731,97 +734,41 @@ nonisolated func agenteConversacion(_ registro: Registro, inicial: WireConversat
         #expect(conv.aviso == Textos.rechazoAccion(.busy))
     }
 
-    /// Nothing sounds without the conversation on screen: hidden (window closed, hidden,
-    /// minimised) or gone (another section), a voice loading or playing is stopped.
-    @Test(arguments: [true, false])
-    func ocultarLaConversacionParaLaVoz(desaparece: Bool) async throws {
+    /// A reply the person asked to hear plays to the end: hiding the conversation, leaving the
+    /// section or opening another conversation never stops it. «Parar» stays offered (toolbar,
+    /// menu bar) while it plays, whatever conversation is open; the row shows it only in its own.
+    @Test func laVozSigueAlOcultarOCambiar() async throws {
         let registro = Registro()
         let respuesta = turno("t3", outcome: .done, reply: "Hecho.")
-        let suena = vista([respuesta], escucha: WireListenView(conversation: "c1", turn_id: "t3", history_id: nil, state: .playing))
-        let base = agenteConversacion(registro, inicial: suena)
+        let suena = WireListenView(conversation: "c1", turn_id: "t3", history_id: nil, state: .playing)
+        let base = agenteConversacion(registro, inicial: vista([respuesta], escucha: suena))
         let agent = try FakeAgent { req in
-            if case .stopListening = req { registro.anotar(req); return [.listenStopped, .conversation(vista([respuesta]))] }
-            return base(req)
+            switch req {
+            case .openConversation(let o):
+                registro.anotar(req)
+                return [.conversationOpened, .conversation(vista([respuesta], id: o.id, escucha: suena))]
+            case .stopListening:
+                registro.anotar(req)
+                return [.listenStopped, .conversation(vista([respuesta], id: "c2"))]
+            default: return base(req)
+            }
         }
         let (link, conv) = try await conectar(agent)
         defer { link.stop() }
         conv.aLaVista = true
-        #expect(await esperar { conv.escucha(de: respuesta) == .playing })
-        if desaparece { conv.vistaDesaparece() } else { conv.aLaVista = false }
-        #expect(await esperar { registro.pedidos.contains(.stopListening) })
-        #expect(await esperar { conv.escucha(de: respuesta) == nil })
-        // Nothing playing: hiding again sends nothing more.
-        conv.aLaVista = true
+        #expect(await esperar { conv.escucha(de: respuesta) == .playing && conv.sonando })
         conv.aLaVista = false
         conv.vistaDesaparece()
-        try await Task.sleep(for: .milliseconds(200))
-        #expect(registro.cuantos(.stopListening) == 1)
-    }
-
-    /// Race: hidden while the listen request is still on its way. The stop is not swallowed by
-    /// the request in flight; it follows it, once.
-    @Test(arguments: [true, false])
-    func ocultarConLaPeticionEnCamino(vistaDespues: Bool) async throws {
-        let registro = Registro()
-        let respuesta = turno("t3", outcome: .done, reply: "Hecho.")
-        let cargando = vista([respuesta], escucha: WireListenView(conversation: "c1", turn_id: "t3", history_id: nil, state: .loading))
-        let base = agenteConversacion(registro, inicial: vista([respuesta]))
-        let agent = try FakeAgent(pausa: { if case .listen = $0 { .milliseconds(400) } else { nil } }) { req in
-            switch req {
-            case .listen:
-                registro.anotar(req)
-                return vistaDespues ? [.listenStarted, .conversation(cargando)] : [.conversation(cargando), .listenStarted]
-            case .stopListening:
-                registro.anotar(req)
-                return [.listenStopped, .conversation(vista([respuesta]))]
-            default: return base(req)
-            }
-        }
-        let (link, conv) = try await conectar(agent)
-        defer { link.stop() }
         conv.aLaVista = true
-        #expect(await esperar { conv.vista?.entries.count == 1 })
-        conv.escucharAhora(respuesta)
-        #expect(await esperar { conv.pidiendoEscucha })
-        conv.aLaVista = false
-        #expect(await esperar { registro.pedidos.contains(.stopListening) })
-        #expect(await esperar { conv.vista?.listen == nil })
+        await conv.abrir("c2")
+        #expect(await esperar { conv.vista?.id == "c2" })
         try await Task.sleep(for: .milliseconds(200))
+        #expect(registro.cuantos(.stopListening) == 0, "hiding or switching never stops it")
+        #expect(conv.sonando, "still offered: Parar")
+        #expect(conv.escucha(de: respuesta) == nil, "the same ids in another conversation are another reply")
+        await conv.pararEscucha()
         #expect(registro.cuantos(.stopListening) == 1)
-        let parada = try #require(registro.pedidos.firstIndex(of: .stopListening))
-        let pedida = try #require(registro.pedidos.firstIndex { if case .listen = $0 { true } else { false } })
-        #expect(parada > pedida, "the stop follows the listen")
-    }
-
-    /// Race: hidden before the loading view arrives (nothing to stop yet). The view that then
-    /// says loading is stopped as it lands.
-    @Test func ocultarAntesDeQueLlegueCargando() async throws {
-        let registro = Registro()
-        let respuesta = turno("t3", outcome: .done, reply: "Hecho.")
-        let cargando = vista([respuesta], escucha: WireListenView(conversation: "c1", turn_id: "t3", history_id: nil, state: .loading))
-        let base = agenteConversacion(registro, inicial: vista([respuesta]))
-        let agent = try FakeAgent { req in
-            switch req {
-            case .listen: registro.anotar(req); return [.listenStarted] // its view comes later
-            case .cancelTurn: return [.turnCancelSent, .conversation(cargando)] // a later push
-            case .stopListening:
-                registro.anotar(req)
-                return [.listenStopped, .conversation(vista([respuesta]))]
-            default: return base(req)
-            }
-        }
-        let (link, conv) = try await conectar(agent)
-        defer { link.stop() }
-        conv.aLaVista = true
-        #expect(await esperar { conv.vista?.entries.count == 1 })
-        await conv.escuchar(respuesta)
-        conv.aLaVista = false
-        try await Task.sleep(for: .milliseconds(150))
-        #expect(registro.cuantos(.stopListening) == 0, "nothing to stop yet")
-        _ = try await link.pedir(.cancelTurn)
-        #expect(await esperar { registro.pedidos.contains(.stopListening) })
-        #expect(await esperar { conv.vista?.listen == nil })
-        #expect(registro.cuantos(.stopListening) == 1)
+        #expect(await esperar { !conv.sonando })
     }
 
     @Test func soloLecturaNoOfreceEscuchar() async throws {

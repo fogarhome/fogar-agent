@@ -187,6 +187,8 @@ public struct ConversacionSimulada: Sendable {
             else { nil }
         if let motivo { return .captureRefused(WireCaptureRefused(reason: motivo)) }
         tomaDe = conexion
+        escucha = nil // starting to dictate stops a reply's voice
+        escuchaDe = nil
         activity = .recording
         live = ""
         notice = nil
@@ -285,8 +287,7 @@ public struct ConversacionSimulada: Sendable {
     /// `open_conversation`.
     public mutating func abrir(_ id: String) -> WireResponse {
         guard lista.contains(where: { $0.id == id }) else { return .refused(WireRefused(reason: "unknown conversation")) }
-        if abierta != id { escucha = nil; escuchaDe = nil }
-        abierta = id
+        abierta = id // a listen plays on: it belongs to its conversation
         return .conversationOpened
     }
 
@@ -294,8 +295,6 @@ public struct ConversacionSimulada: Sendable {
     public mutating func nueva(agente: String? = nil) -> WireResponse {
         if let agente, !agentes.contains(agente) { return .actionRefused(WireActionRefused(reason: .agentNotAllowed)) }
         agenteNueva = agente
-        escucha = nil
-        escuchaDe = nil
         abierta = nil
         return .conversationOpened
     }

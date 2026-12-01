@@ -85,10 +85,8 @@ final class Conversacion {
     /// The system's microphone prompt may be open: no second request meanwhile.
     private(set) var pidiendoPermiso = false
     /// Whether the conversation is on screen (section selected, window visible): Esc and Return
-    /// only end a take then. Out of sight, no voice plays (`vigilarVoz`).
-    var aLaVista = false {
-        didSet { if !aLaVista { vigilarVoz(vista?.listen) } }
-    }
+    /// only end a take then. (A reply the person asked to hear plays on out of sight.)
+    var aLaVista = false
     /// The draft last copied into the box, so the same draft is not copied twice.
     @ObservationIgnored private var ultimoBorrador: String?
     /// Bumped when the draft lands in the box (the view focuses the field).
@@ -211,7 +209,6 @@ final class Conversacion {
 
     /// Called before `link.vista` moves on to `v` (so `vista` is still the previous view).
     private func actualizar(_ v: WireConversation) {
-        vigilarVoz(v.listen)
         if let antes = vista, antes.id == v.id, v.id != nil, !Self.releida(v.entries, anteriores: anteriores),
            let caidas = Self.caidas(antes: antes.entries, ahora: v.entries) {
             if !caidas.isEmpty {
@@ -370,16 +367,27 @@ final class Conversacion {
         return WireListen(conversation: conversacion, turn_id: t.turn_id, history_id: nil)
     }
 
-    /// What the view's `listen` says of reply `t`. The core echoes the live run id (if any) and
-    /// the history id it plays (once known): either one names the row.
-    static func escucha(de t: WireTurn, en l: WireListenView?) -> WireListenState? {
-        guard let l else { return nil }
+    /// What the view's `listen` says of reply `t` shown in `conversacion`. The listen names its
+    /// conversation (it plays on when another is opened), then the live run id (if any) and the
+    /// history id it plays (once known): either one names the row.
+    static func escucha(de t: WireTurn, en l: WireListenView?, conversacion: String?) -> WireListenState? {
+        guard let l, l.conversation == conversacion else { return nil }
         let porTurno = !t.turn_id.isEmpty && t.turn_id == l.turn_id
         let porHistoria = t.history_id.map { !$0.isEmpty && $0 == l.history_id } ?? false
         return porTurno || porHistoria ? l.state : nil
     }
 
-    func escucha(de t: WireTurn) -> WireListenState? { vivo ? Self.escucha(de: t, en: vista?.listen) : nil }
+    func escucha(de t: WireTurn) -> WireListenState? {
+        vivo ? Self.escucha(de: t, en: vista?.listen, conversacion: vista?.id) : nil
+    }
+
+    /// A reply the person asked to hear loads or plays, in any conversation: «Parar» is offered
+    /// wherever they are (toolbar, menu bar). Only their Parar, a take, another reply, sign-out or
+    /// quitting stop it; hiding or switching never does.
+    var sonando: Bool {
+        guard vivo, let e = vista?.listen?.state else { return false }
+        return e == .loading || e == .playing
+    }
 
     /// The reply offers «Escuchar»: finished, with text, in an open conversation the account may use.
     func puedeEscuchar(_ t: WireTurn) -> Bool {
@@ -401,7 +409,6 @@ final class Conversacion {
         guard vivo, !parando else { return }
         parando = true
         await responderEscucha(.stopListening)
-        // No re-check here: the view on hand may predate the stop; the next one is checked.
         parando = false
     }
 
@@ -410,7 +417,6 @@ final class Conversacion {
         pidiendoEscucha = true
         await responderEscucha(r)
         pidiendoEscucha = false
-        vigilarVoz(vista?.listen)
     }
 
     private func responderEscucha(_ r: WireRequest) async {
@@ -554,20 +560,6 @@ final class Conversacion {
         switch toma {
         case .abriendo, .abierta: terminar(.review)
         default: break
-        }
-        aLaVista = false
-    }
-
-    /// Nothing sounds without the conversation on screen: whenever it is out of sight and the
-    /// agent says a voice loads or plays (`l`, the newest view's), it is stopped. Checked on
-    /// every view, on hiding and after each listen or stop answer; one stop at a time.
-    private func vigilarVoz(_ l: WireListenView?) {
-        guard !aLaVista, vivo, !parando, let e = l?.state, e == .loading || e == .playing else { return }
-        parando = true // before the task starts: the next view never sends a second stop
-        lanzar { [weak self] in
-            guard let self else { return }
-            self.parando = false
-            await self.pararEscucha()
         }
     }
 

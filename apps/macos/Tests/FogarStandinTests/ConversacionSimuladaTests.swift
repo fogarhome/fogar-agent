@@ -254,6 +254,10 @@ import Testing
         #expect(c.vista.listen == WireListenView(conversation: "conv-compra", turn_id: nil, history_id: "compra-26a", state: .loading))
         c.sonar()
         #expect(c.vista.listen?.state == .playing)
+        // Starting to dictate stops it.
+        c.mic = .granted
+        #expect(c.empezarToma(conexion: 1, suscrita: true) == .captureStarted)
+        #expect(c.vista.listen == nil)
         c.acabarEscucha()
         #expect(c.vista.listen == nil)
         // A message, or a reply that is not there: unavailable (stays until the next request).
@@ -270,9 +274,13 @@ import Testing
         c.listo = false
         #expect(c.escuchar(pedida, conexion: 1) == .actionRefused(WireActionRefused(reason: .notReady)))
         c.listo = true
-        // Leaving the conversation ends it.
+        // It belongs to its conversation and plays on when another is opened (or none).
         _ = c.escuchar(pedida, conexion: 1)
         _ = c.abrir("conv-serie")
-        #expect(c.vista.listen == nil)
+        #expect(c.vista.id == "conv-serie" && c.vista.listen?.conversation == "conv-compra")
+        _ = c.nueva()
+        #expect(c.vista.listen?.state == .loading)
+        c.sonar()
+        #expect(c.vista.listen?.state == .playing)
     }
 }
