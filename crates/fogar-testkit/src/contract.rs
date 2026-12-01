@@ -560,12 +560,15 @@ pub mod audio_timing {
     const SLACK: Duration = Duration::from_secs(1);
     pub const OPENED_WITHIN: Duration = OPEN_MAX.saturating_add(SLACK);
     pub const CLOSED_WITHIN: Duration = CLOSE_MAX.saturating_add(SLACK);
+    /// How long a parallel clause's abandoned device may keep its direction busy.
+    const BUSY_WITHIN: Duration = OPENED_WITHIN.saturating_add(CLOSED_WITHIN);
     /// A drop only signals the device: it must come back far sooner than a close may take.
     pub const DROP_PROMPT: Duration = Duration::from_millis(250);
 
     /// One open within `OPEN_MAX`, retried while it fails with `DeviceBusy` for up to
-    /// `CLOSE_MAX`: a device whose handle was just dropped (another clause, running in
-    /// parallel on the same real device) may still be stopping (port contract).
+    /// `OPEN_MAX + CLOSE_MAX` (plus slack): another clause, running in parallel on the same real
+    /// device, may have just abandoned an open still inside the OS (up to `OPEN_MAX`) that then
+    /// has to stop (up to `CLOSE_MAX`); the port allows `DeviceBusy` until then.
     pub async fn retry_busy<T>(
         mut open: impl FnMut() -> Pin<Box<dyn Future<Output = Result<T, AudioError>> + Send>>,
     ) -> Result<T, AudioError> {
@@ -575,7 +578,7 @@ pub mod audio_timing {
                 .await
                 .expect("open must resolve within OPEN_MAX");
             match r {
-                Err(AudioError::DeviceBusy) if t0.elapsed() < CLOSED_WITHIN => {
+                Err(AudioError::DeviceBusy) if t0.elapsed() < BUSY_WITHIN => {
                     tokio::time::sleep(Duration::from_millis(20)).await;
                 }
                 r => return r,

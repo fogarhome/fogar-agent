@@ -374,6 +374,7 @@ impl PlaybackGate {
             d.stop();
         }
         wipe(&mut self.pending);
+        self.busy_since = None;
         self.pending_frames.clear();
         self.speaking = false;
         self.drain_at = None;
@@ -404,6 +405,8 @@ impl PlaybackGate {
 
     /// Drops what waits (the turn is gone or replaced). Unconfirmed audio counts as muted.
     fn discard_pending(&mut self) {
+        // Nothing waits for the output now: a later wait gets its own busy grace (review N4).
+        self.busy_since = None;
         let n = self.pending.len() as u64;
         if n > 0 {
             match self.turn.as_ref().map(|t| t.visible) {
