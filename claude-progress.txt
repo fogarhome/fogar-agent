@@ -486,3 +486,13 @@ ws:// LAN + wss:// rustls, macOS UDS IPC with peer check, SwiftUI menu-bar app i
 - Verified locally: core lib + capture tests, agentd E2E vs mock and vs real gateway 290efa0
   (no STT: 4901), swift test 123.
 - NOT verified: a real STT (green-house), the app by eye, the M2.
+
+## 2026-12-01 · S4 PR 6 «Escuchar» (Rust side + IPC v8; app pending)
+- IPC v8: Listen {conversation, turn_id, history_id} / StopListening; view `listen`
+  {turn_id, history_id, state}. Wire.swift regenerated, app speaks v8 (stand-in refuses listen).
+- Core listen.rs: one /speech task at a time, live reply found via history (GUESSED text match),
+  35 s idle per chunk, odd bytes carried, backpressure (< 2 s queued in the gate), Listen is the
+  visibility confirmation. 404/503/403 mapped; stops on every leave/stop path.
+- Verified locally: core listen tests (8) + full core/archtest incl. soak, testkit mock_speech (4),
+  agentd E2E vs mock and vs real gateway 3f88571 without TTS (503 tts_unavailable), swift test.
+- NOT verified: a real TTS, the app's Listen button (not built), real speaker, the M2.
