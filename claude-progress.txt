@@ -505,5 +505,6 @@ ws:// LAN + wss:// rustls, macOS UDS IPC with peer check, SwiftUI menu-bar app i
   (not_ready/busy/missing_scope) in the box line. VoiceOver labels; the note is announced.
 - Stand-in simulates listen: loading 0.7 s -> playing ~2 s -> idle (no sound).
 - Review fixes: the voice stops when the conversation is hidden or leaves; no Escuchar on older pages; listen matched by turn_id OR history_id; rows get plain values; VoiceOver hint names the reply.
-- Verified locally: swift build, swift test 130, gen-wire.sh --check.
+- Hidden-voice rule enforced on every view (and after a listen answer): one stop at a time, never swallowed by a listen in flight.
+- Verified locally: swift build, swift test 132, gen-wire.sh --check.
 - NOT verified: a real TTS, real sound, the button by eye or with VoiceOver, the M2.
