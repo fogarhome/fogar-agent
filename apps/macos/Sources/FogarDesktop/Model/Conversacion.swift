@@ -161,8 +161,8 @@ final class Conversacion {
         case .unknown: return .desconocido
         case .granted: break
         }
-        // Dictation is off until PR 5: only a transcriber the gateway reports `up` offers a take
-        // (over `/events` none is reported, so the button says «sin transcriptor»).
+        // The agent reports the transcriber `up` while it can dictate (online, with an account),
+        // and `down` for a while after the gateway said it cannot transcribe (4901).
         return v.transcriber == .up ? .listo : .sinTranscriptor
     }
 

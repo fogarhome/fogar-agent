@@ -17,10 +17,13 @@ mod common;
 use common::*;
 use fogar_core::LinkState;
 use fogar_ports::{
-    ipc::{IpcRequest, IpcResponse, LinkPhase, MessageState, TurnOutcome, UserText, ViewEntry},
+    ipc::{
+        CaptureGesture, CaptureRefusal, CaptureThen, IpcRequest, IpcResponse, LinkPhase,
+        MessageState, ServiceState, TurnOutcome, UserText, ViewEntry,
+    },
     secrets::SecretKey,
 };
-use fogar_testkit::{EventsHub, MockConfig, MockGateway};
+use fogar_testkit::{EventsHub, FakeMic, MockConfig, MockGateway, tone_chunks};
 use std::{sync::atomic::Ordering, time::Duration};
 
 /// signed out -> login -> ready -> stream lost -> ready again -> revoked (401) -> account deleted
@@ -144,6 +147,78 @@ async fn login_lifecycle_against_the_mock_gateway() {
         }
     })
     .await;
+}
+
+/// S4 PR 5b, dictation end to end on the real adapters (WebSocket link, HTTP) against the mock:
+/// a take goes over `/speech/dictation` (no query, never the token in the URL: the token only in
+/// the first frame), ends with Send, and its transcript is posted like a typed text.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dictation_against_the_mock_gateway() {
+    let cfg = MockConfig {
+        client_key: "key-1".into(),
+        ..MockConfig::default()
+    };
+    let gw = MockGateway::start(cfg).await.unwrap();
+    let hub = EventsHub::new();
+    hub.install(&gw.routes());
+    gw.routes()
+        .set("POST", "/auth/login", 201, login_ok("key-1"));
+    let mic = FakeMic::healthy();
+    let (agent, _secrets, ipc) = start_agent_dictating(mic.clone());
+    let mut h = agent.health();
+    let mut app = ipc.client().await;
+    login(&mut app, &gw.addr().to_string(), "sito", "contraseña-1").await;
+    ready(&mut h, 1).await;
+    let mut chat = App::open(&ipc).await;
+    chat.until("the transcriber", Duration::from_secs(10), |a| {
+        a.view.transcriber == ServiceState::Up
+    })
+    .await;
+    assert_eq!(
+        chat.ask(IpcRequest::CaptureStart {
+            gesture: CaptureGesture::Toggle
+        })
+        .await,
+        IpcResponse::CaptureStarted
+    );
+    within(Duration::from_secs(5), async {
+        while !mic.is_open() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await;
+    mic.push_all(tone_chunks(25, 0.3)); // half a second of speech
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    assert_eq!(
+        chat.ask(IpcRequest::CaptureEnd {
+            then: CaptureThen::Send
+        })
+        .await,
+        IpcResponse::CaptureEnded
+    );
+    chat.until("the dictated text, sent", Duration::from_secs(30), |a| {
+        a.view
+            .entries
+            .iter()
+            .any(|e| matches!(e, ViewEntry::Message(m) if m.mine && m.text == "pon la serie"))
+    })
+    .await;
+    let targets = gw.request_targets();
+    assert!(
+        targets.iter().any(|t| t == "/speech/dictation"),
+        "{targets:?}"
+    );
+    assert!(
+        targets
+            .iter()
+            .all(|t| !t.contains('?') && !t.contains("key-1")),
+        "{targets:?}"
+    );
+    assert!(gw.log().audio_frames > 0, "the take streamed audio");
+    drop(chat);
+    drop(app);
+    assert!(agent.shutdown(Duration::from_secs(5)).await.clean);
+    gw.shutdown().await;
 }
 
 /// The real gateway, driven over `launch.py`'s line protocol. Dropping it closes stdin, which
@@ -433,7 +508,7 @@ async fn pairing_lifecycle_against_the_real_gateway() {
         return;
     };
     let baseline = alive_tasks();
-    let (agent, secrets, ipc) = start_agent();
+    let (agent, secrets, ipc) = start_agent_dictating(FakeMic::healthy());
     let mut h = agent.health();
     within(
         Duration::from_secs(10),
@@ -500,6 +575,27 @@ async fn pairing_lifecycle_against_the_real_gateway() {
     })
     .await;
     writing_for_real(&mut chat, &mut gw).await;
+    // S4 PR 5b: the CI gateway has no STT (`STT_PROVIDER=off`): a take opens, the dictation
+    // handshake gets 4901 (not 4000/4003: the handshake itself is right), the take ends, the
+    // transcriber shows down, and the next take is refused until the cooldown ends.
+    assert_eq!(
+        chat.ask(IpcRequest::CaptureStart {
+            gesture: CaptureGesture::Toggle
+        })
+        .await,
+        IpcResponse::CaptureStarted
+    );
+    chat.until("no transcriber", Duration::from_secs(30), |a| {
+        a.view.transcriber == ServiceState::Down
+    })
+    .await;
+    assert_eq!(
+        chat.ask(IpcRequest::CaptureStart {
+            gesture: CaptureGesture::Toggle
+        })
+        .await,
+        IpcResponse::CaptureRefused(CaptureRefusal::NoTranscriber)
+    );
     assert!(
         matches!(h.snapshot().link, LinkState::Ready { session: 1 }),
         "the notification switch reopened `/events`, never a new session"

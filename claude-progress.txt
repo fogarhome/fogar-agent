@@ -476,3 +476,13 @@ ws:// LAN + wss:// rustls, macOS UDS IPC with peer check, SwiftUI menu-bar app i
 - 5a: proto DictationHandshake + 4901; mock /speech/dictation after gateway 5.0.0's code
   (dictation.rs), both transports by route. Engine untouched (5b).
 - NOT verified: the scroll by eye, anything on the M2; 5a only against the mock.
+
+## 2026-11-30 · S4 PR 5b (dictation over /speech/dictation)
+- Engine owns one dictation task per take (connect, handshake with Zeroizing token, bounded
+  audio queue, end + wait under one deadline, cancel guard so it always stops; never
+  reconnects). Transcriber Up/Unknown/Down (30 s GUESSED cooldown after an early 4901).
+  Send only on a clean 1000 after our end; everything else at most Review. 4011 -> read-only.
+  capture_safety_cut 115 s (gateway cuts at 120 s; fogar-gateway#455).
+- Verified locally: core lib + capture tests, agentd E2E vs mock and vs real gateway 290efa0
+  (no STT: 4901), swift test 123.
+- NOT verified: a real STT (green-house), the app by eye, the M2.

@@ -10,7 +10,7 @@ use fogar_core::LinkState;
 use fogar_ports::{
     ipc::{
         IPC_VERSION, IpcRequest, IpcResponse, LinkPhase, LoginFailure, LoginForm, Password,
-        StatusReport,
+        ServiceState, StatusReport,
     },
     secrets::{SecretKey, SecretStore as _},
 };
@@ -989,7 +989,11 @@ async fn subscription_pushes_changes_and_is_exempt_from_the_idle_close() {
     tokio::time::sleep(idle * 10).await;
     rig.hub.go_silent(); // a dead stream: a real reconnect
     event_until(&mut c, |r| r.phase == LinkPhase::Reconnecting).await;
-    event_until(&mut c, |r| r.phase == LinkPhase::Ready && r.sessions == 2).await;
+    // S4 PR 5b: the transcriber shows in the status too (unknown offline, up again online).
+    event_until(&mut c, |r| {
+        r.phase == LinkPhase::Ready && r.sessions == 2 && r.transcriber == ServiceState::Up
+    })
+    .await;
     // Requests still work on a subscribed connection.
     assert!(matches!(
         c.request(IpcRequest::Status).await,

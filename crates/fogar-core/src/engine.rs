@@ -18,8 +18,14 @@
 //! - `403 missing_scope` on a write (or `/auth/me` without `conversations:write`) is
 //!   remembered: later texts are refused `MissingScope` without a call; the view says
 //!   `read_only`.
-//! - Dictation is off until PR 5: no link reports a transcriber, so the consent gate refuses
-//!   every take `NoTranscriber`. Nothing plays: no path feeds the playback gate.
+//! - S4 PR 5b, dictation: each take opens one `/speech/dictation` (`dictation.rs`, a task in the
+//!   engine's own `JoinSet`, one at a time: a start while one is open is refused `Busy`). The
+//!   take's chunks stream to it; its partials show live and feed the silence cut; when the take
+//!   ends with `Send` its finals go out through the same path as a typed text (falling back to
+//!   the text box if that path refuses), with `Review` to the text box, with `Discard` nowhere.
+//!   An automatic cut, the gateway ending the take first, a sentence left without its final or
+//!   any failure never sends. A 4901 before anything was heard shows the transcriber down for
+//!   `stt_cooldown`. Nothing plays: no path feeds the playback gate.
 //!
 //! S2 Decision 1: the microphone is never opened at start. The engine does not hold the
 //! microphone at all: it owns the consent gate (`capture.rs`), the single point that can open a
@@ -33,6 +39,7 @@ use crate::{
     capture::{CaptureGate, Cut, GateEvent, Owner, Readiness, Reply, Start},
     config::Config,
     conversation::{self, Chat, Effect, HISTORY_LIMIT},
+    dictation::{self, Ending, Finish, Outcome},
     link::{Api, HttpClass, Inbound, classify_http},
     playback::PlaybackGate,
     queues,
@@ -42,17 +49,20 @@ use crate::{
 use fogar_ports::{
     audio::MicPermission,
     clock::{Clock, Mono},
+    gateway::GatewayLink,
     gateway_http::{GatewayHttp, HttpCall, HttpReply, PathId},
     ipc::{
         ActionRefusal, CaptureRefusal, CaptureThen, ConversationSummary, ConversationView, Notice,
-        OlderPage, TextRefusal, UserActivity,
+        OlderPage, ServiceState, TextRefusal, UserActivity,
     },
 };
 use fogar_proto::{
     account::{ApiError, Me, Scope, UpdateMe},
+    close::CLOSE_SPEECH_UNAVAILABLE,
     conversations::{
         Agents, Conversation, ConversationState, CreateConversation, History, PostMessage,
     },
+    encode_upload_f32le,
     events::Event,
 };
 use secrecy::zeroize::Zeroizing;
@@ -134,11 +144,13 @@ impl std::fmt::Debug for Command {
 /// The answer to a `LoadOlder`.
 pub(crate) type OlderReply = oneshot::Sender<Result<Box<OlderPage>, ActionRefusal>>;
 
-pub(crate) struct Engine<C, H> {
+pub(crate) struct Engine<C, H, L> {
     pub(crate) clock: Arc<C>,
     pub(crate) cfg: Arc<Config>,
     pub(crate) stats: Arc<Stats>,
     pub(crate) http: Arc<H>,
+    /// `/speech/dictation`, one session per take.
+    pub(crate) link: Arc<L>,
     pub(crate) in_rx: mpsc::Receiver<Inbound>,
     pub(crate) cmd_rx: mpsc::Receiver<Command>,
     pub(crate) conv: watch::Sender<ConversationView>,
@@ -199,6 +211,15 @@ impl Job {
     }
 }
 
+/// What [`Engine::send_text`] did. The text comes back when it was not sent.
+enum TextOutcome {
+    /// Posted (or shown as failed: an agent the list no longer has).
+    Accepted,
+    Refused(TextRefusal, String),
+    /// A create in flight, or writes at their cap: try again soon.
+    Busy(String),
+}
+
 /// The gateway's error code (`{"detail": "<code>"}`) of a reply.
 fn detail(r: &HttpReply) -> Option<String> {
     decode::<ApiError>(r).and_then(|e| e.code().map(str::to_owned))
@@ -211,9 +232,34 @@ struct Done {
     reply: Option<HttpReply>,
 }
 
+/// The take's `/speech/dictation`, as the engine follows it.
+struct Dictation {
+    take: u64,
+    task: tokio::task::Id,
+    audio: mpsc::Sender<Vec<u8>>,
+    /// Taken when the take ends with `Send`/`Review` (dropping it discards the dictation).
+    finish: Option<oneshot::Sender<Finish>>,
+    /// `None` while recording; then what the person asked and the take's notice.
+    ended: Option<(CaptureThen, Option<Notice>)>,
+    /// Dropping the handle (discard, link down, sign-out, agent stop) stops the task in any
+    /// phase: it closes its socket within `close_timeout` and ends.
+    _stop: tokio_util::sync::DropGuard,
+}
+
 struct State {
     capture: CaptureGate,
     playback: PlaybackGate,
+    /// The take's dictation (`None`: no take, or it was discarded).
+    dictation: Option<Dictation>,
+    /// The dictation tasks (`queues::DICTATIONS`; discarded ones close here too).
+    dictations: JoinSet<Outcome>,
+    take_seq: u64,
+    /// `(take, partial)` from the dictation (`queues::DICTATION_PARTIALS`); the sender is kept so
+    /// the branch never sees a closed channel.
+    partials_rx: mpsc::Receiver<(u64, String)>,
+    partials_tx: mpsc::Sender<(u64, String)>,
+    /// The transcriber shows down until then (a 4901 before anything was heard).
+    stt_down_until: Option<Mono>,
     /// The link is up (`Up` seen, no `Down`/`SignedOut` since).
     online: bool,
     /// The latest account handle (one token copy).
@@ -303,7 +349,7 @@ fn min_opt(a: Option<Mono>, b: Option<Mono>) -> Option<Mono> {
     }
 }
 
-impl<C: Clock, H: GatewayHttp> Engine<C, H> {
+impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
     /// `capture` is the single consent point, the only holder of the microphone; `playback`
     /// the single output point, the only holder of the speaker. Both live in the task's state
     /// (not in `Engine`, which `&self` methods share across awaits).
@@ -313,9 +359,16 @@ impl<C: Clock, H: GatewayHttp> Engine<C, H> {
         playback: PlaybackGate,
         ingress: CancellationToken,
     ) {
+        let (partials_tx, partials_rx) = mpsc::channel(queues::DICTATION_PARTIALS);
         let mut st = State {
             capture,
             playback,
+            dictation: None,
+            dictations: JoinSet::new(),
+            take_seq: 0,
+            partials_rx,
+            partials_tx,
+            stt_down_until: None,
             online: false,
             api: None,
             epoch: 0,
@@ -349,7 +402,10 @@ impl<C: Clock, H: GatewayHttp> Engine<C, H> {
         let mut cmds_open = true;
         loop {
             let retry_at = min_opt(st.me_retry.at(), st.agents_retry.at());
-            let wake_at = min_opt(min_opt(st.list_at, st.reopen_at), retry_at);
+            let wake_at = min_opt(
+                min_opt(min_opt(st.list_at, st.reopen_at), retry_at),
+                st.stt_down_until,
+            );
             tokio::select! {
                 biased;
                 () = ingress.cancelled() => break,
@@ -358,6 +414,12 @@ impl<C: Clock, H: GatewayHttp> Engine<C, H> {
                 ev = st.capture.next(&*self.clock) => self.on_capture(&mut st, ev),
                 // The output's own timers and device jobs are not starved by a busy gateway.
                 () = st.playback.next(&*self.clock) => {}
+                // The take's dictation, before the gateway's events too (its partials drive the
+                // silence cut). An empty set resolves `None` at once: only polled while one runs.
+                Some(done) = st.dictations.join_next_with_id(), if !st.dictations.is_empty() => {
+                    self.on_dictation(&mut st, done);
+                }
+                Some((take, text)) = st.partials_rx.recv() => self.on_partial(&mut st, take, &text),
                 // An empty set resolves `None` at once: only polled while calls run.
                 Some(done) = st.rest.join_next(), if !st.rest.is_empty() => {
                     if let Ok(done) = done {
@@ -378,10 +440,21 @@ impl<C: Clock, H: GatewayHttp> Engine<C, H> {
             }
         }
         // Agent stop (`ingress`): calls in flight are dropped, the take closes, the output goes
-        // silent, and both devices are released off the runtime.
+        // silent, and both devices are released off the runtime. The dictation is discarded: it
+        // gets `dictation::CLOSE_ON_STOP` to close its socket, then it is aborted.
         st.rest.abort_all();
+        st.dictation = None;
         let clock = &*self.clock;
-        tokio::join!(st.capture.shutdown(clock), st.playback.shutdown(clock));
+        let dictations = &mut st.dictations;
+        let close = self.cfg.close_timeout.min(dictation::CLOSE_ON_STOP);
+        tokio::join!(
+            st.capture.shutdown(clock),
+            st.playback.shutdown(clock),
+            deadline(clock, close, async {
+                while dictations.join_next().await.is_some() {}
+            }),
+        );
+        st.dictations.abort_all();
     }
 
     /// Applies `f` to the store; when it says it changed, publishes the store and the view.
@@ -405,6 +478,7 @@ impl<C: Clock, H: GatewayHttp> Engine<C, H> {
         let r = st.write_denied;
         self.conv
             .send_if_modified(|v| conversation::set_read_only(v, r));
+        self.publish_transcriber(st);
     }
 
     /// The view says whether this Mac is the notification device (unknown while offline); the
@@ -481,13 +555,24 @@ impl<C: Clock, H: GatewayHttp> Engine<C, H> {
     }
 
     fn publish_activity(&self, st: &State) {
-        let a = if st.capture.is_active() {
-            UserActivity::Recording
-        } else {
-            UserActivity::Idle
-        };
+        let a = activity(st);
         self.conv
             .send_if_modified(|v| conversation::set_activity(v, a));
+    }
+
+    /// Up while online (a take may open), down for `stt_cooldown` after a 4901 that came
+    /// before anything was heard, unknown offline. Also unknown for a read-only account
+    /// (`write_denied`): `/speech/dictation` refuses it (4011) before it checks the STT, so the
+    /// agent cannot know, and the consent gate refuses its takes `NoTranscriber` before the
+    /// microphone opens.
+    fn publish_transcriber(&self, st: &State) {
+        let s = match (st.online && !st.write_denied, st.stt_down_until) {
+            (false, _) => ServiceState::Unknown,
+            (true, Some(_)) => ServiceState::Down,
+            (true, None) => ServiceState::Up,
+        };
+        self.conv
+            .send_if_modified(|v| conversation::set_transcriber(v, s));
     }
 
     /// The permission STATUS only (the port guarantees it never prompts).
@@ -689,6 +774,10 @@ impl<C: Clock, H: GatewayHttp> Engine<C, H> {
         if st.agents_retry.due(now) {
             self.refresh_agents(st);
         }
+        if st.stt_down_until.is_some_and(|t| t.0 <= now.0) {
+            st.stt_down_until = None;
+            self.publish_transcriber(st);
+        }
     }
 
     fn effect(&self, st: &mut State, fx: Effect) {
@@ -710,6 +799,90 @@ impl<C: Clock, H: GatewayHttp> Engine<C, H> {
         if fx.reopen {
             Stats::inc(&self.stats.open_overflows);
             self.reopen(st);
+        }
+    }
+
+    /// The person's text (typed, or a take ended with `Send`): with a conversation open
+    /// `POST …/messages`, with none `POST /conversations {message}`. Not sent gives the text back.
+    fn send_text(&self, st: &mut State, text: String, interrupt: bool) -> TextOutcome {
+        if st.write_denied {
+            return TextOutcome::Refused(TextRefusal::MissingScope, text);
+        }
+        if !st.online {
+            return TextOutcome::Refused(TextRefusal::NotReady, text);
+        }
+        if st.creating {
+            return TextOutcome::Busy(text);
+        }
+        let open = self.chat.borrow().open_id().map(str::to_owned);
+        let started = match open {
+            Some(id) => {
+                let body = serde_json::to_vec(&PostMessage {
+                    text: Cow::Borrowed(&text),
+                    interrupt: interrupt.then_some(true),
+                });
+                let seen = self.chat.borrow().own_sent(&id, &text);
+                let (Some(path), Ok(body)) = (PathId::new(&id), body) else {
+                    return TextOutcome::Busy(text);
+                };
+                let job = Job::Send {
+                    conv: id,
+                    text,
+                    seen,
+                };
+                self.try_call(st, job, HttpCall::PostMessage { id: path }, Some(body))
+            }
+            None => {
+                // A choice the current list no longer has (a fresh link's list) is refused like
+                // the gateway's 422, without a call (T2-L4). An unknown list (empty) lets the
+                // gateway decide.
+                let gone = st.new_agent.as_ref().is_some_and(|a| {
+                    let v = self.conv.borrow();
+                    !v.agents.is_empty() && !v.agents.contains(a)
+                });
+                if gone {
+                    st.new_agent = None;
+                    self.store(|c| {
+                        let changed = c.send_failed(&text, "agent_not_available");
+                        ((), changed)
+                    });
+                    return TextOutcome::Accepted;
+                }
+                let body = serde_json::to_vec(&CreateConversation {
+                    agent: st
+                        .new_agent
+                        .as_deref()
+                        .or(self.cfg.agent.as_deref())
+                        .map(Cow::Borrowed),
+                    message: Some(Cow::Borrowed(&text)),
+                });
+                let Ok(body) = body else {
+                    return TextOutcome::Busy(text);
+                };
+                let r = self.try_call(
+                    st,
+                    Job::Create { text },
+                    HttpCall::CreateConversation,
+                    Some(body),
+                );
+                if r.is_ok() {
+                    st.creating = true;
+                    self.store(|c| {
+                        c.begin_create();
+                        ((), false)
+                    });
+                }
+                r
+            }
+        };
+        match started {
+            Ok(()) => {
+                Stats::inc(&self.stats.texts_sent);
+                TextOutcome::Accepted
+            }
+            // Not started (writes at their cap).
+            Err(Job::Send { text, .. } | Job::Create { text }) => TextOutcome::Busy(text),
+            Err(_) => TextOutcome::Busy(String::new()),
         }
     }
 
@@ -751,88 +924,17 @@ impl<C: Clock, H: GatewayHttp> Engine<C, H> {
                     let _ = reply.send(Err(TextRefusal::Recording));
                     return;
                 }
-                if st.write_denied {
-                    let _ = reply.send(Err(TextRefusal::MissingScope));
-                    return;
-                }
-                if !st.online {
-                    let _ = reply.send(Err(TextRefusal::NotReady));
-                    return;
-                }
-                // A create in flight: the dropped reply is "busy" for the IPC (try again soon).
-                if st.creating {
-                    return;
-                }
-                let open = self.chat.borrow().open_id().map(str::to_owned);
-                let started = match open {
-                    Some(id) => {
-                        let body = serde_json::to_vec(&PostMessage {
-                            text: Cow::Borrowed(&text),
-                            interrupt: interrupt.then_some(true),
-                        });
-                        let seen = self.chat.borrow().own_sent(&id, &text);
-                        match (PathId::new(&id), body) {
-                            (Some(path), Ok(body)) => self.call(
-                                st,
-                                Job::Send {
-                                    conv: id,
-                                    text,
-                                    seen,
-                                },
-                                HttpCall::PostMessage { id: path },
-                                Some(body),
-                            ),
-                            _ => false,
-                        }
+                match self.send_text(st, text, interrupt) {
+                    TextOutcome::Accepted => {
+                        let _ = reply.send(Ok(()));
                     }
-                    None => {
-                        // A choice the current list no longer has (a fresh link's list) is
-                        // refused like the gateway's 422, without a call (T2-L4). An unknown
-                        // list (empty) lets the gateway decide.
-                        let gone = st.new_agent.as_ref().is_some_and(|a| {
-                            let v = self.conv.borrow();
-                            !v.agents.is_empty() && !v.agents.contains(a)
-                        });
-                        if gone {
-                            st.new_agent = None;
-                            self.store(|c| {
-                                let changed = c.send_failed(&text, "agent_not_available");
-                                ((), changed)
-                            });
-                            let _ = reply.send(Ok(()));
-                            return;
-                        }
-                        let body = serde_json::to_vec(&CreateConversation {
-                            agent: st
-                                .new_agent
-                                .as_deref()
-                                .or(self.cfg.agent.as_deref())
-                                .map(Cow::Borrowed),
-                            message: Some(Cow::Borrowed(&text)),
-                        });
-                        let ok = body.is_ok_and(|b| {
-                            self.call(
-                                st,
-                                Job::Create { text },
-                                HttpCall::CreateConversation,
-                                Some(b),
-                            )
-                        });
-                        if ok {
-                            st.creating = true;
-                            self.store(|c| {
-                                c.begin_create();
-                                ((), false)
-                            });
-                        }
-                        ok
+                    TextOutcome::Refused(why, _) => {
+                        let _ = reply.send(Err(why));
                     }
-                };
-                if started {
-                    Stats::inc(&self.stats.texts_sent);
-                    let _ = reply.send(Ok(()));
+                    // A create in flight, or writes at their cap: the dropped reply is "busy"
+                    // for the IPC (try again soon).
+                    TextOutcome::Busy(_) => {}
                 }
-                // Not started (writes at their cap): the dropped reply is "busy" for the IPC.
             }
             Command::Cancel(reply) => {
                 if reply.is_closed() {
@@ -905,6 +1007,13 @@ impl<C: Clock, H: GatewayHttp> Engine<C, H> {
                 if reply.is_closed() {
                     return;
                 }
+                // The previous take's dictation is still open (waiting for its final, or
+                // closing): a new connect would close it with 4901 and lose its words.
+                if st.dictations.len() >= queues::DICTATIONS {
+                    Stats::inc(&self.stats.captures_refused_busy);
+                    let _ = reply.send(Err(CaptureRefusal::Busy));
+                    return;
+                }
                 let ready = Readiness {
                     link_ready: st.online,
                     transcriber: self.conv.borrow().transcriber,
@@ -935,16 +1044,69 @@ impl<C: Clock, H: GatewayHttp> Engine<C, H> {
                 self.refresh_mic(st);
             }
             GateEvent::Opened { reply } => {
-                // Unreachable while no link reports a transcriber (the gate refuses first);
-                // kept so a take that did open is closed, never left on.
-                let now = self.clock.now();
-                st.capture.close(now, CaptureRefusal::NotReady);
-                let _ = reply.send(Err(CaptureRefusal::NoTranscriber));
-                self.refresh_mic(st);
+                let Some(api) = st.api.clone().filter(|_| st.online) else {
+                    // The link dropped meanwhile (`Down` closes takes; defensive).
+                    st.capture.close(self.clock.now(), CaptureRefusal::NotReady);
+                    let _ = reply.send(Err(CaptureRefusal::NotReady));
+                    self.publish_activity(st);
+                    return;
+                };
+                st.take_seq += 1;
+                let (audio, audio_rx) = mpsc::channel(queues::DICTATION_AUDIO);
+                let (finish, finish_rx) = oneshot::channel();
+                let stop = CancellationToken::new();
+                let task = dictation::Task {
+                    clock: self.clock.clone(),
+                    link: self.link.clone(),
+                    stats: self.stats.clone(),
+                    limits: dictation::Limits {
+                        connect: self.cfg.connect_timeout,
+                        write: self.cfg.write_timeout,
+                        close: self.cfg.close_timeout,
+                        end_wait: self.cfg.dictation_end_wait,
+                    },
+                    take: st.take_seq,
+                    addr: api.addr,
+                    token: api.token,
+                    audio: audio_rx,
+                    finish: finish_rx,
+                    partials: st.partials_tx.clone(),
+                    stop: stop.clone(),
+                };
+                let handle = st.dictations.spawn(task.run());
+                st.dictation = Some(Dictation {
+                    take: st.take_seq,
+                    task: handle.id(),
+                    audio,
+                    finish: Some(finish),
+                    ended: None,
+                    _stop: stop.drop_guard(),
+                });
+                Stats::inc(&self.stats.dictations_started);
+                // Issue #26: the recording view is published BEFORE `CaptureStarted` goes back,
+                // so no push of an older view can follow the answer.
+                self.conv.send_if_modified(|v| {
+                    conversation::take_started(v)
+                        | conversation::set_activity(v, UserActivity::Recording)
+                });
+                if reply.send(Ok(())).is_err() {
+                    // Nobody heard the answer: the microphone must not stay on.
+                    self.end_take(st, CaptureThen::Discard, None);
+                }
             }
-            GateEvent::Chunk(_) => {
-                // No uplink in 4a: nothing to stream to.
+            GateEvent::Chunk(c) => {
                 Stats::inc(&self.stats.mic_chunks);
+                let Some(d) = st.dictation.as_ref().filter(|d| d.ended.is_none()) else {
+                    return;
+                };
+                let mut buf = Vec::with_capacity(c.samples.len() * 4);
+                encode_upload_f32le(&c.samples, &mut buf);
+                // Never a silent drop: a dictation that cannot keep up cuts the take. Closed: it
+                // ended already, its outcome ends the take.
+                if let Err(mpsc::error::TrySendError::Full(_)) = d.audio.try_send(buf) {
+                    Stats::inc(&self.stats.dictation_audio_cuts);
+                    self.end_take(st, CaptureThen::Review, None);
+                }
             }
             GateEvent::Cut(cut) => {
                 match cut {
@@ -964,18 +1126,127 @@ impl<C: Clock, H: GatewayHttp> Engine<C, H> {
     }
 
     /// Closes the take (if any): the device is released off the runtime. A take shorter than
-    /// `capture_min` is discarded whatever was asked; nothing is ever sent (no dictation in 4a).
+    /// `capture_min` is discarded whatever was asked. `Discard` drops the dictation (closed
+    /// without `end`); `Send`/`Review` send `end` and wait for its outcome (`Transcribing`).
     fn end_take(&self, st: &mut State, then: CaptureThen, notice: Option<Notice>) {
         let now = self.clock.now();
         let Some(closed) = st.capture.close(now, CaptureRefusal::Busy) else {
             return;
         };
-        if then == CaptureThen::Discard || closed.duration < self.cfg.capture_min {
+        let then = if closed.duration < self.cfg.capture_min {
+            CaptureThen::Discard
+        } else {
+            then
+        };
+        if then == CaptureThen::Discard {
             Stats::inc(&self.stats.captures_discarded);
+            if let Some(f) = st.dictation.take().and_then(|mut d| d.finish.take()) {
+                let _ = f.send(Finish::Discard);
+            }
+        } else if let Some(d) = &mut st.dictation {
+            if let Some(f) = d.finish.take() {
+                let _ = f.send(Finish::End);
+            }
+            d.ended = Some((then, notice));
         }
-        self.conv
-            .send_if_modified(|v| conversation::take_ended(v, notice));
-        self.publish_activity(st);
+        let a = activity(st);
+        self.conv.send_if_modified(|v| {
+            conversation::take_ended(v, notice) | conversation::set_activity(v, a)
+        });
+    }
+
+    /// A partial of the take still recording: the live line, and something new was heard.
+    fn on_partial(&self, st: &mut State, take: u64, text: &str) {
+        let live = st
+            .dictation
+            .as_ref()
+            .is_some_and(|d| d.take == take && d.ended.is_none());
+        if live && st.capture.is_open() {
+            st.capture.on_partial(text, self.clock.now());
+            self.conv
+                .send_if_modified(|v| conversation::partial(v, text));
+        }
+    }
+
+    /// The take's dictation ended: what it heard goes out (`Send`, only after a clean end), to
+    /// the text box, or nowhere. One that was discarded (or replaced) changes nothing.
+    fn on_dictation(
+        &self,
+        st: &mut State,
+        done: Result<(tokio::task::Id, Outcome), tokio::task::JoinError>,
+    ) {
+        let (id, o) = match done {
+            Ok((id, o)) => (id, Some(o)),
+            Err(e) => (e.id(), None),
+        };
+        let Some(d) = st.dictation.take_if(|d| d.task == id) else {
+            return;
+        };
+        let (ending, sent_end, mut text, hanging) = match o {
+            Some(o) => (o.ending, o.sent_end, o.text, o.hanging),
+            None => (Ending::Failed, false, String::new(), String::new()),
+        };
+        let now = self.clock.now();
+        let recording = d.ended.is_none();
+        let (mut then, mut notice) = d.ended.unwrap_or((CaptureThen::Review, None));
+        match ending {
+            // The gateway ended the take itself (10 s without audio, its 120 s maximum): a cut.
+            Ending::Closed(1000) if !sent_end => {
+                if recording {
+                    Stats::inc(&self.stats.captures_safety_cut);
+                }
+                notice = Some(Notice::SafetyCut);
+            }
+            Ending::Closed(1000) | Ending::Discarded => {}
+            Ending::Closed(CLOSE_SPEECH_UNAVAILABLE) => {
+                Stats::inc(&self.stats.dictations_unavailable);
+                if !sent_end && text.is_empty() && hanging.is_empty() {
+                    st.stt_down_until = Some(now.saturating_add(self.cfg.stt_cooldown));
+                    self.publish_transcriber(st);
+                }
+            }
+            // A read-only account (no `conversations:write`): like a REST `403 missing_scope`.
+            Ending::Closed(CLOSE_MISSING_SCOPE) => {
+                Stats::inc(&self.stats.dictation_failures);
+                st.write_denied = true;
+                self.publish_read_only(st);
+            }
+            Ending::TimedOut => Stats::inc(&self.stats.transcriptions_timed_out),
+            Ending::Closed(_) | Ending::Failed => Stats::inc(&self.stats.dictation_failures),
+        }
+        // Only a dictation that ended cleanly after our `end`, with every sentence finished, may
+        // send; anything else goes at most to the text box, half-said sentence included.
+        let clean = sent_end && ending == Ending::Closed(1000) && hanging.is_empty();
+        if !clean {
+            dictation::join(&mut text, &hanging);
+            if then == CaptureThen::Send {
+                then = CaptureThen::Review;
+            }
+        }
+        if recording {
+            // The gateway (or a failure) ended it first: the device closes too.
+            st.capture.close(now, CaptureRefusal::Busy);
+        }
+        let a = activity(st);
+        self.conv.send_if_modified(|v| {
+            conversation::take_ended(v, notice) | conversation::set_activity(v, a)
+        });
+        if text.is_empty() {
+            return;
+        }
+        let review = match then {
+            CaptureThen::Send => match self.send_text(st, text, false) {
+                TextOutcome::Accepted => None,
+                // Not sent (offline, read-only, a create in flight): the words are not lost.
+                TextOutcome::Refused(_, text) | TextOutcome::Busy(text) => Some(text),
+            },
+            CaptureThen::Review => Some(text),
+            _ => None,
+        };
+        if let Some(text) = review.filter(|t| !t.is_empty()) {
+            self.conv
+                .send_if_modified(|v| conversation::draft(v, &text));
+        }
     }
 
     fn on_inbound(&self, st: &mut State, ev: Inbound) {
@@ -984,6 +1255,7 @@ impl<C: Clock, H: GatewayHttp> Engine<C, H> {
                 st.online = true;
                 st.api = Some(api);
                 self.refresh_mic(st);
+                self.publish_transcriber(st);
                 if !resumed {
                     // A fresh stream (first connect, new account, lost place): fetch all once.
                     st.epoch += 1;
@@ -1031,6 +1303,7 @@ impl<C: Clock, H: GatewayHttp> Engine<C, H> {
                 // The open turns stay: a resumed stream replays what was missed (or `resync`).
                 st.online = false;
                 self.close_take(st);
+                self.publish_transcriber(st);
                 self.publish_notify(st);
             }
             Inbound::SignedOut => {
@@ -1057,7 +1330,9 @@ impl<C: Clock, H: GatewayHttp> Engine<C, H> {
                 st.reopen_at = None;
                 st.creating = false;
                 st.write_denied = false;
+                st.stt_down_until = None;
                 self.close_take(st);
+                self.publish_transcriber(st);
                 self.publish_read_only(st);
                 self.publish_notify(st);
                 self.set_audio(None);
@@ -1102,16 +1377,18 @@ impl<C: Clock, H: GatewayHttp> Engine<C, H> {
         }
     }
 
-    /// The link that heard the take is gone: close it.
+    /// The link is gone (or the account): close the take and discard its dictation.
     fn close_take(&self, st: &mut State) {
-        if st
+        let took = st
             .capture
             .close(self.clock.now(), CaptureRefusal::NotReady)
-            .is_some()
-        {
-            self.conv
-                .send_if_modified(|v| conversation::take_ended(v, None));
-            self.publish_activity(st);
+            .is_some();
+        let dictating = st.dictation.take().is_some();
+        if took || dictating {
+            let a = activity(st);
+            self.conv.send_if_modified(|v| {
+                conversation::take_ended(v, None) | conversation::set_activity(v, a)
+            });
         }
         // Silence, and release the output device while offline (energy).
         st.playback.link_down(self.clock.now());
@@ -1337,6 +1614,21 @@ impl<C: Clock, H: GatewayHttp> Engine<C, H> {
         } else {
             self.retry_open(st);
         }
+    }
+}
+
+/// `/speech/dictation` closes a device without `conversations:write` with this (before the STT
+/// check), like `/ws/stream` (`fogar_proto::close`).
+const CLOSE_MISSING_SCOPE: u16 = 4011;
+
+/// What the person is doing: recording, waiting for the take's transcript, or nothing.
+fn activity(st: &State) -> UserActivity {
+    if st.capture.is_active() {
+        UserActivity::Recording
+    } else if st.dictation.as_ref().is_some_and(|d| d.ended.is_some()) {
+        UserActivity::Transcribing
+    } else {
+        UserActivity::Idle
     }
 }
 

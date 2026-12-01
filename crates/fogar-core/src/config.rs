@@ -72,9 +72,18 @@ pub struct Config {
     /// «Límites de una toma»).
     pub capture_silence_cut: Duration,
     /// Privacy net for a forgotten take that keeps hearing something (a TV): cut with `Review`.
+    /// Below `/speech/dictation`'s own 120 s maximum (Sito, S4 PR 5b): the agent cuts first, and
+    /// the gateway's close at 120 s (or at 10 s without audio) counts as this cut too.
     pub capture_safety_cut: Duration,
     /// A take shorter than this is discarded whatever the person asked (a slip of the finger).
     pub capture_min: Duration,
+    /// After a take sent `end`, how long its dictation waits for the gateway's close (the
+    /// gateway waits up to 10 s for a final, then closes): past it the dictation closes itself.
+    pub dictation_end_wait: Duration,
+    /// After `/speech/dictation` refused a take with 4901 (no STT) before anything was heard, the
+    /// view says the transcriber is down for this long and takes are refused `NoTranscriber`.
+    /// GUESSED.
+    pub stt_cooldown: Duration,
     /// How long an IPC `RequestMicPermission` waits for the person to answer the system prompt
     /// before it is answered with the current status.
     pub mic_permission_wait: Duration,
@@ -113,9 +122,11 @@ impl Default for Config {
             upload_rate_hz: fogar_proto::audio::UPLOAD_RATE_HZ,
             heartbeat_every: Duration::from_secs(10),
             capture_silence_cut: Duration::from_secs(5),
-            capture_safety_cut: Duration::from_secs(5 * 60),
+            capture_safety_cut: Duration::from_secs(115),
             capture_min: Duration::from_millis(250),
             mic_permission_wait: Duration::from_secs(60),
+            dictation_end_wait: Duration::from_secs(15),
+            stt_cooldown: Duration::from_secs(30),
         }
     }
 }

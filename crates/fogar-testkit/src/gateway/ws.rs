@@ -35,6 +35,8 @@ pub struct MockGateway {
     ctls: Arc<Mutex<Vec<mpsc::Sender<Ctl>>>>,
     routes: HttpRoutes,
     used: Arc<Mutex<Vec<WsRoute>>>,
+    /// The raw request target of each WebSocket connection, oldest first.
+    targets: Arc<Mutex<Vec<String>>>,
     cancel: CancellationToken,
     tasks: TaskTracker,
 }
@@ -60,6 +62,7 @@ impl MockGateway {
             ctls: Arc::default(),
             routes: HttpRoutes::fogar(),
             used: Arc::default(),
+            targets: Arc::default(),
             cancel: CancellationToken::new(),
             tasks: TaskTracker::new(),
         };
@@ -72,6 +75,7 @@ impl MockGateway {
             gw.cancel.clone(),
             gw.tasks.clone(),
         );
+        let targets = gw.targets.clone();
         let dictation = DictationSlot::default();
         gw.tasks.spawn(async move {
             loop {
@@ -81,11 +85,12 @@ impl MockGateway {
                 };
                 let (log, cfg, cancel) = (log.clone(), cfg.lock().unwrap().clone(), cancel.clone());
                 let (ctls, routes, used) = (ctls.clone(), routes.clone(), used.clone());
+                let targets = targets.clone();
                 let dictation = dictation.clone();
                 tasks.spawn(async move {
                     let _ = sock.set_nodelay(true);
                     // Same port as the real gateway: `/ws/...` upgrades, anything else is REST.
-                    let route = tokio::select! {
+                    let (route, target) = tokio::select! {
                         () = cancel.cancelled() => return,
                         r = ws_route(&sock) => r,
                     };
@@ -98,6 +103,7 @@ impl MockGateway {
                     };
                     // Recorded before the upgrade reply, so the client sees it once connected.
                     used.lock().unwrap().push(route);
+                    targets.lock().unwrap().push(target);
                     let (ctl_tx, ctl_rx) = mpsc::channel(8);
                     ctls.lock().unwrap().push(ctl_tx.clone());
                     let Ok(ws) = tokio_tungstenite::accept_async(sock).await else {
@@ -136,6 +142,10 @@ impl MockGateway {
     pub fn log(&self) -> GatewayLog {
         self.log.lock().unwrap().clone()
     }
+    /// The raw request target (path and query) of each WebSocket connection, oldest first.
+    pub fn request_targets(&self) -> Vec<String> {
+        self.targets.lock().unwrap().clone()
+    }
     /// Applies to connections accepted from now on.
     pub fn set_config(&self, cfg: MockConfig) {
         *self.cfg.lock().unwrap() = cfg;
@@ -163,24 +173,32 @@ impl MockGateway {
 /// Peeks (without consuming) until the request line is in: which WebSocket route does it ask
 /// for (`None` = plain HTTP)? Bounded: a client that never finishes its request line counts as
 /// HTTP and gets dropped there. `/ws/stream` runs the protocol driver, `/speech/dictation` its own.
-async fn ws_route(sock: &TcpStream) -> Option<WsRoute> {
-    let mut buf = [0u8; 64];
+/// Also returns the raw request target (up to the first space, at most the peeked bytes), so a
+/// test can check what the client put in the URL (no query, never the token).
+async fn ws_route(sock: &TcpStream) -> (Option<WsRoute>, String) {
+    let mut buf = [0u8; 2048];
     for _ in 0..500 {
         let n = match sock.peek(&mut buf).await {
-            Ok(0) | Err(_) => return None,
+            Ok(0) | Err(_) => return (None, String::new()),
             Ok(n) => n,
         };
         if buf[..n].contains(&b'\n') || n == buf.len() {
             let line = &buf[..n];
-            return [WsRoute::Stream, WsRoute::Dictation].into_iter().find(|r| {
+            let target = line
+                .strip_prefix(b"GET ")
+                .map(|l| l.split(|c| *c == b' ').next().unwrap_or(l))
+                .map(|t| String::from_utf8_lossy(t).into_owned())
+                .unwrap_or_default();
+            let route = [WsRoute::Stream, WsRoute::Dictation].into_iter().find(|r| {
                 line.strip_prefix(b"GET ")
                     .and_then(|l| l.strip_prefix(r.path().as_bytes()))
                     .is_some_and(|rest| rest.first().is_some_and(|c| matches!(c, b' ' | b'?')))
             });
+            return (route, target);
         }
         tokio::time::sleep(Duration::from_millis(2)).await;
     }
-    None
+    (None, String::new())
 }
 
 struct WsTransport {
