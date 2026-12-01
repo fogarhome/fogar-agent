@@ -765,6 +765,7 @@ nonisolated func agenteConversacion(_ registro: Registro, inicial: WireConversat
         try await Task.sleep(for: .milliseconds(200))
         #expect(registro.cuantos(.stopListening) == 0, "hiding or switching never stops it")
         #expect(conv.sonando, "still offered: Parar")
+        #expect(IconoModo(.notRunning, conv) == .hablando, "the menu bar says it, with its Parar")
         #expect(conv.escucha(de: respuesta) == nil, "the same ids in another conversation are another reply")
         await conv.pararEscucha()
         #expect(registro.cuantos(.stopListening) == 1)
