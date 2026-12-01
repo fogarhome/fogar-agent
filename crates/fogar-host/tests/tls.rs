@@ -11,11 +11,21 @@ use fogar_ports::{
 };
 use fogar_testkit::{HttpRoutes, MockConfig, MockGateway, MockHttpServer, run_async};
 use rustls::{
-    ClientConfig, RootCertStore, ServerConfig,
-    pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject},
+    ClientConfig, DigitallySignedStruct, RootCertStore, ServerConfig, SignatureScheme,
+    client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier},
+    pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime, pem::PemObject},
 };
-use std::{io, net::SocketAddr, sync::Arc};
-use tokio::{net::TcpListener, task::JoinHandle};
+use std::{
+    io,
+    net::SocketAddr,
+    sync::{Arc, Mutex, mpsc},
+    time::{Duration, Instant},
+};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::TcpListener,
+    task::JoinHandle,
+};
 
 const CA: &[u8] = include_bytes!("tls/ca.pem");
 const OTHER_CA: &[u8] = include_bytes!("tls/other-ca.pem");
@@ -257,5 +267,149 @@ fn platform_verifier_is_available() {
             h.request(&addr, &HttpCall::WellKnown, None, None).await,
             Err(HttpError::Unreachable)
         ));
+    }))
+}
+
+/// FGA-8 fake: a certificate verifier that hangs like a `SecTrustEvaluateWithError` waiting on
+/// an unreachable OCSP responder. It reports when it is entered and when it returns, and is
+/// released by the test (or after 3 s, so the pre-fix code fails instead of deadlocking).
+#[derive(Debug)]
+struct HungVerifier {
+    entered: mpsc::Sender<()>,
+    release: Mutex<mpsc::Receiver<()>>,
+    returned: mpsc::Sender<()>,
+}
+
+impl ServerCertVerifier for HungVerifier {
+    fn verify_server_cert(
+        &self,
+        _: &CertificateDer<'_>,
+        _: &[CertificateDer<'_>],
+        _: &ServerName<'_>,
+        _: &[u8],
+        _: UnixTime,
+    ) -> Result<ServerCertVerified, rustls::Error> {
+        let _ = self.entered.send(());
+        if let Ok(r) = self.release.lock() {
+            let _ = r.recv_timeout(Duration::from_secs(3));
+        }
+        let _ = self.returned.send(());
+        // Never accepts: the handshake can only end in an error.
+        Err(rustls::Error::General("hung verifier released".into()))
+    }
+    fn verify_tls12_signature(
+        &self,
+        _: &[u8],
+        _: &CertificateDer<'_>,
+        _: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        Err(rustls::Error::General("unreachable".into()))
+    }
+    fn verify_tls13_signature(
+        &self,
+        _: &[u8],
+        _: &CertificateDer<'_>,
+        _: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        Err(rustls::Error::General("unreachable".into()))
+    }
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        provider()
+            .signature_verification_algorithms
+            .supported_schemes()
+    }
+}
+
+/// FGA-8 (fogarhome/fogar-agent#8): while the certificate verifier hangs, the single runtime
+/// thread keeps serving other tasks (an echo "IPC" over a duplex pipe and a timer) and the
+/// handshake fails by its deadline. Real time, not paused: the handshake runs on a
+/// blocking-pool thread, which inhibits tokio's auto-advance, and the sockets are real.
+#[test]
+fn a_hung_verifier_does_not_freeze_the_runtime() {
+    run_async(bounded(async {
+        let s = HttpsServer::start().await;
+        let (entered_tx, entered) = mpsc::channel();
+        let (release, release_rx) = mpsc::channel();
+        let (returned_tx, returned) = mpsc::channel();
+        let verifier = HungVerifier {
+            entered: entered_tx,
+            release: Mutex::new(release_rx),
+            returned: returned_tx,
+        };
+        let cfg = ClientConfig::builder_with_provider(provider())
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(verifier))
+            .with_no_client_auth();
+        // 1 s: room for a slow CI handshake, well under the verifier's 3 s pre-fix freeze.
+        let deadline = Duration::from_secs(1);
+        let h = HttpGateway::new(HttpConfig {
+            connect_timeout: deadline,
+            call_timeout: Duration::from_secs(10),
+        })
+        .with_tls(Arc::new(cfg));
+
+        // Stand-in for the UI IPC: an echo task on the same runtime thread.
+        let (mut near, mut far) = tokio::io::duplex(64);
+        let echo = tokio::spawn(async move {
+            let mut b = [0u8; 1];
+            while far.read_exact(&mut b).await.is_ok() && far.write_all(&b).await.is_ok() {}
+        });
+
+        let started = Instant::now();
+        let addr = s.addr();
+        let req = h.request(&addr, &HttpCall::WellKnown, None, None);
+        tokio::pin!(req);
+        let mut tick = tokio::time::interval(Duration::from_millis(20));
+        let (mut verifying, mut round_trips) = (false, 0);
+        let result = loop {
+            tokio::select! {
+                r = &mut req => break r,
+                _ = tick.tick() => {
+                    verifying |= entered.try_recv().is_ok();
+                    if verifying {
+                        let mut b = [0u8; 1];
+                        near.write_all(b"p").await.unwrap();
+                        near.read_exact(&mut b).await.unwrap();
+                        round_trips += 1;
+                    }
+                }
+            }
+        };
+        let elapsed = started.elapsed();
+
+        assert!(verifying, "the verifier was reached while the runtime ran");
+        assert!(
+            round_trips >= 3,
+            "timer + IPC kept running during verification: {round_trips} round trips"
+        );
+        assert!(
+            returned.try_recv().is_err(),
+            "the call ended while the verifier was still hung"
+        );
+        match result {
+            Err(HttpError::Transport(e)) => assert_eq!(
+                e.downcast_ref::<io::Error>().map(io::Error::kind),
+                Some(io::ErrorKind::TimedOut),
+                "fails by the handshake deadline, got {e}"
+            ),
+            other => panic!("expected a handshake timeout, got {other:?}"),
+        }
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "bounded by the deadline: {elapsed:?}"
+        );
+        assert!(
+            s.routes().seen().is_empty(),
+            "no request crosses the handshake"
+        );
+
+        // Release the verifier while this runtime still drives I/O, so its thread ends cleanly.
+        release.send(()).unwrap();
+        while returned.try_recv().is_err() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        echo.abort();
     }))
 }

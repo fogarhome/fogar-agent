@@ -113,16 +113,50 @@ pub(crate) async fn dial<R: Resolver>(
     let Some((cfg, name)) = tls else {
         return Ok(Box::new(tcp));
     };
-    // shortcut: on macOS the platform verifier runs SecTrustEvaluateWithError synchronously
-    // inside this poll and may fetch revocation data online, blocking the (current_thread)
-    // runtime and this deadline with it; upgrade per fogarhome/fogar-agent#8 once measured.
-    let handshake = tokio_rustls::TlsConnector::from(cfg.clone()).connect(name, tcp);
-    match tokio::time::timeout(per_attempt, handshake).await {
-        Ok(Ok(s)) => Ok(Box::new(s)),
-        Ok(Err(e)) => Err(DialError::Tls(e)),
-        Err(_) => Err(DialError::Tls(io::ErrorKind::TimedOut.into())),
+    // FGA-8 (fogarhome/fogar-agent#8): on macOS the platform verifier runs
+    // SecTrustEvaluateWithError synchronously inside the handshake poll and may fetch revocation
+    // data online. The handshake therefore runs on a blocking-pool thread, so the runtime thread
+    // (current_thread in fogar-agentd) keeps serving IPC and timers and the deadline below fires.
+    // `Handle::block_on` there works while the runtime thread sits in `Runtime::block_on` and
+    // drives I/O for it (true for every caller: fogar-agentd's `serve` and the test runtimes).
+    // Verification itself is untouched: a stream comes back only after rustls finished
+    // verifying, and one that finishes after the deadline is dropped on the blocking thread.
+    // The blocking side uses no tokio timer (one polled after runtime shutdown panics, and
+    // aborts the process under panic = "abort"); it ends when `dial` is dropped (`cancel`) or
+    // on an I/O error once the runtime is gone.
+    // shortcut: a SecTrust call that never returns keeps its thread (and permit) until it does;
+    // at most `MAX_HANDSHAKES` at once, further dials fail as timeouts, and fogar-agentd's
+    // `shutdown_timeout` leaves them behind on exit; move to one dedicated verifier thread if
+    // M2 measurements (OCSP blackholed, captive portal) show it.
+    let permit = HANDSHAKES
+        .try_acquire()
+        .map_err(|_| DialError::Tls(io::ErrorKind::TimedOut.into()))?;
+    let rt =
+        tokio::runtime::Handle::try_current().map_err(|e| DialError::Tls(io::Error::other(e)))?;
+    let connector = tokio_rustls::TlsConnector::from(cfg.clone());
+    let (_cancel, mut cancelled) = tokio::sync::oneshot::channel::<()>();
+    let mut tasks = tokio::task::JoinSet::new();
+    tasks.spawn_blocking(move || {
+        let _permit = permit;
+        rt.block_on(async {
+            tokio::select! {
+                biased;
+                _ = &mut cancelled => Err(io::ErrorKind::TimedOut.into()),
+                r = connector.connect(name, tcp) => r,
+            }
+        })
+    });
+    match tokio::time::timeout(per_attempt, tasks.join_next()).await {
+        Ok(Some(Ok(Ok(s)))) => Ok(Box::new(s)),
+        Ok(Some(Ok(Err(e)))) => Err(DialError::Tls(e)),
+        Ok(Some(Err(e))) => Err(DialError::Tls(io::Error::other(e))),
+        Err(_) | Ok(None) => Err(DialError::Tls(io::ErrorKind::TimedOut.into())),
     }
 }
+
+/// TLS handshakes in flight at once (each holds a blocking thread while it verifies).
+const MAX_HANDSHAKES: usize = 16;
+static HANDSHAKES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(MAX_HANDSHAKES);
 
 async fn connect_any(ips: Vec<SocketAddr>, per_attempt: Duration) -> Result<TcpStream, DialError> {
     let mut last = io::Error::new(io::ErrorKind::NotFound, "name resolved to no address");
