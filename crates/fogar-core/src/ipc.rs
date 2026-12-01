@@ -353,6 +353,7 @@ async fn serve<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers>(mut c: Con
                 list_subscribed &= version_ok;
                 if !conv_subscribed {
                     take_owner = None;
+                    _listen_owner = None;
                 }
                 IpcResponse::Hello {
                     version: IPC_VERSION,
@@ -432,8 +433,7 @@ async fn serve<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers>(mut c: Con
                 history_id,
             } => {
                 let (owner_tx, owner) = oneshot::channel::<Infallible>();
-                _listen_owner = Some(owner_tx);
-
+                // Swapped only once accepted: a refused Listen leaves the one playing alone.
                 match c
                     .ask(|reply| Command::Listen {
                         conversation,
@@ -444,7 +444,10 @@ async fn serve<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers>(mut c: Con
                     })
                     .await
                 {
-                    Some(Ok(())) => IpcResponse::ListenStarted,
+                    Some(Ok(())) => {
+                        _listen_owner = Some(owner_tx);
+                        IpcResponse::ListenStarted
+                    }
                     Some(Err(r)) => IpcResponse::ActionRefused(r),
                     None => BUSY,
                 }
