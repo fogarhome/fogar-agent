@@ -30,9 +30,11 @@
 //! - S4 PR 6, «Escuchar»: a `Listen` of a finished reply runs one `/speech` task (`listen.rs`,
 //!   its own `JoinSet`, one at a time: a new one replaces the old). Pressing Listen IS the
 //!   confirmation that the reply is on screen, so the gate gets it as a visible turn at once.
-//!   Its audio is read at the speaker's pace (`queues`). It stops on `StopListening`, opening or
-//!   leaving the conversation, `CancelTurn`, a take, the link down, a fresh link, a sign-out, the
-//!   asking connection leaving and the agent stopping. The view's `listen` follows it.
+//!   Its audio is read at the speaker's pace (`queues`). Asked for, it plays to the end (Sito
+//!   2026-12-01): only `StopListening`, a take, a new `Listen`, a sign-out (or revoked
+//!   credential), the asking connection leaving and the agent stopping end it. Opening another
+//!   conversation, `CancelTurn`, the link down or a fresh link do not. The view's top-level
+//!   `listen` (naming its conversation) follows it whatever conversation is open.
 //!
 //! S2 Decision 1: the microphone is never opened at start. The engine does not hold the
 //! microphone at all: it owns the consent gate (`capture.rs`), the single point that can open a
@@ -277,6 +279,8 @@ struct Dictation {
 /// The reply being listened to.
 struct Listening {
     seq: u64,
+    /// Its conversation (it plays on when another one is opened).
+    conversation: String,
     /// The matched entry's live turn id, and the history id `/speech` uses (`None` while a live
     /// reply's is still being looked up). The view shows both: the app matches either.
     turn_id: Option<String>,
@@ -1023,7 +1027,6 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
                 if reply.is_closed() {
                     return;
                 }
-                self.stop_listen(st);
                 let open = self.chat.borrow().open_id().and_then(PathId::new);
                 match open {
                     Some(_) if !st.online && !st.write_denied => {
@@ -1048,7 +1051,6 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
                 }
                 // The choice of «Nueva» was for a new one.
                 st.new_agent = None;
-                self.stop_listen(st);
                 self.open(st, &id);
                 let _ = reply.send(());
             }
@@ -1074,7 +1076,6 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
                     return;
                 }
                 st.new_agent = agent;
-                self.stop_listen(st);
                 // A late state, history or reopen of the old one must not bring it back.
                 st.open_seq += 1;
                 st.reopen_at = None;
@@ -1347,8 +1348,7 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
                 if !resumed {
                     // A fresh stream (first connect, new account, lost place): fetch all once.
                     st.epoch += 1;
-                    // The store starts empty: nothing shown is listened to.
-                    self.stop_listen(st);
+                    // A reply being listened to plays on: `/speech` does not ride on `/events`.
                     st.list_in_flight = false;
                     st.me_in_flight = false;
                     st.me_again = false;
@@ -1421,6 +1421,8 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
                 st.creating = false;
                 st.write_denied = false;
                 st.stt_down_until = None;
+                // Signed out (or the credential revoked): its reply stops too.
+                self.stop_listen(st);
                 self.close_take(st);
                 self.publish_transcriber(st);
                 self.publish_read_only(st);
@@ -1467,9 +1469,10 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
         }
     }
 
-    /// The link is gone (or the account): close the take and discard its dictation.
+    /// The link is gone (or the account): close the take and discard its dictation. A reply
+    /// being listened to plays on (Sito 2026-12-01: asked for, it plays to the end; `/speech` is
+    /// its own HTTP stream): the output stays while it does.
     fn close_take(&self, st: &mut State) {
-        self.stop_listen(st);
         let took = st
             .capture
             .close(self.clock.now(), CaptureRefusal::NotReady)
@@ -1481,8 +1484,15 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
                 conversation::take_ended(v, None) | conversation::set_activity(v, a)
             });
         }
-        // Silence, and release the output device while offline (energy).
-        st.playback.link_down(self.clock.now());
+        // Silence, and release the output device while offline (energy); once a listen ends,
+        // the gate's idle close releases it.
+        if !st
+            .listen
+            .as_ref()
+            .is_some_and(|l| matches!(l.state, ListenState::Loading | ListenState::Playing))
+        {
+            st.playback.link_down(self.clock.now());
+        }
     }
 
     fn on_done(&self, st: &mut State, done: Done) {
@@ -1751,6 +1761,7 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
         st.playback.visible(&key, now);
         st.listen = Some(Listening {
             seq,
+            conversation,
             turn_id: live,
             history_id: hist,
             state: ListenState::Loading,
@@ -1779,10 +1790,14 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
     }
 
     fn publish_listen(&self, st: &State) {
-        let l = st
-            .listen
-            .as_ref()
-            .map(|l| ListenView::new(l.turn_id.clone(), l.history_id.clone(), l.state));
+        let l = st.listen.as_ref().map(|l| {
+            ListenView::new(
+                l.conversation.clone(),
+                l.turn_id.clone(),
+                l.history_id.clone(),
+                l.state,
+            )
+        });
         self.conv
             .send_if_modified(|v| conversation::set_listen(v, l));
     }
@@ -1890,7 +1905,6 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
     /// An open step failed: a gone conversation closes, anything else is tried again later.
     fn open_failed(&self, st: &mut State, class: HttpClass) {
         if class == HttpClass::Fatal {
-            self.stop_listen(st);
             self.store(|c| ((), c.close()));
             self.refresh_list(st);
         } else {

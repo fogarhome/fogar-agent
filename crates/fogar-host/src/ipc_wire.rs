@@ -172,11 +172,13 @@ pub enum WireListenState {
     Failed,
 }
 
-/// The reply being listened to (v8), as the `listen` request named it.
+/// The reply being listened to (v8): its conversation (not necessarily the open one: it plays
+/// on when another is opened) and its entry's ids there.
 #[cfg_attr(typeshare, typeshare)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WireListenView {
+    pub conversation: String,
     pub turn_id: Option<String>,
     pub history_id: Option<String>,
     pub state: WireListenState,
@@ -443,7 +445,7 @@ pub struct WireConversation {
     pub notify_device: Option<bool>,
     pub has_older: bool,
     pub older_from: Option<String>,
-    /// The reply being listened to (v8); `null` = none.
+    /// The reply being listened to (v8), in any conversation (not only `id`); `null` = none.
     pub listen: Option<WireListenView>,
 }
 
@@ -1162,6 +1164,7 @@ fn conversation_to_wire(c: ConversationView) -> WireConversation {
 
 fn listen_to_wire(l: ListenView) -> WireListenView {
     WireListenView {
+        conversation: l.conversation,
         turn_id: l.turn_id,
         history_id: l.history_id,
         state: match l.state {
@@ -1183,7 +1186,7 @@ fn listen_from_wire(l: WireListenView) -> ListenView {
         WireListenState::NoVoice => ListenState::NoVoice,
         WireListenState::Failed => ListenState::Failed,
     };
-    ListenView::new(l.turn_id, l.history_id, state)
+    ListenView::new(l.conversation, l.turn_id, l.history_id, state)
 }
 
 fn conversation_from_wire(c: WireConversation) -> ConversationView {
@@ -1651,6 +1654,7 @@ mod tests {
         c.has_older = true;
         c.older_from = Some("h-9".into());
         c.listen = Some(ListenView::new(
+            "0b9d".into(),
             Some("t-3".into()),
             None,
             ListenState::Playing,
@@ -2272,7 +2276,7 @@ mod tests {
                 .unwrap();
         assert_eq!(
             s,
-            r#"{"type":"conversation","data":{"id":"0b9d","activity":"recording","live":"pon la","draft":"borrador","entries":[{"type":"message","data":{"id":"r-1","text":"¿qué tiempo hace?","mine":false,"from_name":"Cocina","state":"pending","error_code":null,"history_id":null}},{"type":"turn","data":{"turn_id":"t-3","source":"mine","by_name":"Cocina","by_self":false,"reply":"Soleado.","progress":"tool","tool":"ha_call_service","outcome":null,"error_code":null,"history_id":null}},{"type":"turn","data":{"turn_id":"t-4","source":"push","by_name":null,"by_self":false,"reply":"Recuerda la cita.","progress":null,"tool":null,"outcome":"error","error_code":"TURN_ERROR","history_id":null}},{"type":"message","data":{"id":"","text":"otra","mine":true,"from_name":null,"state":"failed","error_code":"missing_scope","history_id":null}}],"mic":"granted","transcriber":"degraded","notice":"silence_cut","read_only":true,"agents":["main","cocina"],"default_agent":"main","notify_device":true,"has_older":true,"older_from":"h-9","listen":{"turn_id":"t-3","history_id":null,"state":"playing"}}}"#
+            r#"{"type":"conversation","data":{"id":"0b9d","activity":"recording","live":"pon la","draft":"borrador","entries":[{"type":"message","data":{"id":"r-1","text":"¿qué tiempo hace?","mine":false,"from_name":"Cocina","state":"pending","error_code":null,"history_id":null}},{"type":"turn","data":{"turn_id":"t-3","source":"mine","by_name":"Cocina","by_self":false,"reply":"Soleado.","progress":"tool","tool":"ha_call_service","outcome":null,"error_code":null,"history_id":null}},{"type":"turn","data":{"turn_id":"t-4","source":"push","by_name":null,"by_self":false,"reply":"Recuerda la cita.","progress":null,"tool":null,"outcome":"error","error_code":"TURN_ERROR","history_id":null}},{"type":"message","data":{"id":"","text":"otra","mine":true,"from_name":null,"state":"failed","error_code":"missing_scope","history_id":null}}],"mic":"granted","transcriber":"degraded","notice":"silence_cut","read_only":true,"agents":["main","cocina"],"default_agent":"main","notify_device":true,"has_older":true,"older_from":"h-9","listen":{"conversation":"0b9d","turn_id":"t-3","history_id":null,"state":"playing"}}}"#
         );
         for (resp, json) in [
             (
@@ -2383,20 +2387,25 @@ mod tests {
             ListenState::Failed,
         ] {
             let mut c = ConversationView::default();
-            c.listen = Some(ListenView::new(None, Some("h-8".into()), state));
+            c.listen = Some(ListenView::new("c".into(), None, Some("h-8".into()), state));
             let back =
                 decode_response(&encode_response(IpcResponse::Conversation(c.clone())).unwrap());
             assert_eq!(back.unwrap(), IpcResponse::Conversation(c));
         }
+        // Another conversation than the open one (`id`): the listen is not tied to it.
         let mut c = ConversationView::default();
+        c.id = Some("c-2".into());
         c.listen = Some(ListenView::new(
+            "c-1".into(),
             None,
             Some("h-8".into()),
             ListenState::NoVoice,
         ));
         let s = String::from_utf8(encode_response(IpcResponse::Conversation(c)).unwrap()).unwrap();
         assert!(
-            s.ends_with(r#","listen":{"turn_id":null,"history_id":"h-8","state":"no_voice"}}}"#),
+            s.ends_with(
+                r#","listen":{"conversation":"c-1","turn_id":null,"history_id":"h-8","state":"no_voice"}}}"#
+            ),
             "{s}"
         );
         for (resp, json) in [

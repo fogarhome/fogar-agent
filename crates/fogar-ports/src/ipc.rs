@@ -205,8 +205,9 @@ pub enum IpcRequest {
     /// The turn is named as the view names it: `history_id` for a reply from history, else its
     /// live `turn_id` (when both are given `history_id` wins). Answered with `ListenStarted`
     /// (what happens shows in `ConversationView::listen`) or `ActionRefused`. One at a time: a
-    /// new `Listen` replaces the one playing. The listen belongs to the connection that asked:
-    /// if it closes, the sound stops.
+    /// new `Listen` replaces the one playing. Once started it plays to the end, also when
+    /// another conversation is opened, a turn is cancelled or the link drops; only
+    /// `StopListening`, a take, a sign-out or the asking connection closing stop it.
     Listen {
         conversation: String,
         turn_id: Option<String>,
@@ -484,19 +485,28 @@ pub enum ListenState {
     Failed,
 }
 
-/// The reply being listened to, named as the `Listen` that asked for it named it. `None` in the
-/// view = nothing is being listened to (also once it finished playing).
+/// The reply being listened to: its conversation and the ids of its entry there (both when
+/// known). Not tied to the open conversation: it keeps playing (and showing here) when the
+/// person opens another one, so the app can offer «Parar» from anywhere. `None` in the view =
+/// nothing is being listened to (also once it finished playing).
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ListenView {
+    pub conversation: String,
     pub turn_id: Option<String>,
     pub history_id: Option<String>,
     pub state: ListenState,
 }
 
 impl ListenView {
-    pub fn new(turn_id: Option<String>, history_id: Option<String>, state: ListenState) -> Self {
+    pub fn new(
+        conversation: String,
+        turn_id: Option<String>,
+        history_id: Option<String>,
+        state: ListenState,
+    ) -> Self {
         Self {
+            conversation,
             turn_id,
             history_id,
             state,
@@ -823,7 +833,7 @@ pub struct ConversationView {
     /// The history id of the oldest history entry in `entries` (opaque to the app): where
     /// paging starts. `None` = none has one (`LoadOlder` is refused `NoHistoryId`).
     pub older_from: Option<String>,
-    /// The reply being listened to (v8); `None` = none.
+    /// The reply being listened to (v8), in any conversation (not only `id`); `None` = none.
     pub listen: Option<ListenView>,
 }
 

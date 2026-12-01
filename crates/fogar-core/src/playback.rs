@@ -1,6 +1,8 @@
 //! The single output point (spec S2, «Punto único de salida de audio», Sito 2026-11-19).
 //!
-//! **Rule: Fogar never sounds without something visible on screen.**
+//! **Rule: Fogar never sounds without something visible on screen.** It binds the audio Fogar
+//! plays on its own (notices, pushes). A reply the person asked to hear («Escuchar») plays to the
+//! end whatever the window shows, and through a link drop (Sito 2026-12-01).
 //! - [`PlaybackGate`] is the only owner of the speaker port: `AgentPorts` hands it the
 //!   `AudioSink` and the engine keeps only the gate (archtest R12: no other file names the port).
 //! - A turn's audio reaches the speaker only after the app confirms it is SHOWING that turn

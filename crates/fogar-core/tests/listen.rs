@@ -108,6 +108,7 @@ async fn listen_plays_the_reply_then_goes_idle() {
     assert_eq!(
         rig.health.conversation().listen,
         Some(ListenView::new(
+            "c-1".into(),
             None,
             Some(reply.clone()),
             ListenState::Loading
@@ -220,6 +221,7 @@ async fn stop_silences_and_a_new_listen_replaces_the_old() {
     assert_eq!(
         rig.health.conversation().listen,
         Some(ListenView::new(
+            "c-1".into(),
             None,
             Some(second.clone()),
             ListenState::Loading
@@ -480,7 +482,12 @@ async fn the_view_names_the_entry_not_the_request() {
     .await;
     assert_eq!(
         rig.health.conversation().listen,
-        Some(ListenView::new(None, Some(reply), ListenState::Loading))
+        Some(ListenView::new(
+            "c-1".into(),
+            None,
+            Some(reply),
+            ListenState::Loading
+        ))
     );
     assert!(rig.agent.shutdown(Duration::from_secs(5)).await.clean);
 }
@@ -498,12 +505,69 @@ async fn nothing_heard_is_a_failed_listen() {
     assert!(rig.agent.shutdown(Duration::from_secs(5)).await.clean);
 }
 
+/// The asked-for reply is still playing `c-1`'s voice: more of it reached the speaker.
+async fn sounds_on(rig: &Rig, why: &str) {
+    let before = rig.speaker.played_samples().len();
+    rig.speaker.drain();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(rig.speaker.played_samples().len() > before, "{why}: silent");
+    let l = rig.health.conversation().listen.unwrap();
+    assert_eq!(
+        (l.conversation.as_str(), l.state),
+        ("c-1", ListenState::Playing),
+        "{why}"
+    );
+}
+
+/// Sito 2026-12-01: a reply the person asked to hear plays to the end. Cancelling a turn,
+/// opening another conversation, starting a new one or the `/events` link dropping do not stop
+/// it; the view's top-level `listen` keeps naming it whatever conversation is open.
 #[tokio::test(start_paused = true)]
-async fn cancel_turn_stops_the_listen() {
-    let (rig, mut c, reply) = open_rig(|h| h.set_config(|c| c.speech_ms = 20_000)).await;
+async fn an_asked_for_reply_plays_on_through_navigation_cancel_and_a_link_drop() {
+    let (rig, mut c, reply) = open_rig(|h| {
+        h.set_config(|c| c.speech_ms = 20_000);
+        h.seed_conversation("c-2", "Otra");
+    })
+    .await;
     playing(&rig, &mut c, &reply).await;
     answer(&mut c, IpcRequest::CancelTurn).await;
+    sounds_on(&rig, "cancel").await;
+    assert_eq!(
+        answer(&mut c, IpcRequest::OpenConversation { id: "c-2".into() }).await,
+        Some(IpcResponse::ConversationOpened)
+    );
+    eventually(Duration::from_secs(5), || {
+        rig.health.conversation().id.as_deref() == Some("c-2")
+    })
+    .await;
+    sounds_on(&rig, "another conversation open").await;
+    assert_eq!(
+        answer(&mut c, IpcRequest::NewConversation { agent: None }).await,
+        Some(IpcResponse::ConversationOpened)
+    );
+    sounds_on(&rig, "a new conversation").await;
+    let sessions = rig.health.snapshot().stats.sessions_started;
+    rig.hub.drop_streams();
+    eventually(Duration::from_secs(10), || {
+        rig.health.snapshot().stats.sessions_started > sessions
+    })
+    .await;
+    sounds_on(&rig, "the link dropped and came back").await;
+    assert_eq!(
+        answer(&mut c, IpcRequest::StopListening).await,
+        Some(IpcResponse::ListenStopped)
+    );
     assert_eq!(state(&rig), None);
+    assert!(rig.agent.shutdown(Duration::from_secs(5)).await.clean);
+}
+
+/// A sign-out (here the gateway revoking the device) stops it.
+#[tokio::test(start_paused = true)]
+async fn a_revoked_credential_stops_the_listen() {
+    let (rig, mut c, reply) = open_rig(|h| h.set_config(|c| c.speech_ms = 20_000)).await;
+    playing(&rig, &mut c, &reply).await;
+    rig.hub.revoke();
+    eventually(Duration::from_secs(10), || state(&rig).is_none()).await;
     rig.speaker.drain();
     let after = rig.speaker.played_samples().len();
     tokio::time::sleep(Duration::from_secs(3)).await;
@@ -572,6 +636,7 @@ async fn a_live_reply_is_named_by_both_ids() {
     assert_eq!(
         rig.health.conversation().listen,
         Some(ListenView::new(
+            "c-1".into(),
             Some(t.turn_id.clone()),
             Some(hist.clone()),
             ListenState::Playing
@@ -597,7 +662,7 @@ async fn a_stalled_stream_stopped_during_play_out_counts_as_failed() {
         1,
         "the stalled stream was given up"
     );
-    answer(&mut c, IpcRequest::CancelTurn).await;
+    answer(&mut c, IpcRequest::StopListening).await;
     assert_eq!(state(&rig), None);
     let s = rig.health.snapshot().stats;
     assert_eq!((s.listens_started, s.listens_failed), (1, 1));
