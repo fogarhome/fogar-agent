@@ -53,6 +53,9 @@ public struct ConversacionSimulada: Sendable {
     /// Older history per conversation than what is on screen, oldest first (what the bounds push
     /// out of the screen joins it). Pages are cut from it by history id: nothing is consumed.
     private var antiguos: [String: [WireEntry]] = [:]
+    /// The reply being listened to (v8) and the connection that asked for it.
+    public private(set) var escucha: WireListenView?
+    private var escuchaDe: Int?
     private var siguiente = 1
 
     public init(mic: WireMic = .notDetermined, transcriber: WireService = .up, tts: WireService = .up, listo: Bool = true,
@@ -102,7 +105,7 @@ public struct ConversacionSimulada: Sendable {
                          transcriber: transcriber, notice: notice, read_only: soloLectura,
                          agents: agentes, default_agent: agentePorDefecto, notify_device: listo ? avisosAqui : nil,
                          has_older: abierta.map { !(antiguos[$0] ?? []).isEmpty } ?? false,
-                         older_from: abierta.flatMap(desde), listen: nil)
+                         older_from: abierta.flatMap(desde), listen: escucha)
 
     }
 
@@ -228,9 +231,44 @@ public struct ConversacionSimulada: Sendable {
         notice = motivo
     }
 
-    /// The connection that owned the take closed or stopped being subscribed: discard.
+    /// The connection that owned the take closed or stopped being subscribed: discard. Its
+    /// listen stops too.
     public mutating func conexionPerdida(_ conexion: Int) {
         if tomaDe == conexion { _ = terminarToma(.discard) }
+        if escuchaDe == conexion { escucha = nil; escuchaDe = nil }
+    }
+
+    // MARK: Listen (v8)
+
+    /// `listen`: the reply named in the open conversation starts loading (the one before stops).
+    /// One that is not a finished reply with text is `unavailable`. No sound: only the states.
+    public mutating func escuchar(_ l: WireListen, conexion: Int) -> WireResponse {
+        guard listo, l.conversation == abierta else { return .actionRefused(WireActionRefused(reason: .notReady)) }
+        if soloLectura { return .actionRefused(WireActionRefused(reason: .missingScope)) }
+        let hay = entries.contains {
+            guard case .turn(let t) = $0, t.outcome != nil, !t.reply.isEmpty else { return false }
+            return l.history_id.map { $0 == t.history_id } ?? (l.turn_id == t.turn_id && !t.turn_id.isEmpty)
+        }
+        escucha = WireListenView(turn_id: l.turn_id, history_id: l.history_id, state: hay ? .loading : .unavailable)
+        escuchaDe = conexion
+        return .listenStarted
+    }
+
+    /// The voice is ready: it plays.
+    public mutating func sonar() {
+        if let e = escucha, e.state == .loading { escucha = WireListenView(turn_id: e.turn_id, history_id: e.history_id, state: .playing) }
+    }
+
+    /// Playback ended: nothing is listened to.
+    public mutating func acabarEscucha() {
+        if escucha?.state == .playing { escucha = nil; escuchaDe = nil }
+    }
+
+    /// `stop_listening`: idempotent.
+    public mutating func pararEscucha() -> WireResponse {
+        escucha = nil
+        escuchaDe = nil
+        return .listenStopped
     }
 
     /// `cancel_turn`: the open conversation's turn ends `cancelled`, and its pending messages are
@@ -247,6 +285,7 @@ public struct ConversacionSimulada: Sendable {
     /// `open_conversation`.
     public mutating func abrir(_ id: String) -> WireResponse {
         guard lista.contains(where: { $0.id == id }) else { return .refused(WireRefused(reason: "unknown conversation")) }
+        if abierta != id { escucha = nil; escuchaDe = nil }
         abierta = id
         return .conversationOpened
     }
@@ -255,6 +294,8 @@ public struct ConversacionSimulada: Sendable {
     public mutating func nueva(agente: String? = nil) -> WireResponse {
         if let agente, !agentes.contains(agente) { return .actionRefused(WireActionRefused(reason: .agentNotAllowed)) }
         agenteNueva = agente
+        escucha = nil
+        escuchaDe = nil
         abierta = nil
         return .conversationOpened
     }
