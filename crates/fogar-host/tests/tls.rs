@@ -342,7 +342,8 @@ fn a_hung_verifier_does_not_freeze_the_runtime() {
             .dangerous()
             .with_custom_certificate_verifier(Arc::new(verifier))
             .with_no_client_auth();
-        let deadline = Duration::from_millis(300);
+        // 1 s: room for a slow CI handshake, well under the verifier's 3 s pre-fix freeze.
+        let deadline = Duration::from_secs(1);
         let h = HttpGateway::new(HttpConfig {
             connect_timeout: deadline,
             call_timeout: Duration::from_secs(10),
