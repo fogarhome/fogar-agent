@@ -698,6 +698,14 @@ fn apply(entries: &mut Vec<Entry>, ev: &Event) -> bool {
         Event::TurnEnd(te) => match open_turn(entries, &te.turn_id) {
             Some(t) => {
                 end(t, outcome(te.reason));
+                // Gateway 5.1.2: the reply's history id, kept only whole and usable in a path.
+                t.hist_id = te
+                    .message_id
+                    .as_deref()
+                    .filter(|m| {
+                        bounded(m) == *m && fogar_ports::gateway_http::PathId::new(m).is_some()
+                    })
+                    .map(str::to_owned);
                 true
             }
             None => false,
@@ -762,6 +770,32 @@ impl Chat {
                         && matches!(m.status, MsgStatus::Pending | MsgStatus::Delivered))
                 })
             })
+    }
+
+    /// A finished reply of the open conversation `conv`, named as the view names it
+    /// (`history_id` first, else the live `turn_id`): its live turn id (`None` once it is only
+    /// history), its history id (`None` for a live one) and its text. `None`: not there, still running, empty, or not a reply.
+    pub fn finished_reply(
+        &self,
+        conv: &str,
+        turn_id: Option<&str>,
+        history_id: Option<&str>,
+    ) -> Option<(Option<String>, Option<String>, String)> {
+        let o = self.open.as_ref().filter(|o| o.id == conv)?;
+        o.entries.iter().rev().find_map(|e| match e {
+            Entry::Turn(t)
+                if t.outcome.is_some()
+                    && match (history_id, turn_id) {
+                        (Some(h), _) => t.hist_id.as_deref() == Some(h),
+                        (None, Some(id)) => !id.is_empty() && t.turn_id == id,
+                        (None, None) => false,
+                    } =>
+            {
+                let live = (!t.turn_id.is_empty()).then(|| t.turn_id.clone());
+                Some((live, t.hist_id.clone(), t.reply.clone()))
+            }
+            _ => None,
+        })
     }
 
     /// Starts opening `id` (its state is asked next). Another conversation's entries go; the
@@ -1301,6 +1335,10 @@ pub fn set_agents(v: &mut ConversationView, a: Option<&Agents>) -> bool {
 
 pub fn set_notify(v: &mut ConversationView, n: Option<bool>) -> bool {
     set(&mut v.notify_device, n)
+}
+
+pub fn set_listen(v: &mut ConversationView, l: Option<fogar_ports::ipc::ListenView>) -> bool {
+    set(&mut v.listen, l)
 }
 
 pub fn set_read_only(v: &mut ConversationView, r: bool) -> bool {
@@ -2111,5 +2149,31 @@ mod tests {
         assert!(set_transcriber(&mut v, ServiceState::Up));
         assert!(!set_transcriber(&mut v, ServiceState::Up));
         assert_eq!(v.transcriber, ServiceState::Up);
+    }
+
+    /// Gateway 5.1.2: `turn_end.message_id` names the live reply's history id; one too long to
+    /// keep whole or unusable in a path is never kept (Listen falls back to the history).
+    #[test]
+    fn turn_end_names_the_reply_history_id_when_usable() {
+        let long = "m".repeat(ID_MAX_BYTES + 1);
+        for (n, (mid, want)) in [
+            (json!("m-7"), Some("m-7")),
+            (json!(null), None),
+            (json!("a/b"), None),
+            (json!(long), None),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut c = opened(10, &[]);
+            let t = format!("t-{n}");
+            c.on_event(Some(11), start("c-1", &t));
+            c.on_event(Some(12), token("c-1", &t, "hola"));
+            c.on_event(
+                Some(13),
+                ev(json!({"type":"turn_end","turn_id":t,"conversation":"c-1","message_id":mid})),
+            );
+            assert_eq!(turns(&c)[0].history_id.as_deref(), want, "{mid}");
+        }
     }
 }

@@ -1634,10 +1634,13 @@ async fn all_history_pushed_out_reads_it_again() {
     }
     let v = r.health.conversation();
     assert!(v.has_older);
-    assert!(
-        history_ids(&v.entries).iter().all(Option::is_none),
-        "no history left"
-    );
+    // Live replies carry their `turn_end` history id (gateway 5.1.2); no history entry is left.
+    let past = v.entries.iter().any(|e| match e {
+        ViewEntry::Message(m) => m.state == fogar_ports::ipc::MessageState::Past,
+        ViewEntry::Turn(t) => t.turn_id.is_empty(),
+        _ => false,
+    });
+    assert!(!past, "no history left");
     assert_eq!(v.older_from, None);
     let gets = r.calls("GET", "/conversations/c-1").len();
     let p = r.older().await.unwrap().unwrap();
@@ -2114,6 +2117,56 @@ async fn rotation_still_invisible_with_notify() {
     assert_eq!(snap.stats.stream_audio_switches, 1);
     assert!(matches!(snap.link, LinkState::Ready { .. }));
     r.stop().await;
+}
+
+/// Review (S4 PR 6, low): a fresh link of ANOTHER account stops the reply being listened to,
+/// even with no `SignedOut` in between; a fresh link of the same account does not.
+#[tokio::test(start_paused = true)]
+async fn a_fresh_link_of_another_account_stops_the_listen() {
+    use fogar_ports::ipc::ListenState;
+    let routes = HttpRoutes::fogar();
+    let hub = EventsHub::new();
+    hub.install(&routes);
+    hub.set_config(|c| c.speech_ms = 60_000);
+    hub.seed_conversation("c-1", "Serie");
+    let reply = hub.seed_history("c-1", "assistant", "puesta").unwrap();
+    let a = alone(&routes);
+    a.in_tx.send(fresh_up()).await.unwrap();
+    let (tx, rx) = oneshot::channel();
+    a.cmd_tx
+        .send(Command::Open("c-1".into(), tx))
+        .await
+        .unwrap();
+    rx.await.unwrap();
+    eventually("history", || !a.conv.borrow().entries.is_empty()).await;
+    let (_owner, owner) = oneshot::channel::<Infallible>();
+    let (tx, rx) = oneshot::channel();
+    let listen = Command::Listen {
+        conversation: "c-1".into(),
+        turn_id: None,
+        history_id: Some(reply),
+        owner,
+        reply: tx,
+    };
+    a.cmd_tx.send(listen).await.unwrap();
+    assert_eq!(rx.await.unwrap(), Ok(()));
+    let state = |a: &Alone| a.conv.borrow().listen.as_ref().map(|l| l.state);
+    eventually("playing", || state(&a) == Some(ListenState::Playing)).await;
+    a.in_tx.send(fresh_up()).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(
+        state(&a),
+        Some(ListenState::Playing),
+        "same account: plays on"
+    );
+    let mut other = fresh_up();
+    if let Inbound::Up { api, .. } = &mut other {
+        api.token = "t-b".to_owned().into();
+    }
+    a.in_tx.send(other).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(state(&a), None, "account B never hears A's reply");
+    a.stop().await;
 }
 
 // ---- property: nothing plays without a future `listen` ----------------------------------

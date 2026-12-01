@@ -81,6 +81,11 @@ pub(crate) enum HookReply {
     },
     /// A live SSE stream (200): the transport pulls bytes from it.
     Stream(LiveStream),
+    /// A scripted streamed reply (`/speech`), played like `HttpRoutes::set_stream`.
+    Script {
+        status: u16,
+        steps: Vec<StreamStep>,
+    },
 }
 
 /// A stateful handler behind the scripted routes (the `/events` hub): asked only for requests
@@ -217,6 +222,12 @@ impl HttpRoutes {
                     ..Reply::default()
                 }),
                 Some(HookReply::Stream(s)) => Answered::Live(s),
+                Some(HookReply::Script { status, steps }) => Answered::Reply(Reply {
+                    status,
+                    stream: Some(steps),
+                    ..Reply::default()
+                }),
+
                 None => Answered::Reply(not_found()),
             },
             (None, None) => Answered::Reply(not_found()),

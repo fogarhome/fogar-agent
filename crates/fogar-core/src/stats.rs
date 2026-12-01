@@ -170,7 +170,10 @@ counters! {
     dictation_partials_shed: "partials dropped because the engine's partial queue was full",
     dictations_unavailable: "dictations closed 4901 (no transcriber, or a sentence left without its final)",
     dictation_failures: "dictations that failed: connect, handshake, transport, or a close other than 1000/4901",
+    listens_started: "replies listened to on demand (`/speech` opened or looked up, S4 PR 6)",
+    listens_failed: "listens that ended without their voice: no such reply, no TTS, no answer, cut or stalled",
     mic_permission_requests: "explicit permission requests passed to the OS",
+
     ipc_connections: "IPC connections served",
     legacy_secret_delete_failures: "old pairing items (S1 record, slice-0 key) the store failed to delete at login/logout",
     out_queue_hwm: "high-water mark of the uplink queue",

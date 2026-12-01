@@ -36,7 +36,12 @@ struct MenuBarView: View {
                     Text(modo == "grabando" ? "Fogar te está escuchando" : "Fogar está hablando")
                         .font(Tipo.texto(14, peso: 550)).foregroundStyle(Color.hueso)
                     Spacer(minLength: 0)
-                    if conversacion.cancelable {
+                    if modo == "hablando" {
+                        // The reply the person asked to hear: it plays to the end unless stopped here.
+                        Button { conversacion.pararEscuchaAhora() } label: { Text("Parar") }
+                            .buttonStyle(Pildora(pequena: true))
+                            .accessibilityLabel("Parar la voz de la respuesta")
+                    } else if conversacion.cancelable {
                         Button { conversacion.cancelarAhora() } label: { Text("Cancelar") }
                             .buttonStyle(Pildora(pequena: true))
                     } else if conversacion.grabando {
@@ -94,8 +99,9 @@ enum IconoModo: Equatable {
     case reposo, desconectado, grabando, hablando
 
     init(_ state: AgentState, _ c: Conversacion) {
-        // shortcut: nothing plays over `/events`, so `hablando` never shows until PR 5's voice.
+        // `hablando`: a reply the person asked to hear (notices' own voice is not wired yet).
         if c.grabando { self = .grabando }
+        else if c.sonando { self = .hablando }
         else { self = state.status?.phase == .ready ? .reposo : .desconectado }
     }
 

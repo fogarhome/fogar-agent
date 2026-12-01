@@ -85,7 +85,7 @@ final class Conversacion {
     /// The system's microphone prompt may be open: no second request meanwhile.
     private(set) var pidiendoPermiso = false
     /// Whether the conversation is on screen (section selected, window visible): Esc and Return
-    /// only end a take then.
+    /// only end a take then. (A reply the person asked to hear plays on out of sight.)
     var aLaVista = false
     /// The draft last copied into the box, so the same draft is not copied twice.
     @ObservationIgnored private var ultimoBorrador: String?
@@ -351,6 +351,88 @@ final class Conversacion {
         }
     }
 
+    // MARK: Listen (v8)
+
+    /// «Escuchar» or «Parar» is on its way (one at a time).
+    private(set) var pidiendoEscucha = false
+
+    /// A finished reply with text, and an id to name it by.
+    static func escuchable(_ t: WireTurn) -> Bool {
+        t.outcome != nil && !t.reply.isEmpty && (t.history_id?.isEmpty == false || !t.turn_id.isEmpty)
+    }
+
+    /// The request for reply `t`: history by its history id, a live reply by its run id.
+    static func peticionEscucha(_ t: WireTurn, en conversacion: String) -> WireListen {
+        if let h = t.history_id, !h.isEmpty { return WireListen(conversation: conversacion, turn_id: nil, history_id: h) }
+        return WireListen(conversation: conversacion, turn_id: t.turn_id, history_id: nil)
+    }
+
+    /// What the view's `listen` says of reply `t` shown in `conversacion`. The listen names its
+    /// conversation (it plays on when another is opened), then the live run id (if any) and the
+    /// history id it plays (once known): either one names the row.
+    static func escucha(de t: WireTurn, en l: WireListenView?, conversacion: String?) -> WireListenState? {
+        guard let l, l.conversation == conversacion else { return nil }
+        let porTurno = !t.turn_id.isEmpty && t.turn_id == l.turn_id
+        let porHistoria = t.history_id.map { !$0.isEmpty && $0 == l.history_id } ?? false
+        return porTurno || porHistoria ? l.state : nil
+    }
+
+    func escucha(de t: WireTurn) -> WireListenState? {
+        vivo ? Self.escucha(de: t, en: vista?.listen, conversacion: vista?.id) : nil
+    }
+
+    /// A reply the person asked to hear loads or plays, in any conversation: «Parar» is offered
+    /// wherever they are (toolbar, menu bar). Only their Parar, a take, another reply, sign-out or
+    /// quitting stop it; hiding or switching never does.
+    var sonando: Bool {
+        guard vivo, let e = vista?.listen?.state else { return false }
+        return e == .loading || e == .playing
+    }
+
+    /// The reply offers «Escuchar»: finished, with text, in an open conversation the account may use.
+    func puedeEscuchar(_ t: WireTurn) -> Bool {
+        vivo && vista?.id != nil && vista?.read_only == false && Self.escuchable(t)
+    }
+
+    /// Ask the agent to play reply `t` (the one playing before stops). On the subscribed
+    /// connection: the listen belongs to the connection that asked.
+    func escuchar(_ t: WireTurn) async {
+        guard puedeEscuchar(t), let c = vista?.id else { return }
+        await pedirEscucha(.listen(Self.peticionEscucha(t, en: c)))
+    }
+
+    /// A stop is on its way (at most one; never held up by a listen in flight: it queues
+    /// behind it on the connection).
+    @ObservationIgnored private var parando = false
+
+    func pararEscucha() async {
+        guard vivo, !parando else { return }
+        parando = true
+        await responderEscucha(.stopListening)
+        parando = false
+    }
+
+    private func pedirEscucha(_ r: WireRequest) async {
+        guard !pidiendoEscucha else { return }
+        pidiendoEscucha = true
+        await responderEscucha(r)
+        pidiendoEscucha = false
+    }
+
+    private func responderEscucha(_ r: WireRequest) async {
+        aviso = nil
+        do {
+            switch try await link.pedir(r) {
+            case .listenStarted, .listenStopped: break
+            case .actionRefused(let x): aviso = Textos.rechazoAccion(x.reason)
+            case .refused(let x): aviso = Textos.rechazo(x.reason)
+            default: aviso = Textos.fallo(CommandError.unexpected)
+            }
+        } catch {
+            aviso = Textos.fallo(error)
+        }
+    }
+
     // MARK: Notices
 
     /// «Recibir avisos en este Mac». The switch shows the view's `notify_device`, never a guess.
@@ -604,6 +686,8 @@ final class Conversacion {
     func quitarAhora(_ id: String) { lanzar { [weak self] in await self?.quitar(id) } }
     func verMasAntiguosAhora() { lanzar { [weak self] in await self?.verMasAntiguos() } }
     func avisosAhora(_ on: Bool) { lanzar { [weak self] in await self?.avisos(on) } }
+    func escucharAhora(_ t: WireTurn) { lanzar { [weak self] in await self?.escuchar(t) } }
+    func pararEscuchaAhora() { lanzar { [weak self] in await self?.pararEscucha() } }
 
     // MARK: The keyboard
 

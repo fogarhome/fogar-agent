@@ -28,6 +28,16 @@
 //!   any failure never sends. A 4901 before anything was heard shows the transcriber down for
 //!   `stt_cooldown`. Nothing plays: no path feeds the playback gate.
 //!
+//! - S4 PR 6, «Escuchar»: a `Listen` of a finished reply runs one `/speech` task (`listen.rs`,
+//!   its own `JoinSet`, one at a time: a new one replaces the old). Pressing Listen IS the
+//!   confirmation that the reply is on screen, so the gate gets it as a visible turn at once.
+//!   Its audio is read at the speaker's pace (`queues`). Asked for, it plays to the end (Sito
+//!   2026-12-01): only `StopListening`, an accepted take, a new `Listen`, a sign-out (or revoked
+//!   credential), a fresh link of another account, the asking connection leaving and the agent
+//!   stopping end it. Opening another conversation, `CancelTurn`, the link down or a fresh link
+//!   of the same account do not. The view's top-level
+//!   `listen` (naming its conversation) follows it whatever conversation is open.
+//!
 //! S2 Decision 1: the microphone is never opened at start. The engine does not hold the
 //! microphone at all: it owns the consent gate (`capture.rs`), the single point that can open a
 //! take, and only on a `Command::CaptureStart` carrying the person's `UserAct`. Gateway events
@@ -42,6 +52,7 @@ use crate::{
     conversation::{self, Chat, Effect, HISTORY_LIMIT},
     dictation::{self, Ending, Finish, Outcome},
     link::{Api, HttpClass, Inbound, classify_http},
+    listen,
     playback::PlaybackGate,
     queues,
     stats::Stats,
@@ -53,8 +64,8 @@ use fogar_ports::{
     gateway::GatewayLink,
     gateway_http::{GatewayHttp, HttpCall, HttpReply, PathId},
     ipc::{
-        ActionRefusal, CaptureRefusal, CaptureThen, ConversationSummary, ConversationView, Notice,
-        OlderPage, ServiceState, TextRefusal, UserActivity,
+        ActionRefusal, CaptureRefusal, CaptureThen, ConversationSummary, ConversationView,
+        ListenState, ListenView, Notice, OlderPage, ServiceState, TextRefusal, UserActivity,
     },
 };
 use fogar_proto::{
@@ -68,7 +79,7 @@ use fogar_proto::{
     events::Event,
 };
 use secrecy::zeroize::Zeroizing;
-use std::{borrow::Cow, sync::Arc, time::Duration};
+use std::{borrow::Cow, convert::Infallible, sync::Arc, time::Duration};
 use tokio::{
     sync::{mpsc, oneshot, watch},
     task::{AbortHandle, JoinSet},
@@ -115,6 +126,16 @@ pub(crate) enum Command {
     },
     CaptureEnd(CaptureThen, oneshot::Sender<()>),
     RequestMicPermission(oneshot::Sender<MicPermission>),
+    /// «Escuchar» a finished reply of the open conversation. `owner` closes when the connection
+    /// that asked goes away (the sound stops).
+    Listen {
+        conversation: String,
+        turn_id: Option<String>,
+        history_id: Option<String>,
+        owner: oneshot::Receiver<Infallible>,
+        reply: oneshot::Sender<Result<(), ActionRefusal>>,
+    },
+    StopListening(oneshot::Sender<()>),
 }
 
 /// Redacting `Debug`: the text is the user's.
@@ -139,6 +160,16 @@ impl std::fmt::Debug for Command {
             Command::CaptureStart { start, .. } => write!(f, "CaptureStart({start:?})"),
             Command::CaptureEnd(then, _) => write!(f, "CaptureEnd({then:?})"),
             Command::RequestMicPermission(_) => f.write_str("RequestMicPermission"),
+            Command::Listen {
+                turn_id,
+                history_id,
+                ..
+            } => {
+                let t = turn_id.as_deref().map(conversation::bounded);
+                let h = history_id.as_deref().map(conversation::bounded);
+                write!(f, "Listen({t:?}, {h:?})")
+            }
+            Command::StopListening(_) => f.write_str("StopListening"),
         }
     }
 }
@@ -248,6 +279,23 @@ struct Dictation {
     _stop: tokio_util::sync::DropGuard,
 }
 
+/// The reply being listened to.
+struct Listening {
+    seq: u64,
+    /// Its conversation (it plays on when another one is opened).
+    conversation: String,
+    /// The matched entry's live turn id, and the history id `/speech` uses (`None` while a live
+    /// reply's is still being looked up). The view shows both: the app matches either.
+    turn_id: Option<String>,
+    history_id: Option<String>,
+    state: ListenState,
+    /// The task ended (its audio may still be sounding).
+    ended: bool,
+    /// ... cut or stalled after some audio (counted failed once it played out).
+    cut: bool,
+    task: AbortHandle,
+}
+
 struct State {
     capture: CaptureGate,
     playback: PlaybackGate,
@@ -307,6 +355,13 @@ struct State {
     creating: bool,
     /// A write got `403 missing_scope` (or `/auth/me` lacks `conversations:write`).
     write_denied: bool,
+    /// «Escuchar»: the reply being listened to, its task (`queues::LISTENS`) and its audio
+    /// (`queues::LISTEN_AUDIO`; the sender is kept so the branch never sees a closed channel).
+    listen: Option<Listening>,
+    listens: JoinSet<(u64, listen::Outcome)>,
+    listen_seq: u64,
+    listen_rx: mpsc::Receiver<(u64, listen::Piece)>,
+    listen_tx: mpsc::Sender<(u64, listen::Piece)>,
 }
 
 fn decode<T: serde::de::DeserializeOwned>(r: &HttpReply) -> Option<T> {
@@ -362,6 +417,7 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
         ingress: CancellationToken,
     ) {
         let (partials_tx, partials_rx) = mpsc::channel(queues::DICTATION_PARTIALS);
+        let (listen_tx, listen_rx) = mpsc::channel(queues::LISTEN_AUDIO);
         let mut st = State {
             capture,
             playback,
@@ -398,6 +454,11 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
             reopen_at: None,
             creating: false,
             write_denied: false,
+            listen: None,
+            listens: JoinSet::new(),
+            listen_seq: 0,
+            listen_rx,
+            listen_tx,
         };
         self.refresh_mic(&st);
         // No IPC (or it stopped): the closed channel must not turn the branch into a hot loop.
@@ -406,8 +467,9 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
             let retry_at = min_opt(st.me_retry.at(), st.agents_retry.at());
             let wake_at = min_opt(
                 min_opt(min_opt(st.list_at, st.reopen_at), retry_at),
-                st.stt_down_until,
+                min_opt(st.stt_down_until, self.listen_poll(&st)),
             );
+            let room = st.playback.queued_samples() < listen::AHEAD;
             tokio::select! {
                 biased;
                 () = ingress.cancelled() => break,
@@ -422,6 +484,14 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
                     self.on_dictation(&mut st, done);
                 }
                 Some((take, text)) = st.partials_rx.recv() => self.on_partial(&mut st, take, &text),
+                // A listened reply's audio, read only while the speaker has room (backpressure).
+                Some((seq, piece)) = st.listen_rx.recv(), if room => self.on_listen_piece(&mut st, seq, piece),
+                Some(done) = st.listens.join_next(), if !st.listens.is_empty() => {
+                    // An aborted (replaced, stopped) listen ends with a `JoinError`: nothing to do.
+                    if let Ok((seq, out)) = done {
+                        self.on_listen_end(&mut st, seq, out);
+                    }
+                }
                 // An empty set resolves `None` at once: only polled while calls run.
                 Some(done) = st.rest.join_next(), if !st.rest.is_empty() => {
                     if let Ok(done) = done {
@@ -440,11 +510,13 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
                     self.on_timer(&mut st);
                 }
             }
+            self.listen_tick(&mut st);
         }
         // Agent stop (`ingress`): calls in flight are dropped, the take closes, the output goes
         // silent, and both devices are released off the runtime. The dictation is discarded: it
         // gets `dictation::CLOSE_ON_STOP` to close its socket, then it is aborted.
         st.rest.abort_all();
+        st.listens.abort_all();
         st.dictation = None;
         let clock = &*self.clock;
         let dictations = &mut st.dictations;
@@ -890,6 +962,22 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
 
     fn on_command(&self, st: &mut State, cmd: Command) {
         match cmd {
+            Command::Listen {
+                conversation,
+                turn_id,
+                history_id,
+                owner,
+                reply,
+            } => {
+                if !reply.is_closed() {
+                    let r = self.start_listen(st, conversation, turn_id, history_id, owner);
+                    let _ = reply.send(r);
+                }
+            }
+            Command::StopListening(reply) => {
+                let _ = reply.send(());
+                self.stop_listen(st);
+            }
             Command::Withdraw(message, reply) => {
                 if reply.is_closed() {
                     return;
@@ -1030,6 +1118,11 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
                 };
                 st.capture
                     .start(start, ready, owner, reply, self.clock.now());
+                // Accepted (opening): the microphone must not hear a reply being listened to. A
+                // refused take leaves it playing (no listen runs beside an older take).
+                if st.capture.is_active() {
+                    self.stop_listen(st);
+                }
                 // A refusal may come from a permission changed in System Settings.
                 self.refresh_mic(st);
             }
@@ -1262,6 +1355,11 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
     fn on_inbound(&self, st: &mut State, ev: Inbound) {
         match ev {
             Inbound::Up { api, resumed } => {
+                // Another credential (account) than the last link's, even with no `SignedOut`.
+                let other = st.api.as_ref().is_some_and(|old| {
+                    use secrecy::ExposeSecret;
+                    old.addr != api.addr || old.token.expose_secret() != api.token.expose_secret()
+                });
                 st.online = true;
                 st.api = Some(api);
                 self.refresh_mic(st);
@@ -1269,6 +1367,11 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
                 if !resumed {
                     // A fresh stream (first connect, new account, lost place): fetch all once.
                     st.epoch += 1;
+                    // A reply being listened to plays on (`/speech` does not ride on `/events`),
+                    // unless the account changed: B must not hear A's reply.
+                    if other {
+                        self.stop_listen(st);
+                    }
                     st.list_in_flight = false;
                     st.me_in_flight = false;
                     st.me_again = false;
@@ -1341,6 +1444,8 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
                 st.creating = false;
                 st.write_denied = false;
                 st.stt_down_until = None;
+                // Signed out (or the credential revoked): its reply stops too.
+                self.stop_listen(st);
                 self.close_take(st);
                 self.publish_transcriber(st);
                 self.publish_read_only(st);
@@ -1387,7 +1492,9 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
         }
     }
 
-    /// The link is gone (or the account): close the take and discard its dictation.
+    /// The link is gone (or the account): close the take and discard its dictation. A reply
+    /// being listened to plays on (Sito 2026-12-01: asked for, it plays to the end; `/speech` is
+    /// its own HTTP stream): the output stays while it does.
     fn close_take(&self, st: &mut State) {
         let took = st
             .capture
@@ -1400,8 +1507,15 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
                 conversation::take_ended(v, None) | conversation::set_activity(v, a)
             });
         }
-        // Silence, and release the output device while offline (energy).
-        st.playback.link_down(self.clock.now());
+        // Silence, and release the output device while offline (energy); once a listen ends,
+        // the gate's idle close releases it.
+        if !st
+            .listen
+            .as_ref()
+            .is_some_and(|l| matches!(l.state, ListenState::Loading | ListenState::Playing))
+        {
+            st.playback.link_down(self.clock.now());
+        }
     }
 
     fn on_done(&self, st: &mut State, done: Done) {
@@ -1616,6 +1730,201 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
         }
     }
 
+    /// «Escuchar»: a finished reply of the open conversation, as the view names it. Replaces the
+    /// one being listened to. Refused without a link or that reply, read-only, or during a take.
+    fn start_listen(
+        &self,
+        st: &mut State,
+        conversation: String,
+        turn_id: Option<String>,
+        history_id: Option<String>,
+        owner: oneshot::Receiver<Infallible>,
+    ) -> Result<(), ActionRefusal> {
+        if st.write_denied {
+            return Err(ActionRefusal::MissingScope);
+        }
+        if st.capture.is_active() || st.dictation.is_some() {
+            return Err(ActionRefusal::Busy);
+        }
+        let api = st
+            .api
+            .clone()
+            .filter(|_| st.online)
+            .ok_or(ActionRefusal::NotReady)?;
+        let (live, hist, text) = self
+            .chat
+            .borrow()
+            .finished_reply(&conversation, turn_id.as_deref(), history_id.as_deref())
+            .ok_or(ActionRefusal::NotReady)?;
+        let conv = PathId::new(&conversation).ok_or(ActionRefusal::NotReady)?;
+        let message = match &hist {
+            Some(h) => Some(PathId::new(h).ok_or(ActionRefusal::NotReady)?),
+            None => None,
+        };
+        self.stop_listen(st);
+        st.listen_seq += 1;
+        let seq = st.listen_seq;
+        let task = listen::Task {
+            clock: self.clock.clone(),
+            http: self.http.clone(),
+            addr: api.addr,
+            token: api.token,
+            conv,
+            message,
+            reply: text,
+            seq,
+            audio: st.listen_tx.clone(),
+            http_timeout: self.cfg.http_timeout,
+        };
+        let task = st.listens.spawn(task.run(owner));
+        // Pressing Listen is the confirmation that the reply is on screen: visible at once.
+        let now = self.clock.now();
+        let key = listen_key(seq);
+        st.playback.follow(Some((&key, gate_seq(seq))), now);
+        st.playback.visible(&key, now);
+        st.listen = Some(Listening {
+            seq,
+            conversation,
+            turn_id: live,
+            history_id: hist,
+            state: ListenState::Loading,
+            ended: false,
+            cut: false,
+            task,
+        });
+        Stats::inc(&self.stats.listens_started);
+        self.publish_listen(st);
+        Ok(())
+    }
+
+    /// Silence the reply being listened to (and forget a failed one shown).
+    fn stop_listen(&self, st: &mut State) {
+        if let Some(l) = st.listen.take() {
+            // A cut stream still playing out has not been counted yet (`listen_tick` would).
+            if l.cut && matches!(l.state, ListenState::Loading | ListenState::Playing) {
+                Stats::inc(&self.stats.listens_failed);
+            }
+            l.task.abort();
+            let now = self.clock.now();
+            st.playback.stop(now);
+            st.playback.follow(None, now);
+            self.publish_listen(st);
+        }
+    }
+
+    fn publish_listen(&self, st: &State) {
+        let l = st.listen.as_ref().map(|l| {
+            ListenView::new(
+                l.conversation.clone(),
+                l.turn_id.clone(),
+                l.history_id.clone(),
+                l.state,
+            )
+        });
+        self.conv
+            .send_if_modified(|v| conversation::set_listen(v, l));
+    }
+
+    fn on_listen_piece(&self, st: &mut State, seq: u64, piece: listen::Piece) {
+        let Some(l) = st.listen.as_mut().filter(|l| l.seq == seq) else {
+            return; // a replaced listen's late audio
+        };
+        let pcm = match piece {
+            listen::Piece::Found(h) => {
+                l.history_id = Some(conversation::bounded(&h).to_owned());
+                self.publish_listen(st);
+                return;
+            }
+            listen::Piece::Pcm(pcm) => pcm,
+        };
+        if !matches!(l.state, ListenState::Loading | ListenState::Playing) {
+            return;
+        }
+        let first = l.state == ListenState::Loading;
+        l.state = ListenState::Playing;
+        st.playback.on_pcm(gate_seq(seq), &pcm, self.clock.now());
+        if first {
+            self.publish_listen(st);
+        }
+    }
+
+    fn on_listen_end(&self, st: &mut State, seq: u64, out: listen::Outcome) {
+        use listen::Outcome as O;
+        if st.listen.as_ref().is_none_or(|l| l.seq != seq) {
+            return;
+        }
+        let failed = match out {
+            O::OwnerGone => {
+                self.stop_listen(st);
+                return;
+            }
+            O::Ended { sounded: true } => None,
+            // Cut or stalled after some sound: what came plays out, counted then.
+            O::Failed { sounded: true } => {
+                if let Some(l) = st.listen.as_mut() {
+                    l.cut = true;
+                }
+                None
+            }
+            O::Ended { sounded: false } | O::Failed { sounded: false } => Some(ListenState::Failed),
+            O::Unavailable => Some(ListenState::Unavailable),
+            O::NoVoice => Some(ListenState::NoVoice),
+            O::MissingScope => {
+                Stats::inc(&self.stats.writes_missing_scope);
+                st.write_denied = true;
+                self.publish_read_only(st);
+                Some(ListenState::Failed)
+            }
+        };
+        if let Some(state) = failed {
+            Stats::inc(&self.stats.listens_failed);
+            let now = self.clock.now();
+            st.playback.stop(now);
+            st.playback.follow(None, now);
+            if let Some(l) = st.listen.as_mut() {
+                l.state = state;
+            }
+            self.publish_listen(st);
+        }
+        if let Some(l) = st.listen.as_mut() {
+            l.ended = true;
+        }
+    }
+
+    /// A listened reply whose stream ended goes idle once all of it sounded; `Failed` if the
+    /// output accepted none of it (no device, or it dropped everything).
+    fn listen_tick(&self, st: &mut State) {
+        let Some(l) = st.listen.as_ref() else {
+            return;
+        };
+        let done = l.ended
+            && matches!(l.state, ListenState::Loading | ListenState::Playing)
+            && st.listen_rx.is_empty()
+            && !st.playback.playing();
+        if !done {
+            return;
+        }
+        let heard = st.playback.played(&listen_key(l.seq));
+        if l.cut || !heard {
+            Stats::inc(&self.stats.listens_failed);
+        }
+        st.playback.follow(None, self.clock.now());
+        if heard {
+            st.listen = None;
+        } else if let Some(l) = st.listen.as_mut() {
+            l.state = ListenState::Failed;
+        }
+        self.publish_listen(st);
+    }
+
+    /// While the speaker is full and audio waits, look again soon (the read branch is off).
+    fn listen_poll(&self, st: &State) -> Option<Mono> {
+        (st.listen.is_some()
+            && !st.listen_rx.is_empty()
+            && st.playback.queued_samples() >= listen::AHEAD)
+            .then(|| self.clock.now().saturating_add(listen::POLL))
+    }
+
     /// An open step failed: a gone conversation closes, anything else is tried again later.
     fn open_failed(&self, st: &mut State, class: HttpClass) {
         if class == HttpClass::Fatal {
@@ -1640,6 +1949,15 @@ fn activity(st: &State) -> UserActivity {
     } else {
         UserActivity::Idle
     }
+}
+
+/// How the playback gate names a listen (the app never confirms it: pressing Listen did).
+fn listen_key(seq: u64) -> String {
+    format!("listen:{seq}")
+}
+
+fn gate_seq(seq: u64) -> u16 {
+    u16::try_from(seq % 65_536).unwrap_or(0)
 }
 
 /// The code a failed post shows with.

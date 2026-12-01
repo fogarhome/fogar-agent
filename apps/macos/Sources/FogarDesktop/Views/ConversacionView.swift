@@ -122,11 +122,12 @@ private struct Hilo: View {
                     // By position: history entries have no id of their own. The kept ones count
                     // back from the view's first (…, -2, -1), so a page added on top or an entry
                     // added below never renames a row.
+                    // Older pages: the agent only plays replies of its own view (no «Escuchar»).
                     ForEach(Array(anteriores.enumerated()), id: \.offset) { i, e in
                         Entrada(entrada: e).id(i - anteriores.count)
                     }
                     ForEach(Array(entradas.enumerated()), id: \.offset) { i, e in
-                        Entrada(entrada: e).id(i)
+                        fila(e).id(i)
                             .transition(reduce ? .opacity : .opacity.combined(with: .offset(y: 10)))
                     }
                     Color.clear.frame(height: 1).id("fin")
@@ -160,6 +161,13 @@ private struct Hilo: View {
         }
     }
 
+    /// An entry of the agent's view, with what «Escuchar» needs as plain values (the rows never
+    /// read the whole view, so a token re-renders only the row it changes).
+    private func fila(_ e: WireEntry) -> Entrada {
+        guard case .turn(let t) = e, conv.puedeEscuchar(t) else { return Entrada(entrada: e) }
+        return Entrada(entrada: e, escuchar: true, escucha: conv.escucha(de: t))
+    }
+
     /// Changes whenever the last entry grows (a token, a progress step, its end, a state).
     private func firma(_ e: [WireEntry]) -> String {
         switch e.last {
@@ -172,10 +180,13 @@ private struct Hilo: View {
 
 private struct Entrada: View {
     let entrada: WireEntry
+    /// The reply offers «Escuchar», and what the agent says of its voice.
+    var escuchar = false
+    var escucha: WireListenState?
     var body: some View {
         switch entrada {
         case .message(let m): MensajeVista(mensaje: m)
-        case .turn(let t): TurnoVista(turno: t)
+        case .turn(let t): TurnoVista(turno: t, escuchar: escuchar, escucha: escucha)
         }
     }
 }
@@ -247,9 +258,11 @@ private struct MensajeVista: View {
 }
 
 /// One of Fogar's turns: the reply (plain text on the left, like a page), what it is doing while
-/// no text arrives, and how it ended when that is news.
+/// no text arrives, how it ended when that is news, and «Escuchar» once it is finished.
 private struct TurnoVista: View {
     let turno: WireTurn
+    let escuchar: Bool
+    let escucha: WireListenState?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -270,6 +283,9 @@ private struct TurnoVista: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .accessibilityLabel("Fogar: \(turno.reply)")
                 }
+                if escuchar {
+                    BotonEscuchar(turno: turno, estado: escucha)
+                }
                 if turno.outcome == nil, let p = turno.progress {
                     HStack(spacing: 10) {
                         Brasa(tam: 8)
@@ -288,6 +304,54 @@ private struct TurnoVista: View {
                     .accessibilityElement(children: .combine)
                 }
             }
+        }
+    }
+}
+
+/// «Escuchar» under a finished reply: the agent plays its voice. While it loads (spinner) or
+/// plays it is «Parar». What went wrong stays as a quiet note until the next Escuchar or Parar.
+private struct BotonEscuchar: View {
+    let turno: WireTurn
+    let estado: WireListenState?
+    @Environment(Conversacion.self) private var conv
+    @State private var hover = false
+
+    var body: some View {
+        let sonando = estado == .loading || estado == .playing
+        VStack(alignment: .leading, spacing: 6) {
+            Button {
+                if sonando { conv.pararEscuchaAhora() } else { conv.escucharAhora(turno) }
+            } label: {
+                HStack(spacing: 6) {
+                    ZStack {
+                        if estado == .loading {
+                            Giro().frame(width: 11, height: 11)
+                        } else {
+                            Image(systemName: sonando ? "stop.fill" : "speaker.wave.2").font(.system(size: 11, weight: .semibold))
+                        }
+                    }
+                    .frame(width: 14, height: 14)
+                    Text(sonando ? "Parar" : "Escuchar").font(Tipo.texto(13, peso: 550))
+                }
+                .foregroundStyle(hover ? Color.hueso : Color.huesoSuave)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(Pulsable())
+            .disabled(conv.pidiendoEscucha)
+            .onHover { hover = $0 }
+            .help(sonando ? "Parar la voz" : "Escuchar esta respuesta")
+            .accessibilityLabel(estado == .loading ? "Preparando la voz. Parar" : sonando ? "Parar la voz" : "Escuchar esta respuesta")
+            .accessibilityHint("Respuesta: \(Textos.inicio(turno.reply))")
+            if let nota = estado.flatMap(Textos.escucha) {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    EstadoIcono(tono: .off, tam: 11)
+                    Text(nota).meta()
+                }
+                .accessibilityElement(children: .combine)
+            }
+        }
+        .onChange(of: estado) { _, e in
+            if let nota = e.flatMap(Textos.escucha) { AccessibilityNotification.Announcement(nota).post() }
         }
     }
 }

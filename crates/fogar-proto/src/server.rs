@@ -578,6 +578,14 @@ pub struct TurnEnd {
         skip_serializing_if = "Option::is_none"
     )]
     pub reason: Option<TurnEndReason>,
+    /// Gateway 5.1.2: the history id of the turn's assistant reply (the id `/speech` takes).
+    /// Absent when the reply reached the history after the run's final; never invented.
+    #[serde(
+        default,
+        deserialize_with = "lenient_opt_string",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub message_id: Option<String>,
 }
 
 /// M19 `turn_end.reason`. CERTAIN values.

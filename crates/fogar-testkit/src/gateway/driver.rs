@@ -577,6 +577,7 @@ impl Conn {
             let end = TurnEnd {
                 turn_id: s.turn_id,
                 reason: self.end_reason(why),
+                message_id: None,
             };
             return self.send(t, &ServerMsg::TurnEnd(end)).await;
         }
@@ -663,6 +664,8 @@ impl Conn {
             let end = TurnEnd {
                 turn_id: id,
                 reason: self.end_reason(TurnEndReason::Done),
+                // This mock keeps no history: no id to give.
+                message_id: None,
             };
             if matches!(self.send(t, &ServerMsg::TurnEnd(end)).await, Step::Stop) {
                 return Step::Stop;

@@ -121,15 +121,26 @@ pub(crate) fn start_agent() -> (Agent<TokioClock>, Arc<CountingStore>, FakeIpc) 
 pub(crate) fn start_agent_dictating(
     mic: FakeMic,
 ) -> (Agent<TokioClock>, Arc<CountingStore>, FakeIpc) {
-    start_agent_on(fast_config(), mic)
+    start_agent_on(fast_config(), mic, FakeSpeaker::minimal())
+}
+
+/// [`start_agent`] with `speaker` (keep a clone to see what it played): listening.
+pub(crate) fn start_agent_listening(
+    speaker: FakeSpeaker,
+) -> (Agent<TokioClock>, Arc<CountingStore>, FakeIpc) {
+    start_agent_on(fast_config(), FakeMic::minimal(), speaker)
 }
 
 /// [`start_agent`] with its own config.
 pub(crate) fn start_agent_with(cfg: Config) -> (Agent<TokioClock>, Arc<CountingStore>, FakeIpc) {
-    start_agent_on(cfg, FakeMic::minimal())
+    start_agent_on(cfg, FakeMic::minimal(), FakeSpeaker::minimal())
 }
 
-fn start_agent_on(cfg: Config, mic: FakeMic) -> (Agent<TokioClock>, Arc<CountingStore>, FakeIpc) {
+fn start_agent_on(
+    cfg: Config,
+    mic: FakeMic,
+    speaker: FakeSpeaker,
+) -> (Agent<TokioClock>, Arc<CountingStore>, FakeIpc) {
     let secrets = Arc::new(CountingStore::default());
     let ipc = FakeIpc::signed();
     let ports = AgentPorts {
@@ -141,7 +152,7 @@ fn start_agent_on(cfg: Config, mic: FakeMic) -> (Agent<TokioClock>, Arc<Counting
         secrets: secrets.clone(),
         random: Arc::new(SeededRandom::new(11)),
         audio_in: Arc::new(mic),
-        audio_out: Arc::new(FakeSpeaker::minimal()),
+        audio_out: Arc::new(speaker),
         probe: None,
     };
     let agent = Agent::start(ports, cfg, BootMode::Normal);

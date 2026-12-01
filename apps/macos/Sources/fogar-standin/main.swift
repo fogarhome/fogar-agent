@@ -227,7 +227,7 @@ actor StandIn {
             return .reconnecting
         case .subscribeConversation, .sendText, .captureStart, .captureEnd, .cancelTurn,
              .requestMicPermission, .listConversations, .openConversation, .newConversation,
-             .withdraw, .loadOlder, .setNotifyDevice:
+             .withdraw, .loadOlder, .setNotifyDevice, .listen, .stopListening:
             // Like the core: the conversation is strictly for the signed app (no dev opt-in).
             return .refused(WireRefused(reason: "needs the signed Fogar app"))
         }
@@ -237,7 +237,8 @@ actor StandIn {
     static func esDeConversacion(_ r: WireRequest) -> Bool {
         switch r {
         case .subscribeConversation, .sendText, .captureStart, .captureEnd, .cancelTurn, .requestMicPermission,
-             .listConversations, .openConversation, .newConversation, .withdraw, .loadOlder, .setNotifyDevice: true
+             .listConversations, .openConversation, .newConversation, .withdraw, .loadOlder, .setNotifyDevice,
+             .listen, .stopListening: true
         default: false
         }
     }
@@ -293,6 +294,11 @@ actor StandIn {
                 let r = sim.enviarTexto(enviar)
                 if let en = r.en, r.entregado { responder(a: enviar, en: en) }
             }
+        case .listen(let l):
+            respuesta = sim.escuchar(l, conexion: id)
+            if sim.escucha?.state == .loading { simularVoz() }
+        case .stopListening:
+            respuesta = sim.pararEscucha()
         case .cancelTurn:
             respuesta = sim.cancelar()
         case .requestMicPermission:
@@ -392,6 +398,25 @@ actor StandIn {
     }
 
     private func sigueAbierto(_ id: String) -> Bool { sim.turno(id)?.outcome == nil }
+
+    /// The voice of a reply (no sound): loading for a moment, playing for ~2 s, then nothing. A
+    /// later listen or a stop wins (the state no longer matches).
+    // shortcut: listening to the SAME reply again mid-way is not told apart (the older timer may end
+    // it early); fine for trying the UI, use a per-listen counter if a test ever needs it.
+    private func simularVoz() {
+        let n = registrar()
+        let pedida = sim.escucha
+        tareas[n] = Task {
+            defer { olvidar(n) }
+            try? await Task.sleep(for: .milliseconds(700))
+            guard sim.escucha == pedida else { return }
+            await cambiar { $0.sonar() }
+            let sonando = sim.escucha
+            try? await Task.sleep(for: .seconds(2))
+            guard sim.escucha == sonando else { return }
+            await cambiar { $0.acabarEscucha() }
+        }
+    }
 
     /// A take: partials of a scripted phrase, then nothing (the agent cuts to review after 5 s).
     private func escuchar() {

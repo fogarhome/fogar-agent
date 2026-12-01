@@ -487,6 +487,45 @@ ws:// LAN + wss:// rustls, macOS UDS IPC with peer check, SwiftUI menu-bar app i
   (no STT: 4901), swift test 123.
 - NOT verified: a real STT (green-house), the app by eye, the M2.
 
+## 2026-12-01 · S4 PR 6 «Escuchar» (Rust side + IPC v8; app pending)
+- IPC v8: Listen {conversation, turn_id, history_id} / StopListening; view `listen`
+  {turn_id, history_id, state}. Wire.swift regenerated, app speaks v8 (stand-in refuses listen).
+- Core listen.rs: one /speech task at a time, live reply found via history (GUESSED text match),
+  35 s idle per chunk, odd bytes carried, backpressure (< 2 s queued in the gate), Listen is the
+  visibility confirmation. 404/503/403 mapped; stops on every leave/stop path.
+- Verified locally: core listen tests (8) + full core/archtest incl. soak, testkit mock_speech (4),
+  agentd E2E vs mock and vs real gateway 3f88571 without TTS (503 tts_unavailable), swift test.
+- NOT verified: a real TTS, the app's Listen button (not built), real speaker, the M2.
+
+## 2026-12-01 · S4 PR 6 «Escuchar» (app side)
+- App: «Escuchar» under every finished reply with text (history by history_id, live by turn_id),
+  spinner while loading, «Parar» while loading or playing, one quiet note per error state
+  (unavailable / no_voice / failed); hidden on running replies, empty failed/cancelled turns and
+  read-only accounts. listen / stop_listening go on the subscribed connection; refusals
+  (not_ready/busy/missing_scope) in the box line. VoiceOver labels; the note is announced.
+- Stand-in simulates listen: loading 0.7 s -> playing ~2 s -> idle (no sound).
+- Review fixes: the voice stops when the conversation is hidden or leaves; no Escuchar on older pages; listen matched by turn_id OR history_id; rows get plain values; VoiceOver hint names the reply.
+- Hidden-voice rule enforced on every view (and after a listen answer): one stop at a time, never swallowed by a listen in flight.
+- Verified locally: swift build, swift test 132, gen-wire.sh --check.
+- NOT verified: a real TTS, real sound, the button by eye or with VoiceOver, the M2.
+
+## 2026-12-01 · S4 PR 6 «Escuchar» rework (Rust + wire)
+- Sito's rule: an asked-for reply plays to the end. Only StopListening, a take, a new Listen,
+  sign-out/revoke, the asking connection leaving and agent stop end it; open/new conversation,
+  CancelTurn, link down/fresh link and a gone conversation no longer do (a link drop keeps the
+  output while it plays). ConversationView.listen gains `conversation` (v8 changed in place).
+- Gateway 5.1.2 turn_end.message_id parsed (proto) and kept as the live turn's history id;
+  Listen uses it directly, history text search only as fallback. Mock sends it (switchable).
+- Verified: cargo test --workspace, clippy, swift build, swift test 132, gen-wire --check.
+- NOT verified: real gateway 5.1.2, real TTS/sound, the app's global «Parar» (not built yet).
+
+## 2026-12-01 · S4 PR 6 «Escuchar» rework (app)
+- Removed the hide/switch stop: an asked-for reply plays to the end. Row state only when
+  listen.conversation is the shown one (then turn_id OR history_id). Global «Parar»: toolbar
+  «Sonando la respuesta · Parar» in the main window (any section) and Parar in the menu bar
+  extra (icon `hablando`). Stand-in: listen survives open/new conversation; a take stops it.
+- Verified: swift build, swift test 130, gen-wire.sh --check.
+- NOT verified: real TTS/sound, the toolbar/menu bar control by eye or VoiceOver, the M2.
 ## 2026-11-30 · S4 PR 5c (gateway 5.1.1 on the tailnet), all but the macOS adapter and the app
 - Contract: TailnetPeers::peers -> Vec<TailnetPeer{ip, dns_name}>; names only through
   TailnetPeer::new / tailnet_dns_name (.ts.net, trailing dot stripped, lower-case, hostname

@@ -5,8 +5,8 @@ import Foundation
 /// IPC protocol version this app speaks (`fogar_ports::ipc::IPC_VERSION`). 2 = S1, 3 = reconnect,
 /// 4 = conversation (S2), 5 = account (login/logout; pair/unpair removed), 6 = the conversations
 /// over `/events` (list, open, new; messages and turns as entries; no `turn_visible`), 7 = writing
-/// for real (send now, withdraw, the agent of a new conversation, older pages, notification device).
-public let ipcVersion: UInt32 = 7
+/// for real (send now, withdraw, the agent of a new conversation, older pages, notification device), 8 = listening to a reply on demand.
+public let ipcVersion: UInt32 = 8
 
 public enum WireCodec {
     public static func encode(_ value: some Encodable) throws -> Data {
@@ -125,7 +125,7 @@ struct ConversacionTolerante: Decodable {
 
     enum K: String, CodingKey {
         case id, activity, live, draft, entries, mic, transcriber, notice, read_only
-        case agents, default_agent, notify_device, has_older, older_from
+        case agents, default_agent, notify_device, has_older, older_from, listen
     }
 
     init(from decoder: Decoder) throws {
@@ -151,6 +151,9 @@ struct ConversacionTolerante: Decodable {
             default_agent: try c.decodeIfPresent(String.self, forKey: .default_agent),
             notify_device: try c.decodeIfPresent(Bool.self, forKey: .notify_device),
             has_older: try c.decodeIfPresent(Bool.self, forKey: .has_older) ?? false,
-            older_from: try c.decodeIfPresent(String.self, forKey: .older_from))
+            older_from: try c.decodeIfPresent(String.self, forKey: .older_from),
+            // v8: absent, or a state this app does not know, reads as nothing being listened to.
+            listen: (try? c.decodeIfPresent(WireListenView.self, forKey: .listen)) ?? nil)
+
     }
 }
