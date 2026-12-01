@@ -716,6 +716,7 @@ nonisolated func agenteConversacion(_ registro: Registro, inicial: WireConversat
         let (link, conv) = try await conectar(agent)
         defer { link.stop() }
         #expect(await esperar { conv.vista?.entries.count == 1 })
+        conv.aLaVista = true
         let conexiones = agent.accepted
         #expect(conv.puedeEscuchar(respuesta))
         await conv.escuchar(respuesta)
@@ -754,6 +755,72 @@ nonisolated func agenteConversacion(_ registro: Registro, inicial: WireConversat
         conv.aLaVista = false
         conv.vistaDesaparece()
         try await Task.sleep(for: .milliseconds(200))
+        #expect(registro.cuantos(.stopListening) == 1)
+    }
+
+    /// Race: hidden while the listen request is still on its way. The stop is not swallowed by
+    /// the request in flight; it follows it, once.
+    @Test(arguments: [true, false])
+    func ocultarConLaPeticionEnCamino(vistaDespues: Bool) async throws {
+        let registro = Registro()
+        let respuesta = turno("t3", outcome: .done, reply: "Hecho.")
+        let cargando = vista([respuesta], escucha: WireListenView(turn_id: "t3", history_id: nil, state: .loading))
+        let base = agenteConversacion(registro, inicial: vista([respuesta]))
+        let agent = try FakeAgent(pausa: { if case .listen = $0 { .milliseconds(400) } else { nil } }) { req in
+            switch req {
+            case .listen:
+                registro.anotar(req)
+                return vistaDespues ? [.listenStarted, .conversation(cargando)] : [.conversation(cargando), .listenStarted]
+            case .stopListening:
+                registro.anotar(req)
+                return [.listenStopped, .conversation(vista([respuesta]))]
+            default: return base(req)
+            }
+        }
+        let (link, conv) = try await conectar(agent)
+        defer { link.stop() }
+        conv.aLaVista = true
+        #expect(await esperar { conv.vista?.entries.count == 1 })
+        conv.escucharAhora(respuesta)
+        #expect(await esperar { conv.pidiendoEscucha })
+        conv.aLaVista = false
+        #expect(await esperar { registro.pedidos.contains(.stopListening) })
+        #expect(await esperar { conv.vista?.listen == nil })
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(registro.cuantos(.stopListening) == 1)
+        let parada = try #require(registro.pedidos.firstIndex(of: .stopListening))
+        let pedida = try #require(registro.pedidos.firstIndex { if case .listen = $0 { true } else { false } })
+        #expect(parada > pedida, "the stop follows the listen")
+    }
+
+    /// Race: hidden before the loading view arrives (nothing to stop yet). The view that then
+    /// says loading is stopped as it lands.
+    @Test func ocultarAntesDeQueLlegueCargando() async throws {
+        let registro = Registro()
+        let respuesta = turno("t3", outcome: .done, reply: "Hecho.")
+        let cargando = vista([respuesta], escucha: WireListenView(turn_id: "t3", history_id: nil, state: .loading))
+        let base = agenteConversacion(registro, inicial: vista([respuesta]))
+        let agent = try FakeAgent { req in
+            switch req {
+            case .listen: registro.anotar(req); return [.listenStarted] // its view comes later
+            case .cancelTurn: return [.turnCancelSent, .conversation(cargando)] // a later push
+            case .stopListening:
+                registro.anotar(req)
+                return [.listenStopped, .conversation(vista([respuesta]))]
+            default: return base(req)
+            }
+        }
+        let (link, conv) = try await conectar(agent)
+        defer { link.stop() }
+        conv.aLaVista = true
+        #expect(await esperar { conv.vista?.entries.count == 1 })
+        await conv.escuchar(respuesta)
+        conv.aLaVista = false
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(registro.cuantos(.stopListening) == 0, "nothing to stop yet")
+        _ = try await link.pedir(.cancelTurn)
+        #expect(await esperar { registro.pedidos.contains(.stopListening) })
+        #expect(await esperar { conv.vista?.listen == nil })
         #expect(registro.cuantos(.stopListening) == 1)
     }
 

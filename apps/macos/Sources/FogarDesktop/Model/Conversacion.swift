@@ -85,9 +85,9 @@ final class Conversacion {
     /// The system's microphone prompt may be open: no second request meanwhile.
     private(set) var pidiendoPermiso = false
     /// Whether the conversation is on screen (section selected, window visible): Esc and Return
-    /// only end a take then. Out of sight, no voice plays (`pararVozOculta`).
+    /// only end a take then. Out of sight, no voice plays (`vigilarVoz`).
     var aLaVista = false {
-        didSet { if oldValue && !aLaVista { pararVozOculta() } }
+        didSet { if !aLaVista { vigilarVoz(vista?.listen) } }
     }
     /// The draft last copied into the box, so the same draft is not copied twice.
     @ObservationIgnored private var ultimoBorrador: String?
@@ -211,6 +211,7 @@ final class Conversacion {
 
     /// Called before `link.vista` moves on to `v` (so `vista` is still the previous view).
     private func actualizar(_ v: WireConversation) {
+        vigilarVoz(v.listen)
         if let antes = vista, antes.id == v.id, v.id != nil, !Self.releida(v.entries, anteriores: anteriores),
            let caidas = Self.caidas(antes: antes.entries, ahora: v.entries) {
             if !caidas.isEmpty {
@@ -392,16 +393,28 @@ final class Conversacion {
         await pedirEscucha(.listen(Self.peticionEscucha(t, en: c)))
     }
 
+    /// A stop is on its way (at most one; never held up by a listen in flight: it queues
+    /// behind it on the connection).
+    @ObservationIgnored private var parando = false
+
     func pararEscucha() async {
-        guard vivo else { return }
-        await pedirEscucha(.stopListening)
+        guard vivo, !parando else { return }
+        parando = true
+        await responderEscucha(.stopListening)
+        // No re-check here: the view on hand may predate the stop; the next one is checked.
+        parando = false
     }
 
     private func pedirEscucha(_ r: WireRequest) async {
         guard !pidiendoEscucha else { return }
         pidiendoEscucha = true
+        await responderEscucha(r)
+        pidiendoEscucha = false
+        vigilarVoz(vista?.listen)
+    }
+
+    private func responderEscucha(_ r: WireRequest) async {
         aviso = nil
-        defer { pidiendoEscucha = false }
         do {
             switch try await link.pedir(r) {
             case .listenStarted, .listenStopped: break
@@ -542,13 +555,20 @@ final class Conversacion {
         case .abriendo, .abierta: terminar(.review)
         default: break
         }
-        pararVozOculta()
+        aLaVista = false
     }
 
-    /// Nothing sounds without the conversation on screen: a voice loading or playing stops.
-    private func pararVozOculta() {
-        guard vivo, let e = vista?.listen?.state, e == .loading || e == .playing else { return }
-        pararEscuchaAhora()
+    /// Nothing sounds without the conversation on screen: whenever it is out of sight and the
+    /// agent says a voice loads or plays (`l`, the newest view's), it is stopped. Checked on
+    /// every view, on hiding and after each listen or stop answer; one stop at a time.
+    private func vigilarVoz(_ l: WireListenView?) {
+        guard !aLaVista, vivo, !parando, let e = l?.state, e == .loading || e == .playing else { return }
+        parando = true // before the task starts: the next view never sends a second stop
+        lanzar { [weak self] in
+            guard let self else { return }
+            self.parando = false
+            await self.pararEscucha()
+        }
     }
 
     /// The answer to `capture_start`.
