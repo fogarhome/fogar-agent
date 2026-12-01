@@ -16,9 +16,10 @@ use fogar_ports::{
     ipc::{
         ActionRefusal, CaptureGesture, CaptureRefusal, CaptureThen, ConversationSummary,
         ConversationView, GatewayCandidate, GatewayInfo, IpcError, IpcRequest, IpcResponse,
-        LinkPhase, LoginFailure, LoginForm, MAX_FRAME_BYTES, MessageState, MessageView, Notice,
-        OlderPage, Password, PeerCheck, ProgressKind, ServiceState, StatusReport, TextRefusal,
-        TurnOutcome, TurnSource, TurnView, UserActivity, UserText, ViewEntry,
+        LinkPhase, ListenState, ListenView, LoginFailure, LoginForm, MAX_FRAME_BYTES, MessageState,
+        MessageView, Notice, OlderPage, Password, PeerCheck, ProgressKind, ServiceState,
+        StatusReport, TextRefusal, TurnOutcome, TurnSource, TurnView, UserActivity, UserText,
+        ViewEntry,
     },
 };
 use secrecy::zeroize::{Zeroize, Zeroizing};
@@ -93,6 +94,8 @@ pub enum WireRequest {
     Withdraw(WireWithdraw),
     LoadOlder(WireLoadOlder),
     SetNotifyDevice(WireSetNotifyDevice),
+    Listen(WireListen),
+    StopListening,
 }
 
 // ---- conversation (v4): user content. Redacted `Debug` on everything that holds text. ----
@@ -146,6 +149,37 @@ pub struct WireSetNotifyDevice {
 pub struct WireLoadOlder {
     /// A page's `next`; `null` or absent: from the view's `older_from`.
     pub before: Option<String>,
+}
+
+/// «Escuchar» (v8): the reply named as the view names it (`history_id` wins when both).
+#[cfg_attr(typeshare, typeshare)]
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WireListen {
+    pub conversation: String,
+    pub turn_id: Option<String>,
+    pub history_id: Option<String>,
+}
+
+#[cfg_attr(typeshare, typeshare)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WireListenState {
+    Loading,
+    Playing,
+    Unavailable,
+    NoVoice,
+    Failed,
+}
+
+/// The reply being listened to (v8), as the `listen` request named it.
+#[cfg_attr(typeshare, typeshare)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WireListenView {
+    pub turn_id: Option<String>,
+    pub history_id: Option<String>,
+    pub state: WireListenState,
 }
 
 #[cfg_attr(typeshare, typeshare)]
@@ -409,6 +443,8 @@ pub struct WireConversation {
     pub notify_device: Option<bool>,
     pub has_older: bool,
     pub older_from: Option<String>,
+    /// The reply being listened to (v8); `null` = none.
+    pub listen: Option<WireListenView>,
 }
 
 #[cfg_attr(typeshare, typeshare)]
@@ -609,6 +645,8 @@ pub enum WireResponse {
     OlderPage(WireOlderPage),
     NotifyDeviceSet,
     ActionRefused(WireActionRefused),
+    ListenStarted,
+    ListenStopped,
 }
 
 // ---- framing -----------------------------------------------------------------------------
@@ -696,6 +734,12 @@ pub fn decode_request(body: &[u8]) -> Result<IpcRequest, IpcError> {
             },
             WireRequest::LoadOlder(l) => IpcRequest::LoadOlder { before: l.before },
             WireRequest::SetNotifyDevice(s) => IpcRequest::SetNotifyDevice { on: s.on },
+            WireRequest::Listen(l) => IpcRequest::Listen {
+                conversation: l.conversation,
+                turn_id: l.turn_id,
+                history_id: l.history_id,
+            },
+            WireRequest::StopListening => IpcRequest::StopListening,
         },
     )
 }
@@ -758,6 +802,16 @@ pub fn encode_request(r: &IpcRequest) -> Result<Zeroizing<Vec<u8>>, IpcError> {
         IpcRequest::SetNotifyDevice { on } => {
             WireRequest::SetNotifyDevice(WireSetNotifyDevice { on: *on })
         }
+        IpcRequest::Listen {
+            conversation,
+            turn_id,
+            history_id,
+        } => WireRequest::Listen(WireListen {
+            conversation: conversation.clone(),
+            turn_id: turn_id.clone(),
+            history_id: history_id.clone(),
+        }),
+        IpcRequest::StopListening => WireRequest::StopListening,
         _ => return Err(IpcError::Unsupported("request not in the wire vocabulary")),
     };
     // Pre-sized for the worst case (every byte escaped as `\uXXXX`): a reallocation would free
@@ -1102,7 +1156,34 @@ fn conversation_to_wire(c: ConversationView) -> WireConversation {
         notify_device: c.notify_device,
         has_older: c.has_older,
         older_from: c.older_from,
+        listen: c.listen.map(listen_to_wire),
     }
+}
+
+fn listen_to_wire(l: ListenView) -> WireListenView {
+    WireListenView {
+        turn_id: l.turn_id,
+        history_id: l.history_id,
+        state: match l.state {
+            ListenState::Loading => WireListenState::Loading,
+            ListenState::Playing => WireListenState::Playing,
+            ListenState::Unavailable => WireListenState::Unavailable,
+            ListenState::NoVoice => WireListenState::NoVoice,
+            // Failed and any future state: the app offers to try again.
+            _ => WireListenState::Failed,
+        },
+    }
+}
+
+fn listen_from_wire(l: WireListenView) -> ListenView {
+    let state = match l.state {
+        WireListenState::Loading => ListenState::Loading,
+        WireListenState::Playing => ListenState::Playing,
+        WireListenState::Unavailable => ListenState::Unavailable,
+        WireListenState::NoVoice => ListenState::NoVoice,
+        WireListenState::Failed => ListenState::Failed,
+    };
+    ListenView::new(l.turn_id, l.history_id, state)
 }
 
 fn conversation_from_wire(c: WireConversation) -> ConversationView {
@@ -1130,6 +1211,7 @@ fn conversation_from_wire(c: WireConversation) -> ConversationView {
     v.notify_device = c.notify_device;
     v.has_older = c.has_older;
     v.older_from = c.older_from;
+    v.listen = c.listen.map(listen_from_wire);
     v
 }
 
@@ -1436,6 +1518,8 @@ pub fn encode_response(r: IpcResponse) -> Result<Vec<u8>, IpcError> {
         IpcResponse::ActionRefused(r) => WireResponse::ActionRefused(WireActionRefused {
             reason: action_refusal_to_wire(r),
         }),
+        IpcResponse::ListenStarted => WireResponse::ListenStarted,
+        IpcResponse::ListenStopped => WireResponse::ListenStopped,
         _ => WireResponse::Refused(WireRefused {
             reason: "unsupported response".to_owned(),
         }),
@@ -1492,6 +1576,8 @@ pub fn decode_response(body: &[u8]) -> Result<IpcResponse, IpcError> {
             WireResponse::ActionRefused(r) => {
                 IpcResponse::ActionRefused(action_refusal_from_wire(r.reason))
             }
+            WireResponse::ListenStarted => IpcResponse::ListenStarted,
+            WireResponse::ListenStopped => IpcResponse::ListenStopped,
         },
     )
 }
@@ -1564,7 +1650,28 @@ mod tests {
         c.notify_device = Some(true);
         c.has_older = true;
         c.older_from = Some("h-9".into());
+        c.listen = Some(ListenView::new(
+            Some("t-3".into()),
+            None,
+            ListenState::Playing,
+        ));
         c
+    }
+
+    fn v8_requests() -> Vec<IpcRequest> {
+        vec![
+            IpcRequest::Listen {
+                conversation: "0b9d".into(),
+                turn_id: Some("t-3".into()),
+                history_id: None,
+            },
+            IpcRequest::Listen {
+                conversation: "0b9d".into(),
+                turn_id: None,
+                history_id: Some("h-8".into()),
+            },
+            IpcRequest::StopListening,
+        ]
     }
 
     fn older() -> OlderPage {
@@ -1690,6 +1797,7 @@ mod tests {
         .into_iter()
         .chain(v4_requests())
         .chain(v7_requests())
+        .chain(v8_requests())
         {
             assert_eq!(decode_request(&encode_request(&r).unwrap()).unwrap(), r);
         }
@@ -1814,6 +1922,8 @@ mod tests {
             IpcResponse::NotifyDeviceSet,
             IpcResponse::OlderPage(Box::new(older())),
             IpcResponse::OlderPage(Box::default()),
+            IpcResponse::ListenStarted,
+            IpcResponse::ListenStopped,
         ]
         .into_iter()
         .chain(
@@ -2162,7 +2272,7 @@ mod tests {
                 .unwrap();
         assert_eq!(
             s,
-            r#"{"type":"conversation","data":{"id":"0b9d","activity":"recording","live":"pon la","draft":"borrador","entries":[{"type":"message","data":{"id":"r-1","text":"¿qué tiempo hace?","mine":false,"from_name":"Cocina","state":"pending","error_code":null,"history_id":null}},{"type":"turn","data":{"turn_id":"t-3","source":"mine","by_name":"Cocina","by_self":false,"reply":"Soleado.","progress":"tool","tool":"ha_call_service","outcome":null,"error_code":null,"history_id":null}},{"type":"turn","data":{"turn_id":"t-4","source":"push","by_name":null,"by_self":false,"reply":"Recuerda la cita.","progress":null,"tool":null,"outcome":"error","error_code":"TURN_ERROR","history_id":null}},{"type":"message","data":{"id":"","text":"otra","mine":true,"from_name":null,"state":"failed","error_code":"missing_scope","history_id":null}}],"mic":"granted","transcriber":"degraded","notice":"silence_cut","read_only":true,"agents":["main","cocina"],"default_agent":"main","notify_device":true,"has_older":true,"older_from":"h-9"}}"#
+            r#"{"type":"conversation","data":{"id":"0b9d","activity":"recording","live":"pon la","draft":"borrador","entries":[{"type":"message","data":{"id":"r-1","text":"¿qué tiempo hace?","mine":false,"from_name":"Cocina","state":"pending","error_code":null,"history_id":null}},{"type":"turn","data":{"turn_id":"t-3","source":"mine","by_name":"Cocina","by_self":false,"reply":"Soleado.","progress":"tool","tool":"ha_call_service","outcome":null,"error_code":null,"history_id":null}},{"type":"turn","data":{"turn_id":"t-4","source":"push","by_name":null,"by_self":false,"reply":"Recuerda la cita.","progress":null,"tool":null,"outcome":"error","error_code":"TURN_ERROR","history_id":null}},{"type":"message","data":{"id":"","text":"otra","mine":true,"from_name":null,"state":"failed","error_code":"missing_scope","history_id":null}}],"mic":"granted","transcriber":"degraded","notice":"silence_cut","read_only":true,"agents":["main","cocina"],"default_agent":"main","notify_device":true,"has_older":true,"older_from":"h-9","listen":{"turn_id":"t-3","history_id":null,"state":"playing"}}}"#
         );
         for (resp, json) in [
             (
@@ -2244,7 +2354,54 @@ mod tests {
                 json
             );
         }
+        // v8: listening on demand.
+        for (req, json) in v8_requests().iter().zip([
+            r#"{"type":"listen","data":{"conversation":"0b9d","turn_id":"t-3","history_id":null}}"#,
+            r#"{"type":"listen","data":{"conversation":"0b9d","turn_id":null,"history_id":"h-8"}}"#,
+            r#"{"type":"stop_listening"}"#,
+        ]) {
+            assert_eq!(
+                std::str::from_utf8(&encode_request(req).unwrap()).unwrap(),
+                json
+            );
+        }
+        // Absent ids are `null`.
+        assert_eq!(
+            decode_request(br#"{"type":"listen","data":{"conversation":"c","history_id":"h"}}"#)
+                .unwrap(),
+            IpcRequest::Listen {
+                conversation: "c".into(),
+                turn_id: None,
+                history_id: Some("h".into()),
+            }
+        );
+        for state in [
+            ListenState::Loading,
+            ListenState::Playing,
+            ListenState::Unavailable,
+            ListenState::NoVoice,
+            ListenState::Failed,
+        ] {
+            let mut c = ConversationView::default();
+            c.listen = Some(ListenView::new(None, Some("h-8".into()), state));
+            let back =
+                decode_response(&encode_response(IpcResponse::Conversation(c.clone())).unwrap());
+            assert_eq!(back.unwrap(), IpcResponse::Conversation(c));
+        }
+        let mut c = ConversationView::default();
+        c.listen = Some(ListenView::new(
+            None,
+            Some("h-8".into()),
+            ListenState::NoVoice,
+        ));
+        let s = String::from_utf8(encode_response(IpcResponse::Conversation(c)).unwrap()).unwrap();
+        assert!(
+            s.ends_with(r#","listen":{"turn_id":null,"history_id":"h-8","state":"no_voice"}}}"#),
+            "{s}"
+        );
         for (resp, json) in [
+            (IpcResponse::ListenStarted, r#"{"type":"listen_started"}"#),
+            (IpcResponse::ListenStopped, r#"{"type":"listen_stopped"}"#),
             (IpcResponse::Withdrawn, r#"{"type":"withdrawn"}"#),
             (
                 IpcResponse::NotifyDeviceSet,

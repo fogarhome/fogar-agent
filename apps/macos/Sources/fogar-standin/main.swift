@@ -227,8 +227,10 @@ actor StandIn {
             return .reconnecting
         case .subscribeConversation, .sendText, .captureStart, .captureEnd, .cancelTurn,
              .requestMicPermission, .listConversations, .openConversation, .newConversation,
-             .withdraw, .loadOlder, .setNotifyDevice:
+             .withdraw, .loadOlder, .setNotifyDevice, .listen, .stopListening:
             // Like the core: the conversation is strictly for the signed app (no dev opt-in).
+            // shortcut: the stand-in does not simulate listening (v8) yet; the app step adds it.
+
             return .refused(WireRefused(reason: "needs the signed Fogar app"))
         }
     }

@@ -154,6 +154,27 @@ public enum WireNotice: String, Codable, Sendable, Equatable, Hashable {
 	case safetyCut = "safety_cut"
 }
 
+public enum WireListenState: String, Codable, Sendable, Equatable, Hashable {
+	case loading
+	case playing
+	case unavailable
+	case noVoice = "no_voice"
+	case failed
+}
+
+/// The reply being listened to (v8), as the `listen` request named it.
+public struct WireListenView: Codable, Sendable, Equatable, Hashable {
+	public let turn_id: String?
+	public let history_id: String?
+	public let state: WireListenState
+
+	public init(turn_id: String?, history_id: String?, state: WireListenState) {
+		self.turn_id = turn_id
+		self.history_id = history_id
+		self.state = state
+	}
+}
+
 public struct WireConversation: Codable, Sendable, Equatable, Hashable {
 	public let id: String?
 	public let activity: WireActivity
@@ -169,8 +190,10 @@ public struct WireConversation: Codable, Sendable, Equatable, Hashable {
 	public let notify_device: Bool?
 	public let has_older: Bool
 	public let older_from: String?
+	/// The reply being listened to (v8); `null` = none.
+	public let listen: WireListenView?
 
-	public init(id: String?, activity: WireActivity, live: String, draft: String?, entries: [WireEntry], mic: WireMic, transcriber: WireService, notice: WireNotice?, read_only: Bool, agents: [String], default_agent: String?, notify_device: Bool?, has_older: Bool, older_from: String?) {
+	public init(id: String?, activity: WireActivity, live: String, draft: String?, entries: [WireEntry], mic: WireMic, transcriber: WireService, notice: WireNotice?, read_only: Bool, agents: [String], default_agent: String?, notify_device: Bool?, has_older: Bool, older_from: String?, listen: WireListenView?) {
 		self.id = id
 		self.activity = activity
 		self.live = live
@@ -185,6 +208,7 @@ public struct WireConversation: Codable, Sendable, Equatable, Hashable {
 		self.notify_device = notify_device
 		self.has_older = has_older
 		self.older_from = older_from
+		self.listen = listen
 	}
 }
 
@@ -241,6 +265,19 @@ public struct WireHello: Codable, Sendable, Equatable, Hashable {
 
 	public init(version: UInt32) {
 		self.version = version
+	}
+}
+
+/// «Escuchar» (v8): the reply named as the view names it (`history_id` wins when both).
+public struct WireListen: Codable, Sendable, Equatable, Hashable {
+	public let conversation: String
+	public let turn_id: String?
+	public let history_id: String?
+
+	public init(conversation: String, turn_id: String?, history_id: String?) {
+		self.conversation = conversation
+		self.turn_id = turn_id
+		self.history_id = history_id
 	}
 }
 
@@ -523,6 +560,8 @@ public enum WireRequest: Codable, Sendable, Equatable, Hashable {
 	case withdraw(WireWithdraw)
 	case loadOlder(WireLoadOlder)
 	case setNotifyDevice(WireSetNotifyDevice)
+	case listen(WireListen)
+	case stopListening
 
 	enum CodingKeys: String, CodingKey, Codable {
 		case hello,
@@ -543,7 +582,9 @@ public enum WireRequest: Codable, Sendable, Equatable, Hashable {
 			newConversation = "new_conversation",
 			withdraw,
 			loadOlder = "load_older",
-			setNotifyDevice = "set_notify_device"
+			setNotifyDevice = "set_notify_device",
+			listen,
+			stopListening = "stop_listening"
 	}
 
 	private enum ContainerCodingKeys: String, CodingKey {
@@ -631,6 +672,14 @@ public enum WireRequest: Codable, Sendable, Equatable, Hashable {
 					self = .setNotifyDevice(content)
 					return
 				}
+			case .listen:
+				if let content = try? container.decode(WireListen.self, forKey: .data) {
+					self = .listen(content)
+					return
+				}
+			case .stopListening:
+				self = .stopListening
+				return
 			}
 		}
 		throw DecodingError.typeMismatch(WireRequest.self, DecodingError.Context(codingPath: decoder.codingPath, debugDescription: "Wrong type for WireRequest"))
@@ -687,6 +736,11 @@ public enum WireRequest: Codable, Sendable, Equatable, Hashable {
 		case .setNotifyDevice(let content):
 			try container.encode(CodingKeys.setNotifyDevice, forKey: .type)
 			try container.encode(content, forKey: .data)
+		case .listen(let content):
+			try container.encode(CodingKeys.listen, forKey: .type)
+			try container.encode(content, forKey: .data)
+		case .stopListening:
+			try container.encode(CodingKeys.stopListening, forKey: .type)
 		}
 	}
 }
@@ -719,6 +773,8 @@ public enum WireResponse: Codable, Sendable, Equatable, Hashable {
 	case olderPage(WireOlderPage)
 	case notifyDeviceSet
 	case actionRefused(WireActionRefused)
+	case listenStarted
+	case listenStopped
 
 	enum CodingKeys: String, CodingKey, Codable {
 		case hello,
@@ -747,7 +803,9 @@ public enum WireResponse: Codable, Sendable, Equatable, Hashable {
 			withdrawn,
 			olderPage = "older_page",
 			notifyDeviceSet = "notify_device_set",
-			actionRefused = "action_refused"
+			actionRefused = "action_refused",
+			listenStarted = "listen_started",
+			listenStopped = "listen_stopped"
 	}
 
 	private enum ContainerCodingKeys: String, CodingKey {
@@ -869,6 +927,12 @@ public enum WireResponse: Codable, Sendable, Equatable, Hashable {
 					self = .actionRefused(content)
 					return
 				}
+			case .listenStarted:
+				self = .listenStarted
+				return
+			case .listenStopped:
+				self = .listenStopped
+				return
 			}
 		}
 		throw DecodingError.typeMismatch(WireResponse.self, DecodingError.Context(codingPath: decoder.codingPath, debugDescription: "Wrong type for WireResponse"))
@@ -946,6 +1010,10 @@ public enum WireResponse: Codable, Sendable, Equatable, Hashable {
 		case .actionRefused(let content):
 			try container.encode(CodingKeys.actionRefused, forKey: .type)
 			try container.encode(content, forKey: .data)
+		case .listenStarted:
+			try container.encode(CodingKeys.listenStarted, forKey: .type)
+		case .listenStopped:
+			try container.encode(CodingKeys.listenStopped, forKey: .type)
 		}
 	}
 }
