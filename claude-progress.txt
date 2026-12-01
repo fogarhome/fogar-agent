@@ -496,3 +496,13 @@ ws:// LAN + wss:// rustls, macOS UDS IPC with peer check, SwiftUI menu-bar app i
 - Verified locally: core listen tests (8) + full core/archtest incl. soak, testkit mock_speech (4),
   agentd E2E vs mock and vs real gateway 3f88571 without TTS (503 tts_unavailable), swift test.
 - NOT verified: a real TTS, the app's Listen button (not built), real speaker, the M2.
+
+## 2026-12-01 · S4 PR 6 «Escuchar» (app side)
+- App: «Escuchar» under every finished reply with text (history by history_id, live by turn_id),
+  spinner while loading, «Parar» while loading or playing, one quiet note per error state
+  (unavailable / no_voice / failed); hidden on running replies, empty failed/cancelled turns and
+  read-only accounts. listen / stop_listening go on the subscribed connection; refusals
+  (not_ready/busy/missing_scope) in the box line. VoiceOver labels; the note is announced.
+- Stand-in simulates listen: loading 0.7 s -> playing ~2 s -> idle (no sound).
+- Verified locally: swift build, swift test 129, gen-wire.sh --check.
+- NOT verified: a real TTS, real sound, the button by eye or with VoiceOver, the M2.
