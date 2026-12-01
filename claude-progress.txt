@@ -508,3 +508,13 @@ ws:// LAN + wss:// rustls, macOS UDS IPC with peer check, SwiftUI menu-bar app i
 - Hidden-voice rule enforced on every view (and after a listen answer): one stop at a time, never swallowed by a listen in flight.
 - Verified locally: swift build, swift test 132, gen-wire.sh --check.
 - NOT verified: a real TTS, real sound, the button by eye or with VoiceOver, the M2.
+
+## 2026-12-01 · S4 PR 6 «Escuchar» rework (Rust + wire)
+- Sito's rule: an asked-for reply plays to the end. Only StopListening, a take, a new Listen,
+  sign-out/revoke, the asking connection leaving and agent stop end it; open/new conversation,
+  CancelTurn, link down/fresh link and a gone conversation no longer do (a link drop keeps the
+  output while it plays). ConversationView.listen gains `conversation` (v8 changed in place).
+- Gateway 5.1.2 turn_end.message_id parsed (proto) and kept as the live turn's history id;
+  Listen uses it directly, history text search only as fallback. Mock sends it (switchable).
+- Verified: cargo test --workspace, clippy, swift build, swift test 132, gen-wire --check.
+- NOT verified: real gateway 5.1.2, real TTS/sound, the app's global «Parar» (not built yet).
