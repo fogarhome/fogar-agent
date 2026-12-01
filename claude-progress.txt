@@ -518,3 +518,11 @@ ws:// LAN + wss:// rustls, macOS UDS IPC with peer check, SwiftUI menu-bar app i
   Listen uses it directly, history text search only as fallback. Mock sends it (switchable).
 - Verified: cargo test --workspace, clippy, swift build, swift test 132, gen-wire --check.
 - NOT verified: real gateway 5.1.2, real TTS/sound, the app's global «Parar» (not built yet).
+
+## 2026-12-01 · S4 PR 6 «Escuchar» rework (app)
+- Removed the hide/switch stop: an asked-for reply plays to the end. Row state only when
+  listen.conversation is the shown one (then turn_id OR history_id). Global «Parar»: toolbar
+  «Sonando la respuesta · Parar» in the main window (any section) and Parar in the menu bar
+  extra (icon `hablando`). Stand-in: listen survives open/new conversation; a take stops it.
+- Verified: swift build, swift test 130, gen-wire.sh --check.
+- NOT verified: real TTS/sound, the toolbar/menu bar control by eye or VoiceOver, the M2.
