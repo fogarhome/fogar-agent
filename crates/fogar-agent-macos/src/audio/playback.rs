@@ -15,7 +15,7 @@
 //! nothing and reports nothing queued, so the core does not wait on audio that will never play.
 //! `is_alive()` reports it (port health, issue #25). Death is latched: a handle that stalled
 //! stays dead even if the callbacks come back (so nothing queued before the stall plays late);
-//! the core drops it and reopens (follow-up in fogar-core, S2 3c).
+//! the core closes it and reopens (fogar-core, S2 3c).
 
 use super::capture::{is_fatal, map_cpal};
 use crate::rt::{
@@ -25,7 +25,7 @@ use crate::rt::{
 };
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use fogar_ports::{
-    audio::{ActivePlayback, AudioError, AudioFormat},
+    audio::{ActivePlayback, AudioError, AudioFormat, AudioFuture},
     power::{PowerPolicy, WorkClass},
 };
 use std::{
@@ -56,7 +56,7 @@ pub(crate) struct MacPlayback {
     beat: Cell<(u64, Option<Instant>)>,
     /// Latched once `dead()` is true: a dead handle stays dead (port contract, issue #25).
     died: Cell<bool>,
-    _worker: worker::Worker,
+    worker: worker::Worker,
 }
 
 impl std::fmt::Debug for MacPlayback {
@@ -141,6 +141,10 @@ impl MacPlayback {
 impl ActivePlayback for MacPlayback {
     fn format(&self) -> AudioFormat {
         self.format
+    }
+    fn close(self: Box<Self>) -> AudioFuture<()> {
+        // The ring and the rest go now; the device thread is awaited (bounded).
+        Box::pin(self.worker.close())
     }
 
     fn write(&mut self, pcm: &[i16]) -> usize {
@@ -257,11 +261,12 @@ fn body(ctx: Ctx<Ready>, shared: Arc<PlaybackShared>) {
     drop(stream); // on the thread that built it
 }
 
-pub(crate) fn open(format: AudioFormat) -> Result<Box<dyn ActivePlayback>, AudioError> {
-    Ok(Box::new(open_device(format)?))
+/// Dropping the future before it resolves abandons the open (`worker::spawn`).
+pub(crate) async fn open(format: AudioFormat) -> Result<Box<dyn ActivePlayback>, AudioError> {
+    Ok(Box::new(open_device(format).await?))
 }
 
-fn open_device(format: AudioFormat) -> Result<MacPlayback, AudioError> {
+async fn open_device(format: AudioFormat) -> Result<MacPlayback, AudioError> {
     if format.channels != 1 || !RATES.contains(&format.sample_rate_hz) {
         return Err(AudioError::FormatUnsupported(format));
     }
@@ -272,7 +277,8 @@ fn open_device(format: AudioFormat) -> Result<MacPlayback, AudioError> {
         &worker::OUTPUT,
         worker::OPEN_DEADLINE,
         move |ctx| body(ctx, for_thread),
-    )?;
+    )
+    .await?;
     let resampler = if ready.device_hz == format.sample_rate_hz {
         None
     } else {
@@ -296,7 +302,7 @@ fn open_device(format: AudioFormat) -> Result<MacPlayback, AudioError> {
         opened: Instant::now(),
         beat: Cell::new((0, None)),
         died: Cell::new(false),
-        _worker: w,
+        worker: w,
     })
 }
 
@@ -307,14 +313,14 @@ mod tests {
     #[test]
     fn odd_formats_are_refused_before_touching_the_device() {
         assert!(matches!(
-            open(AudioFormat {
+            fogar_testkit::block_on_ready(open(AudioFormat {
                 sample_rate_hz: 24_000,
                 channels: 2
-            }),
+            })),
             Err(AudioError::FormatUnsupported(_))
         ));
         assert!(matches!(
-            open(AudioFormat::mono(1_000)),
+            fogar_testkit::block_on_ready(open(AudioFormat::mono(1_000))),
             Err(AudioError::FormatUnsupported(_))
         ));
     }
@@ -324,7 +330,8 @@ mod tests {
     #[test]
     fn a_dead_output_accepts_and_queues_nothing() {
         // Every Mac, including the CI runner, has an output: no device is a failure here.
-        let mut pb = open_device(AudioFormat::mono(24_000)).expect("no output device");
+        let mut pb = fogar_testkit::run_async(open_device(AudioFormat::mono(24_000)))
+            .expect("no output device");
         assert!(pb.write(&[0; 2_400]) > 0);
         assert!(pb.queued_samples() > 0 || pb.shared.callbacks.load(Ordering::Relaxed) > 0);
         assert!(pb.is_alive());
