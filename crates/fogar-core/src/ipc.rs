@@ -559,7 +559,7 @@ async fn serve<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers>(mut c: Con
                 let (owner_tx, owner) = oneshot::channel::<Infallible>();
                 take_owner = Some(owner_tx);
                 let start = Start::UserAct(UserAct { gesture });
-                // The engine answers after the device opened (off the runtime, bounded).
+                // The engine answers after the device opened (async in the adapter, bounded).
                 let within = c.limits.write_timeout + OPEN_DEADLINE;
                 let answer = ask(&*c.clock, &c.cmds, within, &c.health.stats, |reply| {
                     Command::CaptureStart {

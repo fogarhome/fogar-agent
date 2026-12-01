@@ -513,7 +513,7 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
             self.listen_tick(&mut st);
         }
         // Agent stop (`ingress`): calls in flight are dropped, the take closes, the output goes
-        // silent, and both devices are released off the runtime. The dictation is discarded: it
+        // silent, and both devices are closed (gate tasks). The dictation is discarded: it
         // gets `dictation::CLOSE_ON_STOP` to close its socket, then it is aborted.
         st.rest.abort_all();
         st.listens.abort_all();
@@ -1228,7 +1228,7 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
         }
     }
 
-    /// Closes the take (if any): the device is released off the runtime. A take shorter than
+    /// Closes the take (if any): the device is closed by a gate task. A take shorter than
     /// `capture_min` is discarded whatever was asked. `Discard` drops the dictation (closed
     /// without `end`); `Send`/`Review` send `end` and wait for its outcome (`Transcribing`).
     fn end_take(&self, st: &mut State, then: CaptureThen, notice: Option<Notice>) {

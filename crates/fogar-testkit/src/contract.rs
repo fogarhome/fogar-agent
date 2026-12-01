@@ -326,8 +326,9 @@ pub mod secret_store {
 }
 
 pub mod audio_source {
+    use super::audio_timing::{CLOSED_WITHIN, DROP_PROMPT, poll_once, retry_busy};
     use fogar_ports::audio::{AudioError, AudioSource, MicPermission};
-    use std::num::NonZeroUsize;
+    use std::{num::NonZeroUsize, time::Duration};
 
     pub fn caps_are_stable(a: &dyn AudioSource) {
         let c = a.capabilities();
@@ -352,14 +353,11 @@ pub mod audio_source {
         }
     }
 
-    /// Unsupported capture => `open` fails with `Unsupported`; supported => mono format and a
-    /// bounded stream of the requested capacity. A permission that is not `Granted`/`Unknown`
-    /// (denied, restricted or still undecided) => `PermissionDenied` without opening (no OS
-    /// prompt behind the core's back). `NoDevice` is valid (CI runners have no microphone).
-    /// Never panics, never prompts.
-    pub fn open_matches_caps(a: &dyn AudioSource) {
+    /// One open checked against the caps (see [`open_matches_caps`]); an opened capture is
+    /// closed again, within `CLOSE_MAX`.
+    async fn open_and_check(a: &dyn AudioSource) {
         let perm = a.mic_permission();
-        let r = a.open(NonZeroUsize::new(8).unwrap());
+        let r = retry_busy(|| a.open(NonZeroUsize::new(8).unwrap())).await;
         match (a.capabilities().capture.is_available(), r) {
             (false, Err(AudioError::Unsupported(_))) => {}
             (false, other) => panic!(
@@ -375,7 +373,9 @@ pub mod audio_source {
                 );
                 assert_eq!(cap.format().channels, 1, "the port delivers mono");
                 assert_eq!(stream.capacity(), 8);
-                drop(cap);
+                tokio::time::timeout(CLOSED_WITHIN, cap.close())
+                    .await
+                    .expect("close must resolve within CLOSE_MAX");
             }
             (true, Err(AudioError::PermissionDenied)) => {
                 assert!(
@@ -388,14 +388,28 @@ pub mod audio_source {
         }
     }
 
-    /// Dropping the capture closes its stream (the device stops; nothing keeps listening).
+    /// Unsupported capture => `open` fails with `Unsupported`; supported => mono format and a
+    /// bounded stream of the requested capacity. A permission that is not `Granted`/`Unknown`
+    /// (denied, restricted or still undecided) => `PermissionDenied` without opening (no OS
+    /// prompt behind the core's back). `NoDevice` is valid (CI runners have no microphone).
+    /// The open resolves within `OPEN_MAX` and the close within `CLOSE_MAX` (issue #31).
+    /// Never panics, never prompts.
+    pub fn open_matches_caps(a: &dyn AudioSource) {
+        crate::run_async(open_and_check(a));
+    }
+
+    /// Dropping the capture returns at once (never blocks: issue #31) and ends its stream (the
+    /// device stops; nothing keeps listening).
     pub fn drop_stops_capture(a: &dyn AudioSource) {
-        let Ok((cap, mut stream)) = a.open(NonZeroUsize::new(4).unwrap()) else {
-            return;
-        };
-        drop(cap);
         crate::run_async(async {
-            let end = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            let Ok((cap, mut stream)) = retry_busy(|| a.open(NonZeroUsize::new(4).unwrap())).await
+            else {
+                return;
+            };
+            let t0 = std::time::Instant::now();
+            drop(cap);
+            assert!(t0.elapsed() < DROP_PROMPT, "dropping a capture blocked");
+            let end = tokio::time::timeout(Duration::from_secs(2), async {
                 while stream.next().await.is_some() {}
             })
             .await;
@@ -403,6 +417,42 @@ pub mod audio_source {
                 end.is_ok(),
                 "the chunk stream did not end after the capture was dropped"
             );
+        });
+    }
+
+    /// `close` resolves within `CLOSE_MAX` and the chunk stream has ended by then.
+    pub fn close_stops_capture(a: &dyn AudioSource) {
+        crate::run_async(async {
+            let Ok((cap, mut stream)) = retry_busy(|| a.open(NonZeroUsize::new(4).unwrap())).await
+            else {
+                return;
+            };
+            tokio::time::timeout(CLOSED_WITHIN, cap.close())
+                .await
+                .expect("close must resolve within CLOSE_MAX");
+            let end = tokio::time::timeout(Duration::from_millis(200), async {
+                while stream.next().await.is_some() {}
+            })
+            .await;
+            assert!(end.is_ok(), "the chunk stream outlived the close");
+        });
+    }
+
+    /// Dropping an `open` future after its first poll (before it resolves, if it does not at
+    /// once) leaves nothing open: once the abandoned device had `CLOSE_MAX` to stop, a new open
+    /// behaves exactly as [`open_matches_caps`] says (no `DeviceBusy` left behind).
+    pub fn open_can_be_abandoned(a: &dyn AudioSource) {
+        crate::run_async(async {
+            let mut fut = a.open(NonZeroUsize::new(4).unwrap());
+            match poll_once(&mut fut).await {
+                Some(Ok((cap, _stream))) => drop(cap),
+                Some(Err(_)) => {}
+                None => {
+                    drop(fut);
+                    tokio::time::sleep(fogar_ports::audio::CLOSE_MAX).await;
+                }
+            }
+            open_and_check(a).await;
         });
     }
 
@@ -477,6 +527,14 @@ pub mod audio_source {
                     c::drop_stops_capture(&$make)
                 }
                 #[test]
+                fn close_stops_capture() {
+                    c::close_stops_capture(&$make)
+                }
+                #[test]
+                fn open_can_be_abandoned() {
+                    c::open_can_be_abandoned(&$make)
+                }
+                #[test]
                 fn unknown_only_without_a_permission_model() {
                     c::unknown_only_without_a_permission_model(&$make)
                 }
@@ -493,28 +551,95 @@ pub mod audio_source {
     }
 }
 
+/// Shared bounds of the audio clauses (issue #31).
+pub mod audio_timing {
+    use fogar_ports::audio::{AudioError, CLOSE_MAX, OPEN_MAX};
+    use std::{future::Future, pin::Pin, time::Duration};
+
+    /// Slack over the port bounds for loaded CI runners.
+    const SLACK: Duration = Duration::from_secs(1);
+    pub const OPENED_WITHIN: Duration = OPEN_MAX.saturating_add(SLACK);
+    pub const CLOSED_WITHIN: Duration = CLOSE_MAX.saturating_add(SLACK);
+    /// How long a parallel clause's abandoned device may keep its direction busy.
+    const BUSY_WITHIN: Duration = OPENED_WITHIN.saturating_add(CLOSED_WITHIN);
+    /// A drop only signals the device: it must come back far sooner than a close may take.
+    pub const DROP_PROMPT: Duration = Duration::from_millis(250);
+
+    /// One open within `OPEN_MAX`, retried while it fails with `DeviceBusy` for up to
+    /// `OPEN_MAX + CLOSE_MAX` (plus slack): another clause, running in parallel on the same real
+    /// device, may have just abandoned an open still inside the OS (up to `OPEN_MAX`) that then
+    /// has to stop (up to `CLOSE_MAX`); the port allows `DeviceBusy` until then.
+    pub async fn retry_busy<T>(
+        mut open: impl FnMut() -> Pin<Box<dyn Future<Output = Result<T, AudioError>> + Send>>,
+    ) -> Result<T, AudioError> {
+        let t0 = std::time::Instant::now();
+        loop {
+            let r = tokio::time::timeout(OPENED_WITHIN, open())
+                .await
+                .expect("open must resolve within OPEN_MAX");
+            match r {
+                Err(AudioError::DeviceBusy) if t0.elapsed() < BUSY_WITHIN => {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+                r => return r,
+            }
+        }
+    }
+
+    /// Polls `fut` exactly once: `Some` if it resolved on that poll.
+    pub async fn poll_once<T>(fut: &mut Pin<Box<dyn Future<Output = T> + Send>>) -> Option<T> {
+        std::future::poll_fn(|cx| {
+            std::task::Poll::Ready(match fut.as_mut().poll(cx) {
+                std::task::Poll::Ready(v) => Some(v),
+                std::task::Poll::Pending => None,
+            })
+        })
+        .await
+    }
+}
+
 pub mod audio_sink {
+    use super::audio_timing::{CLOSED_WITHIN, DROP_PROMPT, poll_once, retry_busy};
     use fogar_ports::audio::{ActivePlayback, AudioError, AudioFormat, AudioSink};
 
-    /// Issue #25: a fresh playback is alive; without `health` support `is_alive` is the default
-    /// `true`. Cheap: the core may call it before every `write`.
-    pub fn fresh_playback_is_alive(s: &dyn AudioSink) {
-        match s.open(AudioFormat::mono(24_000)) {
+    const F: AudioFormat = AudioFormat::mono(24_000);
+
+    /// Opens at 24 kHz within `OPEN_MAX`: `None` when playback is Unsupported (checked).
+    async fn open(s: &dyn AudioSink) -> Option<Box<dyn ActivePlayback>> {
+        match retry_busy(|| s.open(F)).await {
             Err(AudioError::Unsupported(_)) => {
                 assert!(!s.capabilities().playback.is_available());
                 assert!(
                     !s.capabilities().health.is_available(),
                     "health without playback"
                 );
+                None
             }
             Err(e) => panic!("open failed: {e}"),
             Ok(pb) => {
-                assert!(pb.is_alive(), "a fresh playback must be alive");
-                for _ in 0..1000 {
-                    assert!(pb.is_alive());
-                }
+                assert!(s.capabilities().playback.is_available());
+                Some(pb)
             }
         }
+    }
+
+    async fn close(pb: Box<dyn ActivePlayback>) {
+        tokio::time::timeout(CLOSED_WITHIN, pb.close())
+            .await
+            .expect("close must resolve within CLOSE_MAX");
+    }
+
+    /// Issue #25: a fresh playback is alive; without `health` support `is_alive` is the default
+    /// `true`. Cheap: the core may call it before every `write`.
+    pub fn fresh_playback_is_alive(s: &dyn AudioSink) {
+        crate::run_async(async {
+            let Some(pb) = open(s).await else { return };
+            assert!(pb.is_alive(), "a fresh playback must be alive");
+            for _ in 0..1000 {
+                assert!(pb.is_alive());
+            }
+            close(pb).await;
+        });
     }
 
     /// Issue #25: a playback that reports `!is_alive()` accepts nothing, queues nothing, and
@@ -537,30 +662,60 @@ pub mod audio_sink {
 
     /// `write` never blocks and never accepts more than offered; `stop` empties the queue.
     pub fn write_is_bounded_and_stop_flushes(s: &dyn AudioSink) {
-        match s.open(AudioFormat::mono(24_000)) {
-            Err(AudioError::Unsupported(_)) => assert!(!s.capabilities().playback.is_available()),
-            Err(e) => panic!("open failed: {e}"),
-            Ok(mut pb) => {
-                assert!(s.capabilities().playback.is_available());
-                let chunk = vec![0i16; 4800];
-                let mut total = 0usize;
-                for _ in 0..1000 {
-                    let n = pb.write(&chunk);
-                    assert!(n <= chunk.len());
-                    total += n;
-                    if n < chunk.len() {
-                        break;
-                    }
+        crate::run_async(async {
+            let Some(mut pb) = open(s).await else { return };
+            let chunk = vec![0i16; 4800];
+            let mut total = 0usize;
+            for _ in 0..1000 {
+                let n = pb.write(&chunk);
+                assert!(n <= chunk.len());
+                total += n;
+                if n < chunk.len() {
+                    break;
                 }
-                assert!(total > 0, "a fresh playback must accept some audio");
-                assert!(
-                    total < 1000 * chunk.len(),
-                    "playback buffer must be bounded"
-                );
-                pb.stop();
-                assert_eq!(pb.queued_samples(), 0);
             }
-        }
+            assert!(total > 0, "a fresh playback must accept some audio");
+            assert!(
+                total < 1000 * chunk.len(),
+                "playback buffer must be bounded"
+            );
+            pb.stop();
+            assert_eq!(pb.queued_samples(), 0);
+            close(pb).await;
+        });
+    }
+
+    /// Issue #31: `close` resolves within `CLOSE_MAX` and the output can be opened again right
+    /// after; dropping a playback instead returns at once (never blocks).
+    pub fn close_and_drop_release_the_output(s: &dyn AudioSink) {
+        crate::run_async(async {
+            let Some(pb) = open(s).await else { return };
+            close(pb).await;
+            let Some(pb) = open(s).await else { return };
+            assert!(pb.is_alive(), "a reopen after a close is alive");
+            let t0 = std::time::Instant::now();
+            drop(pb);
+            assert!(t0.elapsed() < DROP_PROMPT, "dropping a playback blocked");
+        });
+    }
+
+    /// Dropping an `open` future after its first poll leaves nothing open: once the abandoned
+    /// device had `CLOSE_MAX` to stop, a new open is alive.
+    pub fn open_can_be_abandoned(s: &dyn AudioSink) {
+        crate::run_async(async {
+            let mut fut = s.open(F);
+            match poll_once(&mut fut).await {
+                Some(Ok(pb)) => close(pb).await,
+                Some(Err(_)) => {}
+                None => {
+                    drop(fut);
+                    tokio::time::sleep(fogar_ports::audio::CLOSE_MAX).await;
+                }
+            }
+            let Some(pb) = open(s).await else { return };
+            assert!(pb.is_alive());
+            close(pb).await;
+        });
     }
 
     #[macro_export]
@@ -577,6 +732,14 @@ pub mod audio_sink {
                 #[test]
                 fn fresh_playback_is_alive() {
                     c::fresh_playback_is_alive(&$make)
+                }
+                #[test]
+                fn close_and_drop_release_the_output() {
+                    c::close_and_drop_release_the_output(&$make)
+                }
+                #[test]
+                fn open_can_be_abandoned() {
+                    c::open_can_be_abandoned(&$make)
                 }
             }
         };
