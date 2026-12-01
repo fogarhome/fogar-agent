@@ -1,15 +1,31 @@
 use fogar_ports::{
     Support,
     audio::{
-        ActiveCapture, ActivePlayback, AudioChunk, AudioError, AudioFormat, AudioSink,
-        AudioSinkCaps, AudioSource, AudioSourceCaps, MicPermission,
+        ActiveCapture, ActivePlayback, AudioChunk, AudioError, AudioFormat, AudioFuture, AudioSink,
+        AudioSinkCaps, AudioSource, AudioSourceCaps, MicPermission, OpenedCapture,
     },
     events::{EventSink, EventStream, Pushed, event_channel},
 };
 use std::{
     num::NonZeroUsize,
     sync::{Arc, Mutex},
+    time::Duration,
 };
+
+/// How long the fake's device calls take (issue #31). Zero: they resolve on the first poll. The
+/// wait is a tokio sleep, so paused-time tests move through it on their own; a future dropped
+/// before it resolves leaves nothing open (the port's cancel-safety).
+#[derive(Debug, Clone, Copy, Default)]
+struct Delays {
+    open: Duration,
+    close: Duration,
+}
+
+async fn wait(d: Duration) {
+    if !d.is_zero() {
+        tokio::time::sleep(d).await;
+    }
+}
 
 /// 20 ms at 16 kHz.
 pub const CHUNK_SAMPLES: usize = 320;
@@ -41,7 +57,11 @@ pub fn silence_chunks(n: usize) -> Vec<AudioChunk> {
 #[derive(Debug)]
 struct MicState {
     sink: Option<EventSink<AudioChunk>>,
+    /// `open` calls that passed the checks (the future was created), and the ones that resolved.
+    open_calls: u32,
     opens: u32,
+    /// `close` futures that resolved.
+    closes: u32,
     permission: MicPermission,
     /// What "the person" answers when the OS prompts.
     answer: MicPermission,
@@ -54,7 +74,9 @@ impl MicState {
     fn new(permission: MicPermission) -> Arc<Mutex<Self>> {
         Arc::new(Mutex::new(Self {
             sink: None,
+            open_calls: 0,
             opens: 0,
+            closes: 0,
             permission,
             answer: MicPermission::Granted,
             requests: 0,
@@ -69,6 +91,7 @@ impl MicState {
 pub struct FakeMic {
     caps: AudioSourceCaps,
     format: AudioFormat,
+    delays: Delays,
     state: Arc<Mutex<MicState>>,
 }
 
@@ -82,6 +105,7 @@ impl FakeMic {
         Self {
             caps,
             format: AudioFormat::mono(16_000),
+            delays: Delays::default(),
             state: MicState::new(MicPermission::Granted),
         }
     }
@@ -90,6 +114,7 @@ impl FakeMic {
         Self {
             caps: AudioSourceCaps::NONE,
             format: AudioFormat::mono(16_000),
+            delays: Delays::default(),
             state: MicState::new(MicPermission::Unknown),
         }
     }
@@ -124,6 +149,24 @@ impl FakeMic {
         self.format = f;
         self
     }
+    /// Every `open` takes `d` (a slow CoreAudio start) before the device is on.
+    pub fn with_open_delay(mut self, d: Duration) -> Self {
+        self.delays.open = d;
+        self
+    }
+    /// Every `close` takes `d` before it resolves (the device is off once it does).
+    pub fn with_close_delay(mut self, d: Duration) -> Self {
+        self.delays.close = d;
+        self
+    }
+    /// `open` calls whose future was created (resolved, pending or abandoned).
+    pub fn open_calls(&self) -> u32 {
+        self.state.lock().unwrap().open_calls
+    }
+    /// `close` futures that resolved.
+    pub fn closes(&self) -> u32 {
+        self.state.lock().unwrap().closes
+    }
     /// Pushes one chunk; `None` if no capture is open.
     pub fn push(&self, c: AudioChunk) -> Option<Pushed> {
         self.state.lock().unwrap().sink.as_ref().map(|s| s.push(c))
@@ -155,12 +198,24 @@ impl FakeMic {
 #[derive(Debug)]
 struct FakeCapture {
     format: AudioFormat,
+    /// How long `close` takes.
+    delay: Duration,
     state: Arc<Mutex<MicState>>,
 }
 
 impl ActiveCapture for FakeCapture {
     fn format(&self) -> AudioFormat {
         self.format
+    }
+    fn close(self: Box<Self>) -> AudioFuture<()> {
+        Box::pin(async move {
+            wait(self.delay).await;
+            let state = self.state.clone();
+            drop(self);
+            if let Ok(mut st) = state.lock() {
+                st.closes += 1;
+            }
+        })
     }
 }
 
@@ -179,30 +234,37 @@ impl AudioSource for FakeMic {
     fn mic_permission(&self) -> MicPermission {
         self.state.lock().unwrap().permission
     }
-    fn open(
-        &self,
-        capacity: NonZeroUsize,
-    ) -> Result<(Box<dyn ActiveCapture>, EventStream<AudioChunk>), AudioError> {
+    fn open(&self, capacity: NonZeroUsize) -> AudioFuture<Result<OpenedCapture, AudioError>> {
         if !self.caps.capture.is_available() {
-            return Err(AudioError::Unsupported("capture"));
+            return Box::pin(std::future::ready(Err(AudioError::Unsupported("capture"))));
         }
-        let mut st = self.state.lock().unwrap();
-        if !matches!(
-            st.permission,
-            MicPermission::Granted | MicPermission::Unknown
-        ) {
-            return Err(AudioError::PermissionDenied);
+        {
+            // The permission is read at the call, before the future exists (port contract).
+            let mut st = self.state.lock().unwrap();
+            if !matches!(
+                st.permission,
+                MicPermission::Granted | MicPermission::Unknown
+            ) {
+                return Box::pin(std::future::ready(Err(AudioError::PermissionDenied)));
+            }
+            st.open_calls += 1;
         }
-        let (tx, rx) = event_channel(capacity);
-        st.sink = Some(tx);
-        st.opens += 1;
-        Ok((
-            Box::new(FakeCapture {
-                format: self.format,
-                state: self.state.clone(),
-            }),
-            rx,
-        ))
+        let (format, delays, state) = (self.format, self.delays, self.state.clone());
+        Box::pin(async move {
+            // Dropped while waiting: the device was never switched on.
+            wait(delays.open).await;
+            let (tx, rx) = event_channel(capacity);
+            let mut st = state.lock().unwrap();
+            st.sink = Some(tx);
+            st.opens += 1;
+            drop(st);
+            let capture: Box<dyn ActiveCapture> = Box::new(FakeCapture {
+                format,
+                delay: delays.close,
+                state,
+            });
+            Ok((capture, rx))
+        })
     }
     fn request_mic_permission(&self) -> Result<EventStream<MicPermission>, AudioError> {
         if !self.caps.permission_request.is_available() {
@@ -228,8 +290,10 @@ struct SpeakerState {
     pub refused: u64,
     pub queued: usize,
     pub stops: u32,
+    pub open_calls: u32,
     pub opens: u32,
     pub open_now: u32,
+    pub closes: u32,
     /// Playbacks with an id (1-based open count) up to this one are dead (`kill`).
     killed_upto: u32,
     /// New playbacks open already dead (`set_open_dead`).
@@ -246,6 +310,7 @@ pub struct FakeSpeaker {
     caps: AudioSinkCaps,
     capacity: usize,
     record: bool,
+    delays: Delays,
     state: Arc<Mutex<SpeakerState>>,
 }
 
@@ -259,6 +324,7 @@ impl FakeSpeaker {
             caps,
             capacity: 240_000,
             record: true,
+            delays: Delays::default(),
             state: Arc::default(),
         }
     }
@@ -267,11 +333,22 @@ impl FakeSpeaker {
             caps: AudioSinkCaps::NONE,
             capacity: 0,
             record: false,
+            delays: Delays::default(),
             state: Arc::default(),
         }
     }
     pub fn with_capacity(mut self, samples: usize) -> Self {
         self.capacity = samples;
+        self
+    }
+    /// Every `open` takes `d` before the output is on.
+    pub fn with_open_delay(mut self, d: Duration) -> Self {
+        self.delays.open = d;
+        self
+    }
+    /// Every `close` takes `d` before it resolves (the output is closed once it does).
+    pub fn with_close_delay(mut self, d: Duration) -> Self {
+        self.delays.close = d;
         self
     }
     /// Do not keep samples (long soaks).
@@ -301,8 +378,10 @@ impl FakeSpeaker {
             refused: st.refused,
             queued: st.queued,
             stops: st.stops,
+            open_calls: st.open_calls,
             opens: st.opens,
             open_now: st.open_now,
+            closes: st.closes,
         }
     }
     pub fn played_samples(&self) -> Vec<i16> {
@@ -317,8 +396,12 @@ pub struct SpeakerSnapshot {
     pub refused: u64,
     pub queued: usize,
     pub stops: u32,
+    /// `open` calls whose future was created (resolved, pending or abandoned).
+    pub open_calls: u32,
     pub opens: u32,
     pub open_now: u32,
+    /// `close` futures that resolved.
+    pub closes: u32,
 }
 
 #[derive(Debug)]
@@ -329,12 +412,24 @@ struct FakePlayback {
     format: AudioFormat,
     capacity: usize,
     record: bool,
+    /// How long `close` takes.
+    close_delay: Duration,
     state: Arc<Mutex<SpeakerState>>,
 }
 
 impl ActivePlayback for FakePlayback {
     fn format(&self) -> AudioFormat {
         self.format
+    }
+    fn close(self: Box<Self>) -> AudioFuture<()> {
+        Box::pin(async move {
+            wait(self.close_delay).await;
+            let state = self.state.clone();
+            drop(self);
+            if let Ok(mut st) = state.lock() {
+                st.closes += 1;
+            }
+        })
     }
     fn write(&mut self, pcm: &[i16]) -> usize {
         let mut st = self.state.lock().unwrap();
@@ -394,21 +489,33 @@ impl AudioSink for FakeSpeaker {
     fn capabilities(&self) -> AudioSinkCaps {
         self.caps
     }
-    fn open(&self, format: AudioFormat) -> Result<Box<dyn ActivePlayback>, AudioError> {
+    fn open(
+        &self,
+        format: AudioFormat,
+    ) -> AudioFuture<Result<Box<dyn ActivePlayback>, AudioError>> {
         if !self.caps.playback.is_available() {
-            return Err(AudioError::Unsupported("playback"));
+            return Box::pin(std::future::ready(Err(AudioError::Unsupported("playback"))));
         }
-        let mut st = self.state.lock().unwrap();
-        st.opens += 1;
-        st.open_now += 1;
-        st.queued = 0;
-        Ok(Box::new(FakePlayback {
-            id: st.opens,
-            born_dead: st.open_dead,
-            format,
-            capacity: self.capacity,
-            record: self.record,
-            state: self.state.clone(),
-        }))
+        self.state.lock().unwrap().open_calls += 1;
+        let (capacity, record, delays, state) =
+            (self.capacity, self.record, self.delays, self.state.clone());
+        Box::pin(async move {
+            // Dropped while waiting: the output was never opened.
+            wait(delays.open).await;
+            let mut st = state.lock().unwrap();
+            st.opens += 1;
+            st.open_now += 1;
+            st.queued = 0;
+            let pb: Box<dyn ActivePlayback> = Box::new(FakePlayback {
+                id: st.opens,
+                born_dead: st.open_dead,
+                format,
+                capacity,
+                record,
+                close_delay: delays.close,
+                state: state.clone(),
+            });
+            Ok(pb)
+        })
     }
 }

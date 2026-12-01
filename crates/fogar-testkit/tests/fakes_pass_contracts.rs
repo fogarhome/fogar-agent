@@ -52,10 +52,60 @@ mod not_determined {
     fogar_testkit::audio_source_contract!(FakeMic::not_determined());
 }
 
+/// Issue #31: device calls that take time, so the abandon clauses drop a PENDING open.
+mod slow_device {
+    use fogar_testkit::*;
+    use std::time::Duration;
+    const D: Duration = Duration::from_millis(50);
+    fogar_testkit::audio_source_contract!(
+        FakeMic::healthy().with_open_delay(D).with_close_delay(D)
+    );
+    fogar_testkit::audio_sink_contract!(
+        FakeSpeaker::healthy()
+            .with_open_delay(D)
+            .with_close_delay(D)
+    );
+}
+
+/// Issue #31: the fake's own cancel-safety, which the generic clauses can only see indirectly.
+mod fake_device_cancel_safety {
+    use fogar_ports::audio::{AudioFormat, AudioSink, AudioSource};
+    use fogar_testkit::{FakeMic, FakeSpeaker};
+    use std::{num::NonZeroUsize, time::Duration};
+
+    const D: Duration = Duration::from_secs(1);
+
+    #[tokio::test(start_paused = true)]
+    async fn an_abandoned_open_never_switches_the_device_on() {
+        let mic = FakeMic::healthy().with_open_delay(D);
+        let spk = FakeSpeaker::healthy().with_open_delay(D);
+        let m = mic.open(NonZeroUsize::MIN);
+        let s = spk.open(AudioFormat::mono(24_000));
+        tokio::time::sleep(D / 2).await;
+        drop((m, s));
+        tokio::time::sleep(D * 2).await;
+        assert_eq!((mic.open_calls(), mic.opens()), (1, 0));
+        assert!(!mic.is_open());
+        let snap = spk.snapshot();
+        assert_eq!((snap.open_calls, snap.opens, snap.open_now), (1, 0, 0));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn close_takes_its_delay_and_then_the_device_is_off() {
+        let mic = FakeMic::healthy().with_close_delay(D);
+        let (cap, _stream) = mic.open(NonZeroUsize::MIN).await.unwrap();
+        let t0 = tokio::time::Instant::now();
+        cap.close().await;
+        assert_eq!(t0.elapsed(), D);
+        assert!(!mic.is_open());
+        assert_eq!(mic.closes(), 1);
+    }
+}
+
 /// The prompt path the generic contract cannot exercise on a real Mac.
 mod fake_mic_prompt {
     use fogar_ports::audio::{AudioError, AudioSource, MicPermission};
-    use fogar_testkit::FakeMic;
+    use fogar_testkit::{FakeMic, block_on_ready};
     use std::num::NonZeroUsize;
 
     fn ask(mic: &FakeMic) -> Option<MicPermission> {
@@ -67,7 +117,7 @@ mod fake_mic_prompt {
         for answer in [MicPermission::Granted, MicPermission::Denied] {
             let mic = FakeMic::not_determined().answering(answer);
             assert!(matches!(
-                mic.open(NonZeroUsize::MIN),
+                block_on_ready(mic.open(NonZeroUsize::MIN)),
                 Err(AudioError::PermissionDenied)
             ));
             assert_eq!(mic.opens(), 0);
@@ -76,7 +126,7 @@ mod fake_mic_prompt {
             assert_eq!(ask(&mic), Some(answer), "asking again does not prompt");
             assert_eq!((mic.permission_requests(), mic.prompts()), (2, 1));
             assert_eq!(
-                mic.open(NonZeroUsize::MIN).is_ok(),
+                block_on_ready(mic.open(NonZeroUsize::MIN)).is_ok(),
                 answer == MicPermission::Granted
             );
         }
@@ -331,18 +381,18 @@ mod contract_catches_lossy_recv {
 /// Issue #25: the dead-output path the generic contract cannot trigger on a real device.
 mod fake_speaker_dead_output {
     use fogar_ports::audio::{AudioFormat, AudioSink};
-    use fogar_testkit::{FakeSpeaker, contract::audio_sink as c};
+    use fogar_testkit::{FakeSpeaker, block_on_ready, contract::audio_sink as c};
 
     const F: AudioFormat = AudioFormat::mono(24_000);
 
     #[test]
     fn killed_playback_is_inert_and_a_reopen_is_alive() {
         let spk = FakeSpeaker::healthy();
-        let mut pb = spk.open(F).unwrap();
+        let mut pb = block_on_ready(spk.open(F)).unwrap();
         assert!(pb.write(&[1i16; 480]) > 0);
         spk.kill();
         c::dead_playback_is_inert(pb.as_mut());
-        let mut fresh = spk.open(F).unwrap();
+        let mut fresh = block_on_ready(spk.open(F)).unwrap();
         assert!(fresh.is_alive());
         assert_eq!(fresh.write(&[1i16; 480]), 480);
         assert!(!pb.is_alive(), "the old handle stays dead after a reopen");
@@ -353,9 +403,9 @@ mod fake_speaker_dead_output {
     #[test]
     fn an_old_handle_never_touches_the_new_queue() {
         let spk = FakeSpeaker::healthy();
-        let mut old = spk.open(F).unwrap();
+        let mut old = block_on_ready(spk.open(F)).unwrap();
         spk.kill();
-        let mut new = spk.open(F).unwrap();
+        let mut new = block_on_ready(spk.open(F)).unwrap();
         assert_eq!(new.write(&[1i16; 480]), 480);
         old.stop();
         assert_eq!(old.write(&[1i16; 480]), 0);
@@ -368,11 +418,11 @@ mod fake_speaker_dead_output {
     fn a_device_that_stays_broken_opens_dead_until_repaired() {
         let spk = FakeSpeaker::healthy();
         spk.set_open_dead(true);
-        let mut pb = spk.open(F).unwrap();
+        let mut pb = block_on_ready(spk.open(F)).unwrap();
         c::dead_playback_is_inert(pb.as_mut());
         drop(pb);
         spk.set_open_dead(false);
-        assert!(spk.open(F).unwrap().is_alive());
+        assert!(block_on_ready(spk.open(F)).unwrap().is_alive());
         assert_eq!(spk.snapshot().opens, 2);
     }
 }
