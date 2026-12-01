@@ -815,7 +815,12 @@ mod tests {
         let scope = Some(br#"{"detail":"missing_scope"}"#.as_slice());
         let other = Some(br#"{"detail":"forbidden"}"#.as_slice());
         let auth = Some(br#"{"detail":"not_authenticated"}"#.as_slice());
+        // 5.1 §16: `""` text is FastAPI's validation list, whitespace is `empty_message`.
+        let list = Some(br#"{"detail":[{"type":"string_too_short","loc":["body","text"]}]}"#);
+        let empty = Some(br#"{"detail":"empty_message"}"#.as_slice());
         for (status, body, want) in [
+            (422, list.map(|b| b.as_slice()), HttpClass::Fatal),
+            (422, empty, HttpClass::Fatal),
             (200, None, HttpClass::Ok),
             (202, None, HttpClass::Ok),
             (401, auth, HttpClass::Revoked),

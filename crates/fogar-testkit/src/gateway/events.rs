@@ -25,6 +25,9 @@
 //! `resolve_agent`'s two 422s; `GET`/`PATCH /auth/me` with the person's `notify_client_id`
 //! (only this device is a valid choice: `422 invalid_notify_device`); a push's `audio` reaches
 //! only the `?audio=1` streams of the notification device.
+//! 5.1 (3f88571, `CancelTurn`, `MessageCreate`): `cancel {"turn_id"}` stops only that turn
+//! (not the open one: `{"cancelled": false}`, and no `cancel_head`); `""` text (or `message`) is
+//! FastAPI's 422 list, whitespace only is `422 empty_message`.
 //! NOT modelled: several devices (one device id, `other_device_send` is a second sender),
 //! private conversations and the home's notification device (`PATCH /home`: every conversation
 //! uses the person's), `push_enabled`, tool calls and `turn_progress`, `/speech`, `speak`,
@@ -1036,6 +1039,10 @@ impl RouteHook for Hook {
                 if let Some(r) = body_error(&body, &["agent", "message"]) {
                     return Some(r);
                 }
+                // `min_length=1`: FastAPI's list, before the handler runs.
+                if body["message"] == "" {
+                    return Some(invalid("message"));
+                }
                 let agent = match st.resolve_agent(&body) {
                     Ok(a) => a,
                     Err(r) => return Some(*r),
@@ -1093,6 +1100,8 @@ impl RouteHook for Hook {
                 };
                 match body["text"].as_str() {
                     None => detail(422, "invalid_body"),
+                    // `min_length=1`: `""` is FastAPI's list; only spaces is `empty_message`.
+                    Some("") => invalid("text"),
                     Some(t) if t.trim().is_empty() => detail(422, "empty_message"),
                     Some(t) => {
                         if interrupt {
@@ -1129,8 +1138,35 @@ impl RouteHook for Hook {
                 let Some(ix) = st.conv_ix(id) else {
                     return Some(detail(404, "Conversation not found"));
                 };
+                // 5.1 `CancelTurn | None`: no body, or `{"turn_id"?}` (1..=64 chars).
+                let only = if req.body.is_empty() {
+                    None
+                } else {
+                    let body: Value = serde_json::from_slice(&req.body).unwrap_or(Value::Null);
+                    if let Some(r) = body_error(&body, &["turn_id"]) {
+                        return Some(r);
+                    }
+                    match body.get("turn_id") {
+                        None | Some(Value::Null) => None,
+                        Some(Value::String(s)) if (1..=64).contains(&s.chars().count()) => {
+                            Some(s.clone())
+                        }
+                        Some(_) => return Some(invalid("turn_id")),
+                    }
+                };
                 let c = &mut st.convs[ix];
-                let cancelled = if let Some(t) = c.turn.as_mut() {
+                let cancelled = if let Some(want) = only {
+                    // Only THAT turn: if it is no longer the open one, nothing stops (not even
+                    // the next pending message).
+                    match c.turn.as_mut() {
+                        Some(t) if t.id == want => {
+                            t.reason = Some("cancelled");
+                            t.cancel.cancel();
+                            true
+                        }
+                        _ => false,
+                    }
+                } else if let Some(t) = c.turn.as_mut() {
                     t.reason = Some("cancelled");
                     t.cancel.cancel();
                     true

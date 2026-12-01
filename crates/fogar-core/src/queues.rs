@@ -28,7 +28,7 @@
 //! | conversation store (`Chat`) | engine -> tests | `watch` (1) | coalesce: latest value wins; bounded inside (`LIST_MAX` items, `MAX_ENTRIES` and `CONVERSATION_MAX_TEXT_BYTES` for the open one) |
 //! | account generation | IPC login/logout -> link | `watch` (1) | coalesce: the link only needs "the account changed", then re-reads it |
 //! | reconnect request | IPC reconnect -> parked link | `watch` (1) | coalesce: many clicks are one new attempt; a request seen before the link parked is discarded |
-//! | discovery probes | IPC `Discover` -> gateway `/.well-known` | one `JoinSet` per request, at most `MAX_TAILNET_PEERS + 2` probes (saved, local, tailnet peers) | no queue: every probe runs at once under `probe_timeout`, after the tailnet query under `tailnet_timeout`; a cancelled request drops the set and aborts them |
+//! | discovery probes | IPC `Discover` -> gateway `/.well-known` | one `JoinSet` per request, at most `MAX_TAILNET_PEERS + 2` probe tasks (saved, local, tailnet peers), each with at most 2 HTTP calls at once (a peer's name over `https`, its IP over `http`) | no queue: every probe runs at once under `probe_timeout`, after the tailnet query under `tailnet_timeout`; a cancelled request drops the set and aborts them |
 //! | account operations | IPC connections -> gateway `/auth/login`, `/auth/logout` | `ACCOUNT` in flight | admission control: a second `Login` gets `LoginFailure::Busy` at once (`try_acquire`); `Logout` waits for the running one, which is bounded by its deadlines (tailnet check, probe, `account_timeout`) |
 
 use std::{num::NonZeroUsize, sync::Arc};
