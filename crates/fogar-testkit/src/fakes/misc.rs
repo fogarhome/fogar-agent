@@ -3,9 +3,8 @@ use fogar_ports::{
     power::{Applied, PowerCaps, PowerError, PowerPolicy, WorkClass},
     random::Random,
     secrets::{ExposeSecret, SecretCaps, SecretError, SecretKey, SecretStore, SecretString},
-    tailnet::{TailnetError, TailnetPeers},
+    tailnet::{TailnetError, TailnetPeer, TailnetPeers},
 };
-use std::net::IpAddr;
 use std::{
     collections::HashMap,
     sync::{
@@ -145,17 +144,27 @@ impl PowerPolicy for FakePowerPolicy {
 #[derive(Debug)]
 pub struct FakeTailnet {
     /// `None` = never answers.
-    answer: Option<Result<Vec<IpAddr>, TailnetError>>,
+    answer: Option<Result<Vec<TailnetPeer>, TailnetError>>,
     caps: Support,
     /// Shared: keep a clone before moving the fake into the agent.
     pub calls: std::sync::Arc<AtomicU64>,
 }
 
 impl FakeTailnet {
+    /// Peers without a name (reachable by IP only).
     pub fn with_peers(ips: &[&str]) -> Self {
-        let ips = ips.iter().map(|s| s.parse().expect("ip")).collect();
+        let peers: Vec<_> = ips.iter().map(|ip| (*ip, None)).collect();
+        Self::with_named_peers(&peers)
+    }
+    /// `(ip, raw DNSName)` as Tailscale reports them; names go through `TailnetPeer::new` like
+    /// in a real adapter (a trailing dot is stripped, a non-`.ts.net` name is dropped).
+    pub fn with_named_peers(peers: &[(&str, Option<&str>)]) -> Self {
+        let peers = peers
+            .iter()
+            .map(|(ip, name)| TailnetPeer::new(ip.parse().expect("ip"), *name))
+            .collect();
         Self {
-            answer: Some(Ok(ips)),
+            answer: Some(Ok(peers)),
             caps: Support::Native,
             calls: std::sync::Arc::default(),
         }
@@ -187,7 +196,7 @@ impl TailnetPeers for FakeTailnet {
     fn capabilities(&self) -> Support {
         self.caps
     }
-    async fn peers(&self) -> Result<Vec<IpAddr>, TailnetError> {
+    async fn peers(&self) -> Result<Vec<TailnetPeer>, TailnetError> {
         self.calls.fetch_add(1, Ordering::Relaxed);
         match &self.answer {
             Some(a) => a.clone(),

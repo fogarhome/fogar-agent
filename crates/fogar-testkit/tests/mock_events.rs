@@ -737,6 +737,54 @@ async fn lists_and_creates_conversations() {
     assert_eq!(st, 404);
     let (st, b) = call_json(&http, post_msg("c1"), Some(json!({"text": "  "}))).await;
     assert_eq!((st, &b["detail"]), (422, &json!("empty_message")));
+    // 5.1 §16: `""` breaks `min_length=1`, FastAPI's validation list (no code).
+    let (st, b) = call_json(&http, post_msg("c1"), Some(json!({"text": ""}))).await;
+    assert_eq!(st, 422);
+    assert!(b["detail"].is_array(), "{b}");
+    let (st, b) = call_json(
+        &http,
+        HttpCall::CreateConversation,
+        Some(json!({"message": ""})),
+    )
+    .await;
+    assert_eq!(st, 422);
+    assert!(b["detail"].is_array(), "{b}");
+}
+
+/// 5.1 §16: `cancel {"turn_id"}` stops only that turn; once it is not the open one, nothing.
+#[tokio::test(start_paused = true)]
+async fn cancel_with_turn_id_stops_only_that_turn() {
+    let (hub, http) = rig();
+    hub.seed_conversation("c1", "x");
+    hub.set_reply(&["a", "b", "c"], Duration::from_secs(1));
+    let mut c = open(&http, None).await;
+    c.events(1).await;
+    c.post(post_msg("c1"), json!({"text": "uno"})).await;
+    c.post(post_msg("c1"), json!({"text": "dos"})).await;
+    let first = c.until_type("turn_start").await.last().unwrap().1["turn_id"].clone();
+    let cancel = HttpCall::Cancel { id: id("c1") };
+    for bad in [
+        json!({"turn_id": ""}),
+        json!({"x": 1}),
+        json!({"turn_id": 7}),
+    ] {
+        let (st, b) = call_json(&http, cancel.clone(), Some(bad)).await;
+        assert_eq!(st, 422);
+        assert!(b["detail"].is_array(), "{b}");
+    }
+    let (_, r) = c.post(cancel.clone(), json!({"turn_id": "nope"})).await;
+    assert_eq!(r["cancelled"], false);
+    let (_, r) = c.post(cancel.clone(), json!({"turn_id": first})).await;
+    assert_eq!(r["cancelled"], true);
+    let end = c.until_type("turn_end").await;
+    assert_eq!(end.last().unwrap().1["reason"], "cancelled");
+    // «dos» runs now: the old id stops nothing.
+    let second = c.until_type("turn_start").await.last().unwrap().1["turn_id"].clone();
+    assert_ne!(second, first);
+    let (_, r) = c.post(cancel.clone(), json!({"turn_id": first})).await;
+    assert_eq!(r["cancelled"], false);
+    let end = c.until_type("turn_end").await;
+    assert_eq!(end.last().unwrap().1["reason"], "done");
 }
 
 #[tokio::test(start_paused = true)]

@@ -6,8 +6,9 @@
 
 mod common;
 use common::*;
-use fogar_core::LinkState;
+use fogar_core::{AccountRecord, LinkState};
 use fogar_ports::{
+    gateway::GatewayAddr,
     ipc::{
         IPC_VERSION, IpcRequest, IpcResponse, LinkPhase, LoginFailure, LoginForm, Password,
         ServiceState, StatusReport,
@@ -471,16 +472,17 @@ async fn tailnet_ip_needs_tailscale_to_list_it() {
     }
 }
 
-/// The core's check passes (a `.ts.net` name), but the name resolves to the LAN: the adapter
-/// refuses the login before sending it, and the person hears `NeedsSecureAddress`.
+/// The core's check passes (`localhost`, development `login_over_loopback`), but the name
+/// resolves to the LAN: the adapter refuses the login before sending it, and the person hears
+/// `NeedsSecureAddress`.
 #[tokio::test(start_paused = true)]
 async fn adapter_refusal_after_the_core_check_needs_secure() {
     let mut b = signed_out();
-    b.http_addrs = vec!["gw.tail1234.ts.net:8004"];
+    b.http_addrs = vec!["localhost:8004"];
     b.names_resolve_to_lan = true;
     let rig = b.start();
     let mut c = client(&rig).await;
-    let r = c.request(login_ok("gw.tail1234.ts.net:8004")).await;
+    let r = c.request(login_ok("localhost:8004")).await;
     assert_eq!(
         r,
         Some(IpcResponse::LoginFailed(LoginFailure::NeedsSecureAddress))
@@ -499,7 +501,7 @@ async fn ts_net_and_https_and_loopback_are_accepted() {
         "127.0.0.1:8004",
         "[::1]:8004",
         "localhost:8004",
-        "gw.tail1234.ts.net:8004",
+        "https://gw.tail1234.ts.net:8004",
         "https://fogar.example.com",
     ] {
         let mut b = signed_out();
@@ -516,17 +518,23 @@ async fn ts_net_and_https_and_loopback_are_accepted() {
         );
         assert!(rig.agent.shutdown(Duration::from_secs(4)).await.clean);
     }
-    // A name that only contains `ts.net` is not a tailnet name.
-    let mut b = signed_out();
-    b.http_addrs = vec!["evil-ts.net:8004"];
-    let rig = b.start();
-    let mut c = client(&rig).await;
-    let r = c.request(login_ok("evil-ts.net:8004")).await;
-    assert_eq!(
-        r,
-        Some(IpcResponse::LoginFailed(LoginFailure::NeedsSecureAddress))
-    );
-    assert!(rig.agent.shutdown(Duration::from_secs(4)).await.clean);
+    // A name that only contains `ts.net` is not a tailnet name; a real `.ts.net` name in clear
+    // is refused too: the resolver (the LAN's, with Tailscale DNS off) picks where it goes, so
+    // clear text only goes to a tailnet IP that Tailscale lists.
+    for address in ["evil-ts.net:8004", "gw.tail1234.ts.net:8004"] {
+        let mut b = signed_out();
+        b.http_addrs = vec![address];
+        let rig = b.start();
+        let mut c = client(&rig).await;
+        let r = c.request(login_ok(address)).await;
+        assert_eq!(
+            r,
+            Some(IpcResponse::LoginFailed(LoginFailure::NeedsSecureAddress)),
+            "{address}"
+        );
+        assert_eq!(posts(&rig.routes), 0, "{address}");
+        assert!(rig.agent.shutdown(Duration::from_secs(4)).await.clean);
+    }
 }
 
 #[tokio::test(start_paused = true)]
@@ -843,6 +851,96 @@ async fn discover_finds_gateways_on_tailnet_peers() {
     let addrs: Vec<&str> = found.iter().map(|g| g.address.as_str()).collect();
     assert_eq!(addrs, ["http://127.0.0.1:8004", "http://100.64.0.10:8004"]);
     assert!(rig.agent.shutdown(Duration::from_secs(4)).await.clean);
+}
+
+/// 5.1 §0 step 3: a named peer is probed at `https://<name>` and `http://<ip>` at once
+/// (`https` wins when both answer); a peer without a usable name, by IP over `http`. Clear text
+/// goes only to the IP Tailscale reported, never to a name (a LAN resolver could answer it).
+#[tokio::test(start_paused = true)]
+async fn discover_probes_tailnet_names_over_https_then_http() {
+    let mut b = signed_out();
+    b.http_addrs = vec![
+        // HTTPS-only (plain HTTP answers 400 on 5.1 with `access setup`): found by name.
+        "https://green-house.tailf2c275.ts.net:8004",
+        // Both answer: listed once, as https.
+        "https://both.tailf2c275.ts.net:8004",
+        "100.64.0.11:8004",
+        // Plain http by name only: never probed, so not found.
+        "http://old.tailf2c275.ts.net:8004",
+        // No usable name: by IP.
+        "100.64.0.13:8004",
+        // "Use Tailscale DNS" off: the name does not resolve, the IP serves plain http.
+        "100.64.0.14:8004",
+    ];
+    b.tailnet = FakeTailnet::with_named_peers(&[
+        ("100.64.0.10", Some("green-house.tailf2c275.ts.net.")),
+        ("100.64.0.11", Some("both.tailf2c275.ts.net.")),
+        ("100.64.0.12", Some("old.tailf2c275.ts.net.")),
+        ("100.64.0.13", Some("printer.lan.")),
+        ("100.64.0.14", Some("ghost.tailf2c275.ts.net.")),
+    ]);
+    let budget = b.cfg.tailnet_timeout + b.cfg.probe_timeout;
+    let rig = b.start();
+    let mut c = client(&rig).await;
+    let r = within(
+        budget + Duration::from_secs(1),
+        c.request(IpcRequest::Discover),
+    )
+    .await;
+    let Some(IpcResponse::Discovered(found)) = r else {
+        panic!("{r:?}")
+    };
+    let addrs: Vec<&str> = found.iter().map(|g| g.address.as_str()).collect();
+    assert_eq!(
+        addrs,
+        [
+            "https://green-house.tailf2c275.ts.net:8004",
+            "https://both.tailf2c275.ts.net:8004",
+            "http://100.64.0.13:8004",
+            "http://100.64.0.14:8004",
+        ]
+    );
+    // What the UI shows (no name in the well-known): the host as probed.
+    assert_eq!(found[0].name, "green-house.tailf2c275.ts.net");
+    assert!(rig.agent.shutdown(Duration::from_secs(4)).await.clean);
+}
+
+/// Review L: the saved gateway is listed once, not again as the tailnet peer it is (by its IP
+/// or by its name), unless the saved address itself no longer answers.
+#[tokio::test(start_paused = true)]
+async fn discover_lists_the_saved_gateway_once() {
+    const IP: &str = "http://100.64.0.10:8004";
+    const NAME: &str = "https://gh.tailf2c275.ts.net:8004";
+    for (saved, serving, expected) in [
+        (IP, vec![IP, NAME], IP),
+        (NAME, vec![IP, NAME], NAME),
+        // The saved http address no longer answers (the gateway moved to https).
+        (IP, vec![NAME], NAME),
+    ] {
+        let mock = MockConfig::default();
+        let mut b = RigBuilder::fake(mock.clone());
+        b.with_ipc = true;
+        let store = MemorySecretStore::default();
+        let rec = AccountRecord::new(
+            GatewayAddr::parse(saved).unwrap(),
+            "client-1".into(),
+            mock.client_key.clone().into(),
+        );
+        store.put(SecretKey::GatewayAccount, rec.encode()).unwrap();
+        b.secrets = Arc::new(store);
+        b.http_addrs = serving;
+        b.tailnet =
+            FakeTailnet::with_named_peers(&[("100.64.0.10", Some("gh.tailf2c275.ts.net."))]);
+        let rig = b.start();
+        let mut c = client(&rig).await;
+        let r = c.request(IpcRequest::Discover).await;
+        let Some(IpcResponse::Discovered(found)) = r else {
+            panic!("{r:?}")
+        };
+        let addrs: Vec<&str> = found.iter().map(|g| g.address.as_str()).collect();
+        assert_eq!(addrs, [expected], "saved {saved}");
+        assert!(rig.agent.shutdown(Duration::from_secs(4)).await.clean);
+    }
 }
 
 #[tokio::test(start_paused = true)]

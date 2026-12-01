@@ -738,6 +738,28 @@ impl Chat {
         self.open.as_ref().map(|o| o.id.as_str())
     }
 
+    /// The id of the open conversation's running turn as `/events` (or its state) gave it, if
+    /// one is running: the latest one when two overlap (a spoken turn's end can come late).
+    /// `None` while opening or resyncing (the entries may be stale) and for an id [`bounded`]
+    /// may have cut (it would name another turn).
+    pub fn running_turn_id(&self) -> Option<&str> {
+        self.open
+            .as_ref()
+            .filter(|o| o.is_live())?
+            .entries
+            .iter()
+            .rev()
+            .find_map(|e| match e {
+                Entry::Turn(t) if !t.turn_id.is_empty() && t.outcome.is_none() => {
+                    Some(t.turn_id.as_str())
+                }
+                _ => None,
+            })
+            // `cut` leaves at least `ID_MAX_BYTES - 3` bytes; a whole id that long is dropped
+            // too (safe side: no body stops whatever runs).
+            .filter(|id| id.len() < ID_MAX_BYTES - 3)
+    }
+
     /// `id` is a live message of the open conversation (waiting, or already started: its
     /// «Quitar» is then a quiet no-op at the gateway). Never matches an empty id.
     pub fn has_live_msg(&self, id: &str) -> bool {
@@ -2058,6 +2080,30 @@ mod tests {
         let ids: Vec<_> = c.list.iter().map(|i| (i.id.as_str(), i.running)).collect();
         assert_eq!(ids, [("c-2", true), ("c-3", true), ("c-1", false)]);
         assert!(!c.on_event(Some(5), token("c-3", "t-1", "y")).list, "once");
+    }
+
+    /// PR 5c review: Stop names the running turn only while the view is live; during a
+    /// resync the entries may be stale, so Stop sends no body (stop whatever runs).
+    #[test]
+    fn the_running_turn_id_is_given_only_while_live() {
+        let mut c = Chat::default();
+        c.set_list(&[conv("c-1")]);
+        c.open("c-1");
+        c.on_state("c-1", state("c-1", 5, Some(("t-1", "hola")), &[]));
+        c.on_history("c-1", history("c-1", &[]));
+        assert_eq!(c.running_turn_id(), Some("t-1"));
+        c.open("c-1"); // resync: the entries stay on screen
+        assert_eq!(c.running_turn_id(), None);
+        // An id the store may have cut is never sent (it would name another turn).
+        // 2- and 3-byte chars: the cut ends at 128 or 126 bytes, under the gateway's 64 chars.
+        for long in ["ñ".repeat(ID_MAX_BYTES), "€".repeat(50)] {
+            let mut c = Chat::default();
+            c.set_list(&[conv("c-1")]);
+            c.open("c-1");
+            c.on_state("c-1", state("c-1", 5, Some((&long, "hola")), &[]));
+            c.on_history("c-1", history("c-1", &[]));
+            assert!(c.open_id().is_some() && c.running_turn_id().is_none());
+        }
     }
 
     /// Review L4: the open buffer is charged by the SSE data length.

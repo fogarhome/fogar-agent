@@ -400,8 +400,13 @@ async fn stop_a_turn_started_elsewhere() {
         r.last_turn().unwrap().turn_id.starts_with("turn")
     })
     .await;
+    let turn = r.last_turn().unwrap().turn_id;
     assert_eq!(r.cancel().await, Some(true));
-    assert_eq!(r.calls("POST", "/conversations/c-1/cancel").len(), 1);
+    let calls = r.calls("POST", "/conversations/c-1/cancel");
+    assert_eq!(calls.len(), 1);
+    // 5.1: only that turn (a turn that just ended never takes the next message with it).
+    let body: serde_json::Value = serde_json::from_slice(&calls[0].body).unwrap();
+    assert_eq!(body, serde_json::json!({ "turn_id": turn }));
     eventually("cancelled", || {
         r.last_turn().unwrap().outcome == Some(TurnOutcome::Cancelled)
     })
@@ -419,6 +424,12 @@ async fn withdrawn_message_disappears() {
     r.send("me arrepiento").await.unwrap().unwrap();
     eventually("shown", || r.shown().len() == 2).await;
     r.cancel().await.unwrap();
+    // No turn running: no body, the gateway withdraws the head message.
+    assert!(
+        r.calls("POST", "/conversations/c-1/cancel")[0]
+            .body
+            .is_empty()
+    );
     eventually("gone", || r.shown().len() == 1).await;
     tokio::time::sleep(Duration::from_secs(5)).await;
     assert_eq!(r.shown(), [pair("pon la serie", "puesta")]);
