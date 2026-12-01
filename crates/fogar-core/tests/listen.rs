@@ -7,9 +7,10 @@
 
 mod common;
 use common::*;
+use fogar_ports::audio::MicPermission;
 use fogar_ports::ipc::{
-    ActionRefusal, CaptureGesture, CaptureThen, IPC_VERSION, IpcRequest, IpcResponse, ListenState,
-    ListenView, TurnView, UserText, ViewEntry,
+    ActionRefusal, CaptureGesture, CaptureRefusal, CaptureThen, IPC_VERSION, IpcRequest,
+    IpcResponse, ListenState, ListenView, TurnView, UserText, ViewEntry,
 };
 use fogar_testkit::{FakeIpcClient, FakeSpeaker, MockConfig};
 use std::time::Duration;
@@ -604,6 +605,29 @@ async fn a_take_stops_the_listen_and_refuses_a_new_one() {
         .await,
         Some(IpcResponse::CaptureEnded)
     );
+    assert!(rig.agent.shutdown(Duration::from_secs(5)).await.clean);
+}
+
+/// Review (S4 PR 6, low): a take that is refused never opens the microphone, so the reply
+/// being listened to plays on.
+#[tokio::test(start_paused = true)]
+async fn a_refused_take_leaves_the_listen_playing() {
+    let (rig, mut c, reply) = open_rig(|h| h.set_config(|c| c.speech_ms = 20_000)).await;
+    playing(&rig, &mut c, &reply).await;
+    rig.mic.set_permission(MicPermission::Denied);
+    assert_eq!(
+        answer(
+            &mut c,
+            IpcRequest::CaptureStart {
+                gesture: CaptureGesture::Toggle
+            }
+        )
+        .await,
+        Some(IpcResponse::CaptureRefused(
+            CaptureRefusal::PermissionDenied
+        ))
+    );
+    sounds_on(&rig, "a refused take").await;
     assert!(rig.agent.shutdown(Duration::from_secs(5)).await.clean);
 }
 

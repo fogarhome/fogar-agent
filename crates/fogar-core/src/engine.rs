@@ -31,9 +31,10 @@
 //!   its own `JoinSet`, one at a time: a new one replaces the old). Pressing Listen IS the
 //!   confirmation that the reply is on screen, so the gate gets it as a visible turn at once.
 //!   Its audio is read at the speaker's pace (`queues`). Asked for, it plays to the end (Sito
-//!   2026-12-01): only `StopListening`, a take, a new `Listen`, a sign-out (or revoked
-//!   credential), the asking connection leaving and the agent stopping end it. Opening another
-//!   conversation, `CancelTurn`, the link down or a fresh link do not. The view's top-level
+//!   2026-12-01): only `StopListening`, an accepted take, a new `Listen`, a sign-out (or revoked
+//!   credential), a fresh link of another account, the asking connection leaving and the agent
+//!   stopping end it. Opening another conversation, `CancelTurn`, the link down or a fresh link
+//!   of the same account do not. The view's top-level
 //!   `listen` (naming its conversation) follows it whatever conversation is open.
 //!
 //! S2 Decision 1: the microphone is never opened at start. The engine does not hold the
@@ -1094,8 +1095,6 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
                 if reply.is_closed() {
                     return;
                 }
-                // The microphone must not hear a reply being listened to.
-                self.stop_listen(st);
                 // The previous take's dictation is still open (waiting for its final, or
                 // closing): a new connect would close it with 4901 and lose its words.
                 if st.dictations.len() >= queues::DICTATIONS {
@@ -1109,6 +1108,11 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
                 };
                 st.capture
                     .start(start, ready, owner, reply, self.clock.now());
+                // Accepted (opening): the microphone must not hear a reply being listened to. A
+                // refused take leaves it playing (no listen runs beside an older take).
+                if st.capture.is_active() {
+                    self.stop_listen(st);
+                }
                 // A refusal may come from a permission changed in System Settings.
                 self.refresh_mic(st);
             }
@@ -1341,6 +1345,11 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
     fn on_inbound(&self, st: &mut State, ev: Inbound) {
         match ev {
             Inbound::Up { api, resumed } => {
+                // Another credential (account) than the last link's, even with no `SignedOut`.
+                let other = st.api.as_ref().is_some_and(|old| {
+                    use secrecy::ExposeSecret;
+                    old.addr != api.addr || old.token.expose_secret() != api.token.expose_secret()
+                });
                 st.online = true;
                 st.api = Some(api);
                 self.refresh_mic(st);
@@ -1348,7 +1357,11 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
                 if !resumed {
                     // A fresh stream (first connect, new account, lost place): fetch all once.
                     st.epoch += 1;
-                    // A reply being listened to plays on: `/speech` does not ride on `/events`.
+                    // A reply being listened to plays on (`/speech` does not ride on `/events`),
+                    // unless the account changed: B must not hear A's reply.
+                    if other {
+                        self.stop_listen(st);
+                    }
                     st.list_in_flight = false;
                     st.me_in_flight = false;
                     st.me_again = false;

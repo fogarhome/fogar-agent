@@ -2108,6 +2108,56 @@ async fn rotation_still_invisible_with_notify() {
     r.stop().await;
 }
 
+/// Review (S4 PR 6, low): a fresh link of ANOTHER account stops the reply being listened to,
+/// even with no `SignedOut` in between; a fresh link of the same account does not.
+#[tokio::test(start_paused = true)]
+async fn a_fresh_link_of_another_account_stops_the_listen() {
+    use fogar_ports::ipc::ListenState;
+    let routes = HttpRoutes::fogar();
+    let hub = EventsHub::new();
+    hub.install(&routes);
+    hub.set_config(|c| c.speech_ms = 60_000);
+    hub.seed_conversation("c-1", "Serie");
+    let reply = hub.seed_history("c-1", "assistant", "puesta").unwrap();
+    let a = alone(&routes);
+    a.in_tx.send(fresh_up()).await.unwrap();
+    let (tx, rx) = oneshot::channel();
+    a.cmd_tx
+        .send(Command::Open("c-1".into(), tx))
+        .await
+        .unwrap();
+    rx.await.unwrap();
+    eventually("history", || !a.conv.borrow().entries.is_empty()).await;
+    let (_owner, owner) = oneshot::channel::<Infallible>();
+    let (tx, rx) = oneshot::channel();
+    let listen = Command::Listen {
+        conversation: "c-1".into(),
+        turn_id: None,
+        history_id: Some(reply),
+        owner,
+        reply: tx,
+    };
+    a.cmd_tx.send(listen).await.unwrap();
+    assert_eq!(rx.await.unwrap(), Ok(()));
+    let state = |a: &Alone| a.conv.borrow().listen.as_ref().map(|l| l.state);
+    eventually("playing", || state(&a) == Some(ListenState::Playing)).await;
+    a.in_tx.send(fresh_up()).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(
+        state(&a),
+        Some(ListenState::Playing),
+        "same account: plays on"
+    );
+    let mut other = fresh_up();
+    if let Inbound::Up { api, .. } = &mut other {
+        api.token = "t-b".to_owned().into();
+    }
+    a.in_tx.send(other).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(state(&a), None, "account B never hears A's reply");
+    a.stop().await;
+}
+
 // ---- property: nothing plays without a future `listen` ----------------------------------
 
 #[derive(Debug, Clone)]
