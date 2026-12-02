@@ -377,8 +377,11 @@ private struct Composicion: View {
             if let linea = lineaArriba {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     EstadoIcono(tono: linea.tono, tam: 12)
+                    // No `fixedSize(vertical:)` here nor below: the window takes its minimum size from
+                    // the content (`.windowResizability(.contentSize)`), and a vertically fixed long
+                    // line made that minimum taller than the window, pushing the sidebar and the box
+                    // out of it (S4 PR 7).
                     Text(linea.texto).font(Tipo.texto(14)).foregroundStyle(Color.hueso)
-                        .fixedSize(horizontal: false, vertical: true)
                 }
                 .padding(.horizontal, 6)
                 .transition(.opacity)
@@ -413,7 +416,7 @@ private struct Composicion: View {
                         Button { conv.abrirAjustesMicro() } label: { Text("Abrir Ajustes del Sistema") }
                             .buttonStyle(Pildora(pequena: true))
                     }
-                    Text(Textos.micro(micro)).meta().fixedSize(horizontal: false, vertical: true)
+                    Text(Textos.micro(micro)).meta()
                 }
                 .padding(.horizontal, 4)
             } else if micro == .sinTranscriptor || micro == .desconocido {
