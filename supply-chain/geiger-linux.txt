@@ -20,7 +20,7 @@ unsafe memchr 2138
 unsafe mio 181
 unsafe once_cell 89
 unsafe openssl-probe 32
-unsafe pin-project-lite 13
+unsafe pin-project-lite 15
 unsafe proc-macro2 17
 unsafe rand 35
 unsafe ring 448
