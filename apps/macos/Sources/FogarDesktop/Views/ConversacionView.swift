@@ -377,8 +377,9 @@ private struct Composicion: View {
             if let linea = lineaArriba {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     EstadoIcono(tono: linea.tono, tam: 12)
+                    // No `fixedSize(vertical:)`: with a long line (signed out) it pushed the whole
+                    // window off-screen, sidebar included (seen on the M2, S4 PR 7).
                     Text(linea.texto).font(Tipo.texto(14)).foregroundStyle(Color.hueso)
-                        .fixedSize(horizontal: false, vertical: true)
                 }
                 .padding(.horizontal, 6)
                 .transition(.opacity)
