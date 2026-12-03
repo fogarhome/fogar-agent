@@ -301,7 +301,7 @@ actor StandIn {
             try? await Task.sleep(for: .milliseconds(800))
             let all = [
                 WireCandidate(address: "https://green-house.tail5e1f.ts.net", name: "green-house", version: "1.29.0"),
-                WireCandidate(address: "http://100.101.7.12:8004", name: "estudio", version: "1.28.2"),
+                WireCandidate(address: "http://100.64.0.21:8004", name: "estudio", version: "1.28.2"),
             ]
             return .discovered(WireDiscovered(gateways: Array(all.prefix(max(0, options.gateways)))))
         case .login(let l):

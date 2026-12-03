@@ -254,11 +254,11 @@ mod tests {
         assert!(p("localhost").is_ok());
         assert!(p("[::1]:8004").is_ok());
         assert!(p("100.64.0.2:8004").is_ok());
-        assert!(p("100.89.15.7:8004").is_ok());
+        assert!(p("100.64.0.20:8004").is_ok());
         // The link always carries the account token: no clear text to a LAN address.
-        assert_eq!(p("192.168.1.19"), Err(WsConfigError::InsecureRemote));
+        assert_eq!(p("192.168.1.50"), Err(WsConfigError::InsecureRemote));
         assert_eq!(p("10.0.0.1"), Err(WsConfigError::InsecureRemote));
-        assert!(p("https://192.168.1.19").is_ok());
+        assert!(p("https://192.168.1.50").is_ok());
         assert!(
             p("green-house").is_ok(),
             "names are checked after resolving"
