@@ -363,11 +363,14 @@ impl<C: Clock, L: GatewayLink> LinkCtx<C, L> {
             .stats
             .sessions_started
             .load(std::sync::atomic::Ordering::Relaxed);
-        self.set_state(LinkState::Ready { session });
+        // Issue #29: the engine hears `SessionUp` BEFORE the view says `Ready`. Anyone who acts
+        // on `Ready` (a typed text) enqueues behind it, and the engine drains `in_rx` first;
+        // the other order let a text reach an engine still `Offline` (`NotReady`).
         if !self.forward(in_tx, Inbound::SessionUp(caps), egress).await {
             self.close_quietly(&mut sess, CLOSE_NORMAL).await;
             return (self.not_delivered(in_tx, egress), true);
         }
+        self.set_state(LinkState::Ready { session });
         (self.session(&mut sess, out_rx, in_tx, egress).await, true)
     }
 
