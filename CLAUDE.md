@@ -39,3 +39,8 @@ every touched adapter on its OS runner; soak with leak canary flat; `scripts/gat
 code-reviewer (+ security-reviewer for unsafe/IPC/secrets/network) signed off;
 `features.json` / `claude-progress.txt` updated honestly; anything macOS-specific verified on
 macOS CI and, for behaviour/energy, on the M2.
+
+<!-- BEGIN:fogar-skills -->
+Shared agent skills and when to use them:
+@AGENTS.md
+<!-- END:fogar-skills -->

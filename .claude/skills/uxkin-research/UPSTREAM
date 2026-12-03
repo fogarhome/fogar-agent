@@ -1,0 +1,5 @@
+source: https://github.com/uxkin/agent
+path: skills/uxkin-research
+commit: 0c44dd6e44f565643fcf45339fce19d0696f9b8c
+license: MIT
+Vendored by fogarhome/fogar-skills (scripts/vendor.py). Do not edit here; edit upstream or fork.
