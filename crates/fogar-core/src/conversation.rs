@@ -594,6 +594,48 @@ fn end(t: &mut TurnEntry, o: TurnOutcome) {
     t.tool = None;
 }
 
+/// OpenClaw's `steer` folds a waiting message into the running turn: the gateway announces it
+/// `delivered` with that turn still open (`_absorb`) and the reply goes on inside the same turn.
+/// History keeps it as reply, message, reply; so does the view: on the turn's next token or
+/// progress after such a message, the part before it ends and the rest goes in a new row (same
+/// `turn_id`) below the message. Only a delivered message splits: a pending one stays below.
+/// `true` = split.
+fn split_after_delivered(entries: &mut Vec<Entry>, id: &str) -> bool {
+    if id.is_empty() {
+        return false;
+    }
+    let id = bounded(id);
+    let Some(i) = entries.iter().rposition(
+        |e| matches!(e, Entry::Turn(t) if t.turn_id == id && t.outcome.is_none()),
+    ) else {
+        return false;
+    };
+    let absorbed = entries[i + 1..]
+        .iter()
+        .any(|e| matches!(e, Entry::Msg(m) if m.status == MsgStatus::Delivered));
+    if !absorbed {
+        return false;
+    }
+    let Entry::Turn(t) = &mut entries[i] else {
+        return false;
+    };
+    let rest = TurnEntry {
+        turn_id: t.turn_id.clone(),
+        push: t.push,
+        by_name: t.by_name.clone(),
+        by_self: t.by_self,
+        reply: String::new(),
+        progress: None,
+        tool: None,
+        outcome: None,
+        error_code: None,
+        hist_id: None,
+    };
+    end(t, TurnOutcome::Done);
+    entries.push(Entry::Turn(rest));
+    true
+}
+
 /// Applies one live event of the open conversation. `true` = changed.
 fn apply(entries: &mut Vec<Entry>, ev: &Event) -> bool {
     let changed = match ev {
@@ -664,6 +706,7 @@ fn apply(entries: &mut Vec<Entry>, ev: &Event) -> bool {
             true
         }
         Event::Token(tok) => {
+            split_after_delivered(entries, &tok.turn_id);
             if open_turn(entries, &tok.turn_id).is_none() {
                 if tok.turn_id.is_empty() {
                     return false;
@@ -689,12 +732,17 @@ fn apply(entries: &mut Vec<Entry>, ev: &Event) -> bool {
                 None => false,
             }
         }
-        Event::TurnProgress(p) => match open_turn(entries, &p.turn_id) {
-            Some(t) => {
-                set(&mut t.progress, Some(progress(p.phase))) | set(&mut t.tool, p.tool.clone())
+        Event::TurnProgress(p) => {
+            let split = split_after_delivered(entries, &p.turn_id);
+            match open_turn(entries, &p.turn_id) {
+                Some(t) => {
+                    split
+                        | set(&mut t.progress, Some(progress(p.phase)))
+                        | set(&mut t.tool, p.tool.clone())
+                }
+                None => split,
             }
-            None => false,
-        },
+        }
         Event::TurnEnd(te) => match open_turn(entries, &te.turn_id) {
             Some(t) => {
                 end(t, outcome(te.reason));
@@ -1489,6 +1537,72 @@ mod tests {
         assert!(c.on_state("c-1", state("c-1", as_of, None, &[])));
         assert!(c.on_history("c-1", history("c-1", msgs)));
         c
+    }
+
+    /// The view in order: `m:text` for a message, `t:reply` (`…` while it runs) for a turn.
+    fn order(c: &Chat) -> Vec<String> {
+        let mut v = ConversationView::default();
+        c.render(&mut v);
+        v.entries
+            .iter()
+            .map(|e| match e {
+                ViewEntry::Message(m) => format!("m:{}", m.text),
+                ViewEntry::Turn(t) => {
+                    format!("t:{}{}", t.reply, if t.outcome.is_none() { "…" } else { "" })
+                }
+            })
+            .collect()
+    }
+
+    /// S4 PR 7 (Sito's test): a message `steer` folds into the running turn sits where it was
+    /// taken; the rest of the reply goes below it, as history will show it.
+    #[test]
+    fn a_steered_message_splits_the_running_turn() {
+        let mut c = opened(10, &[]);
+        c.on_event(Some(11), msg("c-1", "r-1", "diez puntos", "delivered", true));
+        c.on_event(Some(12), start("c-1", "t-1"));
+        c.on_event(Some(13), token("c-1", "t-1", "uno, dos"));
+        c.on_event(Some(14), msg("c-1", "r-2", "¿el más útil?", "pending", true));
+        // A pending one waits below the running reply: no split.
+        c.on_event(Some(15), token("c-1", "t-1", ", tres"));
+        assert_eq!(order(&c), ["m:diez puntos", "t:uno, dos, tres…", "m:¿el más útil?"]);
+        c.on_event(Some(16), msg("c-1", "r-2", "¿el más útil?", "delivered", true));
+        let progress = ev(
+            json!({"type":"turn_progress","turn_id":"t-1","conversation":"c-1","phase":"thinking"}),
+        );
+        assert!(c.on_event(Some(17), progress).view, "the split alone is a change");
+        c.on_event(Some(18), token("c-1", "t-1", "el uno"));
+        c.on_event(Some(19), end_ev("c-1", "t-1"));
+        assert_eq!(
+            order(&c),
+            ["m:diez puntos", "t:uno, dos, tres", "m:¿el más útil?", "t:el uno"]
+        );
+        // «Escuchar» by the live id names the last part (`turn_end.message_id` is its reply).
+        let (_, _, text) = c.finished_reply("c-1", Some("t-1"), None).unwrap();
+        assert_eq!(text, "el uno");
+    }
+
+    /// The queue's own path (and «Enviar ya»): the message is delivered right before its own
+    /// turn; the turn before it gets no empty second part.
+    #[test]
+    fn a_message_delivered_for_its_own_turn_does_not_split() {
+        let mut c = opened(10, &[]);
+        c.on_event(Some(11), msg("c-1", "r-1", "uno", "delivered", true));
+        c.on_event(Some(12), start("c-1", "t-1"));
+        c.on_event(Some(13), token("c-1", "t-1", "a"));
+        c.on_event(Some(14), msg("c-1", "r-2", "dos", "pending", true));
+        c.on_event(Some(15), end_ev("c-1", "t-1"));
+        c.on_event(Some(16), msg("c-1", "r-2", "dos", "delivered", true));
+        c.on_event(Some(17), start("c-1", "t-2"));
+        c.on_event(Some(18), token("c-1", "t-2", "b"));
+        assert_eq!(order(&c), ["m:uno", "t:a", "m:dos", "t:b…"]);
+        // «Enviar ya»: delivered while t-2 still runs, then t-2 is replaced by t-3.
+        c.on_event(Some(19), msg("c-1", "r-3", "tres", "delivered", true));
+        c.on_event(Some(20), start("c-1", "t-3"));
+        c.on_event(Some(21), token("c-1", "t-3", "c"));
+        let o = order(&c);
+        assert_eq!(o[4..], ["m:tres", "t:c…"]);
+        assert_eq!(o.len(), 6, "no empty part: {o:?}");
     }
 
     #[test]

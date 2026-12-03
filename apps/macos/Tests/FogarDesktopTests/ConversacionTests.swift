@@ -54,6 +54,16 @@ nonisolated func resumen(_ id: String, _ titulo: String?, enMarcha: Bool = false
         #expect(!Conversacion.escuchable(historia("", reply: "x").sinIds), "nothing to name it by")
     }
 
+    /// A turn split by a steered message (S4 PR 7): only its last part offers «Escuchar».
+    @Test func soloLaUltimaParteDeUnTurnoPartido() {
+        let e: [WireEntry] = [.turn(turno("t1", outcome: .done, reply: "uno")), .message(mensaje("¿y?")),
+                              .turn(turno("t1", outcome: .done, reply: "dos")), .turn(historia("h1"))]
+        #expect(Conversacion.sigueMasAbajo(e, en: 0))
+        #expect(!Conversacion.sigueMasAbajo(e, en: 2))
+        #expect(!Conversacion.sigueMasAbajo(e, en: 3), "history has no live id")
+        #expect(!Conversacion.sigueMasAbajo(e, en: 9))
+    }
+
     @Test func laEscuchaSeEmparejaPorSuId() {
         let vivo = turno("t3", outcome: .done, reply: "Hola")
         let viejo = historia("h7")
