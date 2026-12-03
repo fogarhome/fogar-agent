@@ -43,13 +43,13 @@ std::cfg_select! {
 }
 
 use fogar_core::{Agent, AgentPorts, LinkState, crashloop};
-use logfile::log;
 use fogar_host::{HttpConfig, HttpGateway, PrngRandom, TokioClock, WsConfig, WsGatewayLink};
 use fogar_ports::{
     gateway::{GatewayAddr, Scheme},
     power::WorkClass,
     secrets::{SecretKey, SecretString},
 };
+use logfile::log;
 use std::{
     io::Read,
     process::ExitCode,
@@ -171,7 +171,10 @@ fn run(opts: cli::RunOpts) -> ExitCode {
     if let Some(dir) = platform::log_dir()
         && let Err(e) = logfile::stderr_to(&dir)
     {
-        log!("no log file in {} ({e}); stderr stays as launchd gave it", dir.display());
+        log!(
+            "no log file in {} ({e}); stderr stays as launchd gave it",
+            dir.display()
+        );
     }
     // Validate configuration before the boot ledger records a start: a usage error is not a crash.
     let gateway = match opts.gateway.as_deref().map(GatewayAddr::parse).transpose() {
@@ -295,9 +298,7 @@ async fn serve(
         recent_crashes,
     } = boot
     {
-        log!(
-            "{recent_crashes} recent crashes; safe mode, starting in {delay:?}"
-        );
+        log!("{recent_crashes} recent crashes; safe mode, starting in {delay:?}");
         tokio::select! {
             () = stop.recv() => return stopped,
             () = tokio::time::sleep(delay) => {}

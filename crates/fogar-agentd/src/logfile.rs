@@ -97,11 +97,21 @@ mod tests {
         fs::write(&log, vec![b'x'; MAX_BYTES as usize + 1]).unwrap();
         let (_, path) = open(&dir).unwrap();
         assert_eq!(path, log);
-        assert_eq!(fs::metadata(dir.join("agent.log.1")).unwrap().len(), MAX_BYTES + 1);
+        assert_eq!(
+            fs::metadata(dir.join("agent.log.1")).unwrap().len(),
+            MAX_BYTES + 1
+        );
         assert_eq!(fs::metadata(&log).unwrap().len(), 0, "a fresh file");
         use std::os::unix::fs::PermissionsExt;
-        assert_eq!(fs::metadata(&log).unwrap().permissions().mode() & 0o777, 0o600);
-        assert_eq!(fs::metadata(&dir).unwrap().permissions().mode() & 0o077, 0, "private dir");
+        assert_eq!(
+            fs::metadata(&log).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert_eq!(
+            fs::metadata(&dir).unwrap().permissions().mode() & 0o077,
+            0,
+            "private dir"
+        );
         fs::remove_file(&log).unwrap();
         std::os::unix::fs::symlink(dir.join("elsewhere"), &log).unwrap();
         assert!(open(&dir).is_err(), "never written through a symlink");
