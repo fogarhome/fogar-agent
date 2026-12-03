@@ -361,6 +361,13 @@ final class Conversacion {
         t.outcome != nil && !t.reply.isEmpty && (t.history_id?.isEmpty == false || !t.turn_id.isEmpty)
     }
 
+    /// The turn at `i` goes on in a later row (a message `steer` folded into it splits it): only
+    /// that last part offers «Escuchar» by the live id, which names the last part's reply.
+    static func sigueMasAbajo(_ entradas: [WireEntry], en i: Int) -> Bool {
+        guard entradas.indices.contains(i), case .turn(let t) = entradas[i], !t.turn_id.isEmpty else { return false }
+        return entradas[(i + 1)...].contains { if case .turn(let u) = $0 { u.turn_id == t.turn_id } else { false } }
+    }
+
     /// The request for reply `t`: history by its history id, a live reply by its run id.
     static func peticionEscucha(_ t: WireTurn, en conversacion: String) -> WireListen {
         if let h = t.history_id, !h.isEmpty { return WireListen(conversation: conversacion, turn_id: nil, history_id: h) }
