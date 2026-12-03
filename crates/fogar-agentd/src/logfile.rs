@@ -35,7 +35,8 @@ fn open(dir: &Path) -> io::Result<(fs::File, PathBuf)> {
     // An existing file keeps its mode and links (review #56 I1): only a regular file of ours with
     // one link is written, and never readable by others.
     let st = rustix::fs::fstat(&file)?;
-    let regular = rustix::fs::FileType::from_raw_mode(st.st_mode) == rustix::fs::FileType::RegularFile;
+    let regular =
+        rustix::fs::FileType::from_raw_mode(st.st_mode) == rustix::fs::FileType::RegularFile;
     if !regular || st.st_nlink != 1 || st.st_uid != rustix::process::getuid().as_raw() {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
