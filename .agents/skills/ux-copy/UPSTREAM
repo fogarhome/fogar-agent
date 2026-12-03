@@ -1,0 +1,5 @@
+source: https://github.com/anthropics/knowledge-work-plugins
+path: design/skills/ux-copy
+commit: 7c79abd1e3d642ae1c56c128d65c9e818d121c33
+license: Apache-2.0
+Vendored by fogarhome/fogar-skills (scripts/vendor.py). Do not edit here; edit upstream or fork.
