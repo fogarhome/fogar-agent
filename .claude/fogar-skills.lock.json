@@ -1,14 +1,15 @@
 {
   "source": "https://github.com/fogarhome/fogar-skills",
-  "commit": "361c4884014efe604a3564eee61c1c3cdf7fff3a",
+  "commit": "5c9040116784c5c39abbb5caa03cb5219aa04d57",
   "sets": [
     "ponytail",
     "review",
     "security",
     "rust",
+    "swift",
+    "macos",
     "design",
-    "motion",
-    "macos"
+    "motion"
   ],
   "skills": [
     "accessibility-review",
@@ -49,11 +50,18 @@
     "sharp-edges",
     "skill-scout",
     "supply-chain-risk-auditor",
+    "swift-concurrency-expert",
+    "swiftui-expert-skill",
+    "swiftui-performance-audit",
+    "swiftui-pro",
+    "swiftui-ui-patterns",
+    "swiftui-view-refactor",
     "tech-debt",
     "testing-strategy",
     "ux-copy",
     "uxkin-research",
-    "variant-analysis"
+    "variant-analysis",
+    "write-swift"
   ],
   "agents": [
     "impeccable-asset-producer",

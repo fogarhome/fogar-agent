@@ -28,6 +28,7 @@ there. This repo's own skills are edited in `.claude/skills/` and mirrored to `.
 - **Deciding what to refactor or clean up** → tech-debt
 - **Planning or judging tests** → testing-strategy; property-based-testing for parsers/serialisers/state machines; mutation-testing to check tests can fail
 - **Rust: unsafe, async, FFI, parsing untrusted input** → rust-review; cargo-fuzz for parsers and protocol code
+- **Writing or reviewing Swift / SwiftUI** → write-swift while writing; swiftui-expert-skill or swiftui-pro for review; swift-concurrency-expert; swiftui-performance-audit
 - **Any code change (always on)** → Ponytail rules below: smallest complete change; ponytail-review on diffs, ponytail-audit / ponytail-debt for bloat
 - **Building or reshaping UI** → impeccable (shape → craft → polish) with no-ui-slop; uxkin-research for real-app references; learn-taste to capture what the user likes
 - **macOS app UI** → apple-design + macos-design-guidelines
@@ -89,11 +90,18 @@ and have them challenge each other's findings before reporting.
 | `sharp-edges` | shared | Identifies error-prone APIs, dangerous configurations, and footgun designs that enable security mistakes. Use when reviewing API designs, configuration schemas, cryptographic library ergonomics, or evaluating whether… |
 | `skill-scout` | shared | Find agent skills that would help this repository, audit them for security, and propose them to fogarhome/fogar-skills. Use when asked "is there a skill for X", "find better skills for this repo", when a task keeps… |
 | `supply-chain-risk-auditor` | shared | Audits a project's dependencies for supply-chain risk: version-matched advisories for direct dependencies and the full lockfile tree, abandoned or archived upstreams, npm publisher concentration, and install-time… |
+| `swift-concurrency-expert` | shared | Swift Concurrency review and remediation for Swift 6.2+. Use when asked to review Swift Concurrency usage, improve concurrency compliance, or fix Swift concurrency compiler errors in a feature or file. Concrete… |
+| `swiftui-expert-skill` | shared | Use when writing, reviewing, or refactoring SwiftUI code for iOS or macOS, including state and `@Observable` data flow, view composition, resizable layouts, safe areas, display scale, performance, lists, environment,… |
+| `swiftui-performance-audit` | shared | Audit and improve SwiftUI runtime performance from code review and architecture. Use for requests to diagnose slow rendering, janky scrolling, high CPU/memory usage, excessive view updates, or layout thrash in… |
+| `swiftui-pro` | shared | Comprehensively reviews SwiftUI code for best practices on modern APIs, maintainability, and performance. Use when reading, writing, or reviewing SwiftUI projects. |
+| `swiftui-ui-patterns` | shared | Best practices and example-driven guidance for building SwiftUI views and components, including navigation hierarchies, custom view modifiers, and responsive layouts with stacks and grids. Use when creating or… |
+| `swiftui-view-refactor` | shared | Refactor and review SwiftUI view files with strong defaults for small dedicated subviews, MV-over-MVVM data flow, stable view trees, explicit dependency injection, and correct Observation usage. Use when cleaning up… |
 | `tech-debt` | shared | Identify, categorize, and prioritize technical debt. Trigger with "tech debt", "technical debt audit", "what should we refactor", "code health", or when the user asks about code quality, refactoring priorities, or… |
 | `testing-strategy` | shared | Design test strategies and test plans. Trigger with "how should we test", "test strategy for", "write tests for", "test plan", "what tests do we need", or when the user needs help with testing approaches, coverage,… |
 | `ux-copy` | shared | Write or review UX copy — microcopy, error messages, empty states, CTAs. Trigger with "write copy for", "what should this button say?", "review this error message", or when naming a CTA, wording a confirmation… |
 | `uxkin-research` | shared | Research how real products handle a screen, flow or visual style before designing it. Use when the person asks how other apps do something, wants UI inspiration or comparable apps, needs examples of a flow… |
 | `variant-analysis` | shared | Hunts for the other instances of a bug already found — the variants of one root cause across a codebase. Use immediately after a vulnerability, logic bug, or bad pattern turns up in a specific file and the question… |
+| `write-swift` | shared | How to write modern Swift well — modeling with value types, Swift 6 data-race safety and approachable concurrency (@concurrent, main-actor-by-default, actors, task groups), protocols and generics (some vs any), API… |
 
 Shared subagents (`.claude/agents/`): `impeccable-asset-producer`, `impeccable-documenter`, `impeccable-finish-reviewer`, `impeccable-manual-edit-applier`, `impeccable-motion-reviewer`.
 

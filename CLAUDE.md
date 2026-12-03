@@ -1,7 +1,7 @@
 # fogar-agent — rules for the agent team
 
 Always-on Rust daemon (macOS first), hexagonal (ports & adapters), built in vertical slices by AI
-agents. **No human code reviewer: mechanical gates + independent reviewer agents carry quality.**
+agents. **Supervised: every change reaches `main` through a PR that a human reviews and merges (ADR-0008).**
 An author never approves its own work.
 
 ## Crates and owners (one owner per crate per slice)
