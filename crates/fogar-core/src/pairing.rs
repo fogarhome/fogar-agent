@@ -435,7 +435,7 @@ mod tests {
 
     fn rec() -> PairingRecord {
         PairingRecord::new(
-            GatewayAddr::parse("192.168.1.19").unwrap(),
+            GatewayAddr::parse("192.168.1.50").unwrap(),
             "c-1".into(),
             SecretString::from("sk-\"secret\"\n".to_owned().replace('\n', "x")),
             "green-house".into(),
@@ -451,7 +451,7 @@ mod tests {
         assert_eq!(back.address(), r.address());
         assert_eq!(back.client_key().expose_secret(), "sk-\"secret\"x");
         assert_eq!(back.info(), r.info());
-        assert_eq!(back.info().address, "http://192.168.1.19:8004");
+        assert_eq!(back.info().address, "http://192.168.1.50:8004");
         let dbg = format!("{r:?} {:?} {:?}", r.encode(), r.info());
         assert!(!dbg.contains("secret"), "{dbg}");
     }
@@ -463,7 +463,7 @@ mod tests {
             String::new(),
             "{}".into(),
             enc.expose_secret().replace("\"v\":1", "\"v\":2"),
-            enc.expose_secret().replace("192.168.1.19", "u:p@h"),
+            enc.expose_secret().replace("192.168.1.50", "u:p@h"),
             enc.expose_secret().replace("sk-\\\"secret\\\"x", ""),
         ] {
             assert!(

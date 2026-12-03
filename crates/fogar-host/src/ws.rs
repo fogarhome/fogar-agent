@@ -251,7 +251,7 @@ mod tests {
         assert!(p("localhost").is_ok());
         assert!(p("[::1]:8004").is_ok());
         assert!(p("100.64.0.2:8004").is_ok());
-        assert!(p("192.168.1.19").is_ok());
+        assert!(p("192.168.1.50").is_ok());
         assert!(
             p("green-house").is_ok(),
             "names are checked after resolving"

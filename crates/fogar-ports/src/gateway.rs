@@ -289,8 +289,8 @@ mod tests {
             (a.scheme(), a.host(), a.port()),
             (Scheme::Plain, "green-house", 8004)
         );
-        let a = GatewayAddr::parse(" 192.168.1.19:9000 ").unwrap();
-        assert_eq!((a.host(), a.port()), ("192.168.1.19", 9000));
+        let a = GatewayAddr::parse(" 192.168.1.50:9000 ").unwrap();
+        assert_eq!((a.host(), a.port()), ("192.168.1.50", 9000));
         let a = GatewayAddr::parse("HTTPS://Fogar.Example.com/").unwrap();
         assert_eq!(
             (a.scheme(), a.host(), a.port()),
@@ -316,14 +316,14 @@ mod tests {
             "127.0.0.1",
             "10.1.2.3",
             "172.16.0.1",
-            "192.168.1.19",
+            "192.168.1.50",
             "100.64.0.1",
             "100.127.255.254",
             "169.254.1.1",
             "::1",
             "fd7a:115c:a1e0::1",
             "fe80::1",
-            "::ffff:192.168.1.19",
+            "::ffff:192.168.1.50",
         ] {
             assert!(ok(a), "{a}");
         }

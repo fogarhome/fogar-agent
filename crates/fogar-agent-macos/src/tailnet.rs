@@ -159,7 +159,7 @@ mod tests {
             "a":{"UserID":7,"HostName":"green-house","TailscaleIPs":["100.64.0.10","fd7a:115c:a1e0::10"],"Online":true},
             "b":{"UserID":7,"TailscaleIPs":["100.64.0.11"],"Online":false},
             "c":{"UserID":7,"TailscaleIPs":["fd7a:115c:a1e0::12"],"Online":true},
-            "d":{"UserID":7,"TailscaleIPs":["8.8.8.8","192.168.1.19"],"Online":true},
+            "d":{"UserID":7,"TailscaleIPs":["8.8.8.8","192.168.1.50"],"Online":true},
             "e":{"UserID":7,"TailscaleIPs":["100.64.0.10"],"Online":true},
             "f":{"UserID":7,"Online":true},
             "g":{"UserID":8,"HostName":"green-house","TailscaleIPs":["100.100.1.1"],"Online":true},
