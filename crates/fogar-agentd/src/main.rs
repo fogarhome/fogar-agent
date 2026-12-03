@@ -24,6 +24,7 @@ mod crash;
 #[cfg(any(target_os = "macos", test))]
 mod instance;
 mod ledger;
+mod logfile;
 mod state_dir;
 mod status_log;
 
@@ -42,6 +43,7 @@ std::cfg_select! {
 }
 
 use fogar_core::{Agent, AgentPorts, LinkState, crashloop};
+use logfile::log;
 use fogar_host::{HttpConfig, HttpGateway, PrngRandom, TokioClock, WsConfig, WsGatewayLink};
 use fogar_ports::{
     gateway::{GatewayAddr, Scheme},
@@ -71,12 +73,12 @@ const WATCHDOG_STALE: Duration = Duration::from_secs(60);
 fn main() -> ExitCode {
     // Before anything holds the client key (review sec#7).
     if let Err(e) = state_dir::disable_core_dumps() {
-        eprintln!("fogar-agentd: could not disable core dumps: {e}");
+        log!("could not disable core dumps: {e}");
     }
     let cmd = match cli::parse(std::env::args().skip(1)) {
         Ok(c) => c,
         Err(msg) => {
-            eprintln!("fogar-agentd: {msg}\n{}", cli::USAGE);
+            log!("{msg}\n{}", cli::USAGE);
             return ExitCode::from(64);
         }
     };
@@ -89,20 +91,48 @@ fn main() -> ExitCode {
     }
 }
 
+/// The code of the newest message of mine that failed in the open conversation, or `-` (a list or
+/// history call failed). Never its text.
+fn failed_code(health: &fogar_core::HealthProbe) -> String {
+    health
+        .conversation()
+        .entries
+        .iter()
+        .rev()
+        .find_map(|e| match e {
+            fogar_ports::ipc::ViewEntry::Message(m)
+                if m.mine && m.state == fogar_ports::ipc::MessageState::Failed =>
+            {
+                Some(m.error_code.clone().unwrap_or_default())
+            }
+            _ => None,
+        })
+        // A gateway code: kept to a short token, so it can never forge a line.
+        .map_or_else(
+            || "-".to_owned(),
+            |c| {
+                c.chars()
+                    .filter(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | '.'))
+                    .take(40)
+                    .collect()
+            },
+        )
+}
+
 /// Resolves and validates the state directory before anything touches it (review sec#1). A bad
 /// state dir is a configuration error (EX_CONFIG), reported before the boot ledger exists, so it
 /// is never counted as a crash.
 fn private_state_dir(explicit: Option<std::path::PathBuf>) -> Result<std::path::PathBuf, ExitCode> {
     let Some(dir) = explicit.or_else(platform::default_state_dir) else {
-        eprintln!(
-            "fogar-agentd: no state directory: HOME (or XDG_STATE_HOME) is unset or relative; \
+        log!(
+            "no state directory: HOME (or XDG_STATE_HOME) is unset or relative; \
              pass --state-dir DIR (there is no shared /tmp fallback)"
         );
         return Err(ExitCode::from(78));
     };
     if let Err(e) = state_dir::ensure_private_dir(&dir) {
-        eprintln!(
-            "fogar-agentd: state directory {} is not a private directory owned by this user: {e}",
+        log!(
+            "state directory {} is not a private directory owned by this user: {e}",
             dir.display()
         );
         return Err(ExitCode::from(78));
@@ -114,13 +144,13 @@ fn store_key(state_dir: &std::path::Path) -> ExitCode {
     // Zeroized on drop (review sec#7, SEC-2); the SecretString below zeroizes its own copy.
     let mut key = zeroize::Zeroizing::new(String::new());
     if std::io::stdin().read_to_string(&mut key).is_err() || key.trim().is_empty() {
-        eprintln!("fogar-agentd: expected a gateway device token on stdin");
+        log!("expected a gateway device token on stdin");
         return ExitCode::from(64);
     }
     let store = match platform::secret_store(state_dir) {
         Ok(s) => s,
         Err(e) => {
-            eprintln!("fogar-agentd: secret store unavailable: {e}");
+            log!("secret store unavailable: {e}");
             return ExitCode::from(74);
         }
     };
@@ -130,32 +160,38 @@ fn store_key(state_dir: &std::path::Path) -> ExitCode {
     ) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("fogar-agentd: could not store the key: {e}");
+            log!("could not store the key: {e}");
             ExitCode::from(74)
         }
     }
 }
 
 fn run(opts: cli::RunOpts) -> ExitCode {
+    // Under launchd stderr goes nowhere: first of all, to the agent's own log file.
+    if let Some(dir) = platform::log_dir()
+        && let Err(e) = logfile::stderr_to(&dir)
+    {
+        log!("no log file in {} ({e}); stderr stays as launchd gave it", dir.display());
+    }
     // Validate configuration before the boot ledger records a start: a usage error is not a crash.
     let gateway = match opts.gateway.as_deref().map(GatewayAddr::parse).transpose() {
         Ok(a) => a,
         Err(e) => {
-            eprintln!("fogar-agentd: {e}");
+            log!("{e}");
             return ExitCode::from(64);
         }
     };
     if let Some(gateway) = &gateway {
         if let Err(e) = WsConfig::check(gateway) {
-            eprintln!("fogar-agentd: {e}");
+            log!("{e}");
             return ExitCode::from(64);
         }
         // Review sec#3: clear text is never silent. Option B (NV-1): the link carries the
         // account token, so plain ws:// connects only to loopback or the tailnet (WireGuard
         // encrypts it); a LAN address is refused before any byte is sent.
         if gateway.scheme() == Scheme::Plain {
-            eprintln!(
-                "fogar-agentd: WARNING: the gateway link is UNENCRYPTED ws:// (loopback/tailnet \
+            log!(
+                "WARNING: the gateway link is UNENCRYPTED ws:// (loopback/tailnet \
                  only; a LAN address is refused because the token would travel in clear). Use \
                  wss:// for TLS (ADR-0006 item 4)."
             );
@@ -183,7 +219,7 @@ fn run(opts: cli::RunOpts) -> ExitCode {
             {
                 Ok(rt) => rt,
                 Err(e) => {
-                    eprintln!("fogar-agentd: runtime: {e}");
+                    log!("runtime: {e}");
                     return None;
                 }
             };
@@ -195,7 +231,7 @@ fn run(opts: cli::RunOpts) -> ExitCode {
                 // the breaker does not count either.
                 let (stop, armed) = StopSignal::install();
                 let boot = rt_ledger.begin_boot(&armed);
-                eprintln!("fogar-agentd: boot mode {}", boot.label());
+                log!("boot mode {}", boot.label());
                 serve(opts, state_dir, gateway, boot, stop).await
             });
             // A stuck blocking task must not hold the exit (fogar-longrun shutdown step 4).
@@ -205,12 +241,12 @@ fn run(opts: cli::RunOpts) -> ExitCode {
     let stopped = match rt_thread {
         Ok(h) => h.join().ok().flatten(),
         Err(e) => {
-            eprintln!("fogar-agentd: cannot start runtime thread: {e}");
+            log!("cannot start runtime thread: {e}");
             None
         }
     };
     if let Some(r) = stopped.as_ref().and_then(|s| s.report).filter(|r| !r.clean) {
-        eprintln!("fogar-agentd: shutdown overran its budget (not a crash): {r:?}");
+        log!("shutdown overran its budget (not a crash): {r:?}");
     }
     if records_clean(stopped.as_ref()) {
         ledger.mark_clean();
@@ -259,8 +295,8 @@ async fn serve(
         recent_crashes,
     } = boot
     {
-        eprintln!(
-            "fogar-agentd: {recent_crashes} recent crashes; safe mode, starting in {delay:?}"
+        log!(
+            "{recent_crashes} recent crashes; safe mode, starting in {delay:?}"
         );
         tokio::select! {
             () = stop.recv() => return stopped,
@@ -271,7 +307,7 @@ async fn serve(
         Ok(p) => p,
         Err(e) => {
             // Stay alive degraded rather than exit (launchd would respawn in a loop).
-            eprintln!("fogar-agentd: platform adapters unavailable: {e}; waiting for SIGTERM");
+            log!("platform adapters unavailable: {e}; waiting for SIGTERM");
             stop.recv().await;
             return stopped;
         }
@@ -279,7 +315,7 @@ async fn serve(
     if let Some(addr) = gateway
         && let Err(e) = fogar_core::account::adopt_stored_token(&*p.secrets, addr)
     {
-        eprintln!("fogar-agentd: could not adopt the stored token: {e}");
+        log!("could not adopt the stored token: {e}");
     }
     let clock = TokioClock::new();
     let mut cfg = fogar_core::Config {
@@ -323,6 +359,11 @@ async fn serve(
     let stable = tokio::time::sleep(STABLE_AFTER);
     tokio::pin!(stable);
     let mut stable_done = false;
+    // S4 PR 7: a send that never reached the gateway left no trace. Each new failed REST call is
+    // logged (its code, never the text), woken only by the conversation view, never by a timer.
+    let mut calls = agent.health();
+    let mut rest_failures = calls.snapshot().stats.rest_failures;
+    let mut conversation_live = true;
     loop {
         tokio::select! {
             biased;
@@ -340,22 +381,34 @@ async fn serve(
                         continue;
                     }
                     status_log::Verdict::Print(Some(n)) => {
-                        eprintln!("fogar-agentd: ({n} link status lines suppressed)");
+                        log!("({n} link status lines suppressed)");
                     }
                     status_log::Verdict::Print(None) => {}
                 }
                 match v.last_close {
                     Some((code, action)) if matches!(v.state, LinkState::Backoff { .. } | LinkState::Parked { .. })
                         || (fresh && v.state == LinkState::NotPaired) => {
-                        eprintln!("fogar-agentd: link {last} (last close {code} -> {action:?})");
+                        log!("link {last} (last close {code} -> {action:?})");
                     }
-                    _ => eprintln!("fogar-agentd: link {last}"),
+                    _ => log!("link {last}"),
+                }
+            }
+            live = calls.conversation_changed(), if conversation_live => {
+                conversation_live = live;
+                let now = calls.snapshot().stats.rest_failures;
+                if now > rest_failures {
+                    let n = now - std::mem::replace(&mut rest_failures, now);
+                    if let status_log::Verdict::Print(_) =
+                        limiter.check(std::time::Instant::now(), false)
+                    {
+                        log!("{n} conversation call(s) failed ({})", failed_code(&calls));
+                    }
                 }
             }
             () = &mut flush, if flush_armed => {
                 flush_armed = false;
                 if let Some(n) = limiter.take_suppressed() {
-                    eprintln!("fogar-agentd: ({n} link status lines suppressed)");
+                    log!("({n} link status lines suppressed)");
                 }
             }
             () = &mut stable, if !stable_done => {
@@ -365,12 +418,12 @@ async fn serve(
         }
     }
     if let Some(n) = limiter.take_suppressed() {
-        eprintln!("fogar-agentd: ({n} link status lines suppressed)");
+        log!("({n} link status lines suppressed)");
     }
-    eprintln!("fogar-agentd: shutting down");
+    log!("shutting down");
     let report = agent.shutdown(SHUTDOWN_BUDGET).await;
     watchdog.stop();
-    eprintln!("fogar-agentd: shutdown {report:?}");
+    log!("shutdown {report:?}");
     Stopped {
         report: Some(report),
     }
@@ -398,7 +451,7 @@ impl StopSignal {
                     streams: Some((t, i)),
                 },
                 (Err(e), _) | (_, Err(e)) => {
-                    eprintln!("fogar-agentd: cannot install signal handlers: {e}");
+                    log!("cannot install signal handlers: {e}");
                     Self { streams: None }
                 }
             }

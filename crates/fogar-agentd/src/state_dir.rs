@@ -63,8 +63,8 @@ pub(crate) fn read_private(path: &Path) -> Option<String> {
         }
         Err(e) if e.kind() == io::ErrorKind::NotFound => None,
         Err(e) => {
-            eprintln!(
-                "fogar-agentd: ignoring {} ({e}; symlinks are never followed)",
+            crate::logfile::log!(
+                "ignoring {} ({e}; symlinks are never followed)",
                 path.display()
             );
             None

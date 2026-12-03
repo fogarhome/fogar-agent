@@ -110,6 +110,12 @@ impl HealthProbe {
         self.probe_caps
     }
 
+    /// Resolves when the conversation view changes; `false` once the engine is gone (cancel-safe;
+    /// for the composition root's log of failed calls).
+    pub async fn conversation_changed(&mut self) -> bool {
+        self.conversation.changed().await.is_ok()
+    }
+
     /// Resolves when the link state satisfies `pred` (cancel-safe; for the composition root's
     /// status logging and for tests).
     pub async fn wait_link(&mut self, mut pred: impl FnMut(&LinkView) -> bool) -> LinkView {
