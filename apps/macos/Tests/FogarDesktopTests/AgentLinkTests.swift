@@ -310,7 +310,7 @@ nonisolated let notPaired = WireStatus(link: "not_paired", phase: .notPaired, ga
                   "http://[::1]:8004", "[::1]", "http://[::ffff:127.0.0.1]:8004"] {
             #expect(esDeEsteMac(a), "\(a)")
         }
-        for a in ["http://100.89.15.7:8004", "casa.tail1.ts.net", "https://fogar.example.com", "192.168.1.19:8004",
+        for a in ["http://100.64.0.20:8004", "casa.tail1.ts.net", "https://fogar.example.com", "192.168.1.50:8004",
                   "http://[fd7a:115c:a1e0::1]:8004", "localhost.example.com"] {
             #expect(!esDeEsteMac(a), "\(a)")
         }

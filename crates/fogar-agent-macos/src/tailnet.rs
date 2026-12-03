@@ -160,11 +160,11 @@ mod tests {
     fn keeps_online_peers_of_this_user_ipv4_first() {
         let json = br#"{"BackendState":"Running","Self":{"UserID":7,"TailscaleIPs":["100.64.0.2"]},
           "Peer":{
-            "a":{"UserID":7,"HostName":"green-house","DNSName":"Green-House.tailf2c275.ts.net.","TailscaleIPs":["100.64.0.10","fd7a:115c:a1e0::10"],"Online":true},
+            "a":{"UserID":7,"HostName":"green-house","DNSName":"Green-House.tail1234.ts.net.","TailscaleIPs":["100.64.0.10","fd7a:115c:a1e0::10"],"Online":true},
             "b":{"UserID":7,"TailscaleIPs":["100.64.0.11"],"Online":false},
             "c":{"UserID":7,"DNSName":"printer.lan.","TailscaleIPs":["fd7a:115c:a1e0::12"],"Online":true},
-            "d":{"UserID":7,"TailscaleIPs":["8.8.8.8","192.168.1.19"],"Online":true},
-            "e":{"UserID":7,"DNSName":"other.tailf2c275.ts.net.","TailscaleIPs":["100.64.0.10"],"Online":true},
+            "d":{"UserID":7,"TailscaleIPs":["8.8.8.8","192.168.1.50"],"Online":true},
+            "e":{"UserID":7,"DNSName":"other.tail1234.ts.net.","TailscaleIPs":["100.64.0.10"],"Online":true},
             "f":{"UserID":7,"Online":true},
             "g":{"UserID":8,"HostName":"green-house","TailscaleIPs":["100.100.1.1"],"Online":true},
             "h":{"TailscaleIPs":["100.100.1.2"],"Online":true},
@@ -177,7 +177,7 @@ mod tests {
         assert_eq!(
             got,
             vec![
-                (ip("100.64.0.10"), Some("green-house.tailf2c275.ts.net")),
+                (ip("100.64.0.10"), Some("green-house.tail1234.ts.net")),
                 (ip("fd7a:115c:a1e0::12"), None),
                 (ip("100.64.0.13"), None),
                 (ip("100.64.0.14"), None),

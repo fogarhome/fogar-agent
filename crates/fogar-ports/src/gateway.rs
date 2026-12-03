@@ -303,7 +303,7 @@ mod tests {
                 .unwrap_or_else(|_| panic!("{s}"))
         };
         for lan in [
-            "192.168.1.19",
+            "192.168.1.50",
             "10.0.0.1",
             "172.16.0.1",
             "169.254.1.1",
@@ -314,7 +314,7 @@ mod tests {
         }
         for other in [
             "8.8.8.8",
-            "::ffff:192.168.1.19",
+            "::ffff:192.168.1.50",
             "2001:db8::1",
             "100.128.0.1",
         ] {
@@ -323,9 +323,9 @@ mod tests {
         for ok in [
             "127.0.0.1",
             "::1",
-            "100.89.15.7",
+            "100.64.0.20",
             "fd7a:115c:a1e0::1",
-            "::ffff:100.89.15.7",
+            "::ffff:100.64.0.20",
             "::ffff:127.0.0.1",
         ] {
             assert!(secret_cleartext_allowed(ip(ok)), "{ok}");
@@ -362,8 +362,8 @@ mod tests {
             (a.scheme(), a.host(), a.port()),
             (Scheme::Plain, "green-house", 8004)
         );
-        let a = GatewayAddr::parse(" 192.168.1.19:9000 ").unwrap();
-        assert_eq!((a.host(), a.port()), ("192.168.1.19", 9000));
+        let a = GatewayAddr::parse(" 192.168.1.50:9000 ").unwrap();
+        assert_eq!((a.host(), a.port()), ("192.168.1.50", 9000));
         let a = GatewayAddr::parse("HTTPS://Fogar.Example.com/").unwrap();
         assert_eq!(
             (a.scheme(), a.host(), a.port()),
@@ -389,14 +389,14 @@ mod tests {
             "127.0.0.1",
             "10.1.2.3",
             "172.16.0.1",
-            "192.168.1.19",
+            "192.168.1.50",
             "100.64.0.1",
             "100.127.255.254",
             "169.254.1.1",
             "::1",
             "fd7a:115c:a1e0::1",
             "fe80::1",
-            "::ffff:192.168.1.19",
+            "::ffff:192.168.1.50",
         ] {
             assert!(ok(a), "{a}");
         }

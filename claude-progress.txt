@@ -411,7 +411,7 @@ ws:// LAN + wss:// rustls, macOS UDS IPC with peer check, SwiftUI menu-bar app i
   Core tests and the agentd E2E set it in their test config (CI command unchanged). The adapter
   backstop still allows loopback (the core is the decision point; the dev WS link needs it).
   Testkit fakes and the gateway_http/gateway_link contract suites now enforce the secret rule
-  (Login / WS connect to plain 192.168.1.19 refused at once; fakes and host adapter pass). A
+  (Login / WS connect to plain 192.168.1.50 refused at once; fakes and host adapter pass). A
   201 that cannot be kept is logged out at once (no orphan device). IPC read buffers pre-sized
   8 KiB (Linux also wiped); client encoder pre-sized. App: this Mac is never a sign-in
   candidate; a revocation jumps to sign-in even from Ajustes; a Keychain delete failure on

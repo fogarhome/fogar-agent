@@ -988,7 +988,7 @@ pub mod gateway_link {
 
     /// Option B: the session carries the token, so plain ws to the home LAN is refused at once.
     pub async fn secret_in_clear_to_lan_is_refused<L: GatewayLink>(link: &L) {
-        let lan = GatewayAddr::parse("192.168.1.19:8004").expect("addr");
+        let lan = GatewayAddr::parse("192.168.1.50:8004").expect("addr");
         let r =
             tokio::time::timeout(Duration::from_secs(1), link.connect(&lan, WsRoute::Stream)).await;
         assert!(
@@ -1849,7 +1849,7 @@ pub mod gateway_http {
     /// Option B: a call carrying a secret (here the login password) in plain http to the home
     /// LAN is refused before any byte is sent.
     pub async fn secret_in_clear_to_lan_is_refused<H: GatewayHttp>(h: &H) {
-        let lan = GatewayAddr::parse("192.168.1.19:8004").expect("addr");
+        let lan = GatewayAddr::parse("192.168.1.50:8004").expect("addr");
         let t = tokio::time::timeout(
             Duration::from_secs(1),
             h.request(
