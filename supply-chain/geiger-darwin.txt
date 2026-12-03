@@ -39,7 +39,7 @@ unsafe proc-macro2 17
 unsafe rand 35
 unsafe ring 389
 unsafe rtrb 206
-unsafe rustix 1734
+unsafe rustix 1761
 unsafe rustls-pki-types 2
 unsafe rustls-platform-verifier 1
 unsafe security-framework 2114

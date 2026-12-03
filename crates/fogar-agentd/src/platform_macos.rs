@@ -35,6 +35,20 @@ pub(crate) fn default_state_dir() -> Option<PathBuf> {
         .map(|h| h.join("Library/Application Support/com.fogar.agent"))
 }
 
+/// Where stderr goes when launchd started the agent (its job sets `XPC_SERVICE_NAME` to the
+/// label): `~/Library/Logs/com.fogar.agent`. Run by hand it stays on the terminal.
+pub(crate) fn log_dir() -> Option<PathBuf> {
+    // The `Label` of apps/macos/Packaging/Agent/com.fogar.agent.plist.
+    const LAUNCHD_LABEL: &str = "com.fogar.agent";
+    if std::env::var_os("XPC_SERVICE_NAME").as_deref() != Some(LAUNCHD_LABEL.as_ref()) {
+        return None;
+    }
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .filter(|h| h.is_absolute())
+        .map(|h| h.join("Library/Logs/com.fogar.agent"))
+}
+
 /// The default state directory keeps the frozen Keychain service; an explicit `--state-dir`
 /// elsewhere gets its own, derived from the path (`instance::keychain_service`), so agents run
 /// side by side for measurements never share or overwrite one account.

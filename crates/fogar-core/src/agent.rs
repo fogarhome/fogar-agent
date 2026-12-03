@@ -110,6 +110,19 @@ impl HealthProbe {
         self.probe_caps
     }
 
+    /// Failed conversation REST calls so far (`Stats::rest_failures`), without a whole snapshot.
+    pub fn rest_failures(&self) -> u64 {
+        self.stats
+            .rest_failures
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Resolves when the conversation view changes; `false` once the engine is gone (cancel-safe;
+    /// for the composition root's log of failed calls).
+    pub async fn conversation_changed(&mut self) -> bool {
+        self.conversation.changed().await.is_ok()
+    }
+
     /// Resolves when the link state satisfies `pred` (cancel-safe; for the composition root's
     /// status logging and for tests).
     pub async fn wait_link(&mut self, mut pred: impl FnMut(&LinkView) -> bool) -> LinkView {
