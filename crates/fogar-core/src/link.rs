@@ -799,6 +799,26 @@ mod budget_tests {
         r.clock.sleep(Duration::from_millis(500)).await;
     }
 
+    /// Issue #29: `Ready` is published only once `SessionUp` is queued, so whoever acts on
+    /// `Ready` enqueues behind it. A full queue pins the link in `forward(SessionUp)`.
+    #[tokio::test(start_paused = true)]
+    async fn session_up_is_queued_before_ready() {
+        let mut r = start_with(Vec::new(), 1, 1, Arc::new(paired_store("127.0.0.1", "k")));
+        settle(&r).await;
+        assert!(
+            !matches!(r.view_rx.borrow().state, LinkState::Ready { .. }),
+            "Ready before SessionUp was queued: {:?}",
+            r.view_rx.borrow().state
+        );
+        assert!(matches!(r.in_rx.recv().await, Some(Inbound::SessionDown)));
+        settle(&r).await;
+        assert!(matches!(r.view_rx.borrow().state, LinkState::Ready { .. }));
+        assert!(matches!(r.in_rx.try_recv(), Ok(Inbound::SessionUp(_))));
+        r.egress.cancel();
+        drop(r.in_rx);
+        r.tasks.wait().await;
+    }
+
     #[tokio::test(start_paused = true)]
     async fn audio_frames_are_charged_and_shed_when_the_budget_is_full() {
         let mib = 1 << 20;
