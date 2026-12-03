@@ -1723,8 +1723,10 @@ mod tests {
             json!({"type":"turn_progress","turn_id":"t-1","conversation":"c-1","phase":"thinking"}),
         );
         c.on_event(Some(15), late);
-        let end = ev(json!({"type":"turn_end","turn_id":"t-1","conversation":"c-1",
-            "reason":"interrupted","message_id":"h-1"}));
+        let end = ev(
+            json!({"type":"turn_end","turn_id":"t-1","conversation":"c-1",
+            "reason":"interrupted","message_id":"h-1"}),
+        );
         c.on_event(Some(16), end);
         c.on_event(Some(17), start("c-1", "t-2"));
         assert_eq!(rows(&c), ["m:uno", "t:a", "m:dos", "t:…"]);
