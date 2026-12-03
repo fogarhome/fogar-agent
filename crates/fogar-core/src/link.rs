@@ -478,18 +478,21 @@ impl<C: Clock, H: GatewayHttp> LinkCtx<C, H> {
             .stats
             .sessions_started
             .load(std::sync::atomic::Ordering::Relaxed);
-        self.set_state(LinkState::Ready { session });
         let api = Api {
             addr: record.address().clone(),
             token: record.token().clone(),
             client_id: record.client_id().to_owned(),
         };
+        // Issue #29: the engine hears `Up` BEFORE the view says `Ready`. Anyone who acts on
+        // `Ready` (a typed text) enqueues behind it, and the engine drains `in_rx` first; the
+        // other order let a text reach an engine still offline (`NotReady`).
         if !self
             .forward(in_tx, Inbound::Up { api, resumed }, egress)
             .await
         {
             return (self.not_delivered(in_tx, egress), false);
         }
+        self.set_state(LinkState::Ready { session });
         // Only a fresh stream's id is a resume point here: on a failed resume the `resync` that
         // follows carries the same id, and committing it first could skip that `resync`.
         if !resumed && let Some(id) = stream.ready_id {
