@@ -127,7 +127,7 @@ private struct Hilo: View {
                         Entrada(entrada: e).id(i - anteriores.count)
                     }
                     ForEach(Array(entradas.enumerated()), id: \.offset) { i, e in
-                        fila(e, en: i).id(i)
+                        fila(e, en: i, de: entradas).id(i)
                             .transition(reduce ? .opacity : .opacity.combined(with: .offset(y: 10)))
                     }
                     Color.clear.frame(height: 1).id("fin")
@@ -163,7 +163,7 @@ private struct Hilo: View {
 
     /// An entry of the agent's view, with what «Escuchar» needs as plain values (the rows never
     /// read the whole view, so a token re-renders only the row it changes).
-    private func fila(_ e: WireEntry, en i: Int) -> Entrada {
+    private func fila(_ e: WireEntry, en i: Int, de entradas: [WireEntry]) -> Entrada {
         guard case .turn(let t) = e, conv.puedeEscuchar(t),
               !Conversacion.sigueMasAbajo(entradas, en: i) else { return Entrada(entrada: e) }
         return Entrada(entrada: e, escuchar: true, escucha: conv.escucha(de: t))
