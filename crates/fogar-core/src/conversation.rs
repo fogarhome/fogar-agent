@@ -802,35 +802,33 @@ fn apply(entries: &mut Vec<Entry>, ev: &Event) -> bool {
 
 fn turn_end(entries: &mut [Entry], te: &TurnEndEv) -> bool {
     match open_turn(entries, &te.turn_id) {
-            Some(t) => {
-                end(t, outcome(te.reason));
-                // Gateway 5.1.2: the reply's history id, kept only whole and usable in a path.
-                t.hist_id = te
-                    .message_id
-                    .as_deref()
-                    .filter(|m| {
-                        bounded(m) == *m && fogar_ports::gateway_http::PathId::new(m).is_some()
-                    })
-                    .map(str::to_owned);
-                true
-            }
+        Some(t) => {
+            end(t, outcome(te.reason));
+            // Gateway 5.1.2: the reply's history id, kept only whole and usable in a path.
+            t.hist_id = te
+                .message_id
+                .as_deref()
+                .filter(|m| bounded(m) == *m && fogar_ports::gateway_http::PathId::new(m).is_some())
+                .map(str::to_owned);
+            true
+        }
         None => false,
     }
 }
 
 fn turn_error(entries: &mut [Entry], e: &ErrorEv) -> bool {
     match e.turn_id.as_deref().and_then(|id| open_turn(entries, id)) {
-            Some(t) => {
-                end(t, TurnOutcome::Error);
-                // Over `/events` the code is always TURN_ERROR with the reason in `message`.
-                let code = if e.message.is_empty() {
-                    &e.code
-                } else {
-                    &e.message
-                };
-                t.error_code = Some(bounded(code).to_owned());
-                true
-            }
+        Some(t) => {
+            end(t, TurnOutcome::Error);
+            // Over `/events` the code is always TURN_ERROR with the reason in `message`.
+            let code = if e.message.is_empty() {
+                &e.code
+            } else {
+                &e.message
+            };
+            t.error_code = Some(bounded(code).to_owned());
+            true
+        }
         None => false,
     }
 }
