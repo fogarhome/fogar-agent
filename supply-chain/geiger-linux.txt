@@ -24,7 +24,7 @@ unsafe pin-project-lite 15
 unsafe proc-macro2 17
 unsafe rand 35
 unsafe ring 448
-unsafe rustix 1243
+unsafe rustix 1270
 unsafe rustls-pki-types 2
 unsafe serde_core 5
 unsafe serde_json 75
