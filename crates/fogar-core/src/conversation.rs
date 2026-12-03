@@ -1681,7 +1681,10 @@ mod tests {
             json!({"type":"turn_progress","turn_id":"t-1","conversation":"c-1","phase":"thinking"}),
         );
         c.on_event(Some(15), late);
-        assert!(c.finished_reply("c-1", Some("t-1"), None).is_none(), "its last part runs");
+        assert!(
+            c.finished_reply("c-1", Some("t-1"), None).is_none(),
+            "its last part runs"
+        );
         c.on_event(Some(16), start("c-1", "t-2"));
         c.on_event(Some(17), token("c-1", "t-2", "b"));
         assert_eq!(rows(&c), ["m:uno", "t:a", "m:dos", "t:b…"]);
