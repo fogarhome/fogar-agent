@@ -637,6 +637,30 @@ fn split_after_delivered(entries: &mut Vec<Entry>, id: &str) -> bool {
     true
 }
 
+/// A new turn starts while a split part is still open and empty: the message was delivered for
+/// that new run («Enviar ya», another device), not folded in, and a late event of the old run
+/// split it (review #55 M1). The empty part goes; the part before it is the replaced turn.
+fn unsplit_empty(entries: &mut Vec<Entry>) {
+    let Some(i) = entries.iter().rposition(|e| {
+        matches!(e, Entry::Turn(t) if t.outcome.is_none() && !t.turn_id.is_empty() && t.reply.is_empty())
+    }) else {
+        return;
+    };
+    let Entry::Turn(open) = &entries[i] else {
+        return;
+    };
+    let id = open.turn_id.clone();
+    let before = entries[..i]
+        .iter()
+        .rposition(|e| matches!(e, Entry::Turn(t) if t.turn_id == id));
+    if let Some(j) = before {
+        entries.remove(i);
+        if let Entry::Turn(t) = &mut entries[j] {
+            t.outcome = Some(TurnOutcome::Replaced);
+        }
+    }
+}
+
 /// Applies one live event of the open conversation. `true` = changed.
 fn apply(entries: &mut Vec<Entry>, ev: &Event) -> bool {
     let changed = match ev {
@@ -694,6 +718,7 @@ fn apply(entries: &mut Vec<Entry>, ev: &Event) -> bool {
             if known {
                 return false;
             }
+            unsplit_empty(entries);
             // One turn runs at a time: one left without its turn_end was replaced.
             for e in entries.iter_mut() {
                 if let Entry::Turn(t) = e
@@ -831,6 +856,17 @@ impl Chat {
         history_id: Option<&str>,
     ) -> Option<(Option<String>, Option<String>, String)> {
         let o = self.open.as_ref().filter(|o| o.id == conv)?;
+        // A turn split by a steered message: nothing to hear by its live id until its last part
+        // ends (review #55 L2), never the first part alone.
+        if history_id.is_none()
+            && let Some(id) = turn_id.filter(|i| !i.is_empty())
+            && o.entries.iter().rev().find_map(|e| match e {
+                Entry::Turn(t) if t.turn_id == id => Some(t.outcome.is_none()),
+                _ => None,
+            }) == Some(true)
+        {
+            return None;
+        }
         o.entries.iter().rev().find_map(|e| match e {
             Entry::Turn(t)
                 if t.outcome.is_some()
@@ -1629,6 +1665,27 @@ mod tests {
         let o = rows(&c);
         assert_eq!(o[4..], ["m:tres", "t:c…"]);
         assert_eq!(o.len(), 6, "no empty part: {o:?}");
+    }
+
+    /// Review #55 M1: «Enviar ya» while a late event of the old run arrives after the new
+    /// message's `delivered` and before its own `turn_start`: no empty part stays behind, and the
+    /// old turn is the replaced one. L2: no reply to hear by the live id while a part runs.
+    #[test]
+    fn a_late_event_of_the_replaced_turn_leaves_no_empty_part() {
+        let mut c = opened(10, &[]);
+        c.on_event(Some(11), msg("c-1", "r-1", "uno", "delivered", true));
+        c.on_event(Some(12), start("c-1", "t-1"));
+        c.on_event(Some(13), token("c-1", "t-1", "a"));
+        c.on_event(Some(14), msg("c-1", "r-2", "dos", "delivered", true));
+        let late = ev(
+            json!({"type":"turn_progress","turn_id":"t-1","conversation":"c-1","phase":"thinking"}),
+        );
+        c.on_event(Some(15), late);
+        assert!(c.finished_reply("c-1", Some("t-1"), None).is_none(), "its last part runs");
+        c.on_event(Some(16), start("c-1", "t-2"));
+        c.on_event(Some(17), token("c-1", "t-2", "b"));
+        assert_eq!(rows(&c), ["m:uno", "t:a", "m:dos", "t:b…"]);
+        assert_eq!(turns(&c)[0].outcome, Some(TurnOutcome::Replaced));
     }
 
     #[test]
