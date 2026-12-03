@@ -4,9 +4,7 @@
 //! systemd (Linux) keeps stderr in the journal: there it stays as it is.
 
 use std::{
-    fs::{self, OpenOptions},
-    io,
-    os::unix::fs::OpenOptionsExt,
+    fs, io,
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -24,18 +22,29 @@ pub(crate) fn stderr_to(dir: &Path) -> io::Result<PathBuf> {
 }
 
 fn open(dir: &Path) -> io::Result<(fs::File, PathBuf)> {
-    fs::create_dir_all(dir)?;
     crate::state_dir::ensure_private_dir(dir)?;
     let path = dir.join("agent.log");
     if fs::symlink_metadata(&path).is_ok_and(|m| m.len() > MAX_BYTES) {
-        fs::rename(&path, dir.join("agent.log.1"))?;
+        // A failed rotation keeps appending to the big file rather than logging nowhere.
+        let _ = fs::rename(&path, dir.join("agent.log.1"));
     }
-    let file = OpenOptions::new()
+    let file = crate::state_dir::private_file()
         .create(true)
         .append(true)
-        .mode(0o600)
-        .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
         .open(&path)?;
+    // An existing file keeps its mode and links (review #56 I1): only a regular file of ours with
+    // one link is written, and never readable by others.
+    let st = rustix::fs::fstat(&file)?;
+    let regular = rustix::fs::FileType::from_raw_mode(st.st_mode) == rustix::fs::FileType::RegularFile;
+    if !regular || st.st_nlink != 1 || st.st_uid != rustix::process::getuid().as_raw() {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "agent.log is not a private regular file",
+        ));
+    }
+    if st.st_mode & 0o077 != 0 {
+        rustix::fs::fchmod(&file, rustix::fs::Mode::from_raw_mode(0o600))?;
+    }
     Ok((file, path))
 }
 
@@ -70,7 +79,17 @@ fn utc(secs: u64) -> String {
 /// One status line on stderr, with its time: `<UTC> fogar-agentd: …`.
 macro_rules! log {
     ($($arg:tt)*) => {
-        eprintln!("{} fogar-agentd: {}", $crate::logfile::stamp(), format_args!($($arg)*))
+        // Never `eprintln!`: stderr is a file now, and a full disk must not panic (abort) the
+        // daemon (review #56 #2). A line that cannot be written is lost.
+        {
+            use std::io::Write as _;
+            let _ = writeln!(
+                std::io::stderr(),
+                "{} fogar-agentd: {}",
+                $crate::logfile::stamp(),
+                format_args!($($arg)*)
+            );
+        }
     };
 }
 pub(crate) use log;
@@ -92,7 +111,6 @@ mod tests {
     fn rotates_a_full_file_and_refuses_a_symlink() {
         let dir = std::env::temp_dir().join(format!("fogar-log-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
         let log = dir.join("agent.log");
         fs::write(&log, vec![b'x'; MAX_BYTES as usize + 1]).unwrap();
         let (_, path) = open(&dir).unwrap();

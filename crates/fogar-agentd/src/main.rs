@@ -67,6 +67,8 @@ const STABLE_AFTER: Duration = Duration::from_secs(600);
 /// At most `STATUS_LOG_BURST` link status lines per `STATUS_LOG_WINDOW` on stderr.
 const STATUS_LOG_WINDOW: Duration = Duration::from_secs(60);
 const STATUS_LOG_BURST: u32 = 20;
+/// At most `FAIL_LOG_BURST` failed-call lines per `STATUS_LOG_WINDOW` (their own budget).
+const FAIL_LOG_BURST: u32 = 5;
 /// The OS-thread watchdog aborts if the runtime heartbeat is older than this.
 const WATCHDOG_STALE: Duration = Duration::from_secs(60);
 
@@ -360,11 +362,15 @@ async fn serve(
     let stable = tokio::time::sleep(STABLE_AFTER);
     tokio::pin!(stable);
     let mut stable_done = false;
-    // S4 PR 7: a send that never reached the gateway left no trace. Each new failed REST call is
-    // logged (its code, never the text), woken only by the conversation view, never by a timer.
+    // S4 PR 7: a send that never reached the gateway left no trace. Failed conversation REST
+    // calls are logged with the newest failed message's code (never its text) when the
+    // conversation view next changes, never by a timer: a failure that changes nothing shows up
+    // late, counted. Their own limiter (review #56 #1): they never eat the link lines' burst,
+    // and the ones held back are counted in the next line or at shutdown.
     let mut calls = agent.health();
-    let mut rest_failures = calls.snapshot().stats.rest_failures;
+    let mut rest_failures = calls.rest_failures();
     let mut conversation_live = true;
+    let mut fail_limiter = status_log::LogLimiter::new(STATUS_LOG_WINDOW, FAIL_LOG_BURST);
     loop {
         tokio::select! {
             biased;
@@ -396,14 +402,13 @@ async fn serve(
             }
             live = calls.conversation_changed(), if conversation_live => {
                 conversation_live = live;
-                let now = calls.snapshot().stats.rest_failures;
-                if now > rest_failures {
+                let now = calls.rest_failures();
+                if now > rest_failures
+                    && fail_limiter.check(std::time::Instant::now(), false)
+                        != status_log::Verdict::Suppress
+                {
                     let n = now - std::mem::replace(&mut rest_failures, now);
-                    if let status_log::Verdict::Print(_) =
-                        limiter.check(std::time::Instant::now(), false)
-                    {
-                        log!("{n} conversation call(s) failed ({})", failed_code(&calls));
-                    }
+                    log!("{n} conversation call(s) failed ({})", failed_code(&calls));
                 }
             }
             () = &mut flush, if flush_armed => {
@@ -420,6 +425,12 @@ async fn serve(
     }
     if let Some(n) = limiter.take_suppressed() {
         log!("({n} link status lines suppressed)");
+    }
+    if calls.rest_failures() > rest_failures {
+        log!(
+            "{} conversation call(s) failed",
+            calls.rest_failures() - rest_failures
+        );
     }
     log!("shutting down");
     let report = agent.shutdown(SHUTDOWN_BUDGET).await;
