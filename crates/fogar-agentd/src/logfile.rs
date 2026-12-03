@@ -111,6 +111,7 @@ mod tests {
     fn rotates_a_full_file_and_refuses_a_symlink() {
         let dir = std::env::temp_dir().join(format!("fogar-log-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
         let log = dir.join("agent.log");
         fs::write(&log, vec![b'x'; MAX_BYTES as usize + 1]).unwrap();
         let (_, path) = open(&dir).unwrap();
