@@ -637,12 +637,17 @@ fn split_after_delivered(entries: &mut Vec<Entry>, id: &str) -> bool {
     true
 }
 
-/// A new turn starts while a split part is still open and empty: the message was delivered for
-/// that new run («Enviar ya», another device), not folded in, and a late event of the old run
-/// split it (review #55 M1). The empty part goes; the part before it is the replaced turn.
-fn unsplit_empty(entries: &mut Vec<Entry>) {
+/// A split part still empty when its turn ends or is replaced was no steer: the message was
+/// delivered for a new run («Enviar ya», another device) and a late event of the old run split
+/// it (review #55 M1, M1b). The empty part goes and the part before it is open again, so the
+/// end, the replacement or the error lands on the row that has the text (and its `hist_id`).
+/// Only a real split is undone: the part before ended `Done` by the split, without a history id,
+/// with a delivered message between (N1). `id` `None`: whichever turn is open.
+fn unsplit_empty(entries: &mut Vec<Entry>, id: Option<&str>) {
+    let id = id.map(bounded);
     let Some(i) = entries.iter().rposition(|e| {
-        matches!(e, Entry::Turn(t) if t.outcome.is_none() && !t.turn_id.is_empty() && t.reply.is_empty())
+        matches!(e, Entry::Turn(t) if t.outcome.is_none() && !t.turn_id.is_empty()
+            && t.reply.is_empty() && id.is_none_or(|id| t.turn_id == id))
     }) else {
         return;
     };
@@ -650,13 +655,21 @@ fn unsplit_empty(entries: &mut Vec<Entry>) {
         return;
     };
     let id = open.turn_id.clone();
-    let before = entries[..i]
+    let Some(j) = entries[..i]
         .iter()
-        .rposition(|e| matches!(e, Entry::Turn(t) if t.turn_id == id));
-    if let Some(j) = before {
+        .rposition(|e| matches!(e, Entry::Turn(t) if t.turn_id == id))
+    else {
+        return;
+    };
+    let split = matches!(&entries[j], Entry::Turn(t)
+        if t.outcome == Some(TurnOutcome::Done) && t.hist_id.is_none())
+        && entries[j + 1..i]
+            .iter()
+            .any(|e| matches!(e, Entry::Msg(m) if m.status == MsgStatus::Delivered));
+    if split {
         entries.remove(i);
         if let Entry::Turn(t) = &mut entries[j] {
-            t.outcome = Some(TurnOutcome::Replaced);
+            t.outcome = None;
         }
     }
 }
@@ -718,7 +731,7 @@ fn apply(entries: &mut Vec<Entry>, ev: &Event) -> bool {
             if known {
                 return false;
             }
-            unsplit_empty(entries);
+            unsplit_empty(entries, None);
             // One turn runs at a time: one left without its turn_end was replaced.
             for e in entries.iter_mut() {
                 if let Entry::Turn(t) = e
@@ -769,7 +782,10 @@ fn apply(entries: &mut Vec<Entry>, ev: &Event) -> bool {
                 None => split,
             }
         }
-        Event::TurnEnd(te) => match open_turn(entries, &te.turn_id) {
+        Event::TurnEnd(te) => match {
+            unsplit_empty(entries, Some(&te.turn_id));
+            open_turn(entries, &te.turn_id)
+        } {
             Some(t) => {
                 end(t, outcome(te.reason));
                 // Gateway 5.1.2: the reply's history id, kept only whole and usable in a path.
@@ -784,7 +800,10 @@ fn apply(entries: &mut Vec<Entry>, ev: &Event) -> bool {
             }
             None => false,
         },
-        Event::Error(e) => match e.turn_id.as_deref().and_then(|id| open_turn(entries, id)) {
+        Event::Error(e) => match e.turn_id.as_deref().and_then(|id| {
+            unsplit_empty(entries, Some(id));
+            open_turn(entries, id)
+        }) {
             Some(t) => {
                 end(t, TurnOutcome::Error);
                 // Over `/events` the code is always TURN_ERROR with the reason in `message`.
@@ -1689,6 +1708,29 @@ mod tests {
         c.on_event(Some(17), token("c-1", "t-2", "b"));
         assert_eq!(rows(&c), ["m:uno", "t:a", "m:dos", "t:b…"]);
         assert_eq!(turns(&c)[0].outcome, Some(TurnOutcome::Replaced));
+    }
+
+    /// Review #55 M1b: the old run's own `turn_end` comes after the late event and before the
+    /// new turn: it ends the row with the text, and no empty row is left.
+    #[test]
+    fn the_old_turns_end_after_a_late_event_lands_on_its_text() {
+        let mut c = opened(10, &[]);
+        c.on_event(Some(11), msg("c-1", "r-1", "uno", "delivered", true));
+        c.on_event(Some(12), start("c-1", "t-1"));
+        c.on_event(Some(13), token("c-1", "t-1", "a"));
+        c.on_event(Some(14), msg("c-1", "r-2", "dos", "delivered", true));
+        let late = ev(
+            json!({"type":"turn_progress","turn_id":"t-1","conversation":"c-1","phase":"thinking"}),
+        );
+        c.on_event(Some(15), late);
+        let end = ev(json!({"type":"turn_end","turn_id":"t-1","conversation":"c-1",
+            "reason":"interrupted","message_id":"h-1"}));
+        c.on_event(Some(16), end);
+        c.on_event(Some(17), start("c-1", "t-2"));
+        assert_eq!(rows(&c), ["m:uno", "t:a", "m:dos", "t:…"]);
+        let t = &turns(&c)[0];
+        assert_eq!(t.outcome, Some(TurnOutcome::Interrupted));
+        assert_eq!(t.history_id.as_deref(), Some("h-1"));
     }
 
     #[test]
