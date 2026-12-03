@@ -47,7 +47,7 @@ use fogar_ports::{
 };
 use fogar_proto::{
     conversations::{Agents, Conversation, ConversationState, History, HistoryMessage, Role},
-    events::{Event, MessageEv, MsgState, TurnStartEv},
+    events::{ErrorEv, Event, MessageEv, MsgState, TurnEndEv, TurnStartEv},
     server::{ProgressPhase, TurnEndReason, TurnOrigin},
 };
 use std::collections::VecDeque;
@@ -782,10 +782,26 @@ fn apply(entries: &mut Vec<Entry>, ev: &Event) -> bool {
                 None => split,
             }
         }
-        Event::TurnEnd(te) => match {
+        Event::TurnEnd(te) => {
             unsplit_empty(entries, Some(&te.turn_id));
-            open_turn(entries, &te.turn_id)
-        } {
+            turn_end(entries, te)
+        }
+        Event::Error(e) => {
+            if let Some(id) = e.turn_id.as_deref() {
+                unsplit_empty(entries, Some(id));
+            }
+            turn_error(entries, e)
+        }
+        _ => false,
+    };
+    if changed {
+        trim(entries);
+    }
+    changed
+}
+
+fn turn_end(entries: &mut [Entry], te: &TurnEndEv) -> bool {
+    match open_turn(entries, &te.turn_id) {
             Some(t) => {
                 end(t, outcome(te.reason));
                 // Gateway 5.1.2: the reply's history id, kept only whole and usable in a path.
@@ -798,12 +814,12 @@ fn apply(entries: &mut Vec<Entry>, ev: &Event) -> bool {
                     .map(str::to_owned);
                 true
             }
-            None => false,
-        },
-        Event::Error(e) => match e.turn_id.as_deref().and_then(|id| {
-            unsplit_empty(entries, Some(id));
-            open_turn(entries, id)
-        }) {
+        None => false,
+    }
+}
+
+fn turn_error(entries: &mut [Entry], e: &ErrorEv) -> bool {
+    match e.turn_id.as_deref().and_then(|id| open_turn(entries, id)) {
             Some(t) => {
                 end(t, TurnOutcome::Error);
                 // Over `/events` the code is always TURN_ERROR with the reason in `message`.
@@ -815,14 +831,8 @@ fn apply(entries: &mut Vec<Entry>, ev: &Event) -> bool {
                 t.error_code = Some(bounded(code).to_owned());
                 true
             }
-            None => false,
-        },
-        _ => false,
-    };
-    if changed {
-        trim(entries);
+        None => false,
     }
-    changed
 }
 
 impl Chat {
