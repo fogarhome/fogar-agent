@@ -929,8 +929,7 @@ async fn discover_lists_the_saved_gateway_once() {
         store.put(SecretKey::GatewayAccount, rec.encode()).unwrap();
         b.secrets = Arc::new(store);
         b.http_addrs = serving;
-        b.tailnet =
-            FakeTailnet::with_named_peers(&[("100.64.0.10", Some("gh.tail1234.ts.net."))]);
+        b.tailnet = FakeTailnet::with_named_peers(&[("100.64.0.10", Some("gh.tail1234.ts.net."))]);
         let rig = b.start();
         let mut c = client(&rig).await;
         let r = c.request(IpcRequest::Discover).await;
