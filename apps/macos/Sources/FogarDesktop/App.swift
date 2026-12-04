@@ -68,9 +68,13 @@ struct FogarDesktopApp: App {
     }
 }
 
+/// `iniciarSesion` is a screen, not a section of the sidebar: the account block at its foot opens
+/// it (like Linear, Slack or the web panel). The sidebar and the ⌘ shortcuts list `barra`.
 enum Seccion: String, CaseIterable, Identifiable {
     case conversacion, estado, iniciarSesion, ajustes
     var id: Self { self }
+
+    static let barra: [Seccion] = [.conversacion, .estado, .ajustes]
 
     var titulo: String {
         switch self {
@@ -90,12 +94,13 @@ enum Seccion: String, CaseIterable, Identifiable {
         }
     }
 
-    var atajo: KeyEquivalent {
+    /// ⌘1…⌘3 in the sidebar's order; the sign-in screen has none (the account block opens it).
+    var atajo: KeyEquivalent? {
         switch self {
         case .conversacion: "1"
         case .estado: "2"
-        case .iniciarSesion: "3"
-        case .ajustes: "4"
+        case .ajustes: "3"
+        case .iniciarSesion: nil
         }
     }
 }
@@ -106,6 +111,10 @@ final class Navegacion {
     var seccion: Seccion {
         didSet { UserDefaults.standard.set(seccion.rawValue, forKey: "seccion") }
     }
+
+    /// «Cerrar sesión…» from the account block: Ajustes opens its own confirmation (and keeps
+    /// its notice of how it went), then clears this. Not restored at launch.
+    var pedirCierre = false
 
     init() {
         seccion = UserDefaults.standard.string(forKey: "seccion").flatMap(Seccion.init(rawValue:)) ?? .estado
@@ -148,12 +157,12 @@ struct FogarCommands: Commands {
     var body: some Commands {
         CommandGroup(replacing: .newItem) {}
         CommandGroup(before: .sidebar) {
-            ForEach(Seccion.allCases) { s in
+            ForEach(Seccion.barra) { s in
                 Button(s.titulo) {
                     nav.seccion = s
                     openWindow(id: "main")
                 }
-                .keyboardShortcut(s.atajo, modifiers: .command)
+                .keyboardShortcut(s.atajo ?? "1", modifiers: .command) // every `barra` section has one
             }
             Divider()
             Button("Volver a llamar al agente") { link.retryNow() }

@@ -100,6 +100,13 @@ private struct Cuenta: View {
                 .accessibilityElement(children: .combine)
             }
         }
+        // «Cerrar sesión…» from the sidebar's account block: the same confirmation as the button.
+        // The window's Ajustes only (the Settings scene shows this block too).
+        .onChange(of: nav.pedirCierre, initial: true) { _, pedido in
+            guard pedido, enVentana else { return }
+            nav.pedirCierre = false
+            if link.state.status.map({ $0.phase != .notPaired }) == true { confirmar = true }
+        }
     }
 
     private func cerrarSesion() {
