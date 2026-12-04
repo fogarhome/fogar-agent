@@ -127,7 +127,7 @@ async fn login_stores_the_account_and_connects() {
         )
     );
     // What went over the wire: the well-known probe, then the login (username trimmed, the
-    // password as typed, our device name, the app type and the two scopes we need).
+    // password as typed, our device name, the app type and the three scopes we ask for).
     let seen = rest(&rig.routes);
     assert_eq!(seen[0].path, "/.well-known/fogar-gateway");
     let post = seen.iter().find(|r| r.method == "POST").unwrap();
@@ -141,7 +141,7 @@ async fn login_stores_the_account_and_connects() {
             "password": PASSWORD,
             "device_name": test_config().client_name,
             "client_type": "app",
-            "scopes": ["conversations:write", "home:read"],
+            "scopes": ["conversations:write", "home:read", "home:admin"],
         })
     );
 
