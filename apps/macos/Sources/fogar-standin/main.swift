@@ -7,6 +7,7 @@
 //       [--gateways 0|1|2] [--refuse-login] [--logout-offline] [--peer uid_only|same_signer] [--boot safe] [--old]
 //       [--mic granted|denied|not_determined|restricted] [--mic-deny] [--transcriber up|down|degraded]
 //       [--tts up|down] [--mic-prompt-secs N] [--no-mic]
+//       [--cuenta admin|miembro] [--openclaw up|reconnecting|down] [--casa ok|grande|caida|prohibido]
 //
 // Never the real agent's socket: it refuses that path. The app trusts this unsigned stand-in only
 // in a debug build started with FOGAR_AGENT_UNSIGNED=1 (see the README).
@@ -33,6 +34,14 @@
 // More stdin words: `push` (Fogar writes on its own), `otro <texto>` (another device, «Cocina»,
 // writes in the open conversation), `solo_lectura` / `escritura` (the account's write scope),
 // `mic <state>`, `transcriber <state>`, `tts <state>`, `silencio`, `seguridad`, `frase_perdida`.
+//
+// The account and the home's state (IPC v9): signed in, the status carries the account «Sito» in
+// «Casa de Sito», owner and administrator (`--cuenta miembro`: member, no home's state). An
+// administrator's `watch_system_state` gets a synthetic `/system/state` every 2.5 s while ready,
+// and OpenClaw (`--openclaw`) shows in the status only while someone watches, like the core.
+// `--casa` scripts the reads: `grande` too_large, `caida` unavailable, `prohibido` forbidden (the
+// watch stops). On stdin: `cuenta admin|miembro` (losing admin stops the watch with forbidden),
+// `openclaw <state>`, `casa <modo>`.
 import FogarStandinKit
 import FogarWire
 import Foundation
@@ -57,6 +66,9 @@ struct Options {
     /// How long the «system prompt» takes to answer `request_mic_permission`.
     var micPromptSecs = 0.7
     var noMic = false
+    var admin = true
+    var openclaw = WireService.up
+    var casa = "ok"
 
     init(_ args: [String]) {
         var it = args.dropFirst().makeIterator()
@@ -77,6 +89,9 @@ struct Options {
             case "--tts": tts = WireService(rawValue: it.next() ?? "") ?? tts
             case "--mic-prompt-secs": micPromptSecs = Double(it.next() ?? "") ?? micPromptSecs
             case "--no-mic": noMic = true
+            case "--cuenta": admin = (it.next() ?? "admin") == "admin"
+            case "--openclaw": openclaw = WireService(rawValue: it.next() ?? "") ?? openclaw
+            case "--casa": casa = it.next() ?? casa
             default: fail("unknown argument \(a)")
             }
         }
@@ -103,9 +118,20 @@ actor StandIn {
     /// Connections subscribed to the list, and the list they were last sent.
     private var listas: [Int: FramedConnection] = [:]
     private var ultimaLista: [WireSummary]?
+    /// The home's state (IPC v9): the account's admin flag, OpenClaw, the scripted reads, and the
+    /// connections that watch it.
+    private var admin: Bool
+    private var openclaw: WireService
+    private var casa: String
+    private var vigias: [Int: FramedConnection] = [:]
+    private var latido: Task<Void, Never>?
+    private let arranque = Date()
 
     init(_ options: Options) {
         self.options = options
+        admin = options.admin
+        openclaw = options.openclaw
+        casa = options.casa
         link = options.phase
         gateway = options.phase == "not_paired" ? nil : greenHouse
         sim = ConversacionSimulada(mic: options.mic, transcriber: options.transcriber, tts: options.tts,
@@ -139,7 +165,99 @@ actor StandIn {
             sessions: phase == .ready ? 3 : 0, turns_completed: 7,
             boot_mode: options.boot, peer_check: options.peer,
             transcriber: phase == .ready ? sim.transcriber : .unknown, tts: phase == .ready ? sim.tts : .unknown,
-            read_only: sim.soloLectura, account: nil, orchestrator: .unknown)
+            read_only: sim.soloLectura, account: cuenta,
+            orchestrator: phase == .ready && admin && !vigias.isEmpty ? openclaw : .unknown)
+    }
+
+    /// Like the core's `/auth/me`: known while signed in.
+    private var cuenta: WireAccount? {
+        guard gateway != nil else { return nil }
+        return WireAccount(display_name: "Sito", username: "sito", role: admin ? "owner" : "member",
+                           home: "Casa de Sito", admin: admin)
+    }
+
+    // MARK: The home's state (IPC v9)
+
+    /// `watch_system_state` from connection `id`: like the core, signed app and administrator only.
+    func vigilar(_ on: Bool, conexion id: Int, _ c: FramedConnection) async -> WireResponse {
+        guard options.peer == .sameSigner, !options.old else { return soloAppFirmada }
+        guard on else {
+            if vigias.removeValue(forKey: id) != nil { await broadcast() }
+            return .systemStateWatch(WireWatchSystemState(on: false))
+        }
+        guard admin, gateway != nil else { return .actionRefused(WireActionRefused(reason: .missingScope)) }
+        let nueva = vigias[id] == nil
+        vigias[id] = c
+        if latido == nil {
+            latido = Task {
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .milliseconds(2500))
+                    await self.empujarCasa()
+                }
+            }
+        }
+        if nueva { await broadcast() }
+        return .systemStateWatch(WireWatchSystemState(on: true))
+    }
+
+    /// One read to every watcher (only while ready, like the core offline). `forbidden` ends
+    /// every watch.
+    func empujarCasa() async {
+        guard link == "ready", !vigias.isEmpty else { return }
+        let lectura = lecturaCasa()
+        let push = WireResponse.systemState(lectura)
+        let antes = vigias.count
+        for (id, c) in vigias {
+            do { try await withDeadline(.seconds(2)) { try await c.send(WireCodec.encode(push)) } } catch { vigias[id] = nil }
+        }
+        if lectura.error == .forbidden { vigias.removeAll() }
+        if vigias.count != antes { await broadcast() } // OpenClaw leaves the status with the last watcher
+    }
+
+    private func cambiarAdmin(_ nuevo: Bool) async {
+        admin = nuevo
+        if !admin, !vigias.isEmpty {
+            let push = WireResponse.systemState(WireSystemState(json: nil, error: .forbidden))
+            for (_, c) in vigias { try? await withDeadline(.seconds(2)) { try await c.send(WireCodec.encode(push)) } }
+            vigias.removeAll()
+        }
+        await broadcast()
+    }
+
+    /// A synthetic `/system/state` (the gateway's `_build_state` shape), or the scripted failure.
+    private func lecturaCasa() -> WireSystemState {
+        switch casa {
+        case "grande": return WireSystemState(json: nil, error: .tooLarge)
+        case "caida": return WireSystemState(json: nil, error: .unavailable)
+        case "prohibido": return WireSystemState(json: nil, error: .forbidden)
+        default: break
+        }
+        func servicio(_ s: WireService, _ proveedor: String?) -> [String: Any] {
+            let estado: String
+            switch s {
+            case .up: estado = "CONNECTED"
+            case .reconnecting: estado = "RECONNECTING"
+            case .down, .degraded: estado = "DEGRADED"
+            case .unknown: estado = "UNKNOWN"
+            }
+            var d: [String: Any] = ["state": estado, "last_error": NSNull()]
+            if s != .up { d["last_error"] = "ConnectError: sin respuesta en 5 s" }
+            if let proveedor { d["provider"] = proveedor }
+            return d
+        }
+        let encendido = Date().timeIntervalSince(arranque) + 3 * 3600 + 17 * 60
+        let cuerpo: [String: Any] = [
+            "gateway": ["started_at": ISO8601DateFormatter().string(from: Date(timeIntervalSinceNow: -encendido)),
+                        "uptime_s": encendido, "version": "5.2.1", "dashboards": 1] as [String: Any],
+            "services": ["orchestrator": servicio(openclaw, nil), "stt": servicio(sim.transcriber, "whisper"),
+                         "tts": servicio(sim.tts, "piper")],
+            "totals": ["sessions_active": 5, "sessions_opened": 41],
+            "sessions": ["Mac de Sito", "Cocina", "Salón", "Móvil de Ana", "Tele"].map { ["client_name": $0, "input_mode": "text"] },
+            "home_assistant": ["connected": true, "ha_version": "2026.11.3",
+                               "device": ["id": "ha-1", "name": "Home Assistant"]] as [String: Any],
+        ]
+        let datos = (try? JSONSerialization.data(withJSONObject: cuerpo)) ?? Data("{}".utf8)
+        return WireSystemState(json: String(decoding: datos, as: UTF8.self), error: nil)
     }
 
     func set(link: String) async {
@@ -323,6 +441,7 @@ actor StandIn {
     func soltar(_ id: Int) async {
         conversacion[id] = nil
         listas[id] = nil
+        if vigias.removeValue(forKey: id) != nil { await broadcast() }
         sim.conexionPerdida(id)
         await difundir()
     }
@@ -457,6 +576,9 @@ actor StandIn {
         case ("silencio", _): await cambiar { $0.cortarToma(.silenceCut) }
         case ("seguridad", _): await cambiar { $0.cortarToma(.safetyCut) }
         case ("frase_perdida", _): await cambiar { $0.notice = .phraseLost }
+        case ("cuenta", let e?): await cambiarAdmin(e == "admin")
+        case ("openclaw", let e?): openclaw = WireService(rawValue: e) ?? openclaw; await broadcast()
+        case ("casa", let e?): casa = e
         default: return false
         }
         return true
@@ -488,7 +610,9 @@ func serve(_ c: FramedConnection, _ agent: StandIn) async {
             if case .hello = request { saludado = true } else if !saludado { return }
             let response: WireResponse
             var conversacion = false
-            if StandIn.esDeConversacion(request) {
+            if case .watchSystemState(let w) = request {
+                response = await agent.vigilar(w.on, conexion: id, c)
+            } else if StandIn.esDeConversacion(request) {
                 response = await agent.conversar(request, conexion: id, suscrita: suscrita)
                 conversacion = true
             } else {
@@ -496,6 +620,8 @@ func serve(_ c: FramedConnection, _ agent: StandIn) async {
             }
             // Every write has a deadline: a client that stops reading is dropped, like the core.
             try await enviar(c, response)
+            // Like the core: the first read soon after the watch starts.
+            if case .systemStateWatch(let w) = response, w.on { await agent.empujarCasa() }
             if case .subscribe = request, case .subscribed = response {
                 await agent.subscribe(c)
                 try await enviar(c, WireResponse.event(await agent.status))
