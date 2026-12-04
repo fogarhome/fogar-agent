@@ -20,7 +20,7 @@ struct RootView: View {
                 case .conversacion: ConversacionView()
                 case .estado: EstadoView()
                 case .iniciarSesion: IniciarSesionView()
-                case .ajustes: AjustesView(enVentana: true)
+                case .ajustes: AjustesView()
                 }
             }
             // Adaptive layout: the detail takes every point the split view gives it, so hiding the

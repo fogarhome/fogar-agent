@@ -5,32 +5,28 @@ import SwiftUI
 /// Ajustes: only what is real today. Sign out (the agent forgets the account), this Mac as the
 /// notification device, the agent's registration
 /// with launchd (SMAppService.agent), appearance, open at login (SMAppService, the system's own
-/// login item), and what this build is. Shown as a section of the
-/// window and as the Settings scene (⌘,).
+/// login item), and what this build is. Shown in the main window only (account menu or ⌘,).
 struct AjustesView: View {
-    let enVentana: Bool
     @Environment(AgentLink.self) private var link
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 36) {
-                if enVentana { Text("Ajustes").titularFogar() }
-                Cuenta(enVentana: enVentana)
+                Text("Ajustes").titularFogar()
+                Cuenta()
                 AvisosBloque()
                 AgenteBloque()
                 AparienciaBloque()
                 InicioSesion()
                 AcercaDe(socket: link.socketPath)
             }
-            .padding(.horizontal, enVentana ? 40 : 28)
-            .padding(.top, enVentana ? 28 : 24)
+            .padding(.horizontal, 40)
+            .padding(.top, 28)
             .padding(.bottom, 40)
-            .frame(maxWidth: enVentana ? 720 : .infinity, alignment: .leading)
+            .frame(maxWidth: 720, alignment: .leading)
             // A form keeps its column; centred, so a wide window has no empty band on one side.
             .frame(maxWidth: .infinity)
         }
-        // Settings window: the usual macOS width, never stretched across the screen.
-        .frame(width: enVentana ? nil : 580, height: enVentana ? nil : 640)
         .background(Color.noche)
         .tint(.hueso)
         .navigationTitle("Ajustes")
@@ -50,10 +46,8 @@ private struct Bloque<Content: View>: View {
 }
 
 private struct Cuenta: View {
-    let enVentana: Bool
     @Environment(AgentLink.self) private var link
     @Environment(Navegacion.self) private var nav
-    @Environment(\.openWindow) private var openWindow
     @State private var confirmar = false
     @State private var trabajando = false
     /// What the last «Cerrar sesión» left: outlives the switch to «sin sesión» that follows it.
@@ -82,10 +76,7 @@ private struct Cuenta: View {
                     }
             case .live:
                 Text("No hay ninguna sesión iniciada en este Mac.").font(Tipo.cuerpo).foregroundStyle(Color.hueso)
-                Button("Iniciar sesión…") {
-                    nav.seccion = .iniciarSesion
-                    if !enVentana { openWindow(id: "main") }
-                }
+                Button("Iniciar sesión…") { nav.seccion = .iniciarSesion }
                 .buttonStyle(Pildora())
             default:
                 Text("Sin el agente no se sabe si este Mac tiene una sesión iniciada.")
@@ -101,9 +92,8 @@ private struct Cuenta: View {
             }
         }
         // «Cerrar sesión…» from the sidebar's account block: the same confirmation as the button.
-        // The window's Ajustes only (the Settings scene shows this block too).
         .onChange(of: nav.pedirCierre, initial: true) { _, pedido in
-            guard pedido, enVentana else { return }
+            guard pedido else { return }
             nav.pedirCierre = false
             if link.state.status.map({ $0.phase != .notPaired }) == true { confirmar = true }
         }
