@@ -2,10 +2,15 @@ import FogarWire
 import SwiftUI
 
 /// Estado: does this Mac reach Fogar right now? The headline answers; the lienzo shows the real
-/// path (this app → agent → gateway) and which stretch fails; below, only what the agent reported.
+/// path (this app → agent → gateway → its services) and which stretch fails; below, only what the
+/// agent reported and, for an administrator, the gateway's own state («Tu gateway»).
 struct EstadoView: View {
     @Environment(AgentLink.self) private var link
     @Environment(Navegacion.self) private var nav
+    @Environment(Conversacion.self) private var conv
+    /// One new watch after a `forbidden`, until a read gets through again (never a loop).
+    @State private var reintentado = false
+    @State private var rechazo: WireActionRefusal?
 
     var body: some View {
         let state = link.state
@@ -16,6 +21,7 @@ struct EstadoView: View {
                 if state.status?.boot_mode == "safe" { ModoSeguro() }
                 Lienzo(state: state)
                 if let s = state.status { Datos(status: s) }
+                if admin { TuGateway(casa: conv.link.casa, error: conv.link.casaError, rechazo: rechazo) }
             }
             .padding(.horizontal, 40)
             .padding(.top, 28)
@@ -26,7 +32,35 @@ struct EstadoView: View {
         }
         .scrollIndicators(.automatic)
         .navigationTitle("Estado")
+        // The home's state only while this screen shows, for an administrator, on the conversation
+        // connection (the one the agent pushes it to); a new connection needs a new watch.
+        .task(id: Vigilancia(admin: admin, viva: conv.vivo)) { await vigilar() }
+        .onChange(of: conv.link.casaError) { _, e in
+            guard let e else { reintentado = false; return }
+            // `forbidden`: the agent stopped the watch. Asked again once if the account still
+            // says administrator; a second `forbidden` stays on screen.
+            guard e == .forbidden, admin, conv.vivo, !reintentado else { return }
+            reintentado = true
+            Task { await conv.link.vigilarCasa(true) }
+        }
     }
+
+    private var admin: Bool { link.state.status?.account?.admin == true }
+
+    private func vigilar() async {
+        guard admin, conv.vivo else { return }
+        rechazo = nil
+        if case .actionRefused(let r) = await conv.link.vigilarCasa(true) { rechazo = r.reason }
+        // Until the screen goes away or the key changes (no longer admin, connection lost).
+        while !Task.isCancelled { try? await Task.sleep(for: .seconds(3600)) }
+        let enlace = conv.link
+        Task { await enlace.vigilarCasa(false) }
+    }
+}
+
+private struct Vigilancia: Equatable {
+    let admin: Bool
+    let viva: Bool
 }
 
 private struct Cabecera: View {
@@ -122,7 +156,7 @@ private struct ModoSeguro: View {
 
 // MARK: El camino — the dashboard's «Quién habla con quién», for this Mac
 
-private enum Extremo: Hashable { case app, hub, gateway }
+private enum Extremo: Hashable { case app, hub, gateway, servicio(String) }
 
 private struct ExtremoKey: PreferenceKey {
     static let defaultValue: [Extremo: Anchor<CGRect>] = [:]
@@ -139,24 +173,40 @@ private struct Lienzo: View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Del Mac a tu casa").font(Tipo.h2).foregroundStyle(Color.hueso)
                 .accessibilityAddTraits(.isHeader)
-            HStack(alignment: .center, spacing: 24) {
-                nodoApp
-                    .frame(maxWidth: 300)
-                    .anchorPreference(key: ExtremoKey.self, value: .bounds) { [.app: $0] }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                hub
-                    .frame(width: 168)
-                    .anchorPreference(key: ExtremoKey.self, value: .bounds) { [.hub: $0] }
-                nodoGateway
-                    .frame(maxWidth: 300)
-                    .anchorPreference(key: ExtremoKey.self, value: .bounds) { [.gateway: $0] }
-                    .frame(maxWidth: .infinity, alignment: .trailing)
+            VStack(alignment: .trailing, spacing: 40) {
+                HStack(alignment: .center, spacing: 24) {
+                    nodoApp
+                        .frame(maxWidth: 300)
+                        .anchorPreference(key: ExtremoKey.self, value: .bounds) { [.app: $0] }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    hub
+                        .frame(width: 168)
+                        .anchorPreference(key: ExtremoKey.self, value: .bounds) { [.hub: $0] }
+                    nodoGateway
+                        .frame(maxWidth: 300)
+                        .anchorPreference(key: ExtremoKey.self, value: .bounds) { [.gateway: $0] }
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                }
+                // Behind the gateway: its services, each on its own thread from the gateway.
+                if !servicios.isEmpty {
+                    HStack(alignment: .top, spacing: 16) {
+                        ForEach(servicios) { sv in
+                            nodoServicio(sv)
+                                .frame(maxWidth: 200)
+                                .anchorPreference(key: ExtremoKey.self, value: .bounds) { [.servicio(sv.id): $0] }
+                        }
+                    }
+                    .accessibilityElement(children: .contain)
+                    .accessibilityLabel("Servicios del gateway")
+                }
             }
             .padding(.vertical, 32)
             .frame(minHeight: 260)
             // Threads under the nodes, the living background under the threads.
             .backgroundPreferenceValue(ExtremoKey.self) { anchors in
-                GeometryReader { geo in Hilos(anchors: anchors, geo: geo, agente: agenteVivo, tramo: tramo) }
+                GeometryReader { geo in
+                    Hilos(anchors: anchors, geo: geo, agente: agenteVivo, tramo: tramo, servicios: servicios)
+                }
             }
             .background {
                 FondoVivo(calor: encendido ? 0.5 : 0.3)
@@ -172,6 +222,22 @@ private struct Lienzo: View {
 
     private var status: WireStatus? { state.status }
     private var agenteVivo: Bool { status != nil }
+    /// Only with a session: without one there is no gateway to hang them from.
+    private var servicios: [Textos.Servicio] {
+        guard let s = status, s.phase != .notPaired else { return [] }
+        return Textos.servicios(s)
+    }
+
+    private func nodoServicio(_ sv: Textos.Servicio) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Estado(tono: Textos.tono(sv.estado), texto: sv.nombre)
+                .font(Tipo.texto(15, peso: 600)).foregroundStyle(Color.hueso)
+            Text(Textos.servicio(sv.estado)).meta().lineLimit(1)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .nodo(encendido: sv.estado == .reconnecting, punteado: sv.estado == .unknown)
+        .accessibilityElement(children: .combine)
+    }
     private var encendido: Bool { status?.phase == .connecting }
 
     /// The agent → gateway stretch.
@@ -207,7 +273,8 @@ private struct Lienzo: View {
     @ViewBuilder private var nodoGateway: some View {
         if let s = status, let g = s.gateway, s.phase != .notPaired {
             VStack(alignment: .leading, spacing: 2) {
-                Estado(tono: Textos.titular(state).tono, texto: g.name)
+                // The gateway's own stretch: a service down behind it is the services' tone, not its.
+                Estado(tono: s.phase == .ready ? .ok : Textos.titular(state).tono, texto: g.name)
                     .font(Tipo.texto(15, peso: 600)).foregroundStyle(Color.hueso)
                 Text(Textos.estadoGateway(s)).meta().lineLimit(1)
             }
@@ -246,6 +313,7 @@ private struct Hilos: View {
     let geo: GeometryProxy
     let agente: Bool
     let tramo: Tramo
+    let servicios: [Textos.Servicio]
     @Environment(\.accessibilityReduceMotion) private var reduce
 
     var body: some View {
@@ -266,8 +334,34 @@ private struct Hilos: View {
                 }
                 puerto(q1, on: false)
                 if tramo != .ninguno { puerto(p2, on: tramo == .encendido) }
+                // Gateway → each service, downwards. Dashed when the service does not answer or
+                // nothing is known (the gateway itself unreachable included); ember while it reconnects.
+                let pg = CGPoint(x: rg.midX, y: rg.maxY)
+                ForEach(servicios) { sv in
+                    if let ancla = anchors[.servicio(sv.id)] {
+                        let rs = geo[ancla]
+                        let qs = CGPoint(x: rs.midX, y: rs.minY)
+                        let vivo = tramo == .vivo && (sv.estado == .up || sv.estado == .degraded)
+                        curvaV(pg, qs).stroke(vivo ? Color.hilo : Color.hiloCaido,
+                                              style: StrokeStyle(lineWidth: 1.5, dash: vivo ? [] : [5, 6]))
+                        if tramo == .vivo && sv.estado == .reconnecting {
+                            curvaV(pg, qs).stroke(LinearGradient(colors: [.ascua, .llama, .chispa], startPoint: .top, endPoint: .bottom),
+                                                  lineWidth: 2.5)
+                        }
+                    }
+                }
+                if !servicios.isEmpty { puerto(pg, on: false) }
             }
             .accessibilityHidden(true)
+        }
+    }
+
+    /// The vertical S of a gateway → service thread.
+    private func curvaV(_ a: CGPoint, _ b: CGPoint) -> Path {
+        Path { p in
+            let m = (a.y + b.y) / 2
+            p.move(to: a)
+            p.addCurve(to: b, control1: CGPoint(x: a.x, y: m), control2: CGPoint(x: b.x, y: m))
         }
     }
 
@@ -339,19 +433,91 @@ private struct Datos: View {
     }
 }
 
+// MARK: Tu gateway — the dashboard's «Sistema», for an administrator
+
+private struct TuGateway: View {
+    let casa: EstadoSistema?
+    let error: WireSystemStateError?
+    let rechazo: WireActionRefusal?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Tu gateway").font(Tipo.h2).foregroundStyle(Color.hueso).accessibilityAddTraits(.isHeader)
+            if let aviso = rechazo.map(Textos.rechazoCasa) ?? error.map(Textos.falloCasa) {
+                // Discreet: the last read (if any) stays below it.
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    EstadoIcono(tono: error == .forbidden ? .bad : .warn, tam: 12)
+                    Text(aviso).meta().fixedSize(horizontal: false, vertical: true)
+                }
+                .accessibilityElement(children: .combine)
+            }
+            if let c = casa {
+                VStack(spacing: 0) {
+                    if let v = c.gateway?.version { Fila(clave: "Versión", valor: v) }
+                    if let s = c.gateway?.uptime_s {
+                        Fila(clave: "Encendido", valor: Textos.desde(Date(timeIntervalSinceNow: -s)))
+                    }
+                    servicio("OpenClaw", c.services?.orchestrator)
+                    servicio("Transcripción", c.services?.stt)
+                    servicio("Voz", c.services?.tts)
+                    if let ha = c.home_assistant {
+                        let conectado = ha.connected == true
+                        Fila(clave: "Home Assistant",
+                             valor: conectado ? "Conectado" + (ha.ha_version.map { " · versión \($0)" } ?? "") : "Sin conectar",
+                             tono: conectado ? .ok : .off)
+                    }
+                    if let n = c.sesionesActivas {
+                        Fila(clave: "Sesiones activas", valor: n.formatted(.number.locale(Locale(identifier: "es_ES"))),
+                             nota: aparatos(c.aparatos))
+                    }
+                }
+            } else if error == nil && rechazo == nil {
+                Text("Pidiendo su estado al gateway…").meta()
+            }
+        }
+        .frame(maxWidth: 620, alignment: .leading)
+        .accessibilityElement(children: .contain)
+    }
+
+    @ViewBuilder private func servicio(_ nombre: String, _ s: EstadoSistema.Servicio?) -> some View {
+        if let s {
+            Fila(clave: nombre,
+                 valor: Textos.servicio(s.estado) + (s.provider.map { " · \($0)" } ?? ""),
+                 tono: Textos.tono(s.estado),
+                 nota: s.last_error.flatMap { $0.isEmpty ? nil : "Último error: \($0)" })
+        }
+    }
+
+    /// «Mac de Sito, Cocina, Salón y 2 más»; `nil` when the gateway sent no list.
+    private func aparatos(_ nombres: [String]) -> String? {
+        guard !nombres.isEmpty else { return nil }
+        let vistos = Array(nombres.prefix(4))
+        let resto = nombres.count - vistos.count
+        return resto > 0 ? vistos.joined(separator: ", ") + " y \(resto) más" : Textos.enumerar(vistos)
+    }
+}
+
 private struct Fila: View {
     let clave: String
     let valor: String
     var seleccionable = false
+    /// The value as a state (icon, colour and words) instead of plain text.
+    var tono: Tono? = nil
+    /// A quieter line under the value (a service's last error, the devices of the sessions).
+    var nota: String? = nil
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 16) {
             Text(clave).font(Tipo.texto(14)).foregroundStyle(Color.huesoTenue)
                 .frame(width: 200, alignment: .leading)
-            Group {
-                if seleccionable { Text(valor).textSelection(.enabled) } else { Text(valor) }
+            VStack(alignment: .leading, spacing: 4) {
+                Group {
+                    if let tono { Estado(tono: tono, texto: valor) }
+                    else if seleccionable { Text(valor).textSelection(.enabled) } else { Text(valor) }
+                }
+                .font(Tipo.cuerpo).foregroundStyle(Color.hueso).monospacedDigit()
+                if let nota { Text(nota).meta().fixedSize(horizontal: false, vertical: true) }
             }
-            .font(Tipo.cuerpo).foregroundStyle(Color.hueso).monospacedDigit()
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(.vertical, 12)
