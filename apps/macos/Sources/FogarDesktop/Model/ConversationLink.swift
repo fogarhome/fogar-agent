@@ -41,6 +41,11 @@ final class ConversationLink {
     private(set) var vista: WireConversation?
     /// The conversations, newest first, as the agent last pushed them (kept like `vista`).
     private(set) var lista: [WireSummary] = []
+    /// The home's state (IPC v9, administrators, while `vigilarCasa(true)` holds on this
+    /// connection): the last read that parsed, and what went wrong with the latest one. An
+    /// unparsable body counts as `unavailable`; `forbidden` (the agent stopped the watch) drops it.
+    private(set) var casa: EstadoSistema?
+    private(set) var casaError: WireSystemStateError?
     /// Called on every new view, before `vista` changes (the model takes the draft from here).
     @ObservationIgnored var alCambiar: (WireConversation) -> Void = { _ in }
     /// Called when the connection drops (any take on it ended with `discard` in the agent).
@@ -148,7 +153,15 @@ final class ConversationLink {
             vista = v
         case .conversations(let l):
             lista = l.conversations
-        case .event, .status, .subscribed, .conversationSubscribed, .listSubscribed, .systemState:
+        case .systemState(let s):
+            if let json = s.json, let leido = EstadoSistema.leer(json) {
+                casa = leido
+                casaError = nil
+            } else {
+                casaError = s.error ?? .unavailable
+                if casaError == .forbidden { casa = nil }
+            }
+        case .event, .status, .subscribed, .conversationSubscribed, .listSubscribed:
             break // nothing asked for these on this connection
         default:
             // The answer to the oldest request waiting. An answer nobody waits for (one that came
@@ -232,6 +245,20 @@ final class ConversationLink {
         } catch {
             throw .noAnswer
         }
+    }
+
+    /// Starts or stops the home's state on this connection: it has to be this one, subscribed and
+    /// signed, because the agent pushes the reads to the connection that asked and closes an idle
+    /// one; the watch ends with the connection. Returns the agent's answer (`system_state_watch`
+    /// or `action_refused`), `nil` when there was none. Stopping forgets the last read.
+    @discardableResult
+    func vigilarCasa(_ on: Bool) async -> WireResponse? {
+        let r = try? await pedir(.watchSystemState(WireWatchSystemState(on: on)))
+        if !on {
+            casa = nil
+            casaError = nil
+        }
+        return r
     }
 
     /// One request on a connection of its own (`hello` → request → answer → close), for what may

@@ -47,6 +47,13 @@ enum Textos {
             let nombre = s.gateway?.name
             switch s.phase {
             case .ready:
+                let caidos = servicios(s).filter { $0.estado == .down || $0.estado == .reconnecting }
+                if !caidos.isEmpty {
+                    let quien = enumerar(caidos.map(\.conArticulo))
+                    return Titular(titulo: "Conectado, pero \(quien) no \(caidos.count == 1 ? "responde" : "responden")",
+                                   sub: "\(nombre.map { "El gateway \($0)" } ?? "El gateway") funciona y lo vuelve a intentar solo. Mientras, \(caidos.count == 1 ? "ese servicio no está" : "esos servicios no están") disponible\(caidos.count == 1 ? "" : "s").",
+                                   tono: .warn)
+                }
                 let quien = s.gateway.map(\.user).flatMap { $0.isEmpty ? nil : "Has iniciado sesión como \($0)." }
                 return Titular(titulo: "Conectado a \(nombre ?? "tu gateway")",
                                sub: "\(quien ?? "Este Mac está unido a Fogar.") Si el gateway se reinicia, vuelve solo.", tono: .ok)
@@ -100,6 +107,94 @@ enum Textos {
             return Titular(titulo: "El agente se ha parado",
                            sub: "La conexión con \(gw) falló por un error del propio agente. Reiniciar el agente puede arreglarlo; si vuelve a pasar, hay que corregirlo.",
                            tono: .bad)
+        }
+    }
+
+    /// A service behind the gateway, as the lienzo and the headline name it.
+    struct Servicio: Equatable, Identifiable {
+        let id: String
+        let nombre: String
+        /// Inside a sentence: «la voz», «OpenClaw».
+        let conArticulo: String
+        let estado: WireService
+    }
+
+    /// The services behind the gateway this person may see: OpenClaw only for an administrator
+    /// (the agent only knows it while one watches the home's state), transcription and voice for all.
+    static func servicios(_ s: WireStatus) -> [Servicio] {
+        var l: [Servicio] = []
+        if s.account?.admin == true {
+            l.append(Servicio(id: "orchestrator", nombre: "OpenClaw", conArticulo: "OpenClaw", estado: s.orchestrator))
+        }
+        l.append(Servicio(id: "stt", nombre: "Transcripción", conArticulo: "la transcripción", estado: s.transcriber))
+        l.append(Servicio(id: "tts", nombre: "Voz", conArticulo: "la voz", estado: s.tts))
+        return l
+    }
+
+    static func tono(_ e: WireService) -> Tono {
+        switch e {
+        case .up: .ok
+        case .degraded, .reconnecting: .warn
+        case .down: .bad
+        case .unknown: .off
+        }
+    }
+
+    /// What a service node says under its name.
+    static func servicio(_ e: WireService) -> String {
+        switch e {
+        case .up: "funciona"
+        case .degraded: "con problemas"
+        case .reconnecting: "no responde, reconectando"
+        case .down: "no responde"
+        case .unknown: "sin noticias"
+        }
+    }
+
+    /// «la voz», «la transcripción y la voz», «OpenClaw, la transcripción y la voz».
+    static func enumerar(_ partes: [String]) -> String {
+        guard let ultima = partes.last, partes.count > 1 else { return partes.first ?? "" }
+        return partes.dropLast().joined(separator: ", ") + " y " + ultima
+    }
+
+    /// The account's role as the web says it.
+    static func rol(_ role: String) -> String {
+        switch role {
+        case "owner": "Dueño"
+        case "admin": "Administrador"
+        case "member": "Miembro"
+        default: role
+        }
+    }
+
+    /// The account block's name: the person's name, else their user, else a plain «Tu cuenta».
+    static func nombreCuenta(_ s: WireStatus) -> String {
+        [s.account?.display_name, s.account?.username, s.gateway?.user]
+            .compactMap { $0 }.first { !$0.isEmpty } ?? "Tu cuenta"
+    }
+
+    /// The account block's second line: the home (or the gateway) and the role.
+    static func detalleCuenta(_ s: WireStatus) -> String {
+        let casa = s.account.flatMap { $0.home.isEmpty ? nil : $0.home } ?? s.gateway?.name
+        let papel = s.account.map { Textos.rol($0.role) }
+        return [casa, papel].compactMap { $0 }.joined(separator: " · ")
+    }
+
+    /// The home's state read failed (IPC v9 `system_state` error), one sentence each.
+    static func falloCasa(_ e: WireSystemStateError) -> String {
+        switch e {
+        case .tooLarge: "El estado del gateway no cabe en lo que el agente puede pasar a la app. Se vuelve a intentar en un rato."
+        case .unavailable: "El gateway no ha dado su estado en la última lectura. Se vuelve a pedir solo."
+        case .forbidden: "El gateway ya no deja a esta cuenta ver su estado."
+        }
+    }
+
+    /// The watch was refused (`action_refused`).
+    static func rechazoCasa(_ r: WireActionRefusal) -> String {
+        switch r {
+        case .missingScope, .agentNotAllowed: "Este Mac no tiene permiso para ver el estado del gateway."
+        case .notReady: "El estado del gateway llegará cuando el agente esté conectado."
+        case .busy, .noHistoryId: "El agente está ocupado. Vuelve a esta pantalla en un momento."
         }
     }
 
