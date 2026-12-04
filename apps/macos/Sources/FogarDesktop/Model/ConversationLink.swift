@@ -48,6 +48,8 @@ final class ConversationLink {
     private(set) var casaError: WireSystemStateError?
     /// The latest watch turn taken (`nuevoTurnoCasa`).
     @ObservationIgnored private var turnoCasa = 0
+    /// A watch is on (asked, not stopped): a read already on its way when the stop goes is dropped.
+    @ObservationIgnored private var vigilando = false
     /// Called on every new view, before `vista` changes (the model takes the draft from here).
     @ObservationIgnored var alCambiar: (WireConversation) -> Void = { _ in }
     /// Called when the connection drops (any take on it ended with `discard` in the agent).
@@ -156,6 +158,7 @@ final class ConversationLink {
         case .conversations(let l):
             lista = l.conversations
         case .systemState(let s):
+            guard vigilando else { break }
             if let json = s.json, let leido = EstadoSistema.leer(json) {
                 casa = leido
                 casaError = nil
@@ -266,6 +269,7 @@ final class ConversationLink {
     @discardableResult
     func vigilarCasa(_ on: Bool, turno: Int) async -> WireResponse? {
         guard turno == turnoCasa else { return nil }
+        vigilando = on
         if !on {
             casa = nil
             casaError = nil
