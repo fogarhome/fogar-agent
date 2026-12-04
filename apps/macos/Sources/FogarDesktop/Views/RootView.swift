@@ -104,7 +104,7 @@ struct BarraLateral: View {
             .accessibilityLabel("Fogar Desktop")
         }
         .safeAreaInset(edge: .bottom) {
-            BloqueCuenta(activo: seleccion == .iniciarSesion) { seleccion = $0 }
+            BloqueCuenta(activo: seleccion == .iniciarSesion || seleccion == .ajustes) { seleccion = $0 }
                 .padding(.horizontal, 12)
                 .padding(.bottom, 12)
         }
@@ -157,7 +157,8 @@ private struct BloqueCuenta: View {
         let estado = EstadoAgente(state: link.state)
         if let s = link.state.status, s.phase != .notPaired {
             Menu {
-                Button("Ajustes") { ir(.ajustes) }
+                Button("Ajustes…") { ir(.ajustes) }
+                    .keyboardShortcut(",", modifiers: .command)
                 Divider()
                 Button("Cerrar sesión…") {
                     nav.pedirCierre = true

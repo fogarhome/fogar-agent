@@ -2,7 +2,8 @@ import AppKit
 import FogarWire
 import SwiftUI
 
-/// Fogar Desktop: the main window (sidebar + sections), Settings (⌘,) and the menu bar quick view.
+/// Fogar Desktop: the main window (sidebar + sections; Ajustes opens in it with ⌘, from the account
+/// menu, one place only) and the menu bar quick view.
 /// One `AgentLink` for all of them: one subscription to the agent, no polling. One
 /// `ConversationLink` too, alive as long as the app (the menu bar icon): closing the window does
 /// not end the conversation, and my own turns are still confirmed visible (the icon says «hablando»).
@@ -40,15 +41,6 @@ struct FogarDesktopApp: App {
         .windowStyle(.hiddenTitleBar)
         .commands { FogarCommands(link: link, nav: nav) }
 
-        Settings {
-            AjustesView(enVentana: false)
-                .environment(link)
-                .environment(conversacion)
-                .environment(nav)
-                .environment(servicio)
-        }
-        .windowResizability(.contentSize)
-
         MenuBarExtra {
             MenuBarView()
                 .environment(link)
@@ -68,8 +60,9 @@ struct FogarDesktopApp: App {
     }
 }
 
-/// `iniciarSesion` is a screen, not a section of the sidebar: the account block at its foot opens
-/// it (like Linear, Slack or the web panel). The sidebar and the ⌘ shortcuts list `barra`.
+/// `iniciarSesion` and `ajustes` are screens, not sections of the sidebar: the account block at its
+/// foot opens them (like Linear, Slack or the web panel); Ajustes is also ⌘,, the macOS convention.
+/// The sidebar and the ⌘ shortcuts list `barra`.
 enum Seccion: String, CaseIterable, Identifiable {
     case conversacion, estado, iniciarSesion, ajustes
     var id: Self { self }
@@ -85,7 +78,6 @@ enum Seccion: String, CaseIterable, Identifiable {
     static let atajos: [Atajo] = [
         Atajo(seccion: .conversacion, tecla: "1"),
         Atajo(seccion: .estado, tecla: "2"),
-        Atajo(seccion: .ajustes, tecla: "3"),
     ]
     static let barra: [Seccion] = atajos.map(\.seccion)
 
@@ -168,6 +160,14 @@ struct FogarCommands: Commands {
 
     var body: some Commands {
         CommandGroup(replacing: .newItem) {}
+        // ⌘, opens Ajustes in the main window: there is no separate Settings window.
+        CommandGroup(replacing: .appSettings) {
+            Button("Ajustes…") {
+                nav.seccion = .ajustes
+                openWindow(id: "main")
+            }
+            .keyboardShortcut(",", modifiers: .command)
+        }
         CommandGroup(before: .sidebar) {
             ForEach(Seccion.atajos) { a in
                 Button(a.seccion.titulo) {
