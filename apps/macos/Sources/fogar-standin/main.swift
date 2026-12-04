@@ -104,7 +104,7 @@ func fail(_ message: String) -> Never {
 }
 
 let greenHouse = WireGateway(
-    address: "https://green-house.tail5e1f.ts.net", name: "green-house", version: "1.29.0", client_name: "Mac de Sito", user: "Sito")
+    address: "https://green-house.tail1234.ts.net", name: "green-house", version: "1.29.0", client_name: "Mac de Sito", user: "Sito")
 
 /// The agent's state and its subscribers. Phases follow `LinkState::label` / `LinkPhase`.
 actor StandIn {
@@ -300,7 +300,7 @@ actor StandIn {
         case .discover:
             try? await Task.sleep(for: .milliseconds(800))
             let all = [
-                WireCandidate(address: "https://green-house.tail5e1f.ts.net", name: "green-house", version: "1.29.0"),
+                WireCandidate(address: "https://green-house.tail1234.ts.net", name: "green-house", version: "1.29.0"),
                 WireCandidate(address: "http://100.64.0.21:8004", name: "estudio", version: "1.28.2"),
             ]
             return .discovered(WireDiscovered(gateways: Array(all.prefix(max(0, options.gateways)))))
