@@ -11,6 +11,8 @@ struct EstadoView: View {
     /// One new watch after a `forbidden`, until a read gets through again (never a loop).
     @State private var reintentado = false
     @State private var rechazo: WireActionRefusal?
+    /// The watch turn of the `.task` that is running; `nil` once it ended.
+    @State private var turnoVista: Int?
 
     var body: some View {
         let state = link.state
@@ -41,7 +43,14 @@ struct EstadoView: View {
             // says administrator; a second `forbidden` stays on screen.
             guard e == .forbidden, admin, conv.vivo, !reintentado else { return }
             reintentado = true
-            Task { await conv.link.vigilarCasa(true) }
+            // Only while this screen's watch is still the current one: after leaving Estado (or a
+            // newer watch) the retry would leave the watch on.
+            guard let turno = turnoVista else { return }
+            let enlace = conv.link
+            Task {
+                guard turnoVista == turno else { return }
+                if case .actionRefused(let r) = await enlace.vigilarCasa(true, turno: turno) { rechazo = r.reason }
+            }
         }
     }
 
@@ -49,12 +58,16 @@ struct EstadoView: View {
 
     private func vigilar() async {
         guard admin, conv.vivo else { return }
+        let enlace = conv.link
+        let turno = enlace.nuevoTurnoCasa()
+        turnoVista = turno
         rechazo = nil
-        if case .actionRefused(let r) = await conv.link.vigilarCasa(true) { rechazo = r.reason }
+        if case .actionRefused(let r) = await enlace.vigilarCasa(true, turno: turno) { rechazo = r.reason }
         // Until the screen goes away or the key changes (no longer admin, connection lost).
         while !Task.isCancelled { try? await Task.sleep(for: .seconds(3600)) }
-        let enlace = conv.link
-        Task { await enlace.vigilarCasa(false) }
+        if turnoVista == turno { turnoVista = nil }
+        // The stop goes out only if no newer watch took the turn meanwhile.
+        Task { await enlace.vigilarCasa(false, turno: turno) }
     }
 }
 

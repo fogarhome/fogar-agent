@@ -74,7 +74,20 @@ enum Seccion: String, CaseIterable, Identifiable {
     case conversacion, estado, iniciarSesion, ajustes
     var id: Self { self }
 
-    static let barra: [Seccion] = [.conversacion, .estado, .ajustes]
+    /// The sidebar's sections with their ⌘ key, in order (the sign-in screen has none: the
+    /// account block opens it). The one list the sidebar, the menu and `atajo` read.
+    struct Atajo: Identifiable {
+        let seccion: Seccion
+        let tecla: KeyEquivalent
+        var id: Seccion { seccion }
+    }
+
+    static let atajos: [Atajo] = [
+        Atajo(seccion: .conversacion, tecla: "1"),
+        Atajo(seccion: .estado, tecla: "2"),
+        Atajo(seccion: .ajustes, tecla: "3"),
+    ]
+    static let barra: [Seccion] = atajos.map(\.seccion)
 
     var titulo: String {
         switch self {
@@ -94,15 +107,7 @@ enum Seccion: String, CaseIterable, Identifiable {
         }
     }
 
-    /// ⌘1…⌘3 in the sidebar's order; the sign-in screen has none (the account block opens it).
-    var atajo: KeyEquivalent? {
-        switch self {
-        case .conversacion: "1"
-        case .estado: "2"
-        case .ajustes: "3"
-        case .iniciarSesion: nil
-        }
-    }
+    var atajo: KeyEquivalent? { Self.atajos.first { $0.seccion == self }?.tecla }
 }
 
 /// The selected section, shared by the window, the menus and the menu bar view. Restored at launch.
@@ -126,6 +131,13 @@ final class Navegacion {
     static func irAIniciarSesion(antes: WirePhase?, despues: WirePhase?, en seccion: Seccion, retirado: Bool) -> Bool {
         guard despues == .notPaired, let antes, antes != .notPaired else { return false }
         return seccion != .ajustes || retirado
+    }
+
+    /// The sign-in screen is not a row of the sidebar: with a session already there (restored at
+    /// launch, or just opened) the person goes to Estado, so the bar always marks a row.
+    static func salidaDeIniciarSesion(en seccion: Seccion, fase: WirePhase?) -> Seccion? {
+        guard seccion == .iniciarSesion, let fase, fase != .notPaired else { return nil }
+        return .estado
     }
 }
 
@@ -157,12 +169,12 @@ struct FogarCommands: Commands {
     var body: some Commands {
         CommandGroup(replacing: .newItem) {}
         CommandGroup(before: .sidebar) {
-            ForEach(Seccion.barra) { s in
-                Button(s.titulo) {
-                    nav.seccion = s
+            ForEach(Seccion.atajos) { a in
+                Button(a.seccion.titulo) {
+                    nav.seccion = a.seccion
                     openWindow(id: "main")
                 }
-                .keyboardShortcut(s.atajo ?? "1", modifiers: .command) // every `barra` section has one
+                .keyboardShortcut(a.tecla, modifiers: .command)
             }
             Divider()
             Button("Volver a llamar al agente") { link.retryNow() }

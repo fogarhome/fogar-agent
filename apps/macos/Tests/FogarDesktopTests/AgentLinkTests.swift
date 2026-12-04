@@ -327,6 +327,16 @@ nonisolated let notPaired = WireStatus(link: "not_paired", phase: .notPaired, ga
         #expect(!Navegacion.irAIniciarSesion(antes: .notPaired, despues: .ready, en: .estado, retirado: false))
     }
 
+    /// The sign-in screen with a session already there (restored, just opened) goes to Estado;
+    /// without a session, or without the agent's status, it stays.
+    @Test func signInScreenLeavesWhenThereIsASession() {
+        #expect(Navegacion.salidaDeIniciarSesion(en: .iniciarSesion, fase: .ready) == .estado)
+        #expect(Navegacion.salidaDeIniciarSesion(en: .iniciarSesion, fase: .connecting) == .estado)
+        #expect(Navegacion.salidaDeIniciarSesion(en: .iniciarSesion, fase: .notPaired) == nil)
+        #expect(Navegacion.salidaDeIniciarSesion(en: .iniciarSesion, fase: nil) == nil)
+        #expect(Navegacion.salidaDeIniciarSesion(en: .ajustes, fase: .ready) == nil)
+    }
+
     @Test func theHeadlineSaysAccessWasWithdrawn() {
         #expect(Textos.titular(.live(notPaired), retirado: true).titulo == "Se retiró el acceso a este Mac")
         #expect(Textos.titular(.live(notPaired)).titulo == "Aún no has iniciado sesión en este Mac")

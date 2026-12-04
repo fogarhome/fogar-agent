@@ -182,7 +182,7 @@ actor StandIn {
     func vigilar(_ on: Bool, conexion id: Int, _ c: FramedConnection) async -> WireResponse {
         guard options.peer == .sameSigner, !options.old else { return soloAppFirmada }
         guard on else {
-            if vigias.removeValue(forKey: id) != nil { await broadcast() }
+            if vigias.removeValue(forKey: id) != nil { pararLatido(); await broadcast() }
             return .systemStateWatch(WireWatchSystemState(on: false))
         }
         guard admin, gateway != nil else { return .actionRefused(WireActionRefused(reason: .missingScope)) }
@@ -200,6 +200,13 @@ actor StandIn {
         return .systemStateWatch(WireWatchSystemState(on: true))
     }
 
+    /// The heartbeat runs only while someone watches.
+    private func pararLatido() {
+        guard vigias.isEmpty else { return }
+        latido?.cancel()
+        latido = nil
+    }
+
     /// One read to every watcher (only while ready, like the core offline). `forbidden` ends
     /// every watch.
     func empujarCasa() async {
@@ -211,7 +218,7 @@ actor StandIn {
             do { try await withDeadline(.seconds(2)) { try await c.send(WireCodec.encode(push)) } } catch { vigias[id] = nil }
         }
         if lectura.error == .forbidden { vigias.removeAll() }
-        if vigias.count != antes { await broadcast() } // OpenClaw leaves the status with the last watcher
+        if vigias.count != antes { pararLatido(); await broadcast() } // OpenClaw leaves the status with the last watcher
     }
 
     private func cambiarAdmin(_ nuevo: Bool) async {
@@ -220,6 +227,7 @@ actor StandIn {
             let push = WireResponse.systemState(WireSystemState(json: nil, error: .forbidden))
             for (_, c) in vigias { try? await withDeadline(.seconds(2)) { try await c.send(WireCodec.encode(push)) } }
             vigias.removeAll()
+            pararLatido()
         }
         await broadcast()
     }
@@ -250,8 +258,8 @@ actor StandIn {
             "gateway": ["started_at": ISO8601DateFormatter().string(from: Date(timeIntervalSinceNow: -encendido)),
                         "uptime_s": encendido, "version": "5.2.1", "dashboards": 1] as [String: Any],
             "services": ["orchestrator": servicio(openclaw, nil), "stt": servicio(sim.transcriber, "whisper"),
-                         "tts": servicio(sim.tts, "piper")],
-            "totals": ["sessions_active": 5, "sessions_opened": 41],
+                         "tts": servicio(sim.tts, "piper")] as [String: Any],
+            "totals": ["sessions_active": 5, "sessions_opened": 41] as [String: Any],
             "sessions": ["Mac de Sito", "Cocina", "Salón", "Móvil de Ana", "Tele"].map { ["client_name": $0, "input_mode": "text"] },
             "home_assistant": ["connected": true, "ha_version": "2026.11.3",
                                "device": ["id": "ha-1", "name": "Home Assistant"]] as [String: Any],
@@ -441,7 +449,7 @@ actor StandIn {
     func soltar(_ id: Int) async {
         conversacion[id] = nil
         listas[id] = nil
-        if vigias.removeValue(forKey: id) != nil { await broadcast() }
+        if vigias.removeValue(forKey: id) != nil { pararLatido(); await broadcast() }
         sim.conexionPerdida(id)
         await difundir()
     }

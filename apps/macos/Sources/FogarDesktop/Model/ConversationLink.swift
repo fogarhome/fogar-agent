@@ -46,6 +46,8 @@ final class ConversationLink {
     /// unparsable body counts as `unavailable`; `forbidden` (the agent stopped the watch) drops it.
     private(set) var casa: EstadoSistema?
     private(set) var casaError: WireSystemStateError?
+    /// The latest watch turn taken (`nuevoTurnoCasa`).
+    @ObservationIgnored private var turnoCasa = 0
     /// Called on every new view, before `vista` changes (the model takes the draft from here).
     @ObservationIgnored var alCambiar: (WireConversation) -> Void = { _ in }
     /// Called when the connection drops (any take on it ended with `discard` in the agent).
@@ -247,18 +249,28 @@ final class ConversationLink {
         }
     }
 
+    /// Takes the next watch turn: whoever starts a watch takes one first (synchronously, before
+    /// any await) and passes it to `vigilarCasa`, so a stop that runs late, after a newer screen
+    /// started its own watch, finds the turn moved on and does nothing.
+    func nuevoTurnoCasa() -> Int {
+        turnoCasa += 1
+        return turnoCasa
+    }
+
     /// Starts or stops the home's state on this connection: it has to be this one, subscribed and
     /// signed, because the agent pushes the reads to the connection that asked and closes an idle
     /// one; the watch ends with the connection. Returns the agent's answer (`system_state_watch`
-    /// or `action_refused`), `nil` when there was none. Stopping forgets the last read.
+    /// or `action_refused`), `nil` when there was none or when `turno` is no longer the current
+    /// one (nothing is sent then). Stopping forgets the last read, before the await, so it never
+    /// wipes one that a later start brings in.
     @discardableResult
-    func vigilarCasa(_ on: Bool) async -> WireResponse? {
-        let r = try? await pedir(.watchSystemState(WireWatchSystemState(on: on)))
+    func vigilarCasa(_ on: Bool, turno: Int) async -> WireResponse? {
+        guard turno == turnoCasa else { return nil }
         if !on {
             casa = nil
             casaError = nil
         }
-        return r
+        return try? await pedir(.watchSystemState(WireWatchSystemState(on: on)))
     }
 
     /// One request on a connection of its own (`hello` → request → answer → close), for what may

@@ -94,9 +94,16 @@ import Testing
         #expect(Textos.servicios(Self.status(account: Self.admin)).map(\.nombre) == ["OpenClaw", "Transcripción", "Voz"])
     }
 
-    /// A degraded or unknown service is shown on its node, not in the headline.
-    @Test func degradedOrUnknownDoesNotChangeTheHeadline() {
-        #expect(Textos.titular(.live(Self.status(tts: .degraded, transcriber: .unknown))).titulo == "Conectado a green-house")
+    /// An unknown service is shown on its node only; a degraded one also warns in the headline,
+    /// like its node, and a down one outranks it.
+    @Test func degradedWarnsAndUnknownDoesNot() {
+        #expect(Textos.titular(.live(Self.status(transcriber: .unknown))).titulo == "Conectado a green-house")
+        let t = Textos.titular(.live(Self.status(tts: .degraded)))
+        #expect(t.titulo == "Conectado, pero la voz va con problemas" && t.tono == .warn)
+        #expect(Textos.titular(.live(Self.status(tts: .degraded, transcriber: .degraded))).titulo
+                == "Conectado, pero la transcripción y la voz van con problemas")
+        #expect(Textos.titular(.live(Self.status(tts: .degraded, transcriber: .down))).titulo
+                == "Conectado, pero la transcripción no responde")
     }
 
     @Test func theAccountBlockSaysWhoWhereAndTheRole() {

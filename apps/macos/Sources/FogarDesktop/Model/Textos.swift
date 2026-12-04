@@ -54,6 +54,14 @@ enum Textos {
                                    sub: "\(nombre.map { "El gateway \($0)" } ?? "El gateway") funciona y lo vuelve a intentar solo. Mientras, \(caidos.count == 1 ? "ese servicio no está" : "esos servicios no están") disponible\(caidos.count == 1 ? "" : "s").",
                                    tono: .warn)
                 }
+                // Degraded: it answers, badly. Same tone as its node; a down service outranks it above.
+                let flojos = servicios(s).filter { $0.estado == .degraded }
+                if !flojos.isEmpty {
+                    let plural = flojos.count > 1
+                    return Titular(titulo: "Conectado, pero \(enumerar(flojos.map(\.conArticulo))) \(plural ? "van" : "va") con problemas",
+                                   sub: "\(nombre.map { "El gateway \($0)" } ?? "El gateway") funciona, pero \(plural ? "esos servicios pueden fallar o tardar" : "ese servicio puede fallar o tardar").",
+                                   tono: .warn)
+                }
                 let quien = s.gateway.map(\.user).flatMap { $0.isEmpty ? nil : "Has iniciado sesión como \($0)." }
                 return Titular(titulo: "Conectado a \(nombre ?? "tu gateway")",
                                sub: "\(quien ?? "Este Mac está unido a Fogar.") Si el gateway se reinicia, vuelve solo.", tono: .ok)

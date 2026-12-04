@@ -44,12 +44,17 @@ struct RootView: View {
                 nav.seccion = .iniciarSesion
             }
         }
+        .onChange(of: link.state.status?.phase, initial: true) { saleDeIniciarSesion() }
+        .onChange(of: nav.seccion) { saleDeIniciarSesion() }
         // Announce a new headline, not every counter tick.
         .onChange(of: Textos.titular(link.state, retirado: link.accesoRetirado).titulo) { _, titulo in
             AccessibilityNotification.Announcement(titulo).post()
         }
     }
 
+    private func saleDeIniciarSesion() {
+        if let s = Navegacion.salidaDeIniciarSesion(en: nav.seccion, fase: link.state.status?.phase) { nav.seccion = s }
+    }
 }
 
 /// «Sonando la respuesta · Parar»: stops the reply's voice (any conversation, any section).
