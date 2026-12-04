@@ -78,6 +78,10 @@ pub struct HealthProbe {
     pub(crate) conversation: watch::Receiver<ConversationView>,
     /// The conversation list as the UI draws it (IPC v6 `Conversations`).
     pub(crate) list: watch::Receiver<Vec<fogar_ports::ipc::ConversationSummary>>,
+    /// The account and OpenClaw for the status report (IPC v9).
+    pub(crate) status: watch::Receiver<crate::engine::EngineStatus>,
+    /// The home's state reads, for the connections that watch them (IPC v9).
+    pub(crate) system: watch::Receiver<crate::engine::SystemStateFeed>,
     /// The conversation store: the list and the open conversation (for tests).
     chat: watch::Receiver<Chat>,
     probe_caps: Option<ProbeCaps>,
@@ -205,12 +209,18 @@ impl<C: Clock> Agent<C> {
         let (chat_tx, chat_rx) = watch::channel(Chat::default());
         // The list as the UI draws it (`queues`: watch, coalescing).
         let (list_tx, list_rx) = watch::channel(Vec::new());
+        // The account and OpenClaw (`queues`: watch, coalescing).
+        let (status_tx, status_rx) = watch::channel(crate::engine::EngineStatus::default());
+        // The home's state reads (`queues`: watch, coalescing, numbered).
+        let (system_tx, system_rx) = watch::channel((0, None));
         let health = HealthProbe {
             stats: stats.clone(),
             view: view_rx,
             boot_mode: boot.label(),
             conversation: conv_rx,
             list: list_rx,
+            status: status_rx,
+            system: system_rx,
             chat: chat_rx,
             probe_caps: ports.probe.as_ref().map(|p| p.capabilities()),
             in_tx: in_tx.downgrade(),
@@ -240,6 +250,8 @@ impl<C: Clock> Agent<C> {
             chat: chat_tx,
             list: list_tx,
             audio: audio_tx.clone(),
+            status: status_tx,
+            system: system_tx,
         };
         // The microphone goes straight to the consent gate: the engine never holds it.
         let capture = CaptureGate::new(ports.audio_in, &cfg, stats.clone());

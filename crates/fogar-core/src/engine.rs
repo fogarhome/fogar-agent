@@ -38,6 +38,15 @@
 //!   of the same account do not. The view's top-level
 //!   `listen` (naming its conversation) follows it whatever conversation is open.
 //!
+//! - IPC v9, the account and the home's state: each `/auth/me` answer says who is signed in
+//!   (published in [`EngineStatus`] for the status report) and whether the account is an
+//!   administrator (role `owner`/`admin` AND `home:admin` among the effective scopes). While at
+//!   least one connection watches (`Command::WatchSystemState`, administrators only), the engine
+//!   reads `GET /system/state` one call at a time, the next one `SYSTEM_STATE_EVERY` after the
+//!   previous ended, and publishes each read (and OpenClaw's state from it) on its own watch.
+//!   The `/events` stream carries no service `status` (only `/ws/stream` does), so outside these
+//!   reads the orchestrator is `Unknown`.
+//!
 //! S2 Decision 1: the microphone is never opened at start. The engine does not hold the
 //! microphone at all: it owns the consent gate (`capture.rs`), the single point that can open a
 //! take, and only on a `Command::CaptureStart` carrying the person's `UserAct`. Gateway events
@@ -64,8 +73,9 @@ use fogar_ports::{
     gateway::GatewayLink,
     gateway_http::{GatewayHttp, HttpCall, HttpReply, PathId},
     ipc::{
-        ActionRefusal, CaptureRefusal, CaptureThen, ConversationSummary, ConversationView,
-        ListenState, ListenView, Notice, OlderPage, ServiceState, TextRefusal, UserActivity,
+        AccountInfo, ActionRefusal, CaptureRefusal, CaptureThen, ConversationSummary,
+        ConversationView, ListenState, ListenView, Notice, OlderPage, SYSTEM_STATE_EVERY,
+        ServiceState, SystemStateError, SystemStateUpdate, TextRefusal, UserActivity,
     },
 };
 use fogar_proto::{
@@ -95,6 +105,61 @@ const UNKNOWN_REFRESH_EVERY: Duration = Duration::from_secs(30);
 const REOPEN_AFTER: Duration = Duration::from_secs(5);
 /// A fresh link's failed `/auth/me` or agents list is asked once more after this.
 const FETCH_RETRY_AFTER: Duration = Duration::from_secs(5);
+
+/// What the status report shows from the engine (IPC v9).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(crate) struct EngineStatus {
+    /// From the last `/auth/me`; `None` before it and after a sign-out.
+    pub(crate) account: Option<AccountInfo>,
+    /// From the last `/system/state` read; `Unknown` while nobody watches it.
+    pub(crate) orchestrator: ServiceState,
+}
+
+/// The last `/system/state` read, numbered so a watcher pushes each one once.
+pub(crate) type SystemStateFeed = (u64, Option<SystemStateUpdate>);
+
+/// The gateway's `ConnectionState` of OpenClaw (`services.orchestrator.state` of
+/// `/system/state`, gateway `services/reconnection.py`): CONNECTED, RECONNECTING, DEGRADED.
+fn orchestrator_state(state: &serde_json::Value) -> ServiceState {
+    match state
+        .pointer("/services/orchestrator/state")
+        .and_then(serde_json::Value::as_str)
+    {
+        Some("CONNECTED") => ServiceState::Up,
+        Some("RECONNECTING") => ServiceState::Reconnecting,
+        Some("DEGRADED") => ServiceState::Down,
+        _ => ServiceState::Unknown,
+    }
+}
+
+/// A `/system/state` body: the JSON object as text, and OpenClaw's state in it. `None` for
+/// anything that is not one JSON object.
+fn system_state(body: &[u8]) -> Option<(String, ServiceState)> {
+    let v: serde_json::Value = serde_json::from_slice(body).ok()?;
+    if !v.is_object() {
+        return None;
+    }
+    let text = std::str::from_utf8(body).ok()?.trim().to_owned();
+    Some((text, orchestrator_state(&v)))
+}
+
+/// Owner (`owner`/`admin`) with `home:admin` granted to this device.
+fn is_admin(me: &Me) -> bool {
+    matches!(me.user.role.as_str(), "owner" | "admin") && me.scopes.contains(&Scope::HomeAdmin)
+}
+
+/// The status block of `me`, each field bounded like an id (gateway text).
+fn account_info(me: &Me) -> AccountInfo {
+    let b = |s: &str| conversation::bounded(s).to_owned();
+    let home = me.home.as_ref().map(|h| b(&h.name)).unwrap_or_default();
+    AccountInfo::new(
+        b(&me.user.display_name),
+        b(&me.user.username),
+        b(&me.user.role),
+        home,
+    )
+    .with_admin(is_admin(me))
+}
 
 /// IPC -> engine (`queues::ENGINE_COMMANDS`). Each carries the reply channel; the IPC side waits
 /// for it under `write_timeout` and drops it on expiry, and the engine then skips the command
@@ -136,6 +201,11 @@ pub(crate) enum Command {
         reply: oneshot::Sender<Result<(), ActionRefusal>>,
     },
     StopListening(oneshot::Sender<()>),
+    /// A connection watches the home's state until `owner` closes (administrators only).
+    WatchSystemState {
+        owner: oneshot::Receiver<Infallible>,
+        reply: oneshot::Sender<Result<(), ActionRefusal>>,
+    },
 }
 
 /// Redacting `Debug`: the text is the user's.
@@ -170,6 +240,7 @@ impl std::fmt::Debug for Command {
                 write!(f, "Listen({t:?}, {h:?})")
             }
             Command::StopListening(_) => f.write_str("StopListening"),
+            Command::WatchSystemState { .. } => f.write_str("WatchSystemState"),
         }
     }
 }
@@ -193,6 +264,10 @@ pub(crate) struct Engine<C, H, L> {
     /// This Mac is the notification device: the link opens `/events?audio=1`. Push audio is
     /// still dropped by the link (S4b); nothing here feeds the playback gate.
     pub(crate) audio: watch::Sender<Option<String>>,
+    /// The account and OpenClaw, for the status report (IPC v9).
+    pub(crate) status: watch::Sender<EngineStatus>,
+    /// Each `/system/state` read, for the connections that watch it (IPC v9).
+    pub(crate) system: watch::Sender<SystemStateFeed>,
 }
 
 /// What a REST call was for. Holds the user's text for a write (never printed).
@@ -229,6 +304,8 @@ enum Job {
     },
     /// `PATCH /auth/me {notify_client_id}`; the waiting replies are in `State`.
     UpdateMe,
+    /// `GET /system/state`, for the watchers in `State`.
+    SystemState,
 }
 
 impl Job {
@@ -362,6 +439,13 @@ struct State {
     listen_seq: u64,
     listen_rx: mpsc::Receiver<(u64, listen::Piece)>,
     listen_tx: mpsc::Sender<(u64, listen::Piece)>,
+    /// The last `/auth/me` said the account is an administrator (`None`: not known yet).
+    admin: Option<bool>,
+    /// The connections watching the home's state (one owner each, ≤ `IPC_MAX_CONNS`).
+    sys_watchers: Vec<oneshot::Receiver<Infallible>>,
+    /// One `/system/state` read at a time; the next is due at `sys_at`.
+    sys_in_flight: bool,
+    sys_at: Option<Mono>,
 }
 
 fn decode<T: serde::de::DeserializeOwned>(r: &HttpReply) -> Option<T> {
@@ -459,6 +543,10 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
             listen_seq: 0,
             listen_rx,
             listen_tx,
+            admin: None,
+            sys_watchers: Vec::new(),
+            sys_in_flight: false,
+            sys_at: None,
         };
         self.refresh_mic(&st);
         // No IPC (or it stopped): the closed channel must not turn the branch into a hot loop.
@@ -466,7 +554,10 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
         loop {
             let retry_at = min_opt(st.me_retry.at(), st.agents_retry.at());
             let wake_at = min_opt(
-                min_opt(min_opt(st.list_at, st.reopen_at), retry_at),
+                min_opt(
+                    min_opt(st.list_at, st.reopen_at),
+                    min_opt(retry_at, st.sys_at),
+                ),
                 min_opt(st.stt_down_until, self.listen_poll(&st)),
             );
             let room = st.playback.queued_samples() < listen::AHEAD;
@@ -579,8 +670,19 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
         });
     }
 
-    /// `/auth/me` (or its `PATCH`) said who the notification device is.
+    /// `/auth/me` (or its `PATCH`) said who is signed in and who the notification device is.
     fn on_me(&self, st: &mut State, me: &Me) {
+        let info = account_info(me);
+        let admin = info.admin;
+        st.admin = Some(admin);
+        self.status.send_if_modified(|s| {
+            let changed = s.account.as_ref() != Some(&info);
+            s.account = Some(info);
+            changed
+        });
+        if !admin {
+            self.stop_system_state(st);
+        }
         // The development key has no client id: unknown, not «no» (T2-L8).
         st.notify = st
             .api
@@ -626,6 +728,118 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
         } else {
             let _ = reply.send(Err(ActionRefusal::Busy));
         }
+    }
+
+    fn set_orchestrator(&self, s: ServiceState) {
+        self.status.send_if_modified(|v| {
+            let changed = v.orchestrator != s;
+            v.orchestrator = s;
+            changed
+        });
+    }
+
+    /// Forgets the account shown (sign-out, another account): it is unknown until `/auth/me`.
+    fn forget_account(&self, st: &mut State) {
+        st.admin = None;
+        self.stop_system_state(st);
+        self.status.send_if_modified(|s| s.account.take().is_some());
+    }
+
+    fn push_system(&self, u: SystemStateUpdate) {
+        self.system.send_modify(|(n, v)| {
+            *n = n.wrapping_add(1);
+            *v = Some(u);
+        });
+    }
+
+    /// Keeps only the watchers whose connection is still there.
+    fn prune_watchers(st: &mut State) {
+        st.sys_watchers
+            .retain_mut(|o| matches!(o.try_recv(), Err(oneshot::error::TryRecvError::Empty)));
+    }
+
+    /// `WatchSystemState { on: true }` of one connection.
+    fn watch_system_state(
+        &self,
+        st: &mut State,
+        owner: oneshot::Receiver<Infallible>,
+        reply: oneshot::Sender<Result<(), ActionRefusal>>,
+    ) {
+        let refusal = match st.admin {
+            Some(true) => None,
+            Some(false) => Some(ActionRefusal::MissingScope),
+            None => Some(ActionRefusal::NotReady),
+        };
+        Self::prune_watchers(st);
+        let refusal = refusal
+            .or((st.sys_watchers.len() >= queues::IPC_MAX_CONNS).then_some(ActionRefusal::Busy));
+        if let Some(r) = refusal {
+            let _ = reply.send(Err(r));
+            return;
+        }
+        st.sys_watchers.push(owner);
+        let _ = reply.send(Ok(()));
+        // The first watcher reads at once; later ones join the reads already going.
+        if !st.sys_in_flight && st.sys_at.is_none() {
+            self.read_system_state(st);
+        }
+    }
+
+    /// One `/system/state` read, if anyone still watches and none is in flight.
+    fn read_system_state(&self, st: &mut State) {
+        st.sys_at = None;
+        Self::prune_watchers(st);
+        if st.sys_watchers.is_empty() {
+            self.set_orchestrator(ServiceState::Unknown);
+            return;
+        }
+        if st.sys_in_flight {
+            return;
+        }
+        st.sys_in_flight = self.call(st, Job::SystemState, HttpCall::SystemState, None);
+        if !st.sys_in_flight {
+            // Offline: tried again later (never a call before the link is up).
+            self.set_orchestrator(ServiceState::Unknown);
+            st.sys_at = Some(self.clock.now().saturating_add(SYSTEM_STATE_EVERY));
+        }
+    }
+
+    /// The reads stop for every watcher (401/403, a sign-out, not an administrator): they are
+    /// told `Forbidden` and must ask again.
+    fn stop_system_state(&self, st: &mut State) {
+        let had = !st.sys_watchers.is_empty();
+        st.sys_watchers.clear();
+        st.sys_at = None;
+        st.sys_in_flight = false;
+        self.set_orchestrator(ServiceState::Unknown);
+        if had {
+            self.push_system(SystemStateUpdate::Failed(SystemStateError::Forbidden));
+        }
+    }
+
+    /// A read ended: `status` is `None` without an answer.
+    fn on_system_state(&self, st: &mut State, status: Option<u16>, body: Option<&[u8]>) {
+        st.sys_in_flight = false;
+        if matches!(status, Some(401 | 403)) {
+            self.stop_system_state(st);
+            return;
+        }
+        Self::prune_watchers(st);
+        if st.sys_watchers.is_empty() {
+            self.set_orchestrator(ServiceState::Unknown);
+            return;
+        }
+        match body.and_then(system_state) {
+            Some((json, orchestrator)) => {
+                self.set_orchestrator(orchestrator);
+                self.push_system(SystemStateUpdate::State(json));
+            }
+            None => {
+                self.set_orchestrator(ServiceState::Unknown);
+                self.push_system(SystemStateUpdate::Failed(SystemStateError::Unavailable));
+            }
+        }
+        st.sys_at = Some(self.clock.now().saturating_add(SYSTEM_STATE_EVERY));
     }
 
     fn publish_activity(&self, st: &State) {
@@ -852,6 +1066,9 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
             st.stt_down_until = None;
             self.publish_transcriber(st);
         }
+        if st.sys_at.is_some_and(|t| t.0 <= now.0) {
+            self.read_system_state(st);
+        }
     }
 
     fn effect(&self, st: &mut State, fx: Effect) {
@@ -962,6 +1179,11 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
 
     fn on_command(&self, st: &mut State, cmd: Command) {
         match cmd {
+            Command::WatchSystemState { owner, reply } => {
+                if !reply.is_closed() {
+                    self.watch_system_state(st, owner, reply);
+                }
+            }
             Command::Listen {
                 conversation,
                 turn_id,
@@ -1371,6 +1593,13 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
                     // unless the account changed: B must not hear A's reply.
                     if other {
                         self.stop_listen(st);
+                        // Who is signed in, and whether they may see the home, is asked again.
+                        self.forget_account(st);
+                    }
+                    // A read of the lost epoch is never answered: the watchers read again now.
+                    if st.sys_in_flight {
+                        st.sys_in_flight = false;
+                        st.sys_at = Some(self.clock.now());
                     }
                     st.list_in_flight = false;
                     st.me_in_flight = false;
@@ -1446,6 +1675,7 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
                 st.stt_down_until = None;
                 // Signed out (or the credential revoked): its reply stops too.
                 self.stop_listen(st);
+                self.forget_account(st);
                 self.close_take(st);
                 self.publish_transcriber(st);
                 self.publish_read_only(st);
@@ -1546,6 +1776,12 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
             Stats::inc(&self.stats.writes_missing_scope);
             st.write_denied = true;
             self.publish_read_only(st);
+        }
+        if matches!(job, Job::SystemState) {
+            let status = reply.as_ref().map(|r| r.status);
+            let body = reply.as_ref().filter(|_| ok).map(|r| r.body.as_slice());
+            self.on_system_state(st, status, body);
+            return;
         }
         // Read before the body is dropped: some refusals are answers (`not_pending`).
         let refusal = reply.as_ref().filter(|_| !ok).and_then(detail);
@@ -1726,7 +1962,8 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
                     }
                 }
             }
-            Job::Cancel => {}
+            // Handled above (`on_system_state`).
+            Job::Cancel | Job::SystemState => {}
         }
     }
 
