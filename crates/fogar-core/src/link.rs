@@ -1058,6 +1058,36 @@ mod tests {
         stop(r).await;
     }
 
+    /// Issue #29: the engine's `Up` is queued BEFORE the view says `Ready`, so a text typed on
+    /// seeing `Ready` lands behind it. The queue is full (an engine not draining yet): `Up`
+    /// waits for room, and until it is queued the view must not be `Ready`.
+    #[tokio::test(start_paused = true)]
+    async fn up_is_queued_before_ready_is_published() {
+        let mut r = start(1, 1, signed_in());
+        r.clock.sleep(Duration::from_secs(1)).await;
+        assert!(
+            !matches!(r.view_rx.borrow().state, LinkState::Ready { .. }),
+            "Ready published while `Up` is still waiting for room"
+        );
+        assert!(
+            matches!(r.in_rx.recv().await, Some(Inbound::Down)),
+            "prefill"
+        );
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            r.view_rx
+                .wait_for(|v| matches!(v.state, LinkState::Ready { .. })),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(
+            matches!(r.in_rx.try_recv(), Ok(Inbound::Up { .. })),
+            "the view is Ready but `Up` is not in the engine's queue"
+        );
+        stop(r).await;
+    }
+
     /// Review round-2 F6, carried over: every queued event is charged by its bytes against
     /// `INBOUND_BYTES`, so 128 slots of 100 KiB events cannot hold 12.8 MiB.
     #[tokio::test(start_paused = true)]
