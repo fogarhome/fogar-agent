@@ -134,6 +134,22 @@ async fn closing_the_connection_stops_the_reads() {
     assert!(rig.agent.shutdown(Duration::from_secs(5)).await.clean);
 }
 
+/// Who is signed in is for the signed app only: an unsigned peer's status has no account,
+/// whatever the engine knows (same rig, only the peer differs).
+#[tokio::test(start_paused = true)]
+async fn an_unsigned_peer_sees_no_account() {
+    for (signed, known) in [(true, true), (false, false)] {
+        let rig = rig(OWNER_ME, signed).await;
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        let mut c = rig.ipc.as_ref().unwrap().client().await;
+        let Some(IpcResponse::Status(s)) = c.request(IpcRequest::Status).await else {
+            panic!("no status");
+        };
+        assert_eq!(s.account.is_some(), known, "signed: {signed}");
+        assert!(rig.agent.shutdown(Duration::from_secs(5)).await.clean);
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_member_and_an_unsigned_peer_are_refused() {
     let rig_member = rig(MEMBER_ME, true).await;

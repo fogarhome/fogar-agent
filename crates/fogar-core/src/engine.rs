@@ -71,11 +71,12 @@ use fogar_ports::{
     audio::MicPermission,
     clock::{Clock, Mono},
     gateway::GatewayLink,
-    gateway_http::{GatewayHttp, HttpCall, HttpReply, PathId},
+    gateway_http::{GatewayHttp, HttpCall, HttpError, HttpReply, PathId},
     ipc::{
         AccountInfo, ActionRefusal, CaptureRefusal, CaptureThen, ConversationSummary,
         ConversationView, ListenState, ListenView, Notice, OlderPage, SYSTEM_STATE_EVERY,
-        ServiceState, SystemStateError, SystemStateUpdate, TextRefusal, UserActivity,
+        SYSTEM_STATE_TOO_LARGE_EVERY, ServiceState, SystemStateError, SystemStateUpdate,
+        TextRefusal, UserActivity,
     },
 };
 use fogar_proto::{
@@ -340,6 +341,8 @@ struct Done {
     epoch: u64,
     job: Job,
     reply: Option<HttpReply>,
+    /// The adapter cut the body at the call's cap (`HttpError::TooLarge`).
+    too_large: bool,
 }
 
 /// The take's `/speech/dictation`, as the engine follows it.
@@ -810,7 +813,8 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
         let had = !st.sys_watchers.is_empty();
         st.sys_watchers.clear();
         st.sys_at = None;
-        st.sys_in_flight = false;
+        // `sys_in_flight` stays: that call is still running (it is lowered when it ends, or by
+        // the epoch change / sign-out that drops it), so a watch asked now never doubles it.
         self.set_orchestrator(ServiceState::Unknown);
         if had {
             self.push_system(SystemStateUpdate::Failed(SystemStateError::Forbidden));
@@ -818,7 +822,13 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
     }
 
     /// A read ended: `status` is `None` without an answer.
-    fn on_system_state(&self, st: &mut State, status: Option<u16>, body: Option<&[u8]>) {
+    fn on_system_state(
+        &self,
+        st: &mut State,
+        status: Option<u16>,
+        body: Option<&[u8]>,
+        too_large: bool,
+    ) {
         st.sys_in_flight = false;
         if matches!(status, Some(401 | 403)) {
             self.stop_system_state(st);
@@ -833,6 +843,17 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
             Some((json, orchestrator)) => {
                 self.set_orchestrator(orchestrator);
                 self.push_system(SystemStateUpdate::State(json));
+            }
+            None if too_large => {
+                // It will not fit the next time either: the reads are spaced, not hammered.
+                self.set_orchestrator(ServiceState::Unknown);
+                self.push_system(SystemStateUpdate::Failed(SystemStateError::TooLarge));
+                st.sys_at = Some(
+                    self.clock
+                        .now()
+                        .saturating_add(SYSTEM_STATE_TOO_LARGE_EVERY),
+                );
+                return;
             }
             None => {
                 self.set_orchestrator(ServiceState::Unknown);
@@ -902,8 +923,15 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
         let open = matches!(job, Job::State { .. } | Job::History { .. });
         let handle = st.rest.spawn(async move {
             let req = http.request(&api.addr, &call, Some(&api.token), body.map(Zeroizing::new));
-            let reply = deadline(&*clock, d, req).await.and_then(Result::ok);
-            Done { epoch, job, reply }
+            let res = deadline(&*clock, d, req).await;
+            let too_large = matches!(res, Some(Err(HttpError::TooLarge { .. })));
+            let reply = res.and_then(Result::ok);
+            Done {
+                epoch,
+                job,
+                reply,
+                too_large,
+            }
         });
         if open && let Some(old) = st.open_step.replace(handle) {
             old.abort();
@@ -1655,6 +1683,7 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
                 st.rest.abort_all();
                 st.writes = 0;
                 st.open_step = None;
+                st.sys_in_flight = false; // aborted with the set
                 st.list_in_flight = false;
                 st.list_again = false;
                 st.me_in_flight = false;
@@ -1749,7 +1778,12 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
     }
 
     fn on_done(&self, st: &mut State, done: Done) {
-        let Done { epoch, job, reply } = done;
+        let Done {
+            epoch,
+            job,
+            reply,
+            too_large,
+        } = done;
         if job.is_write() {
             st.writes = st.writes.saturating_sub(1);
         }
@@ -1780,7 +1814,7 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
         if matches!(job, Job::SystemState) {
             let status = reply.as_ref().map(|r| r.status);
             let body = reply.as_ref().filter(|_| ok).map(|r| r.body.as_slice());
-            self.on_system_state(st, status, body);
+            self.on_system_state(st, status, body, too_large);
             return;
         }
         // Read before the body is dropped: some refusals are answers (`not_pending`).

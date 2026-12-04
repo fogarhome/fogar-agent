@@ -229,11 +229,17 @@ pub enum IpcRequest {
 /// How often the agent reads `/system/state` while someone watches it.
 pub const SYSTEM_STATE_EVERY: std::time::Duration = std::time::Duration::from_millis(2500);
 
+/// How long the agent waits after a read whose body was over the cap
+/// (`gateway_http::SYSTEM_STATE_MAX_BODY_BYTES`): it would not fit next time either.
+pub const SYSTEM_STATE_TOO_LARGE_EVERY: std::time::Duration = std::time::Duration::from_secs(30);
+
 /// Why a `/system/state` read gave nothing to show.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum SystemStateError {
-    /// The state does not fit one IPC frame; the next read tries again.
+    /// The state does not fit one IPC frame (the read is cut at
+    /// `gateway_http::SYSTEM_STATE_MAX_BODY_BYTES`); the next read tries again, spaced by
+    /// `SYSTEM_STATE_TOO_LARGE_EVERY`.
     TooLarge,
     /// No answer, a missed deadline, a 5xx or a body that is not a JSON object; the next read
     /// tries again.

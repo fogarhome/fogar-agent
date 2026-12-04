@@ -166,7 +166,8 @@ fn report(health: &HealthProbe, v: &LinkView, peer_check: PeerCheck) -> StatusRe
     // No TTS is heard of over `/events` (PR 5 brings the voice back).
     .with_voice(transcriber, ServiceState::Unknown)
     .with_read_only(read_only)
-    .with_account(account)
+    // Who is signed in is for the signed app only, like the conversation (IPC-4).
+    .with_account(account.filter(|_| peer_check == PeerCheck::SameSigner))
     .with_orchestrator(orchestrator)
 }
 
@@ -222,6 +223,23 @@ async fn ask<C: Clock, R>(
         Stats::inc(&stats.engine_commands_busy);
     }
     answer
+}
+
+/// What to push for the latest read of the home's state (a watch: only the last value is
+/// seen). The engine drops the owner of every watcher BEFORE it publishes `Forbidden`, so a
+/// closed owner means this watch was stopped, whatever a later read says (another account's
+/// state must never reach this connection): it is told `Forbidden` and the owner is released.
+fn system_push(
+    owner: &mut Option<oneshot::Sender<Infallible>>,
+    latest: Option<SystemStateUpdate>,
+) -> Option<SystemStateUpdate> {
+    let forbidden = SystemStateUpdate::Failed(SystemStateError::Forbidden);
+    let latest = latest?;
+    if latest == forbidden || owner.as_ref().is_some_and(oneshot::Sender::is_closed) {
+        *owner = None;
+        return Some(forbidden);
+    }
+    Some(latest)
 }
 
 /// The engine could not take the command now (full queue or no answer in time).
@@ -363,10 +381,7 @@ async fn serve<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers>(mut c: Con
                         return;
                     }
                     let latest = system.borrow_and_update().1.clone();
-                    let Some(update) = latest else { continue };
-                    if update == SystemStateUpdate::Failed(SystemStateError::Forbidden) {
-                        system_owner = None;
-                    }
+                    let Some(update) = system_push(&mut system_owner, latest) else { continue };
                     if !c.send(IpcResponse::SystemState(update)).await {
                         return;
                     }
@@ -727,6 +742,23 @@ mod tests {
             last = Some(c);
         }
         assert!(matches!(last, Some(Command::Cancel(r)) if r.is_closed()));
+    }
+
+    /// A `Forbidden` and a newer read that arrive while the connection is busy coalesce into the
+    /// newer one: the stopped watch (its owner dropped by the engine) still gets `Forbidden`,
+    /// never the other account's state, and sends nothing more.
+    #[test]
+    fn a_stopped_system_watch_is_told_forbidden_not_the_next_state() {
+        let state = || Some(SystemStateUpdate::State("{}".into()));
+        let forbidden = Some(SystemStateUpdate::Failed(SystemStateError::Forbidden));
+        let (tx, rx) = oneshot::channel::<Infallible>();
+        let mut owner = Some(tx);
+        assert_eq!(system_push(&mut owner, state()), state(), "watching");
+        assert!(owner.is_some());
+        drop(rx); // the engine stopped the watch...
+        assert_eq!(system_push(&mut owner, state()), forbidden); // ...and a new read came
+        assert!(owner.is_none(), "released");
+        assert_eq!(system_push(&mut owner, None), None);
     }
 
     #[test]

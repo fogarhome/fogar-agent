@@ -148,7 +148,7 @@ final class ConversationLink {
             vista = v
         case .conversations(let l):
             lista = l.conversations
-        case .event, .status, .subscribed, .conversationSubscribed, .listSubscribed:
+        case .event, .status, .subscribed, .conversationSubscribed, .listSubscribed, .systemState:
             break // nothing asked for these on this connection
         default:
             // The answer to the oldest request waiting. An answer nobody waits for (one that came
@@ -264,7 +264,7 @@ final class ConversationLink {
             return try await withDeadline(plazo) {
                 while true {
                     switch try WireCodec.decodeResponseTolerante(await c.receive()) {
-                    case .event, .status, .conversation, .conversations: continue // never the answer
+                    case .event, .status, .conversation, .conversations, .systemState: continue // never the answer
                     case let answer: return answer
                     }
                 }

@@ -2586,3 +2586,88 @@ async fn sign_out_and_offline_stop_the_reads() {
     assert_eq!(a.watch().await.0, Err(ActionRefusal::NotReady));
     a.stop().await;
 }
+
+/// A watch stopped while a read is still running (the account turned out not to be an
+/// administrator) and asked again once it is: the running read is reused, never doubled.
+#[tokio::test(start_paused = true)]
+async fn a_watch_stopped_and_asked_again_does_not_double_the_running_read() {
+    let routes = HttpRoutes::fogar();
+    EventsHub::new().install(&routes);
+    routes.set("GET", "/auth/me", 200, OWNER_ME);
+    routes.set_delayed(
+        "GET",
+        "/system/state",
+        200,
+        state_json("CONNECTED"),
+        Duration::from_secs(10),
+    );
+    let a = alone(&routes);
+    a.in_tx.send(fresh_up()).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let (r, _first) = a.watch().await;
+    assert_eq!(r, Ok(()));
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(reads(&routes), 1);
+
+    // `PATCH /auth/me` says a member (the watch stops), then an administrator again.
+    for (me, notify) in [(MEMBER_ME, true), (OWNER_ME, false)] {
+        let me = if notify {
+            format!(
+                r#"{},"notify_client_id":"dev-mac"}}"#,
+                me.trim_end_matches('}')
+            )
+        } else {
+            me.to_owned()
+        };
+        routes.set("PATCH", "/auth/me", 200, me);
+        let (tx, rx) = oneshot::channel();
+        a.cmd_tx.send(Command::SetNotify(notify, tx)).await.unwrap();
+        assert_eq!(rx.await.unwrap(), Ok(()));
+    }
+    assert_eq!(
+        a.last_read(),
+        Some(SystemStateUpdate::Failed(SystemStateError::Forbidden))
+    );
+    let (r, _second) = a.watch().await;
+    assert_eq!(r, Ok(()));
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert_eq!(reads(&routes), 1, "the read in flight is the one");
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    assert_eq!(
+        a.last_read(),
+        Some(SystemStateUpdate::State(state_json("CONNECTED"))),
+        "its answer reaches the new watch"
+    );
+    a.stop().await;
+}
+
+/// A state over what fits one IPC frame is `TooLarge`, and it is read again after
+/// `SYSTEM_STATE_TOO_LARGE_EVERY`, not every `SYSTEM_STATE_EVERY`.
+#[tokio::test(start_paused = true)]
+async fn a_state_too_large_for_a_frame_is_read_again_only_later() {
+    let routes = HttpRoutes::fogar();
+    EventsHub::new().install(&routes);
+    routes.set("GET", "/auth/me", 200, OWNER_ME);
+    routes.set(
+        "GET",
+        "/system/state",
+        200,
+        vec![b' '; fogar_ports::gateway_http::SYSTEM_STATE_MAX_BODY_BYTES + 1],
+    );
+    let a = alone(&routes);
+    a.in_tx.send(fresh_up()).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let (r, _owner) = a.watch().await;
+    assert_eq!(r, Ok(()));
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(
+        a.last_read(),
+        Some(SystemStateUpdate::Failed(SystemStateError::TooLarge))
+    );
+    assert_eq!(a.orchestrator(), ServiceState::Unknown);
+    tokio::time::sleep(SYSTEM_STATE_TOO_LARGE_EVERY - Duration::from_secs(5)).await;
+    assert_eq!(reads(&routes), 1, "spaced: nothing every 2.5 s");
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert_eq!(reads(&routes), 2, "and again after the long wait");
+    a.stop().await;
+}
