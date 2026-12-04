@@ -215,6 +215,92 @@ pub enum IpcRequest {
     },
     /// Stop the reply being listened to (idempotent). Answered with `ListenStopped`.
     StopListening,
+    // ---- the home's state for administrators (v9). Same-signer only. ----
+    /// «Estado» opened (`on`) or closed. While on, and while the account is an administrator
+    /// (`AccountInfo::admin`), the agent reads the gateway's `GET /system/state` every
+    /// `SYSTEM_STATE_EVERY` (one call at a time, shared by every connection that asked) and
+    /// pushes `IpcResponse::SystemState` to this connection. Answered with `SystemStateWatch`,
+    /// or `ActionRefused(MissingScope)` for an account that is not an administrator and
+    /// `ActionRefused(NotReady)` while that is not known yet. It stops with `on: false`, when
+    /// this connection closes, when the agent stops, and at a `Failed(Forbidden)`.
+    WatchSystemState { on: bool },
+}
+
+/// How often the agent reads `/system/state` while someone watches it.
+pub const SYSTEM_STATE_EVERY: std::time::Duration = std::time::Duration::from_millis(2500);
+
+/// Why a `/system/state` read gave nothing to show.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SystemStateError {
+    /// The state does not fit one IPC frame; the next read tries again.
+    TooLarge,
+    /// No answer, a missed deadline, a 5xx or a body that is not a JSON object; the next read
+    /// tries again.
+    Unavailable,
+    /// `401`/`403`, or the account stopped being an administrator: the watch STOPPED (a new
+    /// `WatchSystemState { on: true }` starts it again).
+    Forbidden,
+}
+
+/// One read of `/system/state`, pushed to the connections that watch it.
+#[derive(Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SystemStateUpdate {
+    /// The gateway's JSON object exactly as it came (compact text). It is the home's live
+    /// state: sessions, services, devices; no secrets by the gateway's contract.
+    State(String),
+    Failed(SystemStateError),
+}
+
+/// Size only: the state names people's devices.
+impl std::fmt::Debug for SystemStateUpdate {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            SystemStateUpdate::State(s) => write!(f, "State({} B)", s.len()),
+            SystemStateUpdate::Failed(e) => write!(f, "Failed({e:?})"),
+        }
+    }
+}
+
+/// Who is signed in, as the last `/auth/me` said (v9). Never carries the token.
+#[derive(Clone, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub struct AccountInfo {
+    pub display_name: String,
+    pub username: String,
+    /// As the gateway says it (`owner`, `admin`, `member`; may grow).
+    pub role: String,
+    /// The home's name; empty when the account has no home.
+    pub home: String,
+    /// `role` is `owner` or `admin` AND this device's effective scopes hold `home:admin`.
+    pub admin: bool,
+}
+
+impl AccountInfo {
+    pub fn new(display_name: String, username: String, role: String, home: String) -> Self {
+        Self {
+            display_name,
+            username,
+            role,
+            home,
+            admin: false,
+        }
+    }
+    pub fn with_admin(mut self, admin: bool) -> Self {
+        self.admin = admin;
+        self
+    }
+}
+
+/// Personal data stays out of logs: role and admin only.
+impl std::fmt::Debug for AccountInfo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AccountInfo")
+            .field("role", &self.role)
+            .field("admin", &self.admin)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Link state as the UI shows it. Mirrors fogar-core's link states without their internals.
@@ -293,9 +379,23 @@ pub struct StatusReport {
     pub tts: ServiceState,
     /// The account lacks `conversations:write` (`/auth/me`, or a `403 missing_scope`).
     pub read_only: bool,
+    /// Who is signed in, from the last `/auth/me`; `None` until it answered (and signed out).
+    /// Boxed so pushed status events stay small in every queue.
+    pub account: Option<Box<AccountInfo>>,
+    /// The gateway's orchestrator (OpenClaw), from the last `/system/state` read: `Up`,
+    /// `Reconnecting` or `Down`; `Unknown` whenever nobody watches the state (v9).
+    pub orchestrator: ServiceState,
 }
 
 impl StatusReport {
+    pub fn with_account(mut self, account: Option<AccountInfo>) -> Self {
+        self.account = account.map(Box::new);
+        self
+    }
+    pub fn with_orchestrator(mut self, orchestrator: ServiceState) -> Self {
+        self.orchestrator = orchestrator;
+        self
+    }
     pub fn with_voice(mut self, transcriber: ServiceState, tts: ServiceState) -> Self {
         self.transcriber = transcriber;
         self.tts = tts;
@@ -325,6 +425,8 @@ impl StatusReport {
             transcriber: ServiceState::Unknown,
             tts: ServiceState::Unknown,
             read_only: false,
+            account: None,
+            orchestrator: ServiceState::Unknown,
         }
     }
 }
@@ -442,6 +544,12 @@ pub enum IpcResponse {
     ListenStarted,
     /// `StopListening` handled.
     ListenStopped,
+    /// `WatchSystemState` accepted: `on` is what the connection asked.
+    SystemStateWatch {
+        on: bool,
+    },
+    /// Pushed WITHOUT a request while this connection watches the state (v9): each read.
+    SystemState(SystemStateUpdate),
 }
 
 /// IPC protocol version spoken by this build. 2 = S1 (subscribe, discover, pair, unpair);
@@ -450,8 +558,11 @@ pub enum IpcResponse {
 /// turns as separate entries; `TurnVisible`, `speaking`, `awaiting_visible` and the view's
 /// `tts` removed); 7 = writing for real («Enviar ya», «Quitar», the agent of a new
 /// conversation, older pages, this Mac as the notification device); 8 = listening to a reply on
-/// demand (`Listen`, `StopListening`, `ConversationView::listen`).
-pub const IPC_VERSION: u32 = 8;
+/// demand (`Listen`, `StopListening`, `ConversationView::listen`); 9 = the account in the
+/// status (`StatusReport::account`), the orchestrator (`StatusReport::orchestrator`,
+/// `ServiceState::Reconnecting`) and the home's state for administrators (`WatchSystemState`,
+/// `SystemStateWatch`, `SystemState`).
+pub const IPC_VERSION: u32 = 9;
 
 /// Why a v7 action was not done. One sentence each in the UI.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -464,7 +575,8 @@ pub enum ActionRefusal {
     NotReady,
     /// The agent is busy with other calls: try again.
     Busy,
-    /// The account may read but not write conversations.
+    /// The account may read but not write conversations (v9: or, for `WatchSystemState`, is
+    /// not an administrator).
     MissingScope,
     /// The oldest entry shown has no history id to page from (live-only or `id: null`).
     NoHistoryId,
@@ -620,6 +732,8 @@ pub enum ServiceState {
     Up,
     Degraded,
     Down,
+    /// The gateway is retrying it right now (v9; only the orchestrator shows it).
+    Reconnecting,
 }
 
 /// What the person is doing, as the core sees it.

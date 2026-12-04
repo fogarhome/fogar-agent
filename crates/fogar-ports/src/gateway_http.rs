@@ -57,7 +57,8 @@ pub const MAX_CHUNK_BYTES: usize = 16 * 1024;
 /// Longest `Last-Event-ID` accepted by `open_stream`.
 pub const MAX_LAST_EVENT_ID: usize = 128;
 
-/// Largest response body for list-shaped replies (conversations, messages, agents).
+/// Largest response body for list-shaped replies (conversations, messages, agents) and for
+/// `/system/state` (it lists the home's live sessions).
 pub const MAX_LIST_BODY_BYTES: usize = 256 * 1024;
 
 /// An id that is safe to put in a URL path as-is: `[A-Za-z0-9_.:-]{1,128}`. Not a secret.
@@ -122,6 +123,9 @@ pub enum HttpCall {
     Events { audio: bool },
     /// `POST /conversations/{id}/messages/{message}/speech` (stream). CERTAIN (5.0, M22)
     Speech { id: PathId, message: PathId },
+    /// `GET /system/state` (the home's live state; the gateway asks `home:read`). CERTAIN
+    /// (gateway `api/system_routes.py`, 5.x)
+    SystemState,
 }
 
 impl HttpCall {
@@ -135,7 +139,8 @@ impl HttpCall {
             | ListAgents
             | GetConversation { .. }
             | GetMessages { .. }
-            | Events { .. } => "GET",
+            | Events { .. }
+            | SystemState => "GET",
             UpdateMe => "PATCH",
             Withdraw { .. } => "DELETE",
             Login
@@ -188,13 +193,16 @@ impl HttpCall {
                 id.as_str(),
                 message.as_str()
             ),
+            SystemState => "/system/state".into(),
         }
     }
 
     pub fn max_body(&self) -> usize {
         use HttpCall::*;
         match self {
-            ListConversations | ListAgents | GetMessages { .. } => MAX_LIST_BODY_BYTES,
+            ListConversations | ListAgents | GetMessages { .. } | SystemState => {
+                MAX_LIST_BODY_BYTES
+            }
             _ => MAX_BODY_BYTES,
         }
     }
@@ -550,6 +558,7 @@ mod tests {
                 true,
                 true,
             ),
+            (HttpCall::SystemState, "GET", "/system/state", true, false),
         ];
         for (call, method, path, auth, stream) in cases {
             assert_eq!(
@@ -564,7 +573,10 @@ mod tests {
             );
             let list = matches!(
                 call,
-                HttpCall::ListConversations | HttpCall::ListAgents | HttpCall::GetMessages { .. }
+                HttpCall::ListConversations
+                    | HttpCall::ListAgents
+                    | HttpCall::GetMessages { .. }
+                    | HttpCall::SystemState
             );
             let max = if list {
                 MAX_LIST_BODY_BYTES

@@ -8,6 +8,26 @@ import Foundation
 /// Swift app it is a plain `String` that is not wiped: never print or log it.
 public typealias WirePassword = String
 
+/// Who is signed in (v9), from the last `/auth/me`.
+public struct WireAccount: Codable, Sendable, Equatable, Hashable {
+	public let display_name: String
+	public let username: String
+	/// `owner`, `admin`, `member` (may grow).
+	public let role: String
+	/// The home's name; empty when none.
+	public let home: String
+	/// May watch `/system/state`.
+	public let admin: Bool
+
+	public init(display_name: String, username: String, role: String, home: String, admin: Bool) {
+		self.display_name = display_name
+		self.username = username
+		self.role = role
+		self.home = home
+		self.admin = admin
+	}
+}
+
 public enum WireActionRefusal: String, Codable, Sendable, Equatable, Hashable {
 	case agentNotAllowed = "agent_not_allowed"
 	case notReady = "not_ready"
@@ -141,11 +161,13 @@ public enum WireMic: String, Codable, Sendable, Equatable, Hashable {
 	case unknown
 }
 
+/// `reconnecting` (v9): only `WireStatus::orchestrator` uses it.
 public enum WireService: String, Codable, Sendable, Equatable, Hashable {
 	case unknown
 	case up
 	case degraded
 	case down
+	case reconnecting
 }
 
 public enum WireNotice: String, Codable, Sendable, Equatable, Hashable {
@@ -455,8 +477,12 @@ public struct WireStatus: Codable, Sendable, Equatable, Hashable {
 	public let transcriber: WireService
 	public let tts: WireService
 	public let read_only: Bool
+	/// v9: `null` until `/auth/me` answered.
+	public let account: WireAccount?
+	/// v9: OpenClaw (`up`, `reconnecting`, `down`), `unknown` while nobody watches the state.
+	public let orchestrator: WireService
 
-	public init(link: String, phase: WirePhase, gateway: WireGateway?, sessions: Int, turns_completed: Int, boot_mode: String, peer_check: WirePeerCheck, transcriber: WireService, tts: WireService, read_only: Bool) {
+	public init(link: String, phase: WirePhase, gateway: WireGateway?, sessions: Int, turns_completed: Int, boot_mode: String, peer_check: WirePeerCheck, transcriber: WireService, tts: WireService, read_only: Bool, account: WireAccount?, orchestrator: WireService) {
 		self.link = link
 		self.phase = phase
 		self.gateway = gateway
@@ -467,6 +493,29 @@ public struct WireStatus: Codable, Sendable, Equatable, Hashable {
 		self.transcriber = transcriber
 		self.tts = tts
 		self.read_only = read_only
+		self.account = account
+		self.orchestrator = orchestrator
+	}
+}
+
+/// `too_large`: did not fit one frame; `unavailable`: no answer, 5xx or an odd body (both: the
+/// next read tries again); `forbidden`: 401/403 or no longer an administrator, the watch
+/// stopped.
+public enum WireSystemStateError: String, Codable, Sendable, Equatable, Hashable {
+	case tooLarge = "too_large"
+	case unavailable
+	case forbidden
+}
+
+/// One read of `/system/state`: exactly one of `json` (the gateway's JSON object as text, to
+/// be parsed again by the app) and `error` is set.
+public struct WireSystemState: Codable, Sendable, Equatable, Hashable {
+	public let json: String?
+	public let error: WireSystemStateError?
+
+	public init(json: String?, error: WireSystemStateError?) {
+		self.json = json
+		self.error = error
 	}
 }
 
@@ -535,6 +584,15 @@ public struct WireTurn: Codable, Sendable, Equatable, Hashable {
 	}
 }
 
+/// `watch_system_state` (request) and `system_state_watch` (its answer).
+public struct WireWatchSystemState: Codable, Sendable, Equatable, Hashable {
+	public let on: Bool
+
+	public init(on: Bool) {
+		self.on = on
+	}
+}
+
 public struct WireWithdraw: Codable, Sendable, Equatable, Hashable {
 	public let message_id: String
 
@@ -565,6 +623,7 @@ public enum WireRequest: Codable, Sendable, Equatable, Hashable {
 	case setNotifyDevice(WireSetNotifyDevice)
 	case listen(WireListen)
 	case stopListening
+	case watchSystemState(WireWatchSystemState)
 
 	enum CodingKeys: String, CodingKey, Codable {
 		case hello,
@@ -587,7 +646,8 @@ public enum WireRequest: Codable, Sendable, Equatable, Hashable {
 			loadOlder = "load_older",
 			setNotifyDevice = "set_notify_device",
 			listen,
-			stopListening = "stop_listening"
+			stopListening = "stop_listening",
+			watchSystemState = "watch_system_state"
 	}
 
 	private enum ContainerCodingKeys: String, CodingKey {
@@ -683,6 +743,11 @@ public enum WireRequest: Codable, Sendable, Equatable, Hashable {
 			case .stopListening:
 				self = .stopListening
 				return
+			case .watchSystemState:
+				if let content = try? container.decode(WireWatchSystemState.self, forKey: .data) {
+					self = .watchSystemState(content)
+					return
+				}
 			}
 		}
 		throw DecodingError.typeMismatch(WireRequest.self, DecodingError.Context(codingPath: decoder.codingPath, debugDescription: "Wrong type for WireRequest"))
@@ -744,6 +809,9 @@ public enum WireRequest: Codable, Sendable, Equatable, Hashable {
 			try container.encode(content, forKey: .data)
 		case .stopListening:
 			try container.encode(CodingKeys.stopListening, forKey: .type)
+		case .watchSystemState(let content):
+			try container.encode(CodingKeys.watchSystemState, forKey: .type)
+			try container.encode(content, forKey: .data)
 		}
 	}
 }
@@ -778,6 +846,8 @@ public enum WireResponse: Codable, Sendable, Equatable, Hashable {
 	case actionRefused(WireActionRefused)
 	case listenStarted
 	case listenStopped
+	case systemStateWatch(WireWatchSystemState)
+	case systemState(WireSystemState)
 
 	enum CodingKeys: String, CodingKey, Codable {
 		case hello,
@@ -808,7 +878,9 @@ public enum WireResponse: Codable, Sendable, Equatable, Hashable {
 			notifyDeviceSet = "notify_device_set",
 			actionRefused = "action_refused",
 			listenStarted = "listen_started",
-			listenStopped = "listen_stopped"
+			listenStopped = "listen_stopped",
+			systemStateWatch = "system_state_watch",
+			systemState = "system_state"
 	}
 
 	private enum ContainerCodingKeys: String, CodingKey {
@@ -936,6 +1008,16 @@ public enum WireResponse: Codable, Sendable, Equatable, Hashable {
 			case .listenStopped:
 				self = .listenStopped
 				return
+			case .systemStateWatch:
+				if let content = try? container.decode(WireWatchSystemState.self, forKey: .data) {
+					self = .systemStateWatch(content)
+					return
+				}
+			case .systemState:
+				if let content = try? container.decode(WireSystemState.self, forKey: .data) {
+					self = .systemState(content)
+					return
+				}
 			}
 		}
 		throw DecodingError.typeMismatch(WireResponse.self, DecodingError.Context(codingPath: decoder.codingPath, debugDescription: "Wrong type for WireResponse"))
@@ -1017,6 +1099,12 @@ public enum WireResponse: Codable, Sendable, Equatable, Hashable {
 			try container.encode(CodingKeys.listenStarted, forKey: .type)
 		case .listenStopped:
 			try container.encode(CodingKeys.listenStopped, forKey: .type)
+		case .systemStateWatch(let content):
+			try container.encode(CodingKeys.systemStateWatch, forKey: .type)
+			try container.encode(content, forKey: .data)
+		case .systemState(let content):
+			try container.encode(CodingKeys.systemState, forKey: .type)
+			try container.encode(content, forKey: .data)
 		}
 	}
 }

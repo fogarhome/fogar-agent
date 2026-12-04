@@ -139,7 +139,7 @@ actor StandIn {
             sessions: phase == .ready ? 3 : 0, turns_completed: 7,
             boot_mode: options.boot, peer_check: options.peer,
             transcriber: phase == .ready ? sim.transcriber : .unknown, tts: phase == .ready ? sim.tts : .unknown,
-            read_only: sim.soloLectura)
+            read_only: sim.soloLectura, account: nil, orchestrator: .unknown)
     }
 
     func set(link: String) async {
@@ -227,7 +227,7 @@ actor StandIn {
             return .reconnecting
         case .subscribeConversation, .sendText, .captureStart, .captureEnd, .cancelTurn,
              .requestMicPermission, .listConversations, .openConversation, .newConversation,
-             .withdraw, .loadOlder, .setNotifyDevice, .listen, .stopListening:
+             .withdraw, .loadOlder, .setNotifyDevice, .listen, .stopListening, .watchSystemState:
             // Like the core: the conversation is strictly for the signed app (no dev opt-in).
             return .refused(WireRefused(reason: "needs the signed Fogar app"))
         }
