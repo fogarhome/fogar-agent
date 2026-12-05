@@ -174,10 +174,22 @@ extension Textos {
         return "Conversación nueva"
     }
 
-    /// One line of at most `max` characters (spaces and line breaks collapsed).
+    /// One line of at most `max` characters (spaces and line breaks collapsed), without control,
+    /// bidi or invisible characters: a message's text named as the app's own (a title).
     static func recorte(_ s: String, max: Int = 40) -> String {
-        let t = s.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+        let unaLinea = s.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+        let t = String(String.UnicodeScalarView(unaLinea.unicodeScalars.filter { !enganoso($0) }))
+            .split(separator: " ").joined(separator: " ")
         return t.count > max ? String(t.prefix(max)).trimmingCharacters(in: .whitespaces) + "…" : t
+    }
+
+    /// A control, bidi or invisible format character (UI spoofing): the core's
+    /// `discovery::spoofing`, which cleans the gateway's names and titles.
+    static func enganoso(_ c: Unicode.Scalar) -> Bool {
+        switch c.value {
+        case 0x061C, 0x200B...0x200F, 0x202A...0x202E, 0x2060...0x2069, 0xFEFF: true
+        default: c.properties.generalCategory == .control
+        }
     }
 
     /// The gateway's `last_turn_at` (RFC 3339; its fraction may have nanoseconds, more than

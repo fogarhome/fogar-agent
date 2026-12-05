@@ -1108,6 +1108,15 @@ nonisolated func agenteConversacion(_ registro: Registro, inicial: WireConversat
         #expect(Textos.tituloConversacion(sinTitulo(nil), primerMensaje: " \n ") == "Conversación nueva")
     }
 
+    /// The first message names the conversation as the app's own words: no bidi override, no
+    /// invisible or control characters (like the gateway's names, cleaned by the core).
+    @Test func primerMensajeSinCaracteresEnganosos() {
+        #expect(Textos.tituloConversacion(sinTitulo(nil), primerMensaje: "Coc\u{202E}ina \u{200B} falsa\u{0}\u{FEFF}")
+            == "Cocina falsa")
+        #expect(Textos.tituloConversacion(sinTitulo(nil), primerMensaje: "\u{2066}\u{200B}") == "Conversación nueva")
+        #expect(Textos.recorte("café ñandú 🙂") == "café ñandú 🙂", "ordinary text stays")
+    }
+
     @Test func elDiaDelUltimoTurno() {
         // The gateway's own format (nanoseconds) and the plain one.
         #expect(Textos.tituloConversacion(sinTitulo("2026-11-27T10:00:00.000000007+00:00"), zona: utc)
