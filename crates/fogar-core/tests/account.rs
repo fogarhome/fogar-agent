@@ -853,14 +853,15 @@ async fn discover_finds_gateways_on_tailnet_peers() {
     assert!(rig.agent.shutdown(Duration::from_secs(4)).await.clean);
 }
 
-/// 5.1 §0 step 3: a named peer is probed at `https://<name>` and `http://<ip>` at once
-/// (`https` wins when both answer); a peer without a usable name, by IP over `http`. Clear text
-/// goes only to the IP Tailscale reported, never to a name (a LAN resolver could answer it).
+/// §0 step 3 (5.2.1): a named peer is probed at `https://<name>` on 8444, 8445, 9443, 10443,
+/// 18443, 443, 8443 and 8004 and at `http://<ip>`, all at once; the first of that list that
+/// answers wins. A peer without a usable name, by IP over `http`. Clear text goes only to the IP
+/// Tailscale reported, never to a name (a LAN resolver could answer it).
 #[tokio::test(start_paused = true)]
 async fn discover_probes_tailnet_names_over_https_then_http() {
     let mut b = signed_out();
     b.http_addrs = vec![
-        // HTTPS-only (plain HTTP answers 400 on 5.1 with `access setup`): found by name.
+        // HTTPS-only on 8004 (5.1 `access setup`, plain HTTP answers 400): found by name.
         "https://green-house.tail1234.ts.net:8004",
         // Both answer: listed once, as https.
         "https://both.tail1234.ts.net:8004",
@@ -871,6 +872,13 @@ async fn discover_probes_tailnet_names_over_https_then_http() {
         "100.64.0.13:8004",
         // "Use Tailscale DNS" off: the name does not resolve, the IP serves plain http.
         "100.64.0.14:8004",
+        // 5.2.1 `access setup`: the first free of 8444…
+        "https://new.tail1234.ts.net:8445",
+        // An old serve left on 443 (5.2.0) and the new one on 8444: the spec's order wins.
+        "https://moved.tail1234.ts.net:443",
+        "https://moved.tail1234.ts.net:8444",
+        // 5.2.0 on 443 only.
+        "https://v520.tail1234.ts.net:443",
     ];
     b.tailnet = FakeTailnet::with_named_peers(&[
         ("100.64.0.10", Some("green-house.tail1234.ts.net.")),
@@ -878,6 +886,9 @@ async fn discover_probes_tailnet_names_over_https_then_http() {
         ("100.64.0.12", Some("old.tail1234.ts.net.")),
         ("100.64.0.13", Some("printer.lan.")),
         ("100.64.0.14", Some("ghost.tail1234.ts.net.")),
+        ("100.64.0.15", Some("new.tail1234.ts.net.")),
+        ("100.64.0.16", Some("moved.tail1234.ts.net.")),
+        ("100.64.0.17", Some("v520.tail1234.ts.net.")),
     ]);
     let budget = b.cfg.tailnet_timeout + b.cfg.probe_timeout;
     let rig = b.start();
@@ -898,6 +909,9 @@ async fn discover_probes_tailnet_names_over_https_then_http() {
             "https://both.tail1234.ts.net:8004",
             "http://100.64.0.13:8004",
             "http://100.64.0.14:8004",
+            "https://new.tail1234.ts.net:8445",
+            "https://moved.tail1234.ts.net:8444",
+            "https://v520.tail1234.ts.net:443",
         ]
     );
     // What the UI shows (no name in the well-known): the host as probed.
@@ -1001,6 +1015,41 @@ async fn discover_survives_a_tailnet_that_never_answers() {
         assert_eq!(found.len(), 1, "this machine is still found");
         assert!(rig.agent.shutdown(Duration::from_secs(4)).await.clean);
     }
+}
+
+/// A full tailnet (32 named peers, 9 addresses each, over `MAX_PROBES_AT_ONCE`) where nothing
+/// answers: the slots' wait counts against each probe, so the call keeps its time bound.
+#[tokio::test(start_paused = true)]
+async fn discover_keeps_its_bound_on_a_full_silent_tailnet() {
+    let mut b = signed_out();
+    let peers: Vec<(String, String)> = (0..32)
+        .map(|i| (format!("100.64.1.{i}"), format!("peer{i}.tail1234.ts.net.")))
+        .collect();
+    let named: Vec<(&str, Option<&str>)> = peers
+        .iter()
+        .map(|(ip, n)| (ip.as_str(), Some(n.as_str())))
+        .collect();
+    b.tailnet = FakeTailnet::with_named_peers(&named);
+    b.routes.set_delayed(
+        "GET",
+        "/.well-known/fogar-gateway",
+        200,
+        r#"{"service":"fogar-gateway","version":"5.4.0"}"#,
+        Duration::from_secs(3600),
+    );
+    let budget = b.cfg.tailnet_timeout + b.cfg.probe_timeout;
+    let rig = b.start();
+    let mut c = client(&rig).await;
+    let r = within(
+        budget + Duration::from_millis(100),
+        c.request(IpcRequest::Discover),
+    )
+    .await;
+    assert!(
+        matches!(r, Some(IpcResponse::Discovered(ref f)) if f.is_empty()),
+        "{r:?}"
+    );
+    assert!(rig.agent.shutdown(Duration::from_secs(4)).await.clean);
 }
 
 #[tokio::test(start_paused = true)]
