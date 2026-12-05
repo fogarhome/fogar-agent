@@ -2671,3 +2671,38 @@ async fn a_state_too_large_for_a_frame_is_read_again_only_later() {
     assert_eq!(reads(&routes), 2, "and again after the long wait");
     a.stop().await;
 }
+
+/// 5.4: the gateway decides with `levels` (`manage` = administrator), whatever the role says;
+/// without `levels` (a 5.3 gateway) the role + `home:admin` rule still applies.
+#[test]
+fn admin_is_what_the_gateway_levels_say() {
+    let me = |json: &str| serde_json::from_str::<Me>(json).unwrap();
+    let with = |base: &str, levels: &str| {
+        let mut v: serde_json::Value = serde_json::from_str(base).unwrap();
+        v["levels"] = serde_json::from_str(levels).unwrap();
+        me(&v.to_string())
+    };
+    // `levels` wins over the role in both directions.
+    assert!(!is_admin(&with(OWNER_ME, r#"["read","operate"]"#)));
+    assert!(is_admin(&with(
+        MEMBER_ME,
+        r#"["read","operate","sensitive","manage"]"#
+    )));
+    // A level this client does not know grants nothing; `null` is a gateway before 5.4.
+    assert!(!is_admin(&with(
+        OWNER_ME,
+        r#"["read","operate","godmode"]"#
+    )));
+    assert!(is_admin(&with(OWNER_ME, "null")));
+    // An odd element keeps the rest of `/auth/me` and grants nothing; `[]` is «no admin».
+    assert!(!is_admin(&with(
+        OWNER_ME,
+        r#"[1,{"manage":true},["manage"]]"#
+    )));
+    assert!(is_admin(&with(MEMBER_ME, r#"[1,"manage"]"#)));
+    assert!(!is_admin(&with(OWNER_ME, "[]")));
+    // No `levels` at all (5.3): the old rule.
+    assert!(is_admin(&me(OWNER_ME)));
+    assert!(!is_admin(&me(MEMBER_ME)));
+    assert!(!is_admin(&me(ADMIN_NO_SCOPE_ME)));
+}

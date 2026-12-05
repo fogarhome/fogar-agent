@@ -144,9 +144,17 @@ fn system_state(body: &[u8]) -> Option<(String, ServiceState)> {
     Some((text, orchestrator_state(&v)))
 }
 
-/// Owner (`owner`/`admin`) with `home:admin` granted to this device.
+/// The gateway decides (5.4): `manage` among `levels` (anything else in the list grants
+/// nothing). A gateway before 5.4 sends no `levels`: then owner/admin with `home:admin` granted
+/// to this device, its rule then.
 fn is_admin(me: &Me) -> bool {
-    matches!(me.user.role.as_str(), "owner" | "admin") && me.scopes.contains(&Scope::HomeAdmin)
+    match &me.levels {
+        Some(levels) => levels.iter().any(|l| l == "manage"),
+        None => {
+            matches!(me.user.role.as_str(), "owner" | "admin")
+                && me.scopes.contains(&Scope::HomeAdmin)
+        }
+    }
 }
 
 /// The status block of `me`, each field bounded like an id (gateway text).
@@ -1721,8 +1729,10 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
                     let changed = c.forget_running();
                     ((), changed)
                 });
-                // A scope granted meanwhile shows on `/auth/me` (once per resync, only then).
-                if st.write_denied {
+                // A scope granted meanwhile shows on `/auth/me` (once per resync, only then); an
+                // administrator asks too: a role taken away cuts `/events` and must stop the
+                // home's state (`on_me`).
+                if st.write_denied || st.admin == Some(true) {
                     self.refresh_me(st);
                 }
                 self.refresh_agents(st);

@@ -117,6 +117,11 @@ pub struct Me {
     pub scopes: Vec<Scope>,
     #[serde(default)]
     pub notify_client_id: Option<String>,
+    /// The levels this person can use with this device (5.4, §0 «Quién ve qué»: `read` <
+    /// `operate` < `sensitive` < `manage`, `manage` = the whole home). Kept as raw JSON so an
+    /// odd element never costs the rest of `/auth/me`. `None`: a gateway before 5.4.
+    #[serde(default)]
+    pub levels: Option<Vec<Value>>,
 }
 
 /// `PATCH /auth/me`: choose this person's notification device (`422 invalid_notify_device`).

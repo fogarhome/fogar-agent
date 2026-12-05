@@ -1020,6 +1020,8 @@ impl State {
             "home": {"id": "h-1", "name": "Casa"},
             "scopes": scopes,
             "notify_client_id": self.notify,
+            // 5.4: a member never gets `sensitive`/`manage`.
+            "levels": ["read", "operate"],
         })
     }
 
