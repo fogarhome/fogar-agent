@@ -279,9 +279,20 @@ private struct Pendientes: View {
 
     private func filas(_ l: [WireMessage]) -> some View {
         VStack(spacing: 0) {
-            ForEach(l, id: \.self) { m in FilaPendiente(mensaje: m) }
+            ForEach(l.enumerated().map { IdFila($0.offset, $0.element) }) { f in FilaPendiente(mensaje: f.mensaje) }
         }
         .animation(reduce ? nil : .easeOut(duration: Medida.base), value: l.map(\.id))
+    }
+
+    /// A row keeps its identity while its text or state changes: the gateway's id, or its place
+    /// when it has none.
+    private struct IdFila: Identifiable {
+        let id: String
+        let mensaje: WireMessage
+        init(_ i: Int, _ m: WireMessage) {
+            id = m.id.isEmpty ? "#\(i)" : m.id
+            mensaje = m
+        }
     }
 }
 
