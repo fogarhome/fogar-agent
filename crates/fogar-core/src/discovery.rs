@@ -8,21 +8,58 @@ use crate::{
 };
 use fogar_ports::{
     clock::Clock,
-    gateway::{DEFAULT_GATEWAY_PORT, GatewayAddr},
+    gateway::{DEFAULT_GATEWAY_PORT, GatewayAddr, Scheme},
     gateway_http::{GatewayHttp, HttpCall, HttpError},
     ipc::GatewayCandidate,
     tailnet::{MAX_TAILNET_PEERS, TailnetPeers},
 };
 use fogar_proto::pairing::WellKnown;
-use std::net::SocketAddr;
+use std::{
+    collections::VecDeque,
+    net::SocketAddr,
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
+};
 use tokio::task::JoinSet;
 
 /// `service` values of a Fogar gateway (before and after the jota -> fogar rename).
 const FOGAR_SERVICES: [&str; 2] = ["fogar-gateway", "jota-gateway"];
 /// Same-machine gateway (spec §0 step 2).
 const LOCAL_GATEWAY: &str = "127.0.0.1:8004";
+/// HTTPS ports of a tailnet peer, in the spec's order (5.2.1 §0 step 3): `fogar-gw access
+/// setup` takes the first free of 8444…18443 (5.2.1), 443 or 8443 before (5.2.0), 8004 in 5.1.
+const TAILNET_HTTPS_PORTS: [u16; 8] = [8444, 8445, 9443, 10443, 18443, 443, 8443, 8004];
+/// The order tailnet probes START in (not preference: a peer's winner is still its best place
+/// in `TAILNET_HTTPS_PORTS`): the ports gateways really serve first (8444 of 5.2.1, 443 and
+/// 8004 of 5.2.0 and 5.1, 8443), the IP over `http` right after 8444, the fallbacks
+/// `access setup` only takes when 8444 is busy last. A silent peer holds a worker for the
+/// whole `probe_timeout`, so with many silent peers the last of this order go unprobed.
+const TAILNET_START_ORDER: [u16; 8] = [8444, 443, 8004, 8443, 8445, 9443, 10443, 18443];
+/// Tailnet probes running at once in one discovery: 32 peers × 9 addresses would be 288
+/// sockets, over the 256 open files a macOS agent gets by default. They take every peer's
+/// addresses in `start` order (see `TAILNET_START_ORDER`), so silent peers cannot starve the
+/// others' likely addresses; what is left when `probe_timeout` ends is not probed.
+const MAX_PROBES_AT_ONCE: usize = 64;
 /// Longest gateway-supplied label we keep (names, versions, ids).
 const MAX_LABEL_CHARS: usize = 128;
+
+/// When a tailnet address starts (lower first): its IP over `http` second, its name over
+/// `https` by `TAILNET_START_ORDER`.
+fn start(addr: &GatewayAddr) -> usize {
+    match addr.scheme() {
+        Scheme::Plain => 1,
+        Scheme::Tls => match TAILNET_START_ORDER.iter().position(|&p| p == addr.port()) {
+            Some(0) => 0,
+            Some(p) => p + 1,
+            None => TAILNET_START_ORDER.len() + 1,
+        },
+    }
+}
+
+/// A lock that ignores poisoning: nothing panics while these are held, and a lost queue or
+/// result list would silently hide every gateway.
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 /// Gateway-supplied text shown in the UI and stored in the account: no control, bidi or
 /// invisible format characters (UI spoofing), at most `MAX_LABEL_CHARS`.
@@ -87,35 +124,59 @@ impl<C: Clock, H: GatewayHttp, T: TailnetPeers> Account<C, H, T> {
             .unwrap_or(Probe::Unreachable)
     }
 
-    /// The addresses of one candidate, probed at once (one `probe_timeout`): the first that is a
-    /// Fogar wins (`https` by name before `http` by IP for a tailnet peer, client-protocol 5.1
-    /// §0 step 3).
-    async fn probe_any(&self, addrs: Vec<GatewayAddr>) -> Option<(GatewayAddr, WellKnown)> {
-        let (first, second) = match addrs.as_slice() {
-            [a] => (self.probe(a).await, Probe::Unreachable),
-            [a, b] => tokio::join!(self.probe(a), self.probe(b)),
-            _ => return None,
-        };
-        [first, second]
-            .into_iter()
-            .zip(addrs)
-            .find_map(|(p, a)| match p {
-                Probe::Fogar(wk) => Some((a, wk)),
-                _ => None,
-            })
+    /// The tailnet addresses (`Item`, in start order), probed by
+    /// `MAX_PROBES_AT_ONCE` workers for at most `probe_timeout`; dropping the workers (time up,
+    /// or this future dropped) aborts what is still running. A peer that already answered with
+    /// a better-ranked address is not probed further. Returns every Fogar that answered.
+    async fn probe_tailnet(&self, items: Vec<Item>) -> Vec<Hit> {
+        let workers_n = MAX_PROBES_AT_ONCE.min(items.len());
+        let queue = Arc::new(Mutex::new(VecDeque::from(items)));
+        let hits: Arc<Mutex<Vec<Hit>>> = Arc::default();
+        let mut workers = JoinSet::new();
+        for _ in 0..workers_n {
+            let (me, queue, hits) = (self.clone(), queue.clone(), hits.clone());
+            workers.spawn(async move {
+                // Each lock is a statement of its own: never held across an `await`.
+                loop {
+                    let Some(item) = lock(&queue).pop_front() else {
+                        break;
+                    };
+                    let settled = lock(&hits)
+                        .iter()
+                        .any(|hit| hit.cand == item.cand && hit.rank < item.rank);
+                    if settled {
+                        continue;
+                    }
+                    if let Probe::Fogar(wk) = me.probe(&item.addr).await {
+                        lock(&hits).push(Hit {
+                            cand: item.cand,
+                            rank: item.rank,
+                            dup: item.dup,
+                            addr: item.addr,
+                            wk,
+                        });
+                    }
+                }
+            });
+        }
+        let all_done = async { while workers.join_next().await.is_some() {} };
+        let _ = deadline(&*self.clock, self.cfg.probe_timeout, all_done).await;
+        drop(workers);
+        std::mem::take(&mut *lock(&hits))
     }
 
     /// Saved address, this machine, then each tailnet peer (spec §0 steps 1–3; manual entry is
-    /// the UI's). A peer with a `.ts.net` name is probed at `https://<name>:8004` and
-    /// `http://<ip>:8004` at once (5.1: a gateway serving HTTPS on the tailnet refuses plain
-    /// HTTP, and its certificate is for the name; with Tailscale DNS off the name does not
-    /// resolve, and an older gateway is still found by IP); a peer without one, by IP over
-    /// `http`. The tailnet is asked only for a `SameSigner` app (`with_tailnet`): only it may
-    /// sign in, and it keeps uid-only peers from making the agent run a child process. Every
-    /// candidate is probed at once (at most `MAX_TAILNET_PEERS + 2` tasks and twice that many
-    /// HTTP calls, see `queues`); the first two start before the tailnet answers, so the whole
-    /// call takes at most `tailnet_timeout + probe_timeout`. Every Fogar that answers is returned, in that
-    /// order, with the address that answered.
+    /// the UI's). A peer with a `.ts.net` name is probed at `https://<name>:<port>` for each of
+    /// `TAILNET_HTTPS_PORTS` and at `http://<ip>:8004`, in parallel, and the first of that list
+    /// that is a Fogar wins (a gateway serving HTTPS on the tailnet refuses plain HTTP, and its
+    /// certificate is for the name; with Tailscale DNS off the name does not resolve, and an
+    /// older gateway is still found by IP); a peer without one, by IP over `http`. The tailnet
+    /// is asked only for a `SameSigner` app (`with_tailnet`): only it may sign in, and it keeps
+    /// uid-only peers from making the agent run a child process. The saved address and this
+    /// machine start before the tailnet answers; the tailnet's addresses go through
+    /// `probe_tailnet` (see `queues`), so the whole call takes at most
+    /// `tailnet_timeout + probe_timeout`. Every Fogar that answers is returned, in that order,
+    /// with the address that answered.
     pub(crate) async fn discover(&self, with_tailnet: bool) -> Vec<GatewayCandidate> {
         let saved = load(&*self.secrets)
             .ok()
@@ -124,70 +185,103 @@ impl<C: Clock, H: GatewayHttp, T: TailnetPeers> Account<C, H, T> {
         let saved_host = saved.as_ref().map(|a| a.host().to_owned());
         let local = GatewayAddr::parse(LOCAL_GATEWAY).ok();
         // Dropped with this future (agent shutdown): aborts every probe still running.
-        let mut probes = JoinSet::new();
-        let mut seen: Vec<GatewayAddr> = Vec::with_capacity(2 * MAX_TAILNET_PEERS + 2);
-        let mut next = 0;
-        // `dup`: a tailnet peer that is the saved gateway (by IP or name), listed only when the
-        // saved address itself did not answer (e.g. it is http and the gateway now wants https).
-        let mut start = |addrs: Vec<GatewayAddr>, dup: bool, probes: &mut JoinSet<_>| {
-            let addrs: Vec<_> = addrs.into_iter().filter(|a| !seen.contains(a)).collect();
-            if addrs.is_empty() {
-                return;
-            }
-            seen.extend(addrs.iter().cloned());
-            let (i, me) = (next, self.clone());
-            next += 1;
-            probes.spawn(async move { (i, dup, me.probe_any(addrs).await) });
-        };
+        let mut first = JoinSet::new();
+        let mut seen: Vec<GatewayAddr> =
+            Vec::with_capacity((TAILNET_HTTPS_PORTS.len() + 1) * MAX_TAILNET_PEERS + 2);
         for addr in saved.into_iter().chain(local) {
-            start(vec![addr], false, &mut probes);
+            if seen.contains(&addr) {
+                continue;
+            }
+            seen.push(addr.clone());
+            let (cand, me) = (seen.len() - 1, self.clone());
+            first.spawn(async move { (cand, me.probe(&addr).await, addr) });
         }
+        let mut hits = Vec::new();
         if with_tailnet && self.tailnet.capabilities().is_available() {
             let peers = deadline(&*self.clock, self.cfg.tailnet_timeout, self.tailnet.peers())
                 .await
                 .and_then(Result::ok)
                 .unwrap_or_default();
+            let mut items = Vec::new();
             // The adapter promises the cap; the core does not rely on it.
-            for peer in peers.into_iter().take(MAX_TAILNET_PEERS) {
+            for (k, peer) in peers.into_iter().take(MAX_TAILNET_PEERS).enumerate() {
+                // `dup`: a tailnet peer that is the saved gateway (by IP or name), listed only
+                // when the saved address itself did not answer (e.g. it is http and the gateway
+                // now wants https).
                 let dup = saved_host
                     .as_deref()
                     .is_some_and(|h| h.parse() == Ok(peer.ip()) || Some(h) == peer.dns_name());
                 // Clear text only to the IP Tailscale reported (`secure_enough` checks it
                 // against the peer list), never to a name a LAN resolver could answer.
                 let by_ip = SocketAddr::new(peer.ip(), DEFAULT_GATEWAY_PORT).to_string();
-                let addrs = peer
+                let addrs: Vec<GatewayAddr> = peer
                     .dns_name()
-                    .map(|n| format!("https://{n}:{DEFAULT_GATEWAY_PORT}"))
                     .into_iter()
+                    .flat_map(|n| TAILNET_HTTPS_PORTS.map(|p| format!("https://{n}:{p}")))
                     .chain([by_ip])
                     .filter_map(|a| GatewayAddr::parse(&a).ok())
+                    .filter(|a| !seen.contains(a))
                     .collect();
-                start(addrs, dup, &mut probes);
-            }
-        }
-        let mut found = Vec::new();
-        while let Some(r) = probes.join_next().await {
-            if let Ok((i, dup, Some((addr, wk)))) = r {
-                found.push((
-                    i,
+                seen.extend(addrs.iter().cloned());
+                // After the saved address and this machine (`cand` 0 and 1).
+                let cand = 2 + k;
+                items.extend(addrs.into_iter().enumerate().map(|(rank, addr)| Item {
+                    start: start(&addr),
+                    rank,
+                    cand,
                     dup,
-                    GatewayCandidate::new(
-                        addr.to_string(),
-                        // 5.0 dropped `name` from the well-known: show the host as probed.
-                        label(wk.name.unwrap_or_else(|| addr.host().to_owned())),
-                        label(wk.version),
-                    ),
-                ));
+                    addr,
+                }));
+            }
+            items.sort_by_key(|it| (it.start, it.cand));
+            hits = self.probe_tailnet(items).await;
+        }
+        while let Some(r) = first.join_next().await {
+            if let Ok((cand, Probe::Fogar(wk), addr)) = r {
+                hits.push(Hit {
+                    cand,
+                    rank: 0,
+                    dup: false,
+                    addr,
+                    wk,
+                });
             }
         }
-        found.sort_by_key(|(i, ..)| *i);
-        let saved_found = saved_host.is_some() && found.first().is_some_and(|(i, ..)| *i == 0);
-        found
-            .into_iter()
-            .filter(|(_, dup, _)| !(saved_found && *dup))
-            .map(|(.., c)| c)
+        // One per candidate, its best-ranked address; candidates in order.
+        hits.sort_by_key(|h| (h.cand, h.rank));
+        hits.dedup_by_key(|h| h.cand);
+        let saved_found = saved_host.is_some() && hits.first().is_some_and(|h| h.cand == 0);
+        hits.into_iter()
+            .filter(|h| !(saved_found && h.dup))
+            .map(|Hit { addr, wk, .. }| {
+                GatewayCandidate::new(
+                    addr.to_string(),
+                    // 5.0 dropped `name` from the well-known: show the host as probed.
+                    label(wk.name.unwrap_or_else(|| addr.host().to_owned())),
+                    label(wk.version),
+                )
+            })
             .collect()
     }
+}
+
+/// One tailnet address to probe: when it starts (`start`, see `MAX_PROBES_AT_ONCE`), its `rank`
+/// in its peer's list (0 = most wanted) and the candidate (`cand`) it belongs to.
+struct Item {
+    start: usize,
+    rank: usize,
+    cand: usize,
+    dup: bool,
+    addr: GatewayAddr,
+}
+
+/// A Fogar that answered.
+struct Hit {
+    cand: usize,
+    rank: usize,
+    dup: bool,
+    addr: GatewayAddr,
+    wk: WellKnown,
 }
 
 #[cfg(test)]

@@ -85,13 +85,17 @@ pub(crate) struct RigBuilder<L: GatewayLink> {
     /// Host names resolve to a LAN IP: like the host adapter, every call carrying a secret to a
     /// name is `Refused` (discovery still answers).
     pub(crate) names_resolve_to_lan: bool,
+    /// Hosts (names or IPs) where nothing ever answers: a request to them never completes
+    /// (a peer listed online that drops packets).
+    pub(crate) silent_hosts: Vec<String>,
 }
 
 /// Several `FakeGatewayHttp`s, one per address (discovery may find more than one gateway).
 /// An unknown address goes to the first one: it applies the cleartext policy, then answers
-/// `Unreachable`. `http_addrs` must not be empty. The flag: `names_resolve_to_lan`.
+/// `Unreachable`. `http_addrs` must not be empty. Then `names_resolve_to_lan` and the silent
+/// hosts.
 #[derive(Debug)]
-pub(crate) struct MultiHttp(Vec<FakeGatewayHttp>, bool);
+pub(crate) struct MultiHttp(Vec<FakeGatewayHttp>, bool, Vec<String>);
 
 impl MultiHttp {
     fn pick(&self, addr: &GatewayAddr) -> &FakeGatewayHttp {
@@ -115,6 +119,9 @@ impl GatewayHttp for MultiHttp {
             && !matches!(call, HttpCall::WellKnown | HttpCall::WellKnownLegacy)
         {
             return Err(HttpError::Refused);
+        }
+        if self.2.iter().any(|h| h == addr.host()) {
+            return std::future::pending().await;
         }
         self.pick(addr).request(addr, call, token, body).await
     }
@@ -158,6 +165,7 @@ impl<L: GatewayLink + Clone> RigBuilder<L> {
             http_addrs: vec![GW_ADDR],
             tailnet: FakeTailnet::unsupported(),
             names_resolve_to_lan: false,
+            silent_hosts: Vec::new(),
         }
     }
 
@@ -184,6 +192,7 @@ impl<L: GatewayLink + Clone> RigBuilder<L> {
                     })
                     .collect(),
                 self.names_resolve_to_lan,
+                self.silent_hosts,
             ),
             tailnet: self.tailnet,
             secrets: self.secrets.clone(),
