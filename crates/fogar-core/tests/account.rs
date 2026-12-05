@@ -1017,26 +1017,29 @@ async fn discover_survives_a_tailnet_that_never_answers() {
     }
 }
 
-/// A full tailnet (32 named peers, 9 addresses each, over `MAX_PROBES_AT_ONCE`) where nothing
-/// answers: the slots' wait counts against each probe, so the call keeps its time bound.
+/// A full tailnet (32 named peers, 9 addresses each, over `MAX_PROBES_AT_ONCE`) whose first
+/// 20 peers drop every packet: the call keeps its time bound, and the silent peers do not
+/// starve the others: the last peer is still found by IP and another one on 8444.
 #[tokio::test(start_paused = true)]
 async fn discover_keeps_its_bound_on_a_full_silent_tailnet() {
     let mut b = signed_out();
     let peers: Vec<(String, String)> = (0..32)
-        .map(|i| (format!("100.64.1.{i}"), format!("peer{i}.tail1234.ts.net.")))
+        .map(|i| (format!("100.64.1.{i}"), format!("peer{i}.tail1234.ts.net")))
         .collect();
+    b.silent_hosts = peers
+        .iter()
+        .take(20)
+        .flat_map(|(ip, name)| [ip.clone(), name.clone()])
+        .collect();
+    let dotted: Vec<String> = peers.iter().map(|(_, n)| format!("{n}.")).collect();
     let named: Vec<(&str, Option<&str>)> = peers
         .iter()
-        .map(|(ip, n)| (ip.as_str(), Some(n.as_str())))
+        .zip(&dotted)
+        .map(|((ip, _), n)| (ip.as_str(), Some(n.as_str())))
         .collect();
     b.tailnet = FakeTailnet::with_named_peers(&named);
-    b.routes.set_delayed(
-        "GET",
-        "/.well-known/fogar-gateway",
-        200,
-        r#"{"service":"fogar-gateway","version":"5.4.0"}"#,
-        Duration::from_secs(3600),
-    );
+    // An old gateway by IP on the last peer, a 5.2.1 one on peer 25.
+    b.http_addrs = vec!["100.64.1.31:8004", "https://peer25.tail1234.ts.net:8444"];
     let budget = b.cfg.tailnet_timeout + b.cfg.probe_timeout;
     let rig = b.start();
     let mut c = client(&rig).await;
@@ -1045,9 +1048,16 @@ async fn discover_keeps_its_bound_on_a_full_silent_tailnet() {
         c.request(IpcRequest::Discover),
     )
     .await;
-    assert!(
-        matches!(r, Some(IpcResponse::Discovered(ref f)) if f.is_empty()),
-        "{r:?}"
+    let Some(IpcResponse::Discovered(found)) = r else {
+        panic!("{r:?}")
+    };
+    let addrs: Vec<&str> = found.iter().map(|g| g.address.as_str()).collect();
+    assert_eq!(
+        addrs,
+        [
+            "https://peer25.tail1234.ts.net:8444",
+            "http://100.64.1.31:8004"
+        ]
     );
     assert!(rig.agent.shutdown(Duration::from_secs(4)).await.clean);
 }
