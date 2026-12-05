@@ -200,17 +200,24 @@ extension Textos {
            let fin = t[punto...].dropFirst().firstIndex(where: { !$0.isNumber }) {
             t.removeSubrange(punto..<fin)
         }
-        return ISO8601DateFormatter().date(from: t)
+        return lectorFecha.date(from: t)
     }
+
+    private static let lectorFecha = ISO8601DateFormatter()
 
     /// «27 de noviembre».
     static func dia(_ d: Date, zona: TimeZone) -> String {
+        if formatoDia.timeZone != zona { formatoDia.timeZone = zona }
+        return formatoDia.string(from: d)
+    }
+
+    /// Main actor only (the module's default isolation): its zone changes per call.
+    private static let formatoDia: DateFormatter = {
         let f = DateFormatter()
         f.locale = Locale(identifier: "es_ES")
-        f.timeZone = zona
         f.dateFormat = "d 'de' MMMM"
-        return f.string(from: d)
-    }
+        return f
+    }()
 
     /// Over the pending messages, above the box.
     static let pendientesCabecera = "En cola: van cuando Fogar termine"

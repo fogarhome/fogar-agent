@@ -6,7 +6,20 @@ import Foundation
 /// engine. Never breaks the view: a line that does not parse stays plain text. Only http(s) links
 /// stay links (anything else keeps its text and loses the link).
 enum RespuestaMarkdown {
+    /// The last replies read, so a render asking two or three times (text, VoiceOver, the listen
+    /// hint, the announcement) parses once per token. Bounded: emptied when full.
+    private static var leidas: [String: AttributedString] = [:]
+    static let leidasMax = 32
+
     static func texto(_ s: String) -> AttributedString {
+        if let a = leidas[s] { return a }
+        let a = leer(s)
+        if leidas.count >= leidasMax { leidas.removeAll(keepingCapacity: true) }
+        leidas[s] = a
+        return a
+    }
+
+    private static func leer(_ s: String) -> AttributedString {
         var lineas: [AttributedString] = []
         var enCodigo = false
         for linea in s.split(separator: "\n", omittingEmptySubsequences: false) {

@@ -56,4 +56,14 @@ import Testing
         #expect(plano("") == "")
         #expect(RespuestaMarkdown.enLinea("\u{0}raro").characters.count >= 4)
     }
+
+    /// Read once per text and kept for a while: the same reply gives the same text, also after the
+    /// small store was emptied.
+    @Test func leidaUnaVez() {
+        let s = "Pon **la luz**"
+        let a = RespuestaMarkdown.texto(s)
+        for n in 0...RespuestaMarkdown.leidasMax { _ = RespuestaMarkdown.texto("relleno \(n)") }
+        #expect(RespuestaMarkdown.texto(s) == a)
+        #expect(plano(s) == "Pon la luz")
+    }
 }
