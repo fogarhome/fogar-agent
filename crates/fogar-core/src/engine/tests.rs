@@ -828,6 +828,10 @@ struct Alone {
     conv: watch::Receiver<ConversationView>,
     /// What the engine asks of the link (`/events?audio=1`).
     audio: watch::Receiver<Option<String>>,
+    /// The account and OpenClaw (IPC v9).
+    status: watch::Receiver<EngineStatus>,
+    /// The home's state reads (IPC v9).
+    system: watch::Receiver<SystemStateFeed>,
     mic: FakeMic,
     speaker: FakeSpeaker,
     stats: Arc<Stats>,
@@ -844,6 +848,8 @@ fn alone(routes: &HttpRoutes) -> Alone {
     let (chat_tx, chat) = watch::channel(Chat::default());
     let (list_tx, _list) = watch::channel(Vec::new());
     let (audio_tx, audio) = watch::channel(None);
+    let (status_tx, status) = watch::channel(EngineStatus::default());
+    let (system_tx, system) = watch::channel((0, None));
     let engine = Engine {
         clock: Arc::new(TestClock::new()),
         cfg: cfg.clone(),
@@ -863,6 +869,8 @@ fn alone(routes: &HttpRoutes) -> Alone {
         chat: chat_tx,
         list: list_tx,
         audio: audio_tx,
+        status: status_tx,
+        system: system_tx,
     };
     let mic = FakeMic::healthy();
     let speaker = FakeSpeaker::healthy();
@@ -877,6 +885,8 @@ fn alone(routes: &HttpRoutes) -> Alone {
         chat,
         conv,
         audio,
+        status,
+        system,
         mic,
         speaker,
         stats,
@@ -1122,6 +1132,8 @@ async fn no_gateway_sequence_opens_the_microphone_or_sounds() {
             chat: chat_tx,
             list: list_tx,
             audio: watch::channel(None).0,
+            status: watch::channel(EngineStatus::default()).0,
+            system: watch::channel((0, None)).0,
         };
         let mic = FakeMic::healthy();
         let speaker = FakeSpeaker::healthy();
@@ -2346,5 +2358,316 @@ async fn the_property_reaches_notify_on() {
     assert!(a.audio.borrow().is_none());
     assert_eq!(a.conv.borrow().notify_device, Some(false));
     assert_eq!(a.speaker.snapshot().opens, 0);
+    a.stop().await;
+}
+
+// ---- IPC v9: the account, the home's state and OpenClaw ----------------------------------
+
+const OWNER_ME: &str = r#"{"user":{"id":"u","username":"sito","display_name":"Sito","role":"owner"},"home":{"id":"h","name":"green-house"},"scopes":["conversations:read","conversations:write","home:read","home:admin"]}"#;
+const MEMBER_ME: &str = r#"{"user":{"id":"u","username":"ana","display_name":"Ana","role":"member"},"home":{"id":"h","name":"green-house"},"scopes":["conversations:read","conversations:write","home:read"]}"#;
+/// An admin whose device was not granted `home:admin` (an old login): not an administrator.
+const ADMIN_NO_SCOPE_ME: &str = r#"{"user":{"id":"u","username":"sito","display_name":"Sito","role":"admin"},"home":null,"scopes":["conversations:write","home:read"]}"#;
+
+fn state_json(orchestrator: &str) -> String {
+    format!(
+        r#"{{"gateway":{{"version":"5.2.1"}},"services":{{"orchestrator":{{"state":"{orchestrator}","last_error":null}}}},"sessions":[]}}"#
+    )
+}
+
+fn reads(routes: &HttpRoutes) -> usize {
+    routes
+        .seen()
+        .iter()
+        .filter(|r| r.method == "GET" && r.path == "/system/state")
+        .count()
+}
+
+impl Alone {
+    /// `WatchSystemState { on: true }` of one connection: its answer and its owner.
+    async fn watch(&self) -> (Result<(), ActionRefusal>, oneshot::Sender<Infallible>) {
+        let (owner_tx, owner) = oneshot::channel();
+        let (tx, rx) = oneshot::channel();
+        self.cmd_tx
+            .send(Command::WatchSystemState { owner, reply: tx })
+            .await
+            .unwrap();
+        (rx.await.unwrap(), owner_tx)
+    }
+    fn last_read(&self) -> Option<SystemStateUpdate> {
+        self.system.borrow().1.clone()
+    }
+    fn orchestrator(&self) -> ServiceState {
+        self.status.borrow().orchestrator
+    }
+}
+
+/// `/auth/me` says who is signed in; an owner with `home:admin` watches the home's state:
+/// one read at a time (a slow gateway never gets two), each `SYSTEM_STATE_EVERY` after the
+/// previous one ended; OpenClaw follows each read; when the last watcher goes the reads stop.
+#[tokio::test(start_paused = true)]
+async fn an_admin_watches_the_state_one_read_at_a_time() {
+    let routes = HttpRoutes::fogar();
+    EventsHub::new().install(&routes);
+    routes.set("GET", "/auth/me", 200, OWNER_ME);
+    let slow = Duration::from_secs(3);
+    routes.set_delayed("GET", "/system/state", 200, state_json("CONNECTED"), slow);
+    let a = alone(&routes);
+    a.in_tx.send(fresh_up()).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let want = AccountInfo::new(
+        "Sito".into(),
+        "sito".into(),
+        "owner".into(),
+        "green-house".into(),
+    )
+    .with_admin(true);
+    assert_eq!(a.status.borrow().account, Some(want));
+    assert_eq!(
+        a.orchestrator(),
+        ServiceState::Unknown,
+        "nobody watches yet"
+    );
+    assert_eq!(reads(&routes), 0, "never read on its own");
+
+    let (r, owner) = a.watch().await;
+    assert_eq!(r, Ok(()));
+    tokio::time::sleep(Duration::from_millis(10)).await;
+    assert_eq!(reads(&routes), 1, "the first watcher reads at once");
+    tokio::time::sleep(slow).await;
+    assert_eq!(
+        a.last_read(),
+        Some(SystemStateUpdate::State(state_json("CONNECTED")))
+    );
+    assert_eq!(a.orchestrator(), ServiceState::Up);
+    // Reads start at ~0, 5.5, 11, 16.5 s (3 s each + 2.5 s apart): never overlapping.
+    let (r2, owner2) = a.watch().await;
+    assert_eq!(r2, Ok(()), "a second connection joins the same reads");
+    tokio::time::sleep(Duration::from_secs(17)).await;
+    assert_eq!(reads(&routes), 4);
+
+    for (state, want) in [
+        ("RECONNECTING", ServiceState::Reconnecting),
+        ("DEGRADED", ServiceState::Down),
+        ("CONNECTED", ServiceState::Up),
+        ("SOMETHING_NEW", ServiceState::Unknown),
+    ] {
+        routes.set("GET", "/system/state", 200, state_json(state));
+        eventually(state, || a.orchestrator() == want).await;
+    }
+
+    drop((owner, owner2));
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    let n = reads(&routes);
+    tokio::time::sleep(Duration::from_secs(30)).await;
+    assert_eq!(reads(&routes), n, "no watcher, no reads");
+    assert_eq!(a.orchestrator(), ServiceState::Unknown);
+    a.stop().await;
+}
+
+/// A member, or an admin without `home:admin` on this device, is not an administrator: the
+/// watch is refused and the gateway is never asked. Before `/auth/me` answered: not ready.
+#[tokio::test(start_paused = true)]
+async fn only_an_administrator_may_watch() {
+    let routes = HttpRoutes::fogar();
+    EventsHub::new().install(&routes);
+    routes.set("GET", "/system/state", 200, state_json("CONNECTED"));
+    let a = alone(&routes);
+    assert_eq!(
+        a.watch().await.0,
+        Err(ActionRefusal::NotReady),
+        "unknown yet"
+    );
+    for (me, role, home) in [
+        (MEMBER_ME, "member", "green-house"),
+        (ADMIN_NO_SCOPE_ME, "admin", ""),
+    ] {
+        routes.set("GET", "/auth/me", 200, me);
+        a.in_tx.send(fresh_up()).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let acc = a.status.borrow().account.clone().unwrap();
+        assert_eq!((acc.role.as_str(), acc.home.as_str()), (role, home));
+        assert!(!acc.admin, "{role}");
+        assert_eq!(
+            a.watch().await.0,
+            Err(ActionRefusal::MissingScope),
+            "{role}"
+        );
+    }
+    tokio::time::sleep(Duration::from_secs(30)).await;
+    assert_eq!(reads(&routes), 0);
+    a.stop().await;
+}
+
+/// 401/403 stop the reads for every watcher (told `Forbidden`); a 5xx or an odd body does not
+/// (told `Unavailable`, read again).
+#[tokio::test(start_paused = true)]
+async fn forbidden_stops_the_reads_and_failures_do_not() {
+    for status in [401, 403] {
+        let routes = HttpRoutes::fogar();
+        EventsHub::new().install(&routes);
+        routes.set("GET", "/auth/me", 200, OWNER_ME);
+        routes.set(
+            "GET",
+            "/system/state",
+            status,
+            r#"{"detail":"missing_scope"}"#,
+        );
+        let a = alone(&routes);
+        a.in_tx.send(fresh_up()).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let (r, _owner) = a.watch().await;
+        assert_eq!(r, Ok(()));
+        eventually("forbidden", || {
+            a.last_read() == Some(SystemStateUpdate::Failed(SystemStateError::Forbidden))
+        })
+        .await;
+        tokio::time::sleep(Duration::from_secs(30)).await;
+        assert_eq!(reads(&routes), 1, "{status}: stopped");
+        assert_eq!(a.orchestrator(), ServiceState::Unknown);
+        a.stop().await;
+    }
+    for (status, body) in [(500, "{}"), (200, "[1,2]"), (200, "not json")] {
+        let routes = HttpRoutes::fogar();
+        EventsHub::new().install(&routes);
+        routes.set("GET", "/auth/me", 200, OWNER_ME);
+        routes.set("GET", "/system/state", status, body);
+        let a = alone(&routes);
+        a.in_tx.send(fresh_up()).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let (r, _owner) = a.watch().await;
+        assert_eq!(r, Ok(()));
+        tokio::time::sleep(Duration::from_secs(6)).await;
+        assert_eq!(
+            a.last_read(),
+            Some(SystemStateUpdate::Failed(SystemStateError::Unavailable)),
+            "{status} {body}"
+        );
+        assert_eq!(reads(&routes), 3, "{status} {body}: read again");
+        a.stop().await;
+    }
+}
+
+/// Signing out stops the reads (watchers told `Forbidden`) and forgets the account; offline
+/// the reads wait for the link (OpenClaw unknown meanwhile).
+#[tokio::test(start_paused = true)]
+async fn sign_out_and_offline_stop_the_reads() {
+    let routes = HttpRoutes::fogar();
+    EventsHub::new().install(&routes);
+    routes.set("GET", "/auth/me", 200, OWNER_ME);
+    routes.set("GET", "/system/state", 200, state_json("RECONNECTING"));
+    let a = alone(&routes);
+    a.in_tx.send(fresh_up()).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let (r, _owner) = a.watch().await;
+    assert_eq!(r, Ok(()));
+    eventually("reconnecting", || {
+        a.orchestrator() == ServiceState::Reconnecting
+    })
+    .await;
+    a.in_tx.send(Inbound::Down).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    let offline = reads(&routes);
+    assert_eq!(a.orchestrator(), ServiceState::Unknown, "offline");
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    assert_eq!(reads(&routes), offline, "no read while offline");
+    a.in_tx.send(up(true)).await.unwrap();
+    eventually("back", || reads(&routes) > offline).await;
+
+    a.in_tx.send(Inbound::SignedOut).await.unwrap();
+    eventually("told", || {
+        a.last_read() == Some(SystemStateUpdate::Failed(SystemStateError::Forbidden))
+    })
+    .await;
+    assert_eq!(a.status.borrow().account, None);
+    assert_eq!(a.orchestrator(), ServiceState::Unknown);
+    let n = reads(&routes);
+    tokio::time::sleep(Duration::from_secs(30)).await;
+    assert_eq!(reads(&routes), n);
+    assert_eq!(a.watch().await.0, Err(ActionRefusal::NotReady));
+    a.stop().await;
+}
+
+/// A watch stopped while a read is still running (the account turned out not to be an
+/// administrator) and asked again once it is: the running read is reused, never doubled.
+#[tokio::test(start_paused = true)]
+async fn a_watch_stopped_and_asked_again_does_not_double_the_running_read() {
+    let routes = HttpRoutes::fogar();
+    EventsHub::new().install(&routes);
+    routes.set("GET", "/auth/me", 200, OWNER_ME);
+    routes.set_delayed(
+        "GET",
+        "/system/state",
+        200,
+        state_json("CONNECTED"),
+        Duration::from_secs(10),
+    );
+    let a = alone(&routes);
+    a.in_tx.send(fresh_up()).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let (r, _first) = a.watch().await;
+    assert_eq!(r, Ok(()));
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(reads(&routes), 1);
+
+    // `PATCH /auth/me` says a member (the watch stops), then an administrator again.
+    for (me, notify) in [(MEMBER_ME, true), (OWNER_ME, false)] {
+        let me = if notify {
+            format!(
+                r#"{},"notify_client_id":"dev-mac"}}"#,
+                me.trim_end_matches('}')
+            )
+        } else {
+            me.to_owned()
+        };
+        routes.set("PATCH", "/auth/me", 200, me);
+        let (tx, rx) = oneshot::channel();
+        a.cmd_tx.send(Command::SetNotify(notify, tx)).await.unwrap();
+        assert_eq!(rx.await.unwrap(), Ok(()));
+    }
+    assert_eq!(
+        a.last_read(),
+        Some(SystemStateUpdate::Failed(SystemStateError::Forbidden))
+    );
+    let (r, _second) = a.watch().await;
+    assert_eq!(r, Ok(()));
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert_eq!(reads(&routes), 1, "the read in flight is the one");
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    assert_eq!(
+        a.last_read(),
+        Some(SystemStateUpdate::State(state_json("CONNECTED"))),
+        "its answer reaches the new watch"
+    );
+    a.stop().await;
+}
+
+/// A state over what fits one IPC frame is `TooLarge`, and it is read again after
+/// `SYSTEM_STATE_TOO_LARGE_EVERY`, not every `SYSTEM_STATE_EVERY`.
+#[tokio::test(start_paused = true)]
+async fn a_state_too_large_for_a_frame_is_read_again_only_later() {
+    let routes = HttpRoutes::fogar();
+    EventsHub::new().install(&routes);
+    routes.set("GET", "/auth/me", 200, OWNER_ME);
+    routes.set(
+        "GET",
+        "/system/state",
+        200,
+        vec![b' '; fogar_ports::gateway_http::SYSTEM_STATE_MAX_BODY_BYTES + 1],
+    );
+    let a = alone(&routes);
+    a.in_tx.send(fresh_up()).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let (r, _owner) = a.watch().await;
+    assert_eq!(r, Ok(()));
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(
+        a.last_read(),
+        Some(SystemStateUpdate::Failed(SystemStateError::TooLarge))
+    );
+    assert_eq!(a.orchestrator(), ServiceState::Unknown);
+    tokio::time::sleep(SYSTEM_STATE_TOO_LARGE_EVERY - Duration::from_secs(5)).await;
+    assert_eq!(reads(&routes), 1, "spaced: nothing every 2.5 s");
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert_eq!(reads(&routes), 2, "and again after the long wait");
     a.stop().await;
 }

@@ -1,0 +1,5 @@
+source: https://github.com/AvdLee/SwiftUI-Agent-Skill
+path: skills/swiftui-expert-skill
+commit: 62bd760f005093d1e2e4de5db156e456a5f96400
+license: MIT
+Vendored by fogarhome/fogar-skills (scripts/vendor.py). Do not edit here; edit upstream or fork.

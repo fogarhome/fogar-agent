@@ -14,12 +14,12 @@
 use fogar_ports::{
     audio::MicPermission,
     ipc::{
-        ActionRefusal, CaptureGesture, CaptureRefusal, CaptureThen, ConversationSummary,
-        ConversationView, GatewayCandidate, GatewayInfo, IpcError, IpcRequest, IpcResponse,
-        LinkPhase, ListenState, ListenView, LoginFailure, LoginForm, MAX_FRAME_BYTES, MessageState,
-        MessageView, Notice, OlderPage, Password, PeerCheck, ProgressKind, ServiceState,
-        StatusReport, TextRefusal, TurnOutcome, TurnSource, TurnView, UserActivity, UserText,
-        ViewEntry,
+        AccountInfo, ActionRefusal, CaptureGesture, CaptureRefusal, CaptureThen,
+        ConversationSummary, ConversationView, GatewayCandidate, GatewayInfo, IpcError, IpcRequest,
+        IpcResponse, LinkPhase, ListenState, ListenView, LoginFailure, LoginForm, MAX_FRAME_BYTES,
+        MessageState, MessageView, Notice, OlderPage, Password, PeerCheck, ProgressKind,
+        ServiceState, StatusReport, SystemStateError, SystemStateUpdate, TextRefusal, TurnOutcome,
+        TurnSource, TurnView, UserActivity, UserText, ViewEntry,
     },
 };
 use secrecy::zeroize::{Zeroize, Zeroizing};
@@ -96,6 +96,67 @@ pub enum WireRequest {
     SetNotifyDevice(WireSetNotifyDevice),
     Listen(WireListen),
     StopListening,
+    WatchSystemState(WireWatchSystemState),
+}
+
+// ---- the home's state for administrators (v9) ----
+
+/// `watch_system_state` (request) and `system_state_watch` (its answer).
+#[cfg_attr(typeshare, typeshare)]
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WireWatchSystemState {
+    pub on: bool,
+}
+
+/// `too_large`: did not fit one frame; `unavailable`: no answer, 5xx or an odd body (both: the
+/// next read tries again); `forbidden`: 401/403 or no longer an administrator, the watch
+/// stopped.
+#[cfg_attr(typeshare, typeshare)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WireSystemStateError {
+    TooLarge,
+    Unavailable,
+    Forbidden,
+}
+
+/// One read of `/system/state`: exactly one of `json` (the gateway's JSON object as text, to
+/// be parsed again by the app) and `error` is set.
+#[cfg_attr(typeshare, typeshare)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WireSystemState {
+    pub json: Option<String>,
+    pub error: Option<WireSystemStateError>,
+}
+
+impl std::fmt::Debug for WireSystemState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let len = self.json.as_ref().map(String::len);
+        write!(f, "WireSystemState({len:?} B, {:?})", self.error)
+    }
+}
+
+/// Who is signed in (v9), from the last `/auth/me`.
+#[cfg_attr(typeshare, typeshare)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WireAccount {
+    pub display_name: String,
+    pub username: String,
+    /// `owner`, `admin`, `member` (may grow).
+    pub role: String,
+    /// The home's name; empty when none.
+    pub home: String,
+    /// May watch `/system/state`.
+    pub admin: bool,
+}
+
+impl std::fmt::Debug for WireAccount {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "WireAccount({}, admin {})", self.role, self.admin)
+    }
 }
 
 // ---- conversation (v4): user content. Redacted `Debug` on everything that holds text. ----
@@ -296,6 +357,7 @@ pub struct WireMicPermission {
     pub state: WireMic,
 }
 
+/// `reconnecting` (v9): only `WireStatus::orchestrator` uses it.
 #[cfg_attr(typeshare, typeshare)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -304,6 +366,7 @@ pub enum WireService {
     Up,
     Degraded,
     Down,
+    Reconnecting,
 }
 
 #[cfg_attr(typeshare, typeshare)]
@@ -581,6 +644,10 @@ pub struct WireStatus {
     pub transcriber: WireService,
     pub tts: WireService,
     pub read_only: bool,
+    /// v9: `null` until `/auth/me` answered.
+    pub account: Option<WireAccount>,
+    /// v9: OpenClaw (`up`, `reconnecting`, `down`), `unknown` while nobody watches the state.
+    pub orchestrator: WireService,
 }
 
 #[cfg_attr(typeshare, typeshare)]
@@ -649,6 +716,8 @@ pub enum WireResponse {
     ActionRefused(WireActionRefused),
     ListenStarted,
     ListenStopped,
+    SystemStateWatch(WireWatchSystemState),
+    SystemState(WireSystemState),
 }
 
 // ---- framing -----------------------------------------------------------------------------
@@ -742,6 +811,7 @@ pub fn decode_request(body: &[u8]) -> Result<IpcRequest, IpcError> {
                 history_id: l.history_id,
             },
             WireRequest::StopListening => IpcRequest::StopListening,
+            WireRequest::WatchSystemState(w) => IpcRequest::WatchSystemState { on: w.on },
         },
     )
 }
@@ -814,6 +884,9 @@ pub fn encode_request(r: &IpcRequest) -> Result<Zeroizing<Vec<u8>>, IpcError> {
             history_id: history_id.clone(),
         }),
         IpcRequest::StopListening => WireRequest::StopListening,
+        IpcRequest::WatchSystemState { on } => {
+            WireRequest::WatchSystemState(WireWatchSystemState { on: *on })
+        }
         _ => return Err(IpcError::Unsupported("request not in the wire vocabulary")),
     };
     // Pre-sized for the worst case (every byte escaped as `\uXXXX`): a reallocation would free
@@ -906,6 +979,7 @@ fn service_to_wire(s: ServiceState) -> WireService {
         ServiceState::Up => WireService::Up,
         ServiceState::Degraded => WireService::Degraded,
         ServiceState::Down => WireService::Down,
+        ServiceState::Reconnecting => WireService::Reconnecting,
         _ => WireService::Unknown,
     }
 }
@@ -916,7 +990,69 @@ fn service_from_wire(s: WireService) -> ServiceState {
         WireService::Up => ServiceState::Up,
         WireService::Degraded => ServiceState::Degraded,
         WireService::Down => ServiceState::Down,
+        WireService::Reconnecting => ServiceState::Reconnecting,
     }
+}
+
+fn system_state_to_wire(u: SystemStateUpdate) -> WireSystemState {
+    let error = |e| WireSystemState {
+        json: None,
+        error: Some(e),
+    };
+    match u {
+        SystemStateUpdate::State(json) => WireSystemState {
+            json: Some(json),
+            error: None,
+        },
+        SystemStateUpdate::Failed(SystemStateError::TooLarge) => {
+            error(WireSystemStateError::TooLarge)
+        }
+        SystemStateUpdate::Failed(SystemStateError::Forbidden) => {
+            error(WireSystemStateError::Forbidden)
+        }
+        // Unavailable and any future failure: "try again".
+        _ => error(WireSystemStateError::Unavailable),
+    }
+}
+
+fn system_state_from_wire(w: WireSystemState) -> SystemStateUpdate {
+    match (w.json, w.error) {
+        (Some(json), None) => SystemStateUpdate::State(json),
+        (_, Some(WireSystemStateError::TooLarge)) => {
+            SystemStateUpdate::Failed(SystemStateError::TooLarge)
+        }
+        (_, Some(WireSystemStateError::Forbidden)) => {
+            SystemStateUpdate::Failed(SystemStateError::Forbidden)
+        }
+        _ => SystemStateUpdate::Failed(SystemStateError::Unavailable),
+    }
+}
+
+/// A read that does not fit one frame (JSON in a JSON string grows with escaping) goes as
+/// `too_large`: never cut, the app gets either the whole state or nothing.
+fn encode_system_state(u: SystemStateUpdate) -> Result<Vec<u8>, IpcError> {
+    let body = serde_json::to_vec(&WireResponse::SystemState(system_state_to_wire(u)))
+        .map_err(|_| IpcError::Malformed)?;
+    if body.len() <= MAX_FRAME_BYTES {
+        return Ok(body);
+    }
+    let too_large = SystemStateUpdate::Failed(SystemStateError::TooLarge);
+    serde_json::to_vec(&WireResponse::SystemState(system_state_to_wire(too_large)))
+        .map_err(|_| IpcError::Malformed)
+}
+
+fn account_to_wire(a: AccountInfo) -> WireAccount {
+    WireAccount {
+        display_name: a.display_name,
+        username: a.username,
+        role: a.role,
+        home: a.home,
+        admin: a.admin,
+    }
+}
+
+fn account_from_wire(a: WireAccount) -> AccountInfo {
+    AccountInfo::new(a.display_name, a.username, a.role, a.home).with_admin(a.admin)
 }
 
 fn mic_to_wire(m: MicPermission) -> WireMic {
@@ -1430,6 +1566,8 @@ fn status_to_wire(s: StatusReport) -> WireStatus {
         transcriber: service_to_wire(s.transcriber),
         tts: service_to_wire(s.tts),
         read_only: s.read_only,
+        account: s.account.map(|a| account_to_wire(*a)),
+        orchestrator: service_to_wire(s.orchestrator),
     }
 }
 
@@ -1448,6 +1586,8 @@ fn status_from_wire(s: WireStatus) -> StatusReport {
     )
     .with_voice(service_from_wire(s.transcriber), service_from_wire(s.tts))
     .with_read_only(s.read_only)
+    .with_account(s.account.map(account_from_wire))
+    .with_orchestrator(service_from_wire(s.orchestrator))
 }
 
 /// Server side: port response -> frame body.
@@ -1523,6 +1663,10 @@ pub fn encode_response(r: IpcResponse) -> Result<Vec<u8>, IpcError> {
         }),
         IpcResponse::ListenStarted => WireResponse::ListenStarted,
         IpcResponse::ListenStopped => WireResponse::ListenStopped,
+        IpcResponse::SystemStateWatch { on } => {
+            WireResponse::SystemStateWatch(WireWatchSystemState { on })
+        }
+        IpcResponse::SystemState(u) => return encode_system_state(u),
         _ => WireResponse::Refused(WireRefused {
             reason: "unsupported response".to_owned(),
         }),
@@ -1581,6 +1725,8 @@ pub fn decode_response(body: &[u8]) -> Result<IpcResponse, IpcError> {
             }
             WireResponse::ListenStarted => IpcResponse::ListenStarted,
             WireResponse::ListenStopped => IpcResponse::ListenStopped,
+            WireResponse::SystemStateWatch(w) => IpcResponse::SystemStateWatch { on: w.on },
+            WireResponse::SystemState(s) => IpcResponse::SystemState(system_state_from_wire(s)),
         },
     )
 }
@@ -1608,6 +1754,28 @@ mod tests {
             PeerCheck::SameSigner,
         )
         .with_voice(ServiceState::Up, ServiceState::Down)
+    }
+
+    /// v9: the account and the orchestrator.
+    fn report_v9() -> StatusReport {
+        report()
+            .with_account(Some(
+                AccountInfo::new(
+                    "Sito".into(),
+                    "sito".into(),
+                    "owner".into(),
+                    "green-house".into(),
+                )
+                .with_admin(true),
+            ))
+            .with_orchestrator(ServiceState::Reconnecting)
+    }
+
+    fn v9_requests() -> Vec<IpcRequest> {
+        vec![
+            IpcRequest::WatchSystemState { on: true },
+            IpcRequest::WatchSystemState { on: false },
+        ]
     }
 
     fn conversation() -> ConversationView {
@@ -1802,8 +1970,21 @@ mod tests {
         .chain(v4_requests())
         .chain(v7_requests())
         .chain(v8_requests())
+        .chain(v9_requests())
         {
             assert_eq!(decode_request(&encode_request(&r).unwrap()).unwrap(), r);
+        }
+        // v9: closed too.
+        for bad in [
+            &br#"{"type":"watch_system_state"}"#[..],
+            br#"{"type":"watch_system_state","data":{}}"#,
+            br#"{"type":"watch_system_state","data":{"on":true,"every_ms":10}}"#,
+        ] {
+            assert!(
+                decode_request(bad).is_err(),
+                "{}",
+                String::from_utf8_lossy(bad)
+            );
         }
         assert_eq!(
             decode_request(br#"{"type":"status"}"#).unwrap(),
@@ -1928,6 +2109,14 @@ mod tests {
             IpcResponse::OlderPage(Box::default()),
             IpcResponse::ListenStarted,
             IpcResponse::ListenStopped,
+            IpcResponse::Status(report_v9()),
+            IpcResponse::Event(report_v9().with_orchestrator(ServiceState::Up)),
+            IpcResponse::SystemStateWatch { on: true },
+            IpcResponse::SystemStateWatch { on: false },
+            IpcResponse::SystemState(SystemStateUpdate::State(r#"{"a":"\""}"#.into())),
+            IpcResponse::SystemState(SystemStateUpdate::Failed(SystemStateError::TooLarge)),
+            IpcResponse::SystemState(SystemStateUpdate::Failed(SystemStateError::Unavailable)),
+            IpcResponse::SystemState(SystemStateUpdate::Failed(SystemStateError::Forbidden)),
         ]
         .into_iter()
         .chain(
@@ -1992,6 +2181,32 @@ mod tests {
             assert_eq!(
                 decode_response(&encode_response(r.clone()).unwrap()).unwrap(),
                 r
+            );
+        }
+    }
+
+    /// v9: a state that does not fit one frame goes as `too_large`, whole or nothing; one that
+    /// fits only before escaping too.
+    #[test]
+    fn system_state_too_large_for_a_frame() {
+        let fits = format!(r#"{{"s":"{}"}}"#, "a".repeat(MAX_FRAME_BYTES - 200));
+        let body = encode_response(IpcResponse::SystemState(SystemStateUpdate::State(
+            fits.clone(),
+        )))
+        .unwrap();
+        assert!(body.len() <= MAX_FRAME_BYTES);
+        assert_eq!(
+            decode_response(&body).unwrap(),
+            IpcResponse::SystemState(SystemStateUpdate::State(fits))
+        );
+        // Under the frame as text, over it once its quotes are escaped.
+        let escaped = format!(r#"{{"s":"{}"}}"#, "\\\"".repeat(MAX_FRAME_BYTES / 4));
+        assert!(escaped.len() < MAX_FRAME_BYTES);
+        for big in [escaped, "x".repeat(256 * 1024)] {
+            let body = encode_response(IpcResponse::SystemState(SystemStateUpdate::State(big)));
+            assert_eq!(
+                decode_response(&body.unwrap()).unwrap(),
+                IpcResponse::SystemState(SystemStateUpdate::Failed(SystemStateError::TooLarge))
             );
         }
     }
@@ -2269,7 +2484,7 @@ mod tests {
         let s = String::from_utf8(encode_response(IpcResponse::Event(report())).unwrap()).unwrap();
         assert_eq!(
             s,
-            r#"{"type":"event","data":{"link":"ready","phase":"ready","gateway":{"address":"http://green-house:8004","name":"green-house","version":"1.29.0","client_name":"Mac de Sito","user":"Sito"},"sessions":3,"turns_completed":7,"boot_mode":"normal","peer_check":"same_signer","transcriber":"up","tts":"down","read_only":false}}"#
+            r#"{"type":"event","data":{"link":"ready","phase":"ready","gateway":{"address":"http://green-house:8004","name":"green-house","version":"1.29.0","client_name":"Mac de Sito","user":"Sito"},"sessions":3,"turns_completed":7,"boot_mode":"normal","peer_check":"same_signer","transcriber":"up","tts":"down","read_only":false,"account":null,"orchestrator":"unknown"}}"#
         );
         let s =
             String::from_utf8(encode_response(IpcResponse::Conversation(conversation())).unwrap())
@@ -2352,6 +2567,43 @@ mod tests {
             r#"{"type":"load_older","data":{"before":"h-7"}}"#,
             r#"{"type":"set_notify_device","data":{"on":true}}"#,
             r#"{"type":"set_notify_device","data":{"on":false}}"#,
+        ]) {
+            assert_eq!(
+                std::str::from_utf8(&encode_request(req).unwrap()).unwrap(),
+                json
+            );
+        }
+        // v9: the account, the orchestrator and the home's state.
+        assert_eq!(
+            String::from_utf8(encode_response(IpcResponse::Event(report_v9())).unwrap()).unwrap(),
+            r#"{"type":"event","data":{"link":"ready","phase":"ready","gateway":{"address":"http://green-house:8004","name":"green-house","version":"1.29.0","client_name":"Mac de Sito","user":"Sito"},"sessions":3,"turns_completed":7,"boot_mode":"normal","peer_check":"same_signer","transcriber":"up","tts":"down","read_only":false,"account":{"display_name":"Sito","username":"sito","role":"owner","home":"green-house","admin":true},"orchestrator":"reconnecting"}}"#
+        );
+        for (resp, json) in [
+            (
+                IpcResponse::SystemStateWatch { on: true },
+                r#"{"type":"system_state_watch","data":{"on":true}}"#,
+            ),
+            (
+                IpcResponse::SystemState(SystemStateUpdate::State(r#"{"gateway":{}}"#.into())),
+                r#"{"type":"system_state","data":{"json":"{\"gateway\":{}}","error":null}}"#,
+            ),
+            (
+                IpcResponse::SystemState(SystemStateUpdate::Failed(SystemStateError::Forbidden)),
+                r#"{"type":"system_state","data":{"json":null,"error":"forbidden"}}"#,
+            ),
+            (
+                IpcResponse::SystemState(SystemStateUpdate::Failed(SystemStateError::TooLarge)),
+                r#"{"type":"system_state","data":{"json":null,"error":"too_large"}}"#,
+            ),
+        ] {
+            assert_eq!(
+                String::from_utf8(encode_response(resp).unwrap()).unwrap(),
+                json
+            );
+        }
+        for (req, json) in v9_requests().iter().zip([
+            r#"{"type":"watch_system_state","data":{"on":true}}"#,
+            r#"{"type":"watch_system_state","data":{"on":false}}"#,
         ]) {
             assert_eq!(
                 std::str::from_utf8(&encode_request(req).unwrap()).unwrap(),

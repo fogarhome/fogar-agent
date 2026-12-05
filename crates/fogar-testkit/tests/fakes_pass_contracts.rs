@@ -10,7 +10,7 @@ mod healthy {
     fogar_testkit::random_contract!(SeededRandom::new(42));
     fogar_testkit::clock_contract!(TestClock::new());
     fogar_testkit::tailnet_contract!(FakeTailnet::with_named_peers(&[
-        ("100.64.0.10", Some("green-house.tailf2c275.ts.net.")),
+        ("100.64.0.10", Some("green-house.tail1234.ts.net.")),
         ("100.64.0.11", Some("printer.lan")),
         ("fd7a:115c:a1e0::1", None)
     ]));

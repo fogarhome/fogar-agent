@@ -478,18 +478,21 @@ impl<C: Clock, H: GatewayHttp> LinkCtx<C, H> {
             .stats
             .sessions_started
             .load(std::sync::atomic::Ordering::Relaxed);
-        self.set_state(LinkState::Ready { session });
         let api = Api {
             addr: record.address().clone(),
             token: record.token().clone(),
             client_id: record.client_id().to_owned(),
         };
+        // Issue #29: the engine hears `Up` BEFORE the view says `Ready`. Anyone who acts on
+        // `Ready` (a typed text) enqueues behind it, and the engine drains `in_rx` first; the
+        // other order let a text reach an engine still offline (`NotReady`).
         if !self
             .forward(in_tx, Inbound::Up { api, resumed }, egress)
             .await
         {
             return (self.not_delivered(in_tx, egress), false);
         }
+        self.set_state(LinkState::Ready { session });
         // Only a fresh stream's id is a resume point here: on a failed resume the `resync` that
         // follows carries the same id, and committing it first could skip that `resync`.
         if !resumed && let Some(id) = stream.ready_id {
@@ -1052,6 +1055,36 @@ mod tests {
         );
         assert!(r.stats.snapshot().connect_attempts >= 2, "reconnects");
         assert!(r.hub.subscribers() <= 1);
+        stop(r).await;
+    }
+
+    /// Issue #29: the engine's `Up` is queued BEFORE the view says `Ready`, so a text typed on
+    /// seeing `Ready` lands behind it. The queue is full (an engine not draining yet): `Up`
+    /// waits for room, and until it is queued the view must not be `Ready`.
+    #[tokio::test(start_paused = true)]
+    async fn up_is_queued_before_ready_is_published() {
+        let mut r = start(1, 1, signed_in());
+        r.clock.sleep(Duration::from_secs(1)).await;
+        assert!(
+            !matches!(r.view_rx.borrow().state, LinkState::Ready { .. }),
+            "Ready published while `Up` is still waiting for room"
+        );
+        assert!(
+            matches!(r.in_rx.recv().await, Some(Inbound::Down)),
+            "prefill"
+        );
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            r.view_rx
+                .wait_for(|v| matches!(v.state, LinkState::Ready { .. })),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(
+            matches!(r.in_rx.try_recv(), Ok(Inbound::Up { .. })),
+            "the view is Ready but `Up` is not in the engine's queue"
+        );
         stop(r).await;
     }
 

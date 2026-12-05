@@ -20,7 +20,7 @@ struct RootView: View {
                 case .conversacion: ConversacionView()
                 case .estado: EstadoView()
                 case .iniciarSesion: IniciarSesionView()
-                case .ajustes: AjustesView(enVentana: true)
+                case .ajustes: AjustesView()
                 }
             }
             // Adaptive layout: the detail takes every point the split view gives it, so hiding the
@@ -44,12 +44,17 @@ struct RootView: View {
                 nav.seccion = .iniciarSesion
             }
         }
+        .onChange(of: link.state.status?.phase, initial: true) { saleDeIniciarSesion() }
+        .onChange(of: nav.seccion) { saleDeIniciarSesion() }
         // Announce a new headline, not every counter tick.
         .onChange(of: Textos.titular(link.state, retirado: link.accesoRetirado).titulo) { _, titulo in
             AccessibilityNotification.Announcement(titulo).post()
         }
     }
 
+    private func saleDeIniciarSesion() {
+        if let s = Navegacion.salidaDeIniciarSesion(en: nav.seccion, fase: link.state.status?.phase) { nav.seccion = s }
+    }
 }
 
 /// «Sonando la respuesta · Parar»: stops the reply's voice (any conversation, any section).
@@ -67,7 +72,7 @@ private struct PararVoz: View {
     }
 }
 
-/// BarraLateral: the word, the sections, and at the foot what the app knows of the agent.
+/// BarraLateral: the word, the sections, and at the foot the account (and the agent's state).
 struct BarraLateral: View {
     @Binding var seleccion: Seccion
     @Environment(AgentLink.self) private var link
@@ -76,7 +81,7 @@ struct BarraLateral: View {
         // Drawn like BarraLateral.vue: the selected section sits on piedra alta. A native List would
         // paint the selection in the person's system accent colour, which is not Fogar's.
         VStack(spacing: 2) {
-            ForEach(Seccion.allCases) { s in
+            ForEach(Seccion.barra) { s in
                 FilaSeccion(seccion: s, activa: s == seleccion) { seleccion = s }
             }
             Spacer(minLength: 0)
@@ -99,9 +104,9 @@ struct BarraLateral: View {
             .accessibilityLabel("Fogar Desktop")
         }
         .safeAreaInset(edge: .bottom) {
-            Pie(state: link.state)
-                .padding(.horizontal, 18)
-                .padding(.bottom, 16)
+            BloqueCuenta(activo: seleccion == .iniciarSesion || seleccion == .ajustes) { seleccion = $0 }
+                .padding(.horizontal, 12)
+                .padding(.bottom, 12)
         }
     }
 }
@@ -134,22 +139,94 @@ private struct FilaSeccion: View {
         .onHover { hover = $0 }
         .animation(.easeOut(duration: Medida.rapido), value: hover)
         .accessibilityAddTraits(activa ? .isSelected : [])
-        .help("\(seccion.titulo) (⌘\(String(seccion.atajo.character)))")
+        .help(seccion.atajo.map { "\(seccion.titulo) (⌘\(String($0.character)))" } ?? seccion.titulo)
     }
 }
 
-private struct Pie: View {
-    let state: AgentState
+/// The foot of the sidebar, like Linear, Slack or the web panel. Signed in: who, the home and the
+/// role, with the agent's state as its icon; a click opens Ajustes and «Cerrar sesión…». Not
+/// signed in (or no agent): «Iniciar sesión», which opens that screen.
+private struct BloqueCuenta: View {
+    let activo: Bool
+    let ir: (Seccion) -> Void
+    @Environment(AgentLink.self) private var link
+    @Environment(Navegacion.self) private var nav
+    @State private var hover = false
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Estado(tono: tono, texto: texto)
-                .font(Tipo.texto(12, peso: 550))
-                .foregroundStyle(Color.huesoSuave)
+        let estado = EstadoAgente(state: link.state)
+        if let s = link.state.status, s.phase != .notPaired {
+            Menu {
+                Button("Ajustes…") { ir(.ajustes) }
+                    .keyboardShortcut(",", modifiers: .command)
+                Divider()
+                Button("Cerrar sesión…") {
+                    nav.pedirCierre = true
+                    ir(.ajustes)
+                }
+            } label: {
+                fila(icono: "person.crop.circle.fill", titulo: Textos.nombreCuenta(s),
+                     detalle: Textos.detalleCuenta(s), estado: estado, menu: true)
+            }
+            .menuStyle(.button)
+            .buttonStyle(.plain)
+            .menuIndicator(.hidden)
+            .accessibilityLabel("Cuenta: \(Textos.nombreCuenta(s)), \(Textos.detalleCuenta(s)). \(estado.texto)")
+            .accessibilityHint("Abre Ajustes y Cerrar sesión")
+            .help(estado.texto)
+        } else {
+            Button { ir(.iniciarSesion) } label: {
+                fila(icono: "person.crop.circle", titulo: "Iniciar sesión",
+                     detalle: link.state.status == nil ? estado.texto : "con tu cuenta de Fogar", estado: estado, menu: false)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Iniciar sesión. \(estado.texto)")
+            .accessibilityAddTraits(activo ? .isSelected : [])
+            .help(estado.texto)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private var tono: Tono {
+    /// Drawn like FilaSeccion: piedra alta when its screen is open, a veil on hover.
+    private func fila(icono: String, titulo: String, detalle: String, estado: EstadoAgente, menu: Bool) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: icono)
+                .font(.system(size: 22, weight: .regular))
+                .foregroundStyle(Color.huesoSuave)
+                .frame(width: 28, height: 28)
+                // The agent's state: shape and colour, its words in the label and the tooltip.
+                .overlay(alignment: .bottomTrailing) {
+                    EstadoIcono(tono: estado.tono, tam: 11)
+                        .background(Circle().fill(Color.noche).padding(-2))
+                        .offset(x: 3, y: 3)
+                }
+            VStack(alignment: .leading, spacing: 1) {
+                Text(titulo).font(Tipo.texto(14, peso: 600)).foregroundStyle(Color.hueso).lineLimit(1)
+                Text(detalle).font(Tipo.texto(12, peso: 500)).foregroundStyle(Color.huesoTenue).lineLimit(1)
+            }
+            Spacer(minLength: 0)
+            if menu {
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(Color.huesoTenue)
+            }
+        }
+        .padding(.horizontal, 8)
+        .frame(height: 48)
+        .background {
+            RoundedRectangle(cornerRadius: 10)
+                .fill(activo ? Color.piedraAlta : hover ? Color.velo.opacity(0.5) : .clear)
+        }
+        .contentShape(RoundedRectangle(cornerRadius: 10))
+        .onHover { hover = $0 }
+        .animation(.easeOut(duration: Medida.rapido), value: hover)
+    }
+}
+
+/// What the app knows of the agent, in the account block (formerly the sidebar's foot).
+private struct EstadoAgente {
+    let state: AgentState
+
+    var tono: Tono {
         switch state {
         case .live: .ok
         case .looking: .off
@@ -157,7 +234,7 @@ private struct Pie: View {
         }
     }
 
-    private var texto: String {
+    var texto: String {
         switch state {
         case .live: "Agente en marcha"
         case .looking: "Buscando al agente…"

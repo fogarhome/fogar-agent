@@ -7,7 +7,7 @@ import Testing
 /// app must parse and produce. If Rust changes it, IPC_VERSION bumps and these fail.
 @Suite struct GoldenJSON {
     @Test func eventDecodes() throws {
-        let json = #"{"type":"event","data":{"link":"ready","phase":"ready","gateway":{"address":"http://green-house:8004","name":"green-house","version":"1.29.0","client_name":"Mac de Sito","user":"Sito"},"sessions":3,"turns_completed":7,"boot_mode":"normal","peer_check":"same_signer","transcriber":"up","tts":"down","read_only":false}}"#
+        let json = #"{"type":"event","data":{"link":"ready","phase":"ready","gateway":{"address":"http://green-house:8004","name":"green-house","version":"1.29.0","client_name":"Mac de Sito","user":"Sito"},"sessions":3,"turns_completed":7,"boot_mode":"normal","peer_check":"same_signer","transcriber":"up","tts":"down","read_only":false,"account":null,"orchestrator":"unknown"}}"#
         guard case .event(let s) = try WireCodec.decodeResponse(Data(json.utf8)) else {
             Issue.record("not an event"); return
         }
@@ -53,7 +53,7 @@ import Testing
     }
 
     @Test func notPairedStatusHasNullGateway() throws {
-        let json = #"{"type":"status","data":{"link":"not_paired","phase":"not_paired","gateway":null,"sessions":0,"turns_completed":0,"boot_mode":"safe","peer_check":"uid_only","transcriber":"unknown","tts":"unknown","read_only":true}}"#
+        let json = #"{"type":"status","data":{"link":"not_paired","phase":"not_paired","gateway":null,"sessions":0,"turns_completed":0,"boot_mode":"safe","peer_check":"uid_only","transcriber":"unknown","tts":"unknown","read_only":true,"account":null,"orchestrator":"unknown"}}"#
         guard case .status(let s) = try WireCodec.decodeResponse(Data(json.utf8)) else {
             Issue.record("not a status"); return
         }

@@ -389,6 +389,34 @@ nonisolated func agenteConversacion(_ registro: Registro, inicial: WireConversat
         #expect(agent.accepted == 1)
     }
 
+    /// A stop that runs late, after a newer screen took the watch's turn, sends nothing and keeps
+    /// the read that arrived; the current turn's stop does go and forgets it.
+    @Test func unVigilarCasaFalseTardioNoApagaElNuevo() async throws {
+        let registro = Registro()
+        let base = agenteConversacion(registro)
+        let agent = try FakeAgent { req in
+            if case .watchSystemState(let w) = req {
+                registro.anotar(req)
+                return w.on ? [.systemStateWatch(w), .systemState(WireSystemState(json: "{}", error: nil))] : [.systemStateWatch(w)]
+            }
+            return base(req)
+        }
+        let (link, _) = try await conectar(agent)
+        defer { link.stop() }
+        let on = WireRequest.watchSystemState(WireWatchSystemState(on: true))
+        let off = WireRequest.watchSystemState(WireWatchSystemState(on: false))
+        let viejo = link.nuevoTurnoCasa()
+        #expect(await link.vigilarCasa(true, turno: viejo) == .systemStateWatch(WireWatchSystemState(on: true)))
+        let nuevo = link.nuevoTurnoCasa() // the new screen takes its turn before the old stop runs
+        #expect(await link.vigilarCasa(false, turno: viejo) == nil)
+        #expect(registro.cuantos(off) == 0)
+        #expect(await link.vigilarCasa(true, turno: nuevo) != nil)
+        #expect(await esperar { link.casa != nil })
+        #expect(registro.cuantos(on) == 2)
+        #expect(await link.vigilarCasa(false, turno: nuevo) == .systemStateWatch(WireWatchSystemState(on: false)))
+        #expect(registro.cuantos(off) == 1 && link.casa == nil)
+    }
+
     /// The permission prompt goes on its own connection: a Cancel never waits behind it, and a
     /// second request while it is open is not sent.
     @Test func permisoLentoNoBloqueaCancelar() async throws {

@@ -46,8 +46,10 @@ const MAX_TOKEN_LEN: usize = 1024;
 const MAX_USERNAME_CHARS: usize = 64;
 const RECORD_VERSION: u8 = 1;
 /// What this agent asks for: `/ws/stream` needs `conversations:write` (else 4011); `home:read`
-/// lets later slices show the home. The gateway grants the ask ∩ the person's role.
-const SCOPES: [Scope; 2] = [Scope::ConversationsWrite, Scope::HomeRead];
+/// lets later slices show the home; `home:admin` lets an owner or admin see the home's state
+/// (IPC v9, `/system/state`). The gateway grants the ask ∩ the person's role, so a member is
+/// simply not given `home:admin` (no error).
+const SCOPES: [Scope; 3] = [Scope::ConversationsWrite, Scope::HomeRead, Scope::HomeAdmin];
 
 /// The stored account. `Debug` never shows the token (`SecretString`).
 #[derive(Debug)]

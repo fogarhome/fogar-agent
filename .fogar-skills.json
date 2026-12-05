@@ -1,0 +1,5 @@
+{
+  "sets": ["ponytail", "review", "security", "rust", "swift", "macos", "design", "motion"],
+  "exclude": [],
+  "adopt": []
+}

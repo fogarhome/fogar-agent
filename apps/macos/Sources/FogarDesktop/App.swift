@@ -2,7 +2,8 @@ import AppKit
 import FogarWire
 import SwiftUI
 
-/// Fogar Desktop: the main window (sidebar + sections), Settings (⌘,) and the menu bar quick view.
+/// Fogar Desktop: the main window (sidebar + sections; Ajustes opens in it with ⌘, from the account
+/// menu, one place only) and the menu bar quick view.
 /// One `AgentLink` for all of them: one subscription to the agent, no polling. One
 /// `ConversationLink` too, alive as long as the app (the menu bar icon): closing the window does
 /// not end the conversation, and my own turns are still confirmed visible (the icon says «hablando»).
@@ -40,15 +41,6 @@ struct FogarDesktopApp: App {
         .windowStyle(.hiddenTitleBar)
         .commands { FogarCommands(link: link, nav: nav) }
 
-        Settings {
-            AjustesView(enVentana: false)
-                .environment(link)
-                .environment(conversacion)
-                .environment(nav)
-                .environment(servicio)
-        }
-        .windowResizability(.contentSize)
-
         MenuBarExtra {
             MenuBarView()
                 .environment(link)
@@ -68,9 +60,26 @@ struct FogarDesktopApp: App {
     }
 }
 
+/// `iniciarSesion` and `ajustes` are screens, not sections of the sidebar: the account block at its
+/// foot opens them (like Linear, Slack or the web panel); Ajustes is also ⌘,, the macOS convention.
+/// The sidebar and the ⌘ shortcuts list `barra`.
 enum Seccion: String, CaseIterable, Identifiable {
     case conversacion, estado, iniciarSesion, ajustes
     var id: Self { self }
+
+    /// The sidebar's sections with their ⌘ key, in order (the sign-in screen has none: the
+    /// account block opens it). The one list the sidebar, the menu and `atajo` read.
+    struct Atajo: Identifiable {
+        let seccion: Seccion
+        let tecla: KeyEquivalent
+        var id: Seccion { seccion }
+    }
+
+    static let atajos: [Atajo] = [
+        Atajo(seccion: .conversacion, tecla: "1"),
+        Atajo(seccion: .estado, tecla: "2"),
+    ]
+    static let barra: [Seccion] = atajos.map(\.seccion)
 
     var titulo: String {
         switch self {
@@ -90,14 +99,7 @@ enum Seccion: String, CaseIterable, Identifiable {
         }
     }
 
-    var atajo: KeyEquivalent {
-        switch self {
-        case .conversacion: "1"
-        case .estado: "2"
-        case .iniciarSesion: "3"
-        case .ajustes: "4"
-        }
-    }
+    var atajo: KeyEquivalent? { Self.atajos.first { $0.seccion == self }?.tecla }
 }
 
 /// The selected section, shared by the window, the menus and the menu bar view. Restored at launch.
@@ -106,6 +108,10 @@ final class Navegacion {
     var seccion: Seccion {
         didSet { UserDefaults.standard.set(seccion.rawValue, forKey: "seccion") }
     }
+
+    /// «Cerrar sesión…» from the account block: Ajustes opens its own confirmation (and keeps
+    /// its notice of how it went), then clears this. Not restored at launch.
+    var pedirCierre = false
 
     init() {
         seccion = UserDefaults.standard.string(forKey: "seccion").flatMap(Seccion.init(rawValue:)) ?? .estado
@@ -117,6 +123,13 @@ final class Navegacion {
     static func irAIniciarSesion(antes: WirePhase?, despues: WirePhase?, en seccion: Seccion, retirado: Bool) -> Bool {
         guard despues == .notPaired, let antes, antes != .notPaired else { return false }
         return seccion != .ajustes || retirado
+    }
+
+    /// The sign-in screen is not a row of the sidebar: with a session already there (restored at
+    /// launch, or just opened) the person goes to Estado, so the bar always marks a row.
+    static func salidaDeIniciarSesion(en seccion: Seccion, fase: WirePhase?) -> Seccion? {
+        guard seccion == .iniciarSesion, let fase, fase != .notPaired else { return nil }
+        return .estado
     }
 }
 
@@ -147,13 +160,21 @@ struct FogarCommands: Commands {
 
     var body: some Commands {
         CommandGroup(replacing: .newItem) {}
+        // ⌘, opens Ajustes in the main window: there is no separate Settings window.
+        CommandGroup(replacing: .appSettings) {
+            Button("Ajustes…") {
+                nav.seccion = .ajustes
+                openWindow(id: "main")
+            }
+            .keyboardShortcut(",", modifiers: .command)
+        }
         CommandGroup(before: .sidebar) {
-            ForEach(Seccion.allCases) { s in
-                Button(s.titulo) {
-                    nav.seccion = s
+            ForEach(Seccion.atajos) { a in
+                Button(a.seccion.titulo) {
+                    nav.seccion = a.seccion
                     openWindow(id: "main")
                 }
-                .keyboardShortcut(s.atajo, modifiers: .command)
+                .keyboardShortcut(a.tecla, modifiers: .command)
             }
             Divider()
             Button("Volver a llamar al agente") { link.retryNow() }

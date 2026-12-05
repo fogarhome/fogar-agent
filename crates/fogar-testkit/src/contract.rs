@@ -988,7 +988,7 @@ pub mod gateway_link {
 
     /// Option B: the session carries the token, so plain ws to the home LAN is refused at once.
     pub async fn secret_in_clear_to_lan_is_refused<L: GatewayLink>(link: &L) {
-        let lan = GatewayAddr::parse("192.168.1.19:8004").expect("addr");
+        let lan = GatewayAddr::parse("192.168.1.50:8004").expect("addr");
         let r =
             tokio::time::timeout(Duration::from_secs(1), link.connect(&lan, WsRoute::Stream)).await;
         assert!(
@@ -1713,6 +1713,7 @@ pub mod gateway_http {
         gateway::GatewayAddr,
         gateway_http::{
             GatewayHttp, HttpCall, HttpError, MAX_BODY_BYTES, MAX_LIST_BODY_BYTES, PathId,
+            SYSTEM_STATE_MAX_BODY_BYTES,
         },
     };
     use secrecy::{SecretString, zeroize::Zeroizing};
@@ -1849,7 +1850,7 @@ pub mod gateway_http {
     /// Option B: a call carrying a secret (here the login password) in plain http to the home
     /// LAN is refused before any byte is sent.
     pub async fn secret_in_clear_to_lan_is_refused<H: GatewayHttp>(h: &H) {
-        let lan = GatewayAddr::parse("192.168.1.19:8004").expect("addr");
+        let lan = GatewayAddr::parse("192.168.1.50:8004").expect("addr");
         let t = tokio::time::timeout(
             Duration::from_secs(1),
             h.request(
@@ -2005,6 +2006,28 @@ pub mod gateway_http {
         routes.set("GET", "/auth/me", 200, vec![b' '; MAX_BODY_BYTES + 1]);
         assert!(matches!(
             bounded(h.request(addr, &HttpCall::Me, Some(&tok), None)).await,
+            Err(HttpError::TooLarge { .. })
+        ));
+        // `/system/state` rides in one IPC frame: its cap is below the list cap.
+        routes.set(
+            "GET",
+            "/system/state",
+            200,
+            vec![b' '; SYSTEM_STATE_MAX_BODY_BYTES],
+        );
+        assert!(
+            bounded(h.request(addr, &HttpCall::SystemState, Some(&tok), None))
+                .await
+                .is_ok()
+        );
+        routes.set(
+            "GET",
+            "/system/state",
+            200,
+            vec![b' '; SYSTEM_STATE_MAX_BODY_BYTES + 1],
+        );
+        assert!(matches!(
+            bounded(h.request(addr, &HttpCall::SystemState, Some(&tok), None)).await,
             Err(HttpError::TooLarge { .. })
         ));
     }

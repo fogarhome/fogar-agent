@@ -1,7 +1,11 @@
 # Fogar Desktop (macOS)
 
-The companion app for `fogar-agent`: a SwiftUI app with a main window (Conversación, Estado, Iniciar sesión, Ajustes),
-Settings (⌘,) and a menu bar quick view. It talks to the agent over the agent's Unix socket
+The companion app for `fogar-agent`: a SwiftUI app with a main window (Conversación ⌘1, Estado ⌘2; at the
+foot of the sidebar the account block: who, the home and the role, with the agent's state as its icon; a click opens
+Ajustes (⌘,, shown in the window; there is no separate Settings window) and «Cerrar sesión…», or
+«Iniciar sesión» without a session) and a menu bar quick view.
+Estado draws this Mac → agent → gateway → its services (OpenClaw for administrators, transcription, voice); an
+administrator also gets «Tu gateway», the gateway's own `/system/state` (IPC v9), watched only while Estado shows. It talks to the agent over the agent's Unix socket
 (ADR-0002) using the wire types generated from `crates/fogar-host/src/ipc_wire.rs` (ADR-0004).
 macOS 14+. Bundle id `com.fogar.desktop` (GUESSED: the agent's peer check requires exactly this).
 
@@ -120,6 +124,14 @@ open conversation), `solo_lectura` / `escritura` (the account loses / gets `conv
 `mic <state>`, `transcriber <state>`, `tts <state>`, `silencio` / `seguridad` (cut the open take),
 `frase_perdida`. Launch arguments `-seccion iniciarSesion` and `-apariencia clara|oscura|sistema` pick the
 screen and appearance.
+
+The account and the home's state (IPC v9): signed in, the account is «Sito» in «Casa de Sito», owner and
+administrator; `--cuenta miembro` plays a member (no OpenClaw, no «Tu gateway»). While Estado shows, an
+administrator's app watches the home's state and gets a synthetic `/system/state` every 2.5 s.
+`--openclaw up|reconnecting|down`, `--casa ok|grande|caida|prohibido` (too_large, unavailable, forbidden). On stdin:
+`cuenta admin|miembro` (losing admin stops the watch with forbidden), `openclaw <state>`, `casa <modo>`. Everything at
+once: `swift run fogar-standin --phase ready --tts up` and type `tts down` or `openclaw down` to see the headline
+change.
 
 ## Wire types
 

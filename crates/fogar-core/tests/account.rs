@@ -127,7 +127,7 @@ async fn login_stores_the_account_and_connects() {
         )
     );
     // What went over the wire: the well-known probe, then the login (username trimmed, the
-    // password as typed, our device name, the app type and the two scopes we need).
+    // password as typed, our device name, the app type and the three scopes we ask for).
     let seen = rest(&rig.routes);
     assert_eq!(seen[0].path, "/.well-known/fogar-gateway");
     let post = seen.iter().find(|r| r.method == "POST").unwrap();
@@ -141,7 +141,7 @@ async fn login_stores_the_account_and_connects() {
             "password": PASSWORD,
             "device_name": test_config().client_name,
             "client_type": "app",
-            "scopes": ["conversations:write", "home:read"],
+            "scopes": ["conversations:write", "home:read", "home:admin"],
         })
     );
 
@@ -373,8 +373,8 @@ async fn input_and_discovery_failures() {
 #[tokio::test(start_paused = true)]
 async fn lan_address_needs_secure_without_network() {
     for address in [
-        "192.168.1.19",
-        "http://192.168.1.19:8004",
+        "192.168.1.50",
+        "http://192.168.1.50:8004",
         "10.0.0.2:8004",
         "172.16.0.1",
         "169.254.1.1",
@@ -384,8 +384,8 @@ async fn lan_address_needs_secure_without_network() {
         "8.8.8.8",
     ] {
         let mut b = signed_out();
-        b.http_addrs = vec!["192.168.1.19:8004", "127.0.0.1:8004"];
-        b.tailnet = FakeTailnet::with_peers(&["100.89.15.7"]);
+        b.http_addrs = vec!["192.168.1.50:8004", "127.0.0.1:8004"];
+        b.tailnet = FakeTailnet::with_peers(&["100.64.0.20"]);
         let calls = b.tailnet.calls.clone();
         let rig = b.start();
         let mut c = client(&rig).await;
@@ -417,7 +417,7 @@ async fn loopback_needs_secure_without_network() {
         let mut b = signed_out();
         b.cfg.login_over_loopback = false;
         b.http_addrs = vec!["127.0.0.1:8004"];
-        b.tailnet = FakeTailnet::with_peers(&["100.89.15.7"]);
+        b.tailnet = FakeTailnet::with_peers(&["100.64.0.20"]);
         let calls = b.tailnet.calls.clone();
         let rig = b.start();
         let mut c = client(&rig).await;
@@ -444,19 +444,19 @@ async fn tailnet_ip_needs_tailscale_to_list_it() {
         (FakeTailnet::hanging(), false),
         (FakeTailnet::with_peers(&["100.89.15.8"]), false),
         (
-            FakeTailnet::with_peers(&["100.64.0.1", "100.89.15.7"]),
+            FakeTailnet::with_peers(&["100.64.0.1", "100.64.0.20"]),
             true,
         ),
     ] {
         let mut b = signed_out();
-        b.http_addrs = vec!["100.89.15.7:8004"];
+        b.http_addrs = vec!["100.64.0.20:8004"];
         b.tailnet = tailnet;
         let budget = b.cfg.tailnet_timeout;
         let rig = b.start();
         let mut c = client(&rig).await;
         let r = within(
             budget + Duration::from_secs(1),
-            c.request(login_ok("100.89.15.7")),
+            c.request(login_ok("100.64.0.20")),
         )
         .await;
         if ok {
@@ -772,7 +772,7 @@ async fn login_never_leaks_the_password_or_token() {
         for req in [
             IpcRequest::Subscribe,
             login_ok("127.0.0.1"),
-            login_ok("192.168.1.19"),
+            login_ok("192.168.1.50"),
             IpcRequest::Status,
         ] {
             seen.push(format!("{req:?}"));
@@ -861,23 +861,23 @@ async fn discover_probes_tailnet_names_over_https_then_http() {
     let mut b = signed_out();
     b.http_addrs = vec![
         // HTTPS-only (plain HTTP answers 400 on 5.1 with `access setup`): found by name.
-        "https://green-house.tailf2c275.ts.net:8004",
+        "https://green-house.tail1234.ts.net:8004",
         // Both answer: listed once, as https.
-        "https://both.tailf2c275.ts.net:8004",
+        "https://both.tail1234.ts.net:8004",
         "100.64.0.11:8004",
         // Plain http by name only: never probed, so not found.
-        "http://old.tailf2c275.ts.net:8004",
+        "http://old.tail1234.ts.net:8004",
         // No usable name: by IP.
         "100.64.0.13:8004",
         // "Use Tailscale DNS" off: the name does not resolve, the IP serves plain http.
         "100.64.0.14:8004",
     ];
     b.tailnet = FakeTailnet::with_named_peers(&[
-        ("100.64.0.10", Some("green-house.tailf2c275.ts.net.")),
-        ("100.64.0.11", Some("both.tailf2c275.ts.net.")),
-        ("100.64.0.12", Some("old.tailf2c275.ts.net.")),
+        ("100.64.0.10", Some("green-house.tail1234.ts.net.")),
+        ("100.64.0.11", Some("both.tail1234.ts.net.")),
+        ("100.64.0.12", Some("old.tail1234.ts.net.")),
         ("100.64.0.13", Some("printer.lan.")),
-        ("100.64.0.14", Some("ghost.tailf2c275.ts.net.")),
+        ("100.64.0.14", Some("ghost.tail1234.ts.net.")),
     ]);
     let budget = b.cfg.tailnet_timeout + b.cfg.probe_timeout;
     let rig = b.start();
@@ -894,14 +894,14 @@ async fn discover_probes_tailnet_names_over_https_then_http() {
     assert_eq!(
         addrs,
         [
-            "https://green-house.tailf2c275.ts.net:8004",
-            "https://both.tailf2c275.ts.net:8004",
+            "https://green-house.tail1234.ts.net:8004",
+            "https://both.tail1234.ts.net:8004",
             "http://100.64.0.13:8004",
             "http://100.64.0.14:8004",
         ]
     );
     // What the UI shows (no name in the well-known): the host as probed.
-    assert_eq!(found[0].name, "green-house.tailf2c275.ts.net");
+    assert_eq!(found[0].name, "green-house.tail1234.ts.net");
     assert!(rig.agent.shutdown(Duration::from_secs(4)).await.clean);
 }
 
@@ -910,7 +910,7 @@ async fn discover_probes_tailnet_names_over_https_then_http() {
 #[tokio::test(start_paused = true)]
 async fn discover_lists_the_saved_gateway_once() {
     const IP: &str = "http://100.64.0.10:8004";
-    const NAME: &str = "https://gh.tailf2c275.ts.net:8004";
+    const NAME: &str = "https://gh.tail1234.ts.net:8004";
     for (saved, serving, expected) in [
         (IP, vec![IP, NAME], IP),
         (NAME, vec![IP, NAME], NAME),
@@ -929,8 +929,7 @@ async fn discover_lists_the_saved_gateway_once() {
         store.put(SecretKey::GatewayAccount, rec.encode()).unwrap();
         b.secrets = Arc::new(store);
         b.http_addrs = serving;
-        b.tailnet =
-            FakeTailnet::with_named_peers(&[("100.64.0.10", Some("gh.tailf2c275.ts.net."))]);
+        b.tailnet = FakeTailnet::with_named_peers(&[("100.64.0.10", Some("gh.tail1234.ts.net."))]);
         let rig = b.start();
         let mut c = client(&rig).await;
         let r = c.request(IpcRequest::Discover).await;

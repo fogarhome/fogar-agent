@@ -37,7 +37,7 @@ use fogar_ports::{
     ipc::{
         ActionRefusal, CaptureGesture, CaptureRefusal, IPC_VERSION, IpcConn, IpcError, IpcRequest,
         IpcResponse, IpcServer, LoginForm, PeerCheck, SEND_TEXT_MAX_BYTES, ServiceState,
-        StatusReport, TextRefusal,
+        StatusReport, SystemStateError, SystemStateUpdate, TextRefusal,
     },
     tailnet::TailnetPeers,
 };
@@ -150,6 +150,10 @@ fn report(health: &HealthProbe, v: &LinkView, peer_check: PeerCheck) -> StatusRe
         let c = health.conversation.borrow();
         (c.transcriber, c.read_only)
     };
+    let (account, orchestrator) = {
+        let e = health.status.borrow();
+        (e.account.clone(), e.orchestrator)
+    };
     StatusReport::new(
         v.state.label().to_owned(),
         v.state.phase(),
@@ -162,6 +166,9 @@ fn report(health: &HealthProbe, v: &LinkView, peer_check: PeerCheck) -> StatusRe
     // No TTS is heard of over `/events` (PR 5 brings the voice back).
     .with_voice(transcriber, ServiceState::Unknown)
     .with_read_only(read_only)
+    // Who is signed in is for the signed app only, like the conversation (IPC-4).
+    .with_account(account.filter(|_| peer_check == PeerCheck::SameSigner))
+    .with_orchestrator(orchestrator)
 }
 
 impl<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers> Conn<K, C, H, T> {
@@ -218,6 +225,23 @@ async fn ask<C: Clock, R>(
     answer
 }
 
+/// What to push for the latest read of the home's state (a watch: only the last value is
+/// seen). The engine drops the owner of every watcher BEFORE it publishes `Forbidden`, so a
+/// closed owner means this watch was stopped, whatever a later read says (another account's
+/// state must never reach this connection): it is told `Forbidden` and the owner is released.
+fn system_push(
+    owner: &mut Option<oneshot::Sender<Infallible>>,
+    latest: Option<SystemStateUpdate>,
+) -> Option<SystemStateUpdate> {
+    let forbidden = SystemStateUpdate::Failed(SystemStateError::Forbidden);
+    let latest = latest?;
+    if latest == forbidden || owner.as_ref().is_some_and(oneshot::Sender::is_closed) {
+        *owner = None;
+        return Some(forbidden);
+    }
+    Some(latest)
+}
+
 /// The engine could not take the command now (full queue or no answer in time).
 const BUSY: IpcResponse = IpcResponse::Refused {
     reason: "engine busy",
@@ -260,6 +284,11 @@ async fn serve<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers>(mut c: Con
     let mut view = c.health.view.clone();
     let mut conv = c.health.conversation.clone();
     let mut list = c.health.list.clone();
+    let mut engine_status = c.health.status.clone();
+    let mut system = c.health.system.clone();
+    // Sending half of this connection's watch of the home's state (v9): dropping it (off, the
+    // connection closes, a `Forbidden` read) takes this connection out of the reads.
+    let mut system_owner: Option<oneshot::Sender<Infallible>> = None;
     let mut subscribed = false;
     let mut conv_subscribed = false;
     let mut list_subscribed = false;
@@ -331,6 +360,33 @@ async fn serve<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers>(mut c: Con
                     }
                     continue;
                 }
+                // The account and OpenClaw inside the status report (v9).
+                r = engine_status.changed(), if subscribed => {
+                    if r.is_err() {
+                        return;
+                    }
+                    engine_status.borrow_and_update();
+                    let rep = report(&c.health, &view.borrow(), c.peer_check);
+                    if last_pushed.as_ref() != Some(&rep) {
+                        if !c.send(IpcResponse::Event(rep.clone())).await {
+                            return;
+                        }
+                        last_pushed = Some(rep);
+                    }
+                    continue;
+                }
+                // Each read of the home's state, while this connection watches it.
+                r = system.changed(), if system_owner.is_some() => {
+                    if r.is_err() {
+                        return;
+                    }
+                    let latest = system.borrow_and_update().1.clone();
+                    let Some(update) = system_push(&mut system_owner, latest) else { continue };
+                    if !c.send(IpcResponse::SystemState(update)).await {
+                        return;
+                    }
+                    continue;
+                }
                 // The list (its own watch: tokens never wake this branch).
                 r = list.changed(), if list_subscribed => {
                     if r.is_err() {
@@ -354,6 +410,9 @@ async fn serve<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers>(mut c: Con
                 if !conv_subscribed {
                     take_owner = None;
                     _listen_owner = None;
+                }
+                if !version_ok {
+                    system_owner = None;
                 }
                 IpcResponse::Hello {
                     version: IPC_VERSION,
@@ -388,6 +447,7 @@ async fn serve<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers>(mut c: Con
             | IpcRequest::SetNotifyDevice { .. }
             | IpcRequest::Listen { .. }
             | IpcRequest::StopListening
+            | IpcRequest::WatchSystemState { .. }
                 if c.peer_check != PeerCheck::SameSigner =>
             {
                 IpcResponse::Refused {
@@ -456,6 +516,33 @@ async fn serve<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers>(mut c: Con
                 Some(()) => IpcResponse::ListenStopped,
                 None => BUSY,
             },
+            IpcRequest::WatchSystemState { on: false } => {
+                system_owner = None;
+                IpcResponse::SystemStateWatch { on: false }
+            }
+            // Already watching: nothing to ask.
+            IpcRequest::WatchSystemState { on: true }
+                if system_owner.as_ref().is_some_and(|o| !o.is_closed()) =>
+            {
+                IpcResponse::SystemStateWatch { on: true }
+            }
+            IpcRequest::WatchSystemState { on: true } => {
+                let (owner_tx, owner) = oneshot::channel::<Infallible>();
+                // Only reads from now on (a `Forbidden` of before must not stop this watch);
+                // marked before asking, so the first read is never missed.
+                system.borrow_and_update();
+                match c
+                    .ask(|reply| Command::WatchSystemState { owner, reply })
+                    .await
+                {
+                    Some(Ok(())) => {
+                        system_owner = Some(owner_tx);
+                        IpcResponse::SystemStateWatch { on: true }
+                    }
+                    Some(Err(r)) => IpcResponse::ActionRefused(r),
+                    None => BUSY,
+                }
+            }
             IpcRequest::Withdraw { message_id } => {
                 let within = c.limits.rest_wait;
                 match c
@@ -655,6 +742,23 @@ mod tests {
             last = Some(c);
         }
         assert!(matches!(last, Some(Command::Cancel(r)) if r.is_closed()));
+    }
+
+    /// A `Forbidden` and a newer read that arrive while the connection is busy coalesce into the
+    /// newer one: the stopped watch (its owner dropped by the engine) still gets `Forbidden`,
+    /// never the other account's state, and sends nothing more.
+    #[test]
+    fn a_stopped_system_watch_is_told_forbidden_not_the_next_state() {
+        let state = || Some(SystemStateUpdate::State("{}".into()));
+        let forbidden = Some(SystemStateUpdate::Failed(SystemStateError::Forbidden));
+        let (tx, rx) = oneshot::channel::<Infallible>();
+        let mut owner = Some(tx);
+        assert_eq!(system_push(&mut owner, state()), state(), "watching");
+        assert!(owner.is_some());
+        drop(rx); // the engine stopped the watch...
+        assert_eq!(system_push(&mut owner, state()), forbidden); // ...and a new read came
+        assert!(owner.is_none(), "released");
+        assert_eq!(system_push(&mut owner, None), None);
     }
 
     #[test]

@@ -1,0 +1,5 @@
+source: https://github.com/pbakaus/impeccable
+path: plugin/skills/impeccable
+commit: 69b9fe284c5f6566bb6766bb6c87e6ee12ea0ce5
+license: Apache-2.0
+Vendored by fogarhome/fogar-skills (scripts/vendor.py). Do not edit here; edit upstream or fork.

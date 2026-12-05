@@ -32,8 +32,8 @@
 //!   verifies the certificate against the platform roots; no "accept invalid" switch.
 //! - One request per connection (`Connection: close`), no pooling: a cancelled call can never
 //!   hand a half-read connection to the next one.
-//! - Per-call body cap (`HttpCall::max_body`: `MAX_BODY_BYTES`, or `MAX_LIST_BODY_BYTES` for
-//!   list replies) enforced WHILE reading: a larger or endless body (lying `Content-Length`,
+//! - Per-call body cap (`HttpCall::max_body`: `MAX_BODY_BYTES`, `MAX_LIST_BODY_BYTES` for
+//!   list replies, `SYSTEM_STATE_MAX_BODY_BYTES` for `/system/state`) enforced WHILE reading: a larger or endless body (lying `Content-Length`,
 //!   `chunked`) is `TooLarge` as soon as the limit is crossed, never buffered first. `chunked`
 //!   replies are decoded; the cap counts decoded bytes. It never follows redirects (a redirect
 //!   could move the key exchange to another host).
@@ -59,6 +59,15 @@ pub const MAX_LAST_EVENT_ID: usize = 128;
 
 /// Largest response body for list-shaped replies (conversations, messages, agents).
 pub const MAX_LIST_BODY_BYTES: usize = 256 * 1024;
+
+/// Room kept in an IPC frame for the JSON envelope around a `/system/state` text.
+const SYSTEM_STATE_ENVELOPE_BYTES: usize = 1024;
+
+/// Largest `/system/state` body: the text travels as a JSON string inside one IPC frame, where
+/// a valid JSON text at worst doubles (`"`, `\` and whitespace escapes), so half the frame less
+/// the envelope. A larger one would never fit: the read is cut (`TooLarge`) instead.
+pub const SYSTEM_STATE_MAX_BODY_BYTES: usize =
+    (crate::ipc::MAX_FRAME_BYTES - SYSTEM_STATE_ENVELOPE_BYTES) / 2;
 
 /// An id that is safe to put in a URL path as-is: `[A-Za-z0-9_.:-]{1,128}`. Not a secret.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -122,6 +131,9 @@ pub enum HttpCall {
     Events { audio: bool },
     /// `POST /conversations/{id}/messages/{message}/speech` (stream). CERTAIN (5.0, M22)
     Speech { id: PathId, message: PathId },
+    /// `GET /system/state` (the home's live state; the gateway asks `home:read`). CERTAIN
+    /// (gateway `api/system_routes.py`, 5.x)
+    SystemState,
 }
 
 impl HttpCall {
@@ -135,7 +147,8 @@ impl HttpCall {
             | ListAgents
             | GetConversation { .. }
             | GetMessages { .. }
-            | Events { .. } => "GET",
+            | Events { .. }
+            | SystemState => "GET",
             UpdateMe => "PATCH",
             Withdraw { .. } => "DELETE",
             Login
@@ -188,6 +201,7 @@ impl HttpCall {
                 id.as_str(),
                 message.as_str()
             ),
+            SystemState => "/system/state".into(),
         }
     }
 
@@ -195,6 +209,7 @@ impl HttpCall {
         use HttpCall::*;
         match self {
             ListConversations | ListAgents | GetMessages { .. } => MAX_LIST_BODY_BYTES,
+            SystemState => SYSTEM_STATE_MAX_BODY_BYTES,
             _ => MAX_BODY_BYTES,
         }
     }
@@ -550,6 +565,7 @@ mod tests {
                 true,
                 true,
             ),
+            (HttpCall::SystemState, "GET", "/system/state", true, false),
         ];
         for (call, method, path, auth, stream) in cases {
             assert_eq!(
@@ -562,14 +578,12 @@ mod tests {
                 (method, path.to_string(), auth, stream),
                 "{call:?}"
             );
-            let list = matches!(
-                call,
-                HttpCall::ListConversations | HttpCall::ListAgents | HttpCall::GetMessages { .. }
-            );
-            let max = if list {
-                MAX_LIST_BODY_BYTES
-            } else {
-                MAX_BODY_BYTES
+            let max = match call {
+                HttpCall::ListConversations
+                | HttpCall::ListAgents
+                | HttpCall::GetMessages { .. } => MAX_LIST_BODY_BYTES,
+                HttpCall::SystemState => SYSTEM_STATE_MAX_BODY_BYTES,
+                _ => MAX_BODY_BYTES,
             };
             assert_eq!(call.max_body(), max, "{call:?}");
         }

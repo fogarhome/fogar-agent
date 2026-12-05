@@ -48,7 +48,7 @@ impl Resolver for Fixed {
 
 const HOSTILE: [&[&str]; 3] = [
     &["203.0.113.7"],
-    &["192.168.1.19", "203.0.113.7"],
+    &["192.168.1.50", "203.0.113.7"],
     &["::ffff:8.8.8.8"],
 ];
 
@@ -151,7 +151,7 @@ fn secret_dial_refuses_lan() {
     run_async(async {
         let s = MockHttpServer::start(HttpRoutes::fogar()).await.unwrap();
         let addr = GatewayAddr::parse(&format!("green-house:{}", s.addr().port())).unwrap();
-        for ips in [&["192.168.1.19"][..], &["127.0.0.1", "192.168.1.19"]] {
+        for ips in [&["192.168.1.50"][..], &["127.0.0.1", "192.168.1.50"]] {
             let h = HttpGateway::with_resolver(HttpConfig::default(), Fixed::new(ips));
             let body = Some(br#"{"username":"u","password":"p"}"#.to_vec().into());
             let r = bounded(h.request(&addr, &HttpCall::Login, None, body)).await;
@@ -171,7 +171,7 @@ fn secret_dial_refuses_lan() {
         let addr = GatewayAddr::parse(&format!("green-house:{}", gw.addr().port())).unwrap();
         let link = WsGatewayLink::with_resolver(
             WsConfig::default(),
-            Fixed::new(&["127.0.0.1", "192.168.1.19"]),
+            Fixed::new(&["127.0.0.1", "192.168.1.50"]),
         );
         let r = bounded(link.connect(&addr, WsRoute::Stream)).await;
         assert!(matches!(r, Err(LinkError::NotConfigured)));
@@ -187,7 +187,7 @@ fn well_known_still_allowed_on_lan() {
         let addr = GatewayAddr::parse(&format!("green-house:{}", s.addr().port())).unwrap();
         let h = HttpGateway::with_resolver(
             HttpConfig::default(),
-            Fixed::new(&["127.0.0.1", "192.168.1.19"]),
+            Fixed::new(&["127.0.0.1", "192.168.1.50"]),
         );
         for call in [HttpCall::WellKnown, HttpCall::WellKnownLegacy] {
             let r = bounded(h.request(&addr, &call, None, None)).await;

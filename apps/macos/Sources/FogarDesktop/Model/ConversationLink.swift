@@ -41,6 +41,15 @@ final class ConversationLink {
     private(set) var vista: WireConversation?
     /// The conversations, newest first, as the agent last pushed them (kept like `vista`).
     private(set) var lista: [WireSummary] = []
+    /// The home's state (IPC v9, administrators, while `vigilarCasa(true)` holds on this
+    /// connection): the last read that parsed, and what went wrong with the latest one. An
+    /// unparsable body counts as `unavailable`; `forbidden` (the agent stopped the watch) drops it.
+    private(set) var casa: EstadoSistema?
+    private(set) var casaError: WireSystemStateError?
+    /// The latest watch turn taken (`nuevoTurnoCasa`).
+    @ObservationIgnored private var turnoCasa = 0
+    /// A watch is on (asked, not stopped): a read already on its way when the stop goes is dropped.
+    @ObservationIgnored private var vigilando = false
     /// Called on every new view, before `vista` changes (the model takes the draft from here).
     @ObservationIgnored var alCambiar: (WireConversation) -> Void = { _ in }
     /// Called when the connection drops (any take on it ended with `discard` in the agent).
@@ -148,6 +157,15 @@ final class ConversationLink {
             vista = v
         case .conversations(let l):
             lista = l.conversations
+        case .systemState(let s):
+            guard vigilando else { break }
+            if let json = s.json, let leido = EstadoSistema.leer(json) {
+                casa = leido
+                casaError = nil
+            } else {
+                casaError = s.error ?? .unavailable
+                if casaError == .forbidden { casa = nil }
+            }
         case .event, .status, .subscribed, .conversationSubscribed, .listSubscribed:
             break // nothing asked for these on this connection
         default:
@@ -234,6 +252,31 @@ final class ConversationLink {
         }
     }
 
+    /// Takes the next watch turn: whoever starts a watch takes one first (synchronously, before
+    /// any await) and passes it to `vigilarCasa`, so a stop that runs late, after a newer screen
+    /// started its own watch, finds the turn moved on and does nothing.
+    func nuevoTurnoCasa() -> Int {
+        turnoCasa += 1
+        return turnoCasa
+    }
+
+    /// Starts or stops the home's state on this connection: it has to be this one, subscribed and
+    /// signed, because the agent pushes the reads to the connection that asked and closes an idle
+    /// one; the watch ends with the connection. Returns the agent's answer (`system_state_watch`
+    /// or `action_refused`), `nil` when there was none or when `turno` is no longer the current
+    /// one (nothing is sent then). Stopping forgets the last read, before the await, so it never
+    /// wipes one that a later start brings in.
+    @discardableResult
+    func vigilarCasa(_ on: Bool, turno: Int) async -> WireResponse? {
+        guard turno == turnoCasa else { return nil }
+        vigilando = on
+        if !on {
+            casa = nil
+            casaError = nil
+        }
+        return try? await pedir(.watchSystemState(WireWatchSystemState(on: on)))
+    }
+
     /// One request on a connection of its own (`hello` → request → answer → close), for what may
     /// wait on the person (the microphone permission prompt). Does not need the subscription.
     /// `plazo` counts from when the request was written. `enFila` (withdraw, older pages, the
@@ -264,7 +307,7 @@ final class ConversationLink {
             return try await withDeadline(plazo) {
                 while true {
                     switch try WireCodec.decodeResponseTolerante(await c.receive()) {
-                    case .event, .status, .conversation, .conversations: continue // never the answer
+                    case .event, .status, .conversation, .conversations, .systemState: continue // never the answer
                     case let answer: return answer
                     }
                 }

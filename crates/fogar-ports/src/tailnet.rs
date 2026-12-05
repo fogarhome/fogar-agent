@@ -120,7 +120,7 @@ mod tests {
         for no in [
             "100.63.255.255",
             "100.128.0.0",
-            "192.168.1.19",
+            "192.168.1.50",
             "127.0.0.1",
             "fd7a:115c:a1e1::1",
             "::1",
@@ -133,8 +133,8 @@ mod tests {
     fn dns_names_are_ts_net_hostnames_or_nothing() {
         let n = |s: &str| tailnet_dns_name(s);
         assert_eq!(
-            n("green-house.tailf2c275.ts.net.").as_deref(),
-            Some("green-house.tailf2c275.ts.net")
+            n("green-house.tail1234.ts.net.").as_deref(),
+            Some("green-house.tail1234.ts.net")
         );
         assert_eq!(
             n("Mac-Mini.Tail1.TS.NET").as_deref(),
