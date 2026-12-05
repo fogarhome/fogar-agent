@@ -132,8 +132,8 @@ extension WireTurn {
         #expect(Textos.notaMensaje(mensaje("hola", .failed, codigo: "unknown"))
             == "Puede que se enviara: Fogar tardó en contestar. Mira si aparece antes de volver a escribirlo.")
         #expect(Textos.tituloConversacion(resumen("c", "  La serie ")) == "La serie")
-        #expect(Textos.tituloConversacion(resumen("c", nil)) == "Conversación sin título")
-        #expect(Textos.tituloConversacion(resumen("c", " ")) == "Conversación sin título")
+        #expect(Textos.tituloConversacion(resumen("c", nil)) == "Conversación nueva")
+        #expect(Textos.tituloConversacion(resumen("c", " ")) == "Conversación nueva")
         #expect(Textos.autorMensaje(mensaje("x")) == "Tú")
         #expect(Textos.autorMensaje(mensaje("x", mio: false, de: String(repeating: "a", count: 60))).count == 40)
     }
@@ -1085,5 +1085,231 @@ nonisolated func agenteConversacion(_ registro: Registro, inicial: WireConversat
         #expect(Tecla.de(try #require(evento(".", [.command, .shift], keyCode: 47))) == nil)
         #expect(Tecla.de(try #require(evento("\r", .option, keyCode: 36))) == nil) // Option-Return: a new line
         #expect(Tecla.de(try #require(evento(".", .command, keyCode: 47, repetido: true))) == nil)
+    }
+}
+
+/// A conversation the gateway has not titled (one started on the web): its first message when the
+/// app has it, else the day of its last turn, never «sin título».
+@Suite struct TituloSinTitulo {
+    func sinTitulo(_ cuando: String?) -> WireSummary {
+        WireSummary(id: "w", title: nil, private: true, last_turn_at: cuando, running: false)
+    }
+    let utc = TimeZone(identifier: "UTC")!
+
+    @Test func elTituloGana() {
+        #expect(Textos.tituloConversacion(resumen("c", "La serie"), primerMensaje: "hola") == "La serie")
+    }
+
+    @Test func primerMensajeRecortado() {
+        #expect(Textos.tituloConversacion(sinTitulo(nil), primerMensaje: "  ¿Qué tiempo\nhará?  ") == "¿Qué tiempo hará?")
+        let largo = String(repeating: "palabra ", count: 10)
+        let t = Textos.tituloConversacion(sinTitulo(nil), primerMensaje: largo)
+        #expect(t.hasSuffix("…") && t.count <= 41 && !t.contains("  "))
+        #expect(Textos.tituloConversacion(sinTitulo(nil), primerMensaje: " \n ") == "Conversación nueva")
+    }
+
+    /// The first message names the conversation as the app's own words: no bidi override, no
+    /// invisible or control characters (like the gateway's names, cleaned by the core).
+    @Test func primerMensajeSinCaracteresEnganosos() {
+        #expect(Textos.tituloConversacion(sinTitulo(nil), primerMensaje: "Coc\u{202E}ina \u{200B} falsa\u{0}\u{FEFF}")
+            == "Cocina falsa")
+        #expect(Textos.tituloConversacion(sinTitulo(nil), primerMensaje: "\u{2066}\u{200B}") == "Conversación nueva")
+        #expect(Textos.recorte("café ñandú 🙂") == "café ñandú 🙂", "ordinary text stays")
+    }
+
+    @Test func elDiaDelUltimoTurno() {
+        // The gateway's own format (nanoseconds) and the plain one.
+        #expect(Textos.tituloConversacion(sinTitulo("2026-11-27T10:00:00.000000007+00:00"), zona: utc)
+            == "Conversación del 27 de noviembre")
+        #expect(Textos.tituloConversacion(sinTitulo("2026-12-03T23:30:00Z"), zona: utc) == "Conversación del 3 de diciembre")
+        #expect(Textos.tituloConversacion(sinTitulo("ayer"), zona: utc) == "Conversación nueva")
+    }
+
+    @Test func primerMensajeDeLasEntradas() {
+        #expect(Conversacion.primerMensaje([.turn(turno("t1", outcome: .done, reply: "x")), pasado("hola"), .message(mensaje("y"))])
+            == "hola")
+        #expect(Conversacion.primerMensaje([.turn(turno("t1"))]) == nil)
+    }
+}
+
+/// Pending messages wait over the box, in order, until delivered or withdrawn.
+@Suite struct PendientesSobreLaCaja {
+    @Test func soloLosPendientesYEnOrden() {
+        let e: [WireEntry] = [.message(mensaje("a")), .turn(turno("t1")), .message(mensaje("b", .pending)),
+                              .message(mensaje("c", .pending, mio: false, de: "Cocina")), .message(mensaje("d", .failed))]
+        #expect(Conversacion.pendientes(e).map(\.text) == ["b", "c"])
+        #expect(e.filter { Conversacion.esPendiente($0) }.count == 2)
+        #expect(!Conversacion.esPendiente(.turn(turno("t1"))))
+        #expect(!Conversacion.esPendiente(pasado("h")))
+    }
+
+    /// «Enviar ya» on a pending message: sent again only once the view shows it gone.
+    @Test func loQueDiceLaVistaDelEnviarYa() {
+        let p = mensaje("b", .pending)
+        #expect(Conversacion.destinoReenvio(p.id, de: "c1", en: vista([turno("t1")], entradas: [.message(p)])) == .esperar)
+        #expect(Conversacion.destinoReenvio(p.id, de: "c1", en: vista([turno("t1")])) == .enviar)
+        #expect(Conversacion.destinoReenvio(p.id, de: "c1", en: vista(entradas: [.message(mensaje("b"))])) == .nada,
+                "it had started: never twice")
+        #expect(Conversacion.destinoReenvio(p.id, de: "c1", en: vista(id: "c2")) == .caja)
+        #expect(Conversacion.destinoReenvio(p.id, de: "c1", en: vista(id: nil)) == .caja)
+    }
+
+    /// Sent again only into the conversation it came from (`send_text` names none), while up.
+    @Test func soloALaConversacionDeLaQueVino() {
+        let r = Conversacion.Reenvio(texto: "luego", conversacion: "c1")
+        #expect(Conversacion.reenviable(r, vivo: true, abierta: "c1"))
+        #expect(!Conversacion.reenviable(r, vivo: true, abierta: "c2"))
+        #expect(!Conversacion.reenviable(r, vivo: true, abierta: nil))
+        #expect(!Conversacion.reenviable(r, vivo: false, abierta: "c1"))
+    }
+}
+
+@Suite(.serialized) struct EnviarYaUnPendiente {
+    /// Mine only; withdrawn first, then sent with `interrupt` when a view shows it gone.
+    @Test func retiraYLuegoEnvia() async throws {
+        let registro = Registro()
+        let mio = mensaje("luego", .pending)
+        let ajeno = mensaje("otro", .pending, mio: false, de: "Cocina")
+        let base = agenteConversacion(registro, inicial: vista([turno("t1")], entradas: [.message(mio), .message(ajeno)]))
+        let agent = try FakeAgent { req in
+            switch req {
+            case .withdraw:
+                registro.anotar(req)
+                return [.withdrawn]
+            // Any view on the subscribed connection does: the take's is only the vehicle.
+            case .captureStart:
+                registro.anotar(req)
+                return [.captureStarted, .conversation(vista([turno("t1")], entradas: [.message(ajeno)], activity: .recording))]
+            default:
+                return base(req)
+            }
+        }
+        let (link, conv) = try await conectar(agent)
+        defer { link.stop() }
+        #expect(await esperar { conv.vista?.entries.count == 3 })
+        #expect(conv.puedeEnviarYa(pendiente: mio) && !conv.puedeEnviarYa(pendiente: ajeno))
+        await conv.enviarYa(pendiente: mio)
+        #expect(registro.pedidos.contains(.withdraw(WireWithdraw(message_id: mio.id))))
+        #expect(conv.reenvios[mio.id] != nil && !conv.puedeEnviarYa(pendiente: mio), "waits for the view")
+        #expect(!registro.pedidos.contains { if case .sendText = $0 { true } else { false } })
+        conv.grabar()
+        #expect(await esperar { registro.pedidos.contains(.sendText(WireSendText(text: "luego", interrupt: true))) })
+        #expect(conv.reenvios.isEmpty)
+    }
+
+    @Test func unRetiroRechazadoNoEnviaNada() async throws {
+        let registro = Registro()
+        let mio = mensaje("luego", .pending)
+        let base = agenteConversacion(registro, inicial: vista([turno("t1")], entradas: [.message(mio)]))
+        let agent = try FakeAgent { req in
+            if case .withdraw = req {
+                registro.anotar(req)
+                return [.actionRefused(WireActionRefused(reason: .busy))]
+            }
+            return base(req)
+        }
+        let (link, conv) = try await conectar(agent)
+        defer { link.stop() }
+        #expect(await esperar { conv.puedeEnviarYa(pendiente: mio) })
+        await conv.enviarYa(pendiente: mio)
+        #expect(conv.reenvios.isEmpty && conv.aviso != nil && conv.puedeEnviarYa(pendiente: mio))
+        #expect(!registro.pedidos.contains { if case .sendText = $0 { true } else { false } })
+    }
+
+    func enviado(_ r: Registro) -> Bool { r.pedidos.contains { if case .sendText = $0 { true } else { false } } }
+
+    /// A view read again (resync, overflow, a turn taken from history) carries its history without
+    /// the gateway's ids: «gone» by id would be a guess, and if it had been delivered, sending it
+    /// again would cut the reply to that same message. It goes to the box, never sent.
+    @Test func unaVistaReleidaLoDejaEnLaCaja() async throws {
+        let registro = Registro()
+        let mio = mensaje("luego", .pending)
+        let base = agenteConversacion(registro, inicial: vista([turno("t1")], entradas: [.message(mio)]))
+        // The core's `hist_entry`: the message delivered, read again from history, with no id.
+        let entregado = WireEntry.message(WireMessage(id: "", text: "luego", mine: true, from_name: nil, state: .past,
+                                                      error_code: nil, history_id: "h2"))
+        let agent = try FakeAgent { req in
+            switch req {
+            case .withdraw:
+                registro.anotar(req)
+                return [.withdrawn]
+            case .captureStart:
+                registro.anotar(req)
+                return [.captureStarted, .conversation(vista(entradas: [pasado("h1"), entregado]))]
+            default:
+                return base(req)
+            }
+        }
+        let (link, conv) = try await conectar(agent)
+        defer { link.stop() }
+        #expect(await esperar { conv.puedeEnviarYa(pendiente: mio) })
+        await conv.enviarYa(pendiente: mio)
+        #expect(conv.reenvios[mio.id] != nil)
+        conv.grabar()
+        #expect(await esperar { conv.reenvios.isEmpty && conv.texto == "luego" })
+        #expect(conv.aviso == Textos.reenvioEnLaCajaSinSaber)
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(!enviado(registro))
+    }
+
+    /// The connection drops with an «Enviar ya» on its way: the views after it are read again, so
+    /// it goes to the box.
+    @Test func unaCaidaLoDejaEnLaCaja() async throws {
+        let registro = Registro()
+        let mio = mensaje("luego", .pending)
+        let base = agenteConversacion(registro, inicial: vista([turno("t1")], entradas: [.message(mio)]))
+        let agent = try FakeAgent(cerrarTras: { if case .captureStart = $0 { true } else { false } }) { req in
+            switch req {
+            case .withdraw:
+                registro.anotar(req)
+                return [.withdrawn]
+            case .captureStart:
+                registro.anotar(req)
+                return [.captureStarted]
+            default:
+                return base(req)
+            }
+        }
+        let (link, conv) = try await conectar(agent)
+        defer { link.stop() }
+        #expect(await esperar { conv.puedeEnviarYa(pendiente: mio) })
+        await conv.enviarYa(pendiente: mio)
+        #expect(conv.reenvios[mio.id] != nil)
+        conv.grabar()
+        #expect(await esperar { conv.reenvios.isEmpty && conv.texto == "luego" })
+        #expect(await esperar { conv.vivo && agent.accepted >= 2 })
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(!enviado(registro))
+    }
+
+    /// «Cancelar» with no turn running takes the pending message away: the next view must not
+    /// send it again. Its text goes back to the box first.
+    @Test func cancelarLoDejaEnLaCaja() async throws {
+        let registro = Registro()
+        let mio = mensaje("luego", .pending)
+        let base = agenteConversacion(registro, inicial: vista(entradas: [.message(mio)]))
+        let agent = try FakeAgent { req in
+            switch req {
+            case .withdraw:
+                registro.anotar(req)
+                return [.withdrawn]
+            case .cancelTurn:
+                registro.anotar(req)
+                return [.turnCancelSent, .conversation(vista())]
+            default:
+                return base(req)
+            }
+        }
+        let (link, conv) = try await conectar(agent)
+        defer { link.stop() }
+        #expect(await esperar { conv.puedeEnviarYa(pendiente: mio) && conv.cancelable })
+        await conv.enviarYa(pendiente: mio)
+        #expect(conv.reenvios[mio.id] != nil)
+        await conv.cancelar()
+        #expect(conv.reenvios.isEmpty && conv.texto == "luego")
+        #expect(await esperar { conv.vista?.entries.isEmpty == true })
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(registro.cuantos(.cancelTurn) == 1)
+        #expect(!enviado(registro))
     }
 }

@@ -106,13 +106,23 @@ The sign-in screen keeps the password only in its own state and empties it after
 and when it goes away. The app never prints or logs a `WireRequest`: `login` carries the password
 and the generated `WireLogin` has no redaction.
 
-Conversations (IPC v7, only with `--peer same_signer`, the default): two example conversations in
-the list; «Nueva» leaves nothing open and the next text creates one (its menu offers the agents
+Conversations (IPC v7, only with `--peer same_signer`, the default): three example conversations in
+the list, the oldest started on the web and not titled yet (`title: null`): it is named by the day of
+its last turn and, once opened, by its first message (the gateway's list has nothing better); «Nueva» (the pencil at the top of the list, «Nueva conversación» for VoiceOver) leaves nothing open and the next text creates one (its menu offers the agents
 `main`, the default, and `cocina`). Typed text gets a scripted
 reply (preparing → thinking → «Usando ha_call_service…» → text); the conversation shows «en marcha»
-and goes to the top meanwhile. A text sent while a reply runs waits («Pendiente», with «Quitar») and
-is answered next; «Enviar ya» cuts the reply (`interrupted`) instead; «Cancelar» withdraws what
-waits (it disappears). «Lista de la compra» has older history that loads when you scroll to the top (pages of 20),
+and goes to the top meanwhile. A text sent while a reply runs waits and is answered next: the
+waiting texts stay over the box («En cola», like a chat's queue), each with «Quitar» and, for your
+own, «Enviar ya» (withdrawn and sent again cutting the reply; never twice if it had started; after a
+cancel, a dropped connection or the conversation read again it goes back to the box instead, as
+whether it went cannot be told); once delivered it takes its place in the thread. Tab reaches the
+queue's buttons only with System Settings → Keyboard → «Navegación con teclado» on; VoiceOver always
+has them as actions of the row. «Enviar ya» next to the box cuts the reply (`interrupted`)
+for the text in the box; «Cancelar» withdraws what waits (it disappears). Replies read Markdown
+(bold, italic, code, web links; headings in bold, list items with «•», fenced code in monospace;
+what does not parse stays plain text): text with «markdown» gets such a reply, and «largo» the same,
+slow (time to queue texts); `pendientes` on stdin starts one and queues a text of yours and
+one of «Cocina» behind it. «Lista de la compra» has older history that loads when you scroll to the top (pages of 20),
 and Ajustes → Avisos switches this Mac as the notification device. Text with «error» or «lento» ends in an error or a
 timeout. Nothing plays. Dictation works like the agent's: a scripted take gives partials of a
 phrase, then 5 s later the agent cuts it to review; `--transcriber down` shows the microphone

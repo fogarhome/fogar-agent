@@ -21,18 +21,20 @@
 // is never printed.
 // Typed on stdin: a phase name (above) switches the live state; `quit` stops.
 //
-// Conversations (IPC v7, only for a `same_signer` peer, like the core): two example conversations
-// in the list; typed text goes to the open one (or creates one) and gets a scripted reply
+// Conversations (IPC v7, only for a `same_signer` peer, like the core): three example conversations
+// in the list (the oldest untitled, as one started on the web); typed text goes to the open one (or creates one) and gets a scripted reply
 // (preparing, thinking, a tool, then the text). A text sent while a turn runs waits («pendiente»)
 // and is answered next; «Cancelar» withdraws it, `withdraw` withdraws one, «Enviar ya» cuts the
 // turn. Agents `main` (default) and `cocina`; older pages in «Lista de la compra»; the
 // notification device switch. Text with «error» ends in an error, «lento» in a
-// timeout. Dictation works like the agent's (the transcriber is `up`): a scripted take gives
+// timeout, «markdown» in a reply with Markdown, «largo» in the same reply, slow (write meanwhile:
+// the queue over the box). Dictation works like the agent's (the transcriber is `up`): a scripted take gives
 // partials of a phrase, then 5 s later the agent cuts it to review (silence_cut);
 // `--transcriber down` shows the microphone without a transcriber. `--mic-deny` answers the
 // permission prompt with «no».
 // More stdin words: `push` (Fogar writes on its own), `otro <texto>` (another device, «Cocina»,
-// writes in the open conversation), `solo_lectura` / `escritura` (the account's write scope),
+// writes in the open conversation), `pendientes` (a slow reply and, behind it, a text of mine and
+// one of «Cocina» waiting), `solo_lectura` / `escritura` (the account's write scope),
 // `mic <state>`, `transcriber <state>`, `tts <state>`, `silencio`, `seguridad`, `frase_perdida`.
 //
 // The account and the home's state (IPC v9): signed in, the status carries the account «Sito» in
@@ -504,18 +506,34 @@ actor StandIn {
             if minusculas.contains("error") { await terminar(id, en: conv, .error, codigo: "upstream_unavailable"); return }
             if minusculas.contains("lento") { await terminar(id, en: conv, .timeout); return }
             let respuesta = push ? "Te recuerdo que a las 19:00 tienes que sacar la ropa de la lavadora."
+                : minusculas.contains("markdown") || minusculas.contains("largo") ? Self.respuestaMarkdown
                 : minusculas.contains("luz") ? "Hecho: he encendido la luz del salón al 60 %. ¿Quieres que la baje más tarde?"
                 : "Aquí tienes una respuesta de prueba del agente sustituto. Llega por trozos, como la del gateway, para ver cómo se va escribiendo en la conversación."
+            // «largo»: a slow reply, to write meanwhile and see the queue over the box.
+            let pausa = minusculas.contains("largo") ? 350 : 70
             var primero = true
             for palabra in respuesta.split(separator: " ") {
                 guard sigueAbierto(id) else { return }
                 await cambiar { $0.texto(id, primero ? String(palabra) : " " + palabra) }
                 primero = false
-                try? await Task.sleep(for: .milliseconds(70))
+                try? await Task.sleep(for: .milliseconds(pausa))
             }
             await terminar(id, en: conv, .done)
         }
     }
+
+    /// A reply with the Markdown a model writes (bold, italic, code, a heading, lists, a web link
+    /// and one that is not web). Single spaces only: the reply is streamed word by word.
+    static let respuestaMarkdown = """
+        Hecho. Te resumo lo de **esta noche**:
+        ## Luces
+        - Salón al *60 %*
+        - Pasillo **apagado**
+        ## Para mañana
+        1. Sacar la ropa de la lavadora a las `19:00`
+        2. Mirar el tiempo en [la previsión](https://example.com/tiempo)
+        Este [enlace](ftp://example.com/x) no es web: sale como texto. Si quieres que cambie algo, dímelo.
+        """
 
     /// `turn_end`; a text that waited behind it is delivered and answered.
     private func terminar(_ id: String, en conv: String, _ o: WireOutcome, codigo: String? = nil) async {
@@ -576,6 +594,19 @@ actor StandIn {
             var entregado = false
             await cambiar { entregado = $0.mensaje(texto.isEmpty ? "¿Qué tiempo hace?" : texto, en: conv, mio: false, de: "Cocina") }
             if entregado { responder(a: texto, en: conv, por: "Cocina") }
+        case ("pendientes", _):
+            // A slow reply in the open conversation and, behind it, one text of mine and one of
+            // «Cocina» waiting: the queue over the box, with «Enviar ya» and «Quitar».
+            guard let conv = sim.abierta ?? sim.lista.first?.id else { return true }
+            if sim.turnoAbierto(en: conv) == nil {
+                responder(a: "largo", en: conv)
+                try? await Task.sleep(for: .milliseconds(500))
+            }
+            await cambiar {
+                $0.mensaje("Y después apaga la luz del pasillo", en: conv, mio: true, de: nil, esperar: true)
+                $0.mensaje("¿Qué tiempo hará mañana en Lugo? Lo pregunto para saber si tiendo la ropa fuera o dentro",
+                           en: conv, mio: false, de: "Cocina", esperar: true)
+            }
         case ("solo_lectura", _): await cambiar { $0.soloLectura = true }; await broadcast()
         case ("escritura", _): await cambiar { $0.soloLectura = false }; await broadcast()
         case ("mic", let e?): await cambiar { $0.mic = WireMic(rawValue: e) ?? $0.mic }

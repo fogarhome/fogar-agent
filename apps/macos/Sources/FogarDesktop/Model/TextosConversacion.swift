@@ -162,11 +162,72 @@ extension Textos {
 
     static let pushEtiqueta = "Fogar te escribió"
 
-    /// A conversation's name in the list (OpenClaw titles it from the first message).
-    static func tituloConversacion(_ c: WireSummary) -> String {
+    /// A conversation's name in the list. OpenClaw titles it from the first message, but one
+    /// started elsewhere (the web) may have no title yet: then its first message when the app has
+    /// it (`Conversacion.primerMensaje`, the open one only), else the day of its last turn. The
+    /// gateway's list carries nothing else (no preview, no first message).
+    static func tituloConversacion(_ c: WireSummary, primerMensaje: String? = nil, zona: TimeZone = .current) -> String {
         let t = c.title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return t.isEmpty ? "Conversación sin título" : t
+        if !t.isEmpty { return t }
+        if let p = primerMensaje.map({ recorte($0) }), !p.isEmpty { return p }
+        if let d = c.last_turn_at.flatMap(fecha) { return "Conversación del \(dia(d, zona: zona))" }
+        return "Conversación nueva"
     }
+
+    /// One line of at most `max` characters (spaces and line breaks collapsed), without control,
+    /// bidi or invisible characters: a message's text named as the app's own (a title).
+    static func recorte(_ s: String, max: Int = 40) -> String {
+        let unaLinea = s.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+        let t = String(String.UnicodeScalarView(unaLinea.unicodeScalars.filter { !enganoso($0) }))
+            .split(separator: " ").joined(separator: " ")
+        return t.count > max ? String(t.prefix(max)).trimmingCharacters(in: .whitespaces) + "…" : t
+    }
+
+    /// A control, bidi or invisible format character (UI spoofing): the core's
+    /// `discovery::spoofing`, which cleans the gateway's names and titles.
+    static func enganoso(_ c: Unicode.Scalar) -> Bool {
+        switch c.value {
+        case 0x061C, 0x200B...0x200F, 0x202A...0x202E, 0x2060...0x2069, 0xFEFF: true
+        default: c.properties.generalCategory == .control
+        }
+    }
+
+    /// The gateway's `last_turn_at` (RFC 3339; its fraction may have nanoseconds, more than
+    /// `ISO8601DateFormatter` reads, so it goes: only the day is shown).
+    static func fecha(_ s: String) -> Date? {
+        var t = s
+        if let punto = t.firstIndex(of: "."),
+           let fin = t[punto...].dropFirst().firstIndex(where: { !$0.isNumber }) {
+            t.removeSubrange(punto..<fin)
+        }
+        return lectorFecha.date(from: t)
+    }
+
+    private static let lectorFecha = ISO8601DateFormatter()
+
+    /// «27 de noviembre».
+    static func dia(_ d: Date, zona: TimeZone) -> String {
+        if formatoDia.timeZone != zona { formatoDia.timeZone = zona }
+        return formatoDia.string(from: d)
+    }
+
+    /// Main actor only (the module's default isolation): its zone changes per call.
+    private static let formatoDia: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "es_ES")
+        f.dateFormat = "d 'de' MMMM"
+        return f
+    }()
+
+    /// Over the pending messages, above the box.
+    static let pendientesCabecera = "En cola: van cuando Fogar termine"
+
+    /// «Enviar ya» on a pending message, and another conversation opened meanwhile.
+    static let reenvioEnLaCaja = "Tu mensaje pendiente ha vuelto a la caja. Mira que no siga en la otra conversación antes de enviarlo."
+
+    /// «Enviar ya» on a pending message, and then a cancel, a dropped connection or the
+    /// conversation read again: whether it went is not known.
+    static let reenvioEnLaCajaSinSaber = "Tu mensaje pendiente ha vuelto a la caja. Mira si ya aparece en la conversación antes de enviarlo."
 
     /// Who wrote a message, for VoiceOver.
     static func autorMensaje(_ m: WireMessage) -> String {

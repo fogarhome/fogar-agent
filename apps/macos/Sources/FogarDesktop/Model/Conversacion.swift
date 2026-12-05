@@ -81,7 +81,9 @@ final class Conversacion {
     private(set) var toma: Toma = .ninguna
     /// One sentence about the last thing that went wrong (cleared by the next action).
     private(set) var aviso: String?
-    private(set) var enviando = false
+    /// A text is on its way (from the box or an «Enviar ya» sent again): one at a time.
+    var enviando: Bool { envios > 0 }
+    private var envios = 0
     /// The system's microphone prompt may be open: no second request meanwhile.
     private(set) var pidiendoPermiso = false
     /// Whether the conversation is on screen (section selected, window visible): Esc and Return
@@ -199,6 +201,18 @@ final class Conversacion {
     /// Where the next page starts now.
     private var desde: CursorAntiguos? { cursor ?? vista.map(CursorAntiguos.init) }
 
+    /// The open conversation's first message, when the app has its start (nothing older to
+    /// load): a name for one the gateway has not titled (`Textos.tituloConversacion`).
+    var primerMensaje: String? {
+        guard let v = vista, v.id != nil, desde?.mas == false else { return nil }
+        return Self.primerMensaje(anteriores + v.entries)
+    }
+
+    static func primerMensaje(_ entradas: [WireEntry]) -> String? {
+        for case .message(let m) in entradas { return m.text }
+        return nil
+    }
+
     /// Older entries kept at most (about 25 pages).
     static let anterioresMax = 500
     /// Withdraw, older pages and the notification device wait for a gateway call in the agent
@@ -209,6 +223,7 @@ final class Conversacion {
 
     /// Called before `link.vista` moves on to `v` (so `vista` is still the previous view).
     private func actualizar(_ v: WireConversation) {
+        var releida = false
         if let antes = vista, antes.id == v.id, v.id != nil, !Self.releida(v.entries, anteriores: anteriores),
            let caidas = Self.caidas(antes: antes.entries, ahora: v.entries) {
             if !caidas.isEmpty {
@@ -221,6 +236,7 @@ final class Conversacion {
             // Another conversation, or this one read again (a resync): what was kept no longer
             // joins up, and paging starts again from the view.
             empezarAnteriores()
+            releida = true
         }
         // The draft (a reviewed take or an automatic cut) goes to the box, never sent on its own.
         if let d = v.draft, d != ultimoBorrador {
@@ -242,11 +258,16 @@ final class Conversacion {
             default: break
             }
         }
+        // A view read again carries its history without the gateway's ids: «gone» cannot be told
+        // from «delivered» by id, and sending again would cut the reply to that same message.
+        if releida { reenviosACaja(otra: vista?.id != v.id) } else if !reenvios.isEmpty { resolverReenvios(v) }
     }
 
-    /// The conversation connection dropped: the agent ended any take with it (`discard`).
+    /// The conversation connection dropped: the agent ended any take with it (`discard`). The
+    /// views after it are read again, so an «Enviar ya» on its way goes back to the box.
     private func perdido() {
         toma = .ninguna
+        reenviosACaja()
     }
 
     // MARK: Older entries
@@ -349,6 +370,153 @@ final class Conversacion {
         } catch {
             aviso = Textos.fallo(error)
         }
+    }
+
+    // MARK: Pending messages
+
+    /// The messages waiting for Fogar to finish, in order. They stay over the box, not in the
+    /// thread (where the reply would push them out of sight), until delivered or withdrawn.
+    static func pendientes(_ entradas: [WireEntry]) -> [WireMessage] {
+        entradas.compactMap { e -> WireMessage? in
+            guard case .message(let m) = e, m.state == .pending else { return nil }
+            return m
+        }
+    }
+
+    /// The entry waits over the box instead of in the thread.
+    static func esPendiente(_ e: WireEntry) -> Bool {
+        if case .message(let m) = e { m.state == .pending } else { false }
+    }
+
+    /// A pending message whose «Enviar ya» is on its way: withdrawn, it is sent again cutting the
+    /// reply once the view shows it gone. Its text never depends on the view (memory only).
+    struct Reenvio: Equatable {
+        let texto: String
+        let conversacion: String
+    }
+
+    /// By message id.
+    private(set) var reenvios: [String: Reenvio] = [:]
+
+    /// What a view says of a withdrawn «Enviar ya».
+    enum DestinoReenvio: Equatable {
+        /// Still pending (the withdraw has not shown yet): wait for the next view.
+        case esperar
+        /// Gone: send it again, cutting the reply.
+        case enviar
+        /// It had already started (`withdraw` changes nothing then): nothing to send.
+        case nada
+        /// Another conversation is open now: the text goes to the box, never to the wrong one.
+        case caja
+    }
+
+    static func destinoReenvio(_ id: String, de conversacion: String, en v: WireConversation) -> DestinoReenvio {
+        guard v.id == conversacion else { return .caja }
+        for case .message(let m) in v.entries where m.id == id {
+            return m.state == .pending ? .esperar : .nada
+        }
+        return .enviar
+    }
+
+    /// «Enviar ya» on a pending message: only mine (sent again it is mine), with an id, in the open
+    /// conversation, one way out at a time.
+    func puedeEnviarYa(pendiente m: WireMessage) -> Bool {
+        vivo && m.mine && m.state == .pending && !m.id.isEmpty && vista?.id != nil && vista?.read_only == false
+            && reenvios.isEmpty && !enviando && !quitando.contains(m.id) // one at a time: a second would cut the first
+    }
+
+    /// «Enviar ya» on a pending message of mine. The protocol has no «this one now»: the message is
+    /// withdrawn and, once the view shows it gone, sent again with `interrupt` (the reply is cut).
+    /// If it had already started it is not sent twice; if sending fails it goes back to the box.
+    func enviarYa(pendiente m: WireMessage) async {
+        guard puedeEnviarYa(pendiente: m), let c = vista?.id else { return }
+        reenvios[m.id] = Reenvio(texto: m.text, conversacion: c)
+        aviso = nil
+        do {
+            let r = try await link.pedirAparte(.withdraw(WireWithdraw(message_id: m.id)), plazo: Self.plazoAccion)
+            if case .withdrawn = r {
+                // The view may already say it (pushed before the answer).
+                if let v = vista { resolverReenvios(v) }
+                return
+            }
+            // Already sent to the box meanwhile (a drop or a resync): keep that notice, it says
+            // where the text is.
+            guard reenvios[m.id] != nil else { return }
+            switch r {
+            case .actionRefused(let x): aviso = Textos.rechazoAccion(x.reason)
+            case .refused(let x): aviso = Textos.rechazo(x.reason)
+            default: aviso = Textos.fallo(CommandError.unexpected)
+            }
+            // Refused: it stays pending, nothing to send.
+            reenvios[m.id] = nil
+        } catch {
+            // Unknown whether it went: the next views decide (gone: sent; delivered: nothing).
+            aviso = Textos.fallo(error)
+        }
+    }
+
+    /// Each new view settles the «Enviar ya» on their way.
+    private func resolverReenvios(_ v: WireConversation) {
+        for (id, r) in reenvios {
+            switch Self.destinoReenvio(id, de: r.conversacion, en: v) {
+            case .esperar: break
+            case .nada: reenvios[id] = nil
+            case .enviar:
+                reenvios[id] = nil
+                lanzar { [weak self] in await self?.reenviar(r) }
+            case .caja:
+                reenvios[id] = nil
+                aCaja(r.texto)
+                aviso = Textos.reenvioEnLaCaja
+            }
+        }
+    }
+
+    /// Sent again only while its conversation is the open one and the connection is up.
+    static func reenviable(_ r: Reenvio, vivo: Bool, abierta: String?) -> Bool {
+        vivo && abierta == r.conversacion
+    }
+
+    /// Every «Enviar ya» on its way goes back to the box, never sent: what comes next cannot say
+    /// whether the withdraw took it away or it had already been delivered.
+    private func reenviosACaja(otra: Bool = false) {
+        guard !reenvios.isEmpty else { return }
+        for r in reenvios.values { aCaja(r.texto) }
+        reenvios = [:]
+        // Another conversation opened: the text is in the box and the one it came from is elsewhere.
+        aviso = otra ? Textos.reenvioEnLaCaja : Textos.reenvioEnLaCajaSinSaber
+    }
+
+    /// `send_text` names no conversation and this runs in its own task: only while the one it
+    /// came from is still open, else it goes to the box.
+    private func reenviar(_ r: Reenvio) async {
+        let t = r.texto
+        guard Self.reenviable(r, vivo: vivo, abierta: vista?.id) else {
+            aCaja(t)
+            aviso = Textos.reenvioEnLaCaja
+            return
+        }
+        envios += 1
+        defer { envios -= 1 }
+        do {
+            switch try await link.pedir(.sendText(WireSendText(text: t, interrupt: true))) {
+            case .textAccepted: return
+            case .textRefused(let x): aviso = Textos.rechazoTexto(x.reason)
+            case .refused(let x): aviso = Textos.rechazo(x.reason)
+            default: aviso = Textos.fallo(CommandError.unexpected)
+            }
+        } catch {
+            aviso = Textos.fallo(error)
+        }
+        // Withdrawn and not sent: never lost, it waits in the box.
+        aCaja(t)
+    }
+
+    /// Puts `t` in the box after what is there (the view focuses the field).
+    private func aCaja(_ t: String) {
+        let actual = texto.trimmingCharacters(in: .whitespacesAndNewlines)
+        texto = actual.isEmpty ? t : actual + "\n" + t
+        borradorNuevo += 1
     }
 
     // MARK: Listen (v8)
@@ -500,9 +668,9 @@ final class Conversacion {
         guard ya ? puedeEnviarYa : puedeEnviar else { return }
         let t = texto.trimmingCharacters(in: .whitespacesAndNewlines)
         guard t.utf8.count <= Self.textoMaxBytes else { aviso = Textos.rechazoTexto(.tooLong); return }
-        enviando = true
+        envios += 1
         aviso = nil
-        defer { enviando = false }
+        defer { envios -= 1 }
         do {
             switch try await link.pedir(.sendText(WireSendText(text: t, interrupt: ya))) {
             case .textAccepted:
@@ -517,8 +685,11 @@ final class Conversacion {
         }
     }
 
+    /// Any «Enviar ya» on its way goes back to the box first: with no turn running, the cancel
+    /// takes the pending message away and the next view would send it again.
     func cancelar() async {
         aviso = nil
+        reenviosACaja()
         do {
             switch try await link.pedir(.cancelTurn) {
             case .turnCancelSent: break
@@ -691,6 +862,7 @@ final class Conversacion {
     func abrirAhora(_ id: String) { lanzar { [weak self] in await self?.abrir(id) } }
     func nuevaAhora(agente: String? = nil) { lanzar { [weak self] in await self?.nueva(agente: agente) } }
     func quitarAhora(_ id: String) { lanzar { [weak self] in await self?.quitar(id) } }
+    func enviarYaAhora(pendiente m: WireMessage) { lanzar { [weak self] in await self?.enviarYa(pendiente: m) } }
     func verMasAntiguosAhora() { lanzar { [weak self] in await self?.verMasAntiguos() } }
     func avisosAhora(_ on: Bool) { lanzar { [weak self] in await self?.avisos(on) } }
     func escucharAhora(_ t: WireTurn) { lanzar { [weak self] in await self?.escuchar(t) } }

@@ -51,7 +51,7 @@ struct ConversacionView: View {
             if let a { AccessibilityNotification.Announcement(a).post() }
         }
         .onChange(of: ultimaRespuesta) { _, r in
-            if let r, !r.isEmpty { AccessibilityNotification.Announcement("Fogar: \(r)").post() }
+            if let r, !r.isEmpty { AccessibilityNotification.Announcement("Fogar: \(RespuestaMarkdown.plano(r))").post() }
         }
     }
 
@@ -100,10 +100,13 @@ private struct Hilo: View {
     var body: some View {
         let entradas = vista?.entries ?? []
         let anteriores = conv.anteriores
+        // Pending messages wait over the box (`Pendientes`), not here; each row keeps its index in
+        // the view as its id, so one delivered takes its place without renaming the rows after it.
+        let visibles = entradas.enumerated().filter { !Conversacion.esPendiente($0.element) }
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 26) {
-                    if entradas.isEmpty && anteriores.isEmpty {
+                    if visibles.isEmpty && anteriores.isEmpty {
                         Vacio().padding(.top, 96)
                     }
                     if conv.hayMasAntiguos {
@@ -126,7 +129,7 @@ private struct Hilo: View {
                     ForEach(Array(anteriores.enumerated()), id: \.offset) { i, e in
                         Entrada(entrada: e).id(i - anteriores.count)
                     }
-                    ForEach(Array(entradas.enumerated()), id: \.offset) { i, e in
+                    ForEach(visibles, id: \.offset) { i, e in
                         fila(e, en: i, de: entradas).id(i)
                             .transition(reduce ? .opacity : .opacity.combined(with: .offset(y: 10)))
                     }
@@ -140,12 +143,12 @@ private struct Hilo: View {
                 .frame(maxWidth: 760)
                 .frame(maxWidth: .infinity)
                 .animation(reduce ? .easeOut(duration: Medida.rapido) : .spring(response: 0.45, dampingFraction: 0.86),
-                           value: entradas.count)
+                           value: visibles.count)
             }
             .defaultScrollAnchor(.bottom)
             .scrollIndicators(.automatic)
             // A new entry: always to the bottom (I just wrote, or someone did), gently.
-            .onChange(of: entradas.count) {
+            .onChange(of: visibles.count) {
                 withAnimation(reduce ? nil : .easeOut(duration: Medida.base)) { proxy.scrollTo("fin", anchor: .bottom) }
             }
             // Another conversation opened: straight to its end.
@@ -155,7 +158,7 @@ private struct Hilo: View {
                 if let a { proxy.scrollTo(a, anchor: .top) }
             }
             // New text in the last turn: follow it only from the bottom, without animating per token.
-            .onChange(of: firma(entradas)) {
+            .onChange(of: firma(visibles.map(\.element))) {
                 if alFinal { proxy.scrollTo("fin", anchor: .bottom) }
             }
         }
@@ -210,17 +213,13 @@ private struct Vacio: View {
     }
 }
 
-/// A person's message: a bubble on the right, and under it what is worth knowing: it waits for
-/// Fogar to finish (with «Quitar», whoever sent it), it came from another device, or it never
-/// left this Mac.
+/// A person's message: a bubble on the right, and under it what is worth knowing: it came from
+/// another device, or it never left this Mac. (A pending one waits over the box: `Pendientes`.)
 private struct MensajeVista: View {
     let mensaje: WireMessage
-    @Environment(Conversacion.self) private var conv
 
     var body: some View {
         let nota = Textos.notaMensaje(mensaje)
-        let quitable = mensaje.state == .pending && !mensaje.id.isEmpty
-        let quitando = conv.quitando.contains(mensaje.id)
         VStack(alignment: .trailing, spacing: 6) {
             Text(mensaje.text)
                 .font(Tipo.cuerpo)
@@ -230,18 +229,10 @@ private struct MensajeVista: View {
                 .padding(.horizontal, 16)
                 .padding(.vertical, 10)
                 .background(RoundedRectangle(cornerRadius: Medida.radioVidrio).fill(Color.piedraAlta))
-                .opacity(mensaje.state == .pending ? 0.7 : 1)
             if let nota {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     if mensaje.state == .failed { EstadoIcono(tono: .warn, tam: 11) }
                     Text(nota).meta()
-                    if quitable {
-                        Button("Quitar") { conv.quitarAhora(mensaje.id) }
-                            .buttonStyle(.link)
-                            .font(Tipo.texto(13))
-                            .disabled(!conv.vivo || quitando)
-                            .help("Quitar este mensaje antes de que Fogar lo lea")
-                    }
                 }
             }
         }
@@ -249,9 +240,116 @@ private struct MensajeVista: View {
         .frame(maxWidth: .infinity, alignment: .trailing)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(Textos.autorMensaje(mensaje)): \(mensaje.text)" + (nota.map { ". \($0)" } ?? ""))
-        // The button is inside the ignored children: VoiceOver gets it as an action.
+    }
+}
+
+/// The messages waiting for Fogar, fixed over the box like a chat's queue (the reply arriving in
+/// the thread never pushes them out of sight): each with «Enviar ya» (mine) and «Quitar».
+/// Delivered, a message leaves this list and takes its place in the thread.
+private struct Pendientes: View {
+    @Environment(Conversacion.self) private var conv
+    @Environment(\.accessibilityReduceMotion) private var reduce
+
+    var body: some View {
+        let lista = Conversacion.pendientes(conv.vista?.entries ?? [])
+        if !lista.isEmpty {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(Textos.pendientesCabecera).meta()
+                    .padding(.horizontal, 10)
+                    .padding(.bottom, 2)
+                    .accessibilityAddTraits(.isHeader)
+                // A long queue scrolls in a bounded strip: the box and the thread keep their room.
+                if lista.count > 3 {
+                    ScrollView { filas(lista) }.frame(height: 136)
+                } else {
+                    filas(lista)
+                }
+            }
+            .padding(.vertical, 8)
+            .padding(.horizontal, 4)
+            .background(RoundedRectangle(cornerRadius: Medida.radioBloque).fill(Color.piedra))
+            .overlay {
+                RoundedRectangle(cornerRadius: Medida.radioBloque).strokeBorder(Color.veta, lineWidth: 1)
+            }
+            .transition(.opacity)
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("Mensajes en cola")
+        }
+    }
+
+    private func filas(_ l: [WireMessage]) -> some View {
+        VStack(spacing: 0) {
+            ForEach(l.enumerated().map { IdFila($0.offset, $0.element) }) { f in FilaPendiente(mensaje: f.mensaje) }
+        }
+        .animation(reduce ? nil : .easeOut(duration: Medida.base), value: l.map(\.id))
+    }
+
+    /// A row keeps its identity while its text or state changes: the gateway's id, or its place
+    /// when it has none.
+    private struct IdFila: Identifiable {
+        let id: String
+        let mensaje: WireMessage
+        init(_ i: Int, _ m: WireMessage) {
+            id = m.id.isEmpty ? "#\(i)" : m.id
+            mensaje = m
+        }
+    }
+}
+
+/// One pending message: one line of its text (all of it in the tooltip and for VoiceOver), who
+/// sent it when it was another device, and its two ways out.
+private struct FilaPendiente: View {
+    let mensaje: WireMessage
+    @Environment(Conversacion.self) private var conv
+
+    var body: some View {
+        let quitando = conv.quitando.contains(mensaje.id)
+        let enCamino = conv.reenvios[mensaje.id] != nil
+        let conId = !mensaje.id.isEmpty
+        let quitable = conId && conv.vivo && !quitando && !enCamino
+        let enviable = conv.puedeEnviarYa(pendiente: mensaje)
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Image(systemName: "clock")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(Color.huesoTenue)
+            Text(mensaje.text)
+                .font(Tipo.texto(14))
+                .foregroundStyle(Color.hueso)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .help(mensaje.text)
+            if !mensaje.mine {
+                Text(Textos.autorMensaje(mensaje)).meta().lineLimit(1).fixedSize()
+            }
+            Spacer(minLength: 8)
+            if quitando || enCamino {
+                Giro().frame(width: 11, height: 11).foregroundStyle(Color.huesoSuave)
+            }
+            if mensaje.mine && conId {
+                Button("Enviar ya") { conv.enviarYaAhora(pendiente: mensaje) }
+                    .buttonStyle(.link)
+                    .font(Tipo.texto(13))
+                    .disabled(!enviable)
+                    .help("Enviar ya: corta la respuesta y Fogar pasa a este mensaje")
+            }
+            if conId {
+                Button("Quitar") { conv.quitarAhora(mensaje.id) }
+                    .buttonStyle(.link)
+                    .font(Tipo.texto(13))
+                    .disabled(!quitable)
+                    .help("Quitar este mensaje antes de que Fogar lo lea")
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(Textos.autorMensaje(mensaje)), en cola: \(mensaje.text)")
+        // The buttons are inside the ignored children: VoiceOver gets them as actions.
         .accessibilityActions {
-            if quitable && conv.vivo && !quitando {
+            if enviable {
+                Button("Enviar ya") { conv.enviarYaAhora(pendiente: mensaje) }
+            }
+            if quitable {
                 Button("Quitar") { conv.quitarAhora(mensaje.id) }
             }
         }
@@ -276,13 +374,15 @@ private struct TurnoVista: View {
             }
             VStack(alignment: .leading, spacing: 10) {
                 if !turno.reply.isEmpty {
-                    Text(turno.reply)
+                    // Markdown read, never trusted: plain text when it does not parse, web links only.
+                    let md = RespuestaMarkdown.texto(turno.reply)
+                    Text(md)
                         .font(Tipo.texto(16))
                         .foregroundStyle(Color.hueso)
                         .lineSpacing(4)
                         .textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .accessibilityLabel("Fogar: \(turno.reply)")
+                        .accessibilityLabel("Fogar: \(String(md.characters))")
                 }
                 if escuchar {
                     BotonEscuchar(turno: turno, estado: escucha)
@@ -342,7 +442,7 @@ private struct BotonEscuchar: View {
             .onHover { hover = $0 }
             .help(sonando ? "Parar la voz" : "Escuchar esta respuesta")
             .accessibilityLabel(estado == .loading ? "Preparando la voz. Parar" : sonando ? "Parar la voz" : "Escuchar esta respuesta")
-            .accessibilityHint("Respuesta: \(Textos.inicio(turno.reply))")
+            .accessibilityHint("Respuesta: \(Textos.inicio(RespuestaMarkdown.plano(turno.reply)))")
             if let nota = estado.flatMap(Textos.escucha) {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     EstadoIcono(tono: .off, tam: 11)
@@ -375,6 +475,7 @@ private struct Composicion: View {
         let micro = conv.estadoMicro(listo: listo)
         let enToma = conv.enToma
         VStack(alignment: .leading, spacing: 10) {
+            Pendientes()
             if let linea = lineaArriba {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     EstadoIcono(tono: linea.tono, tam: 12)
@@ -427,6 +528,8 @@ private struct Composicion: View {
         .frame(maxWidth: 760)
         .frame(maxWidth: .infinity)
         .animation(reduce ? nil : .easeOut(duration: Medida.base), value: lineaArriba?.texto)
+        .animation(reduce ? nil : .easeOut(duration: Medida.base),
+                   value: Conversacion.pendientes(conv.vista?.entries ?? []).isEmpty)
         // The focus follows the box: to Send when the take opens, back to the field when it ends.
         .onChange(of: enToma) { _, t in
             if t { enviarEnfocado = true } else { cajaEnfocada.wrappedValue = true }
