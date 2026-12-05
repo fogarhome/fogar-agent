@@ -48,6 +48,19 @@ import Testing
         #expect(!RespuestaMarkdown.esWeb(URL(string: "mailto:a@b.example")!))
     }
 
+    /// A link whose text names another address shows where it really goes; one whose text is a
+    /// word, or names the same host, keeps its text.
+    @Test func enlacesEnganososMuestranLaURLReal() {
+        let a = RespuestaMarkdown.texto("Entra en [https://banco.example](https://otra.example/login) ya")
+        #expect(String(a.characters) == "Entra en https://otra.example/login ya")
+        #expect(a.runs.compactMap { $0.link } == [URL(string: "https://otra.example/login")!])
+        #expect(plano("[www.banco.example](https://otra.example)") == "https://otra.example")
+        #expect(plano("[banco.example/acceso](https://otra.example)") == "https://otra.example")
+        #expect(plano("[la web](https://otra.example)") == "la web", "a word is not an address")
+        #expect(plano("[www.fogar.example](https://fogar.example/a)") == "www.fogar.example", "same host")
+        #expect(plano("[**https://banco.example**](https://otra.example)") == "https://otra.example")
+    }
+
     /// Markdown cut mid-way (a reply still arriving) or nonsense is shown as it is, never lost.
     @Test func roto() {
         #expect(plano("**sin cerrar") == "**sin cerrar")

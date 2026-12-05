@@ -59,7 +59,36 @@ enum RespuestaMarkdown {
         guard var a = try? AttributedString(markdown: s, options: opciones) else { return AttributedString(s) }
         let ajenos = a.runs.filter { r in r.link.map { !esWeb($0) } ?? false }.map(\.range)
         for r in ajenos { a[r].link = nil }
+        // A link whose text looks like another address shows where it really goes (Sito,
+        // 2026-12-05): «[https://banco](https://otra)» reads «https://otra». From the end, so the
+        // earlier ranges stay valid.
+        let enganosos = a.runs[\.link].compactMap { link, r -> (Range<AttributedString.Index>, URL)? in
+            guard let link, enganoso(String(a[r].characters), destino: link) else { return nil }
+            return (r, link)
+        }
+        for (r, link) in enganosos.reversed() {
+            let atributos = a[r].runs.first?.attributes ?? AttributeContainer()
+            a.replaceSubrange(r, with: AttributedString(link.absoluteString, attributes: atributos))
+        }
         return a
+    }
+
+    /// The link's text names an address (`https://…`, `www.…` or `algo.es/…`) on another host than
+    /// where it goes.
+    static func enganoso(_ texto: String, destino: URL) -> Bool {
+        let t = texto.trimmingCharacters(in: .whitespaces)
+        guard !t.isEmpty, !t.contains(" "), let real = anfitrion(destino) else { return false }
+        let dicho = URL(string: t).flatMap(anfitrion)
+            ?? (t.contains(".") ? URL(string: "https://" + t).flatMap(anfitrion) : nil)
+        guard let dicho, dicho.contains(".") else { return false }
+        return dicho != real
+    }
+
+    /// The host without `www.`, lowercased.
+    static func anfitrion(_ u: URL) -> String? {
+        guard var h = u.host?.lowercased(), !h.isEmpty else { return nil }
+        if h.hasPrefix("www.") { h.removeFirst(4) }
+        return h
     }
 
     static func esWeb(_ url: URL) -> Bool {
