@@ -13,10 +13,16 @@ struct ListaConversaciones: View {
         let predeterminado = conv.vista?.default_agent
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 6) {
+                // The title never wraps nor gives way: «Nueva» is an icon (named for VoiceOver and
+                // in its tooltip), so both fit the list's fixed width (260).
                 Text("Conversaciones").font(Tipo.etiqueta).suave()
+                    .lineLimit(1)
+                    .fixedSize()
+                    .accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 8)
                 Button { conv.nuevaAhora() } label: {
-                    Label("Nueva", systemImage: "square.and.pencil")
+                    Label("Nueva conversación", systemImage: "square.and.pencil")
+                        .labelStyle(.iconOnly)
                 }
                 .buttonStyle(Pildora(pequena: true))
                 // Already new: nothing open and nothing shown (a failed create still can be cleared).

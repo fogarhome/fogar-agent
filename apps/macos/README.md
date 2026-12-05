@@ -107,7 +107,7 @@ and when it goes away. The app never prints or logs a `WireRequest`: `login` car
 and the generated `WireLogin` has no redaction.
 
 Conversations (IPC v7, only with `--peer same_signer`, the default): two example conversations in
-the list; «Nueva» leaves nothing open and the next text creates one (its menu offers the agents
+the list; «Nueva» (the pencil at the top of the list, «Nueva conversación» for VoiceOver) leaves nothing open and the next text creates one (its menu offers the agents
 `main`, the default, and `cocina`). Typed text gets a scripted
 reply (preparing → thinking → «Usando ha_call_service…» → text); the conversation shows «en marcha»
 and goes to the top meanwhile. A text sent while a reply runs waits and is answered next: the
