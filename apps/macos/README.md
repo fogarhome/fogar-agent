@@ -113,8 +113,11 @@ its last turn and, once opened, by its first message (the gateway's list has not
 reply (preparing → thinking → «Usando ha_call_service…» → text); the conversation shows «en marcha»
 and goes to the top meanwhile. A text sent while a reply runs waits and is answered next: the
 waiting texts stay over the box («En cola», like a chat's queue), each with «Quitar» and, for your
-own, «Enviar ya» (withdrawn and sent again cutting the reply; never twice if it had started); once
-delivered it takes its place in the thread. «Enviar ya» next to the box cuts the reply (`interrupted`)
+own, «Enviar ya» (withdrawn and sent again cutting the reply; never twice if it had started; after a
+cancel, a dropped connection or the conversation read again it goes back to the box instead, as
+whether it went cannot be told); once delivered it takes its place in the thread. Tab reaches the
+queue's buttons only with System Settings → Keyboard → «Navegación con teclado» on; VoiceOver always
+has them as actions of the row. «Enviar ya» next to the box cuts the reply (`interrupted`)
 for the text in the box; «Cancelar» withdraws what waits (it disappears). Replies read Markdown
 (bold, italic, code, web links; headings in bold, list items with «•», fenced code in monospace;
 what does not parse stays plain text): text with «markdown» gets such a reply, and «largo» the same,
