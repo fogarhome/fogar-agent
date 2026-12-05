@@ -31,7 +31,7 @@
 //! (`FOGAR_GATEWAY_DIR`) has a different `docs/client-protocol.md`: review the diff, update the
 //! mock, then bump both constants.
 
-/// fogar-gateway commit (`origin/main`, gateway v5.1.2) whose `docs/client-protocol.md` this mock
+/// fogar-gateway commit (tag `v5.4.0`) whose `docs/client-protocol.md` this mock
 /// was last checked against.
 pub const SPEC_GATEWAY_COMMIT: &str = "f812fc2991afedab4b6c82709d6eda6bc0ece4af";
 /// `git hash-object docs/client-protocol.md` at [`SPEC_GATEWAY_COMMIT`].

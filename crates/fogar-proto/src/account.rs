@@ -26,20 +26,6 @@ pub enum Scope {
     Other,
 }
 
-/// An access level (5.4, §0 «Quién ve qué»): `read` < `operate` < `sensitive` < `manage`.
-/// `manage` = the whole home (the gateway's own «admin»). `Other`: a level this client does not
-/// know yet (read leniently, never grants anything).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Level {
-    Read,
-    Operate,
-    Sensitive,
-    Manage,
-    #[serde(other)]
-    Other,
-}
-
 /// `POST /auth/login`. Absent options are not sent. `Debug` redacts the password.
 #[derive(Clone, PartialEq, Eq, Serialize)]
 pub struct LoginRequest<'a> {
@@ -131,9 +117,11 @@ pub struct Me {
     pub scopes: Vec<Scope>,
     #[serde(default)]
     pub notify_client_id: Option<String>,
-    /// The levels this person can use with this device (5.4). `None`: a gateway before 5.4.
+    /// The levels this person can use with this device (5.4, §0 «Quién ve qué»: `read` <
+    /// `operate` < `sensitive` < `manage`, `manage` = the whole home). Kept as raw JSON so an
+    /// odd element never costs the rest of `/auth/me`. `None`: a gateway before 5.4.
     #[serde(default)]
-    pub levels: Option<Vec<Level>>,
+    pub levels: Option<Vec<Value>>,
 }
 
 /// `PATCH /auth/me`: choose this person's notification device (`422 invalid_notify_device`).

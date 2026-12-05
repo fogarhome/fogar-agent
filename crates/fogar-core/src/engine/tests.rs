@@ -2694,6 +2694,13 @@ fn admin_is_what_the_gateway_levels_say() {
         r#"["read","operate","godmode"]"#
     )));
     assert!(is_admin(&with(OWNER_ME, "null")));
+    // An odd element keeps the rest of `/auth/me` and grants nothing; `[]` is «no admin».
+    assert!(!is_admin(&with(
+        OWNER_ME,
+        r#"[1,{"manage":true},["manage"]]"#
+    )));
+    assert!(is_admin(&with(MEMBER_ME, r#"[1,"manage"]"#)));
+    assert!(!is_admin(&with(OWNER_ME, "[]")));
     // No `levels` at all (5.3): the old rule.
     assert!(is_admin(&me(OWNER_ME)));
     assert!(!is_admin(&me(MEMBER_ME)));

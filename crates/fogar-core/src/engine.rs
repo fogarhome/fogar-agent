@@ -80,7 +80,7 @@ use fogar_ports::{
     },
 };
 use fogar_proto::{
-    account::{ApiError, Level, Me, Scope, UpdateMe},
+    account::{ApiError, Me, Scope, UpdateMe},
     close::CLOSE_SPEECH_UNAVAILABLE,
     conversations::{
         Agents, CancelTurn, Conversation, ConversationState, CreateConversation, History,
@@ -144,11 +144,12 @@ fn system_state(body: &[u8]) -> Option<(String, ServiceState)> {
     Some((text, orchestrator_state(&v)))
 }
 
-/// The gateway decides (5.4): `manage` among `levels`. A gateway before 5.4 sends no `levels`:
-/// then owner/admin with `home:admin` granted to this device, its rule then.
+/// The gateway decides (5.4): `manage` among `levels` (anything else in the list grants
+/// nothing). A gateway before 5.4 sends no `levels`: then owner/admin with `home:admin` granted
+/// to this device, its rule then.
 fn is_admin(me: &Me) -> bool {
     match &me.levels {
-        Some(levels) => levels.contains(&Level::Manage),
+        Some(levels) => levels.iter().any(|l| l == "manage"),
         None => {
             matches!(me.user.role.as_str(), "owner" | "admin")
                 && me.scopes.contains(&Scope::HomeAdmin)
@@ -1728,8 +1729,10 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
                     let changed = c.forget_running();
                     ((), changed)
                 });
-                // A scope granted meanwhile shows on `/auth/me` (once per resync, only then).
-                if st.write_denied {
+                // A scope granted meanwhile shows on `/auth/me` (once per resync, only then); an
+                // administrator asks too: a role taken away cuts `/events` and must stop the
+                // home's state (`on_me`).
+                if st.write_denied || st.admin == Some(true) {
                     self.refresh_me(st);
                 }
                 self.refresh_agents(st);
