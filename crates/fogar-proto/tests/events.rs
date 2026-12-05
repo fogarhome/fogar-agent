@@ -317,6 +317,14 @@ fn unknown_field_is_dropped() {
         ),
         Event::ToolCall
     );
+    // 5.3 §19: a device's tool call (`call_id`, no `turn_id`), vector from the gateway spec.
+    // This client offers no tools: same tag, same «ignore».
+    assert_eq!(
+        decode_event(
+            r#"{"type": "tool_call", "call_id": "9f3c…", "tool": "tv_netflix", "args": {"action": "watching"}, "audience": {"kind": "person", "user_id": "u1", "profile": "netflix:carmen", "role": "member"}, "conversation": "c1", "deadline_ms": 1796312345678}"#
+        ),
+        Event::ToolCall
+    );
     assert_eq!(
         decode_event(r#"{"type":"ready","protocol":"5"}"#),
         Event::Ready {
