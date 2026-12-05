@@ -206,6 +206,10 @@ extension Textos {
     /// «Enviar ya» on a pending message, and another conversation opened meanwhile.
     static let reenvioEnLaCaja = "Tu mensaje pendiente ha vuelto a la caja. Mira que no siga en la otra conversación antes de enviarlo."
 
+    /// «Enviar ya» on a pending message, and then a cancel, a dropped connection or the
+    /// conversation read again: whether it went is not known.
+    static let reenvioEnLaCajaSinSaber = "Tu mensaje pendiente ha vuelto a la caja. Mira si ya aparece en la conversación antes de enviarlo."
+
     /// Who wrote a message, for VoiceOver.
     static func autorMensaje(_ m: WireMessage) -> String {
         if m.mine { return "Tú" }

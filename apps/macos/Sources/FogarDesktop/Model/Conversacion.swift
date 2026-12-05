@@ -81,7 +81,9 @@ final class Conversacion {
     private(set) var toma: Toma = .ninguna
     /// One sentence about the last thing that went wrong (cleared by the next action).
     private(set) var aviso: String?
-    private(set) var enviando = false
+    /// A text is on its way (from the box or an «Enviar ya» sent again): one at a time.
+    var enviando: Bool { envios > 0 }
+    private var envios = 0
     /// The system's microphone prompt may be open: no second request meanwhile.
     private(set) var pidiendoPermiso = false
     /// Whether the conversation is on screen (section selected, window visible): Esc and Return
@@ -221,6 +223,7 @@ final class Conversacion {
 
     /// Called before `link.vista` moves on to `v` (so `vista` is still the previous view).
     private func actualizar(_ v: WireConversation) {
+        var releida = false
         if let antes = vista, antes.id == v.id, v.id != nil, !Self.releida(v.entries, anteriores: anteriores),
            let caidas = Self.caidas(antes: antes.entries, ahora: v.entries) {
             if !caidas.isEmpty {
@@ -233,6 +236,7 @@ final class Conversacion {
             // Another conversation, or this one read again (a resync): what was kept no longer
             // joins up, and paging starts again from the view.
             empezarAnteriores()
+            releida = true
         }
         // The draft (a reviewed take or an automatic cut) goes to the box, never sent on its own.
         if let d = v.draft, d != ultimoBorrador {
@@ -254,12 +258,16 @@ final class Conversacion {
             default: break
             }
         }
-        if !reenvios.isEmpty { resolverReenvios(v) }
+        // A view read again carries its history without the gateway's ids: «gone» cannot be told
+        // from «delivered» by id, and sending again would cut the reply to that same message.
+        if releida { reenviosACaja() } else if !reenvios.isEmpty { resolverReenvios(v) }
     }
 
-    /// The conversation connection dropped: the agent ended any take with it (`discard`).
+    /// The conversation connection dropped: the agent ended any take with it (`discard`). The
+    /// views after it are read again, so an «Enviar ya» on its way goes back to the box.
     private func perdido() {
         toma = .ninguna
+        reenviosACaja()
     }
 
     // MARK: Older entries
@@ -450,7 +458,7 @@ final class Conversacion {
             case .nada: reenvios[id] = nil
             case .enviar:
                 reenvios[id] = nil
-                lanzar { [weak self] in await self?.reenviar(r.texto) }
+                lanzar { [weak self] in await self?.reenviar(r) }
             case .caja:
                 reenvios[id] = nil
                 aCaja(r.texto)
@@ -459,12 +467,36 @@ final class Conversacion {
         }
     }
 
-    private func reenviar(_ t: String) async {
+    /// Sent again only while its conversation is the open one and the connection is up.
+    static func reenviable(_ r: Reenvio, vivo: Bool, abierta: String?) -> Bool {
+        vivo && abierta == r.conversacion
+    }
+
+    /// Every «Enviar ya» on its way goes back to the box, never sent: what comes next cannot say
+    /// whether the withdraw took it away or it had already been delivered.
+    private func reenviosACaja() {
+        guard !reenvios.isEmpty else { return }
+        for r in reenvios.values { aCaja(r.texto) }
+        reenvios = [:]
+        aviso = Textos.reenvioEnLaCajaSinSaber
+    }
+
+    /// `send_text` names no conversation and this runs in its own task: only while the one it
+    /// came from is still open, else it goes to the box.
+    private func reenviar(_ r: Reenvio) async {
+        let t = r.texto
+        guard Self.reenviable(r, vivo: vivo, abierta: vista?.id) else {
+            aCaja(t)
+            aviso = Textos.reenvioEnLaCaja
+            return
+        }
+        envios += 1
+        defer { envios -= 1 }
         do {
             switch try await link.pedir(.sendText(WireSendText(text: t, interrupt: true))) {
             case .textAccepted: return
-            case .textRefused(let r): aviso = Textos.rechazoTexto(r.reason)
-            case .refused(let r): aviso = Textos.rechazo(r.reason)
+            case .textRefused(let x): aviso = Textos.rechazoTexto(x.reason)
+            case .refused(let x): aviso = Textos.rechazo(x.reason)
             default: aviso = Textos.fallo(CommandError.unexpected)
             }
         } catch {
@@ -630,9 +662,9 @@ final class Conversacion {
         guard ya ? puedeEnviarYa : puedeEnviar else { return }
         let t = texto.trimmingCharacters(in: .whitespacesAndNewlines)
         guard t.utf8.count <= Self.textoMaxBytes else { aviso = Textos.rechazoTexto(.tooLong); return }
-        enviando = true
+        envios += 1
         aviso = nil
-        defer { enviando = false }
+        defer { envios -= 1 }
         do {
             switch try await link.pedir(.sendText(WireSendText(text: t, interrupt: ya))) {
             case .textAccepted:
@@ -647,8 +679,11 @@ final class Conversacion {
         }
     }
 
+    /// Any «Enviar ya» on its way goes back to the box first: with no turn running, the cancel
+    /// takes the pending message away and the next view would send it again.
     func cancelar() async {
         aviso = nil
+        reenviosACaja()
         do {
             switch try await link.pedir(.cancelTurn) {
             case .turnCancelSent: break
