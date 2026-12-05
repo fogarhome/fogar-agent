@@ -168,6 +168,12 @@ extension Textos {
         return t.isEmpty ? "Conversación sin título" : t
     }
 
+    /// Over the pending messages, above the box.
+    static let pendientesCabecera = "En cola: van cuando Fogar termine"
+
+    /// «Enviar ya» on a pending message, and another conversation opened meanwhile.
+    static let reenvioEnLaCaja = "Tu mensaje pendiente ha vuelto a la caja. Mira que no siga en la otra conversación antes de enviarlo."
+
     /// Who wrote a message, for VoiceOver.
     static func autorMensaje(_ m: WireMessage) -> String {
         if m.mine { return "Tú" }

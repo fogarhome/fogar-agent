@@ -1087,3 +1087,79 @@ nonisolated func agenteConversacion(_ registro: Registro, inicial: WireConversat
         #expect(Tecla.de(try #require(evento(".", .command, keyCode: 47, repetido: true))) == nil)
     }
 }
+
+/// Pending messages wait over the box, in order, until delivered or withdrawn.
+@Suite struct PendientesSobreLaCaja {
+    @Test func soloLosPendientesYEnOrden() {
+        let e: [WireEntry] = [.message(mensaje("a")), .turn(turno("t1")), .message(mensaje("b", .pending)),
+                              .message(mensaje("c", .pending, mio: false, de: "Cocina")), .message(mensaje("d", .failed))]
+        #expect(Conversacion.pendientes(e).map(\.text) == ["b", "c"])
+        #expect(e.filter { Conversacion.esPendiente($0) }.count == 2)
+        #expect(!Conversacion.esPendiente(.turn(turno("t1"))))
+        #expect(!Conversacion.esPendiente(pasado("h")))
+    }
+
+    /// «Enviar ya» on a pending message: sent again only once the view shows it gone.
+    @Test func loQueDiceLaVistaDelEnviarYa() {
+        let p = mensaje("b", .pending)
+        #expect(Conversacion.destinoReenvio(p.id, de: "c1", en: vista([turno("t1")], entradas: [.message(p)])) == .esperar)
+        #expect(Conversacion.destinoReenvio(p.id, de: "c1", en: vista([turno("t1")])) == .enviar)
+        #expect(Conversacion.destinoReenvio(p.id, de: "c1", en: vista(entradas: [.message(mensaje("b"))])) == .nada,
+                "it had started: never twice")
+        #expect(Conversacion.destinoReenvio(p.id, de: "c1", en: vista(id: "c2")) == .caja)
+        #expect(Conversacion.destinoReenvio(p.id, de: "c1", en: vista(id: nil)) == .caja)
+    }
+}
+
+@Suite(.serialized) struct EnviarYaUnPendiente {
+    /// Mine only; withdrawn first, then sent with `interrupt` when a view shows it gone.
+    @Test func retiraYLuegoEnvia() async throws {
+        let registro = Registro()
+        let mio = mensaje("luego", .pending)
+        let ajeno = mensaje("otro", .pending, mio: false, de: "Cocina")
+        let base = agenteConversacion(registro, inicial: vista([turno("t1")], entradas: [.message(mio), .message(ajeno)]))
+        let agent = try FakeAgent { req in
+            switch req {
+            case .withdraw:
+                registro.anotar(req)
+                return [.withdrawn]
+            // Any view on the subscribed connection does: the take's is only the vehicle.
+            case .captureStart:
+                registro.anotar(req)
+                return [.captureStarted, .conversation(vista([turno("t1")], entradas: [.message(ajeno)], activity: .recording))]
+            default:
+                return base(req)
+            }
+        }
+        let (link, conv) = try await conectar(agent)
+        defer { link.stop() }
+        #expect(await esperar { conv.vista?.entries.count == 3 })
+        #expect(conv.puedeEnviarYa(pendiente: mio) && !conv.puedeEnviarYa(pendiente: ajeno))
+        await conv.enviarYa(pendiente: mio)
+        #expect(registro.pedidos.contains(.withdraw(WireWithdraw(message_id: mio.id))))
+        #expect(conv.reenvios[mio.id] != nil && !conv.puedeEnviarYa(pendiente: mio), "waits for the view")
+        #expect(!registro.pedidos.contains { if case .sendText = $0 { true } else { false } })
+        conv.grabar()
+        #expect(await esperar { registro.pedidos.contains(.sendText(WireSendText(text: "luego", interrupt: true))) })
+        #expect(conv.reenvios.isEmpty)
+    }
+
+    @Test func unRetiroRechazadoNoEnviaNada() async throws {
+        let registro = Registro()
+        let mio = mensaje("luego", .pending)
+        let base = agenteConversacion(registro, inicial: vista([turno("t1")], entradas: [.message(mio)]))
+        let agent = try FakeAgent { req in
+            if case .withdraw = req {
+                registro.anotar(req)
+                return [.actionRefused(WireActionRefused(reason: .busy))]
+            }
+            return base(req)
+        }
+        let (link, conv) = try await conectar(agent)
+        defer { link.stop() }
+        #expect(await esperar { conv.puedeEnviarYa(pendiente: mio) })
+        await conv.enviarYa(pendiente: mio)
+        #expect(conv.reenvios.isEmpty && conv.aviso != nil && conv.puedeEnviarYa(pendiente: mio))
+        #expect(!registro.pedidos.contains { if case .sendText = $0 { true } else { false } })
+    }
+}

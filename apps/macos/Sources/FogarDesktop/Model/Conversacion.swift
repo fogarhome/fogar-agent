@@ -242,6 +242,7 @@ final class Conversacion {
             default: break
             }
         }
+        if !reenvios.isEmpty { resolverReenvios(v) }
     }
 
     /// The conversation connection dropped: the agent ended any take with it (`discard`).
@@ -349,6 +350,123 @@ final class Conversacion {
         } catch {
             aviso = Textos.fallo(error)
         }
+    }
+
+    // MARK: Pending messages
+
+    /// The messages waiting for Fogar to finish, in order. They stay over the box, not in the
+    /// thread (where the reply would push them out of sight), until delivered or withdrawn.
+    static func pendientes(_ entradas: [WireEntry]) -> [WireMessage] {
+        entradas.compactMap { e -> WireMessage? in
+            guard case .message(let m) = e, m.state == .pending else { return nil }
+            return m
+        }
+    }
+
+    /// The entry waits over the box instead of in the thread.
+    static func esPendiente(_ e: WireEntry) -> Bool {
+        if case .message(let m) = e { m.state == .pending } else { false }
+    }
+
+    /// A pending message whose «Enviar ya» is on its way: withdrawn, it is sent again cutting the
+    /// reply once the view shows it gone. Its text never depends on the view (memory only).
+    struct Reenvio: Equatable {
+        let texto: String
+        let conversacion: String
+    }
+
+    /// By message id.
+    private(set) var reenvios: [String: Reenvio] = [:]
+
+    /// What a view says of a withdrawn «Enviar ya».
+    enum DestinoReenvio: Equatable {
+        /// Still pending (the withdraw has not shown yet): wait for the next view.
+        case esperar
+        /// Gone: send it again, cutting the reply.
+        case enviar
+        /// It had already started (`withdraw` changes nothing then): nothing to send.
+        case nada
+        /// Another conversation is open now: the text goes to the box, never to the wrong one.
+        case caja
+    }
+
+    static func destinoReenvio(_ id: String, de conversacion: String, en v: WireConversation) -> DestinoReenvio {
+        guard v.id == conversacion else { return .caja }
+        for case .message(let m) in v.entries where m.id == id {
+            return m.state == .pending ? .esperar : .nada
+        }
+        return .enviar
+    }
+
+    /// «Enviar ya» on a pending message: only mine (sent again it is mine), with an id, in the open
+    /// conversation, one way out at a time.
+    func puedeEnviarYa(pendiente m: WireMessage) -> Bool {
+        vivo && m.mine && m.state == .pending && !m.id.isEmpty && vista?.id != nil && vista?.read_only == false
+            && reenvios[m.id] == nil && !quitando.contains(m.id)
+    }
+
+    /// «Enviar ya» on a pending message of mine. The protocol has no «this one now»: the message is
+    /// withdrawn and, once the view shows it gone, sent again with `interrupt` (the reply is cut).
+    /// If it had already started it is not sent twice; if sending fails it goes back to the box.
+    func enviarYa(pendiente m: WireMessage) async {
+        guard puedeEnviarYa(pendiente: m), let c = vista?.id else { return }
+        reenvios[m.id] = Reenvio(texto: m.text, conversacion: c)
+        aviso = nil
+        do {
+            switch try await link.pedirAparte(.withdraw(WireWithdraw(message_id: m.id)), plazo: Self.plazoAccion) {
+            case .withdrawn:
+                // The view may already say it (pushed before the answer).
+                if let v = vista { resolverReenvios(v) }
+                return
+            case .actionRefused(let r): aviso = Textos.rechazoAccion(r.reason)
+            case .refused(let r): aviso = Textos.rechazo(r.reason)
+            default: aviso = Textos.fallo(CommandError.unexpected)
+            }
+            // Refused: it stays pending, nothing to send.
+            reenvios[m.id] = nil
+        } catch {
+            // Unknown whether it went: the next views decide (gone: sent; delivered: nothing).
+            aviso = Textos.fallo(error)
+        }
+    }
+
+    /// Each new view settles the «Enviar ya» on their way.
+    private func resolverReenvios(_ v: WireConversation) {
+        for (id, r) in reenvios {
+            switch Self.destinoReenvio(id, de: r.conversacion, en: v) {
+            case .esperar: break
+            case .nada: reenvios[id] = nil
+            case .enviar:
+                reenvios[id] = nil
+                lanzar { [weak self] in await self?.reenviar(r.texto) }
+            case .caja:
+                reenvios[id] = nil
+                aCaja(r.texto)
+                aviso = Textos.reenvioEnLaCaja
+            }
+        }
+    }
+
+    private func reenviar(_ t: String) async {
+        do {
+            switch try await link.pedir(.sendText(WireSendText(text: t, interrupt: true))) {
+            case .textAccepted: return
+            case .textRefused(let r): aviso = Textos.rechazoTexto(r.reason)
+            case .refused(let r): aviso = Textos.rechazo(r.reason)
+            default: aviso = Textos.fallo(CommandError.unexpected)
+            }
+        } catch {
+            aviso = Textos.fallo(error)
+        }
+        // Withdrawn and not sent: never lost, it waits in the box.
+        aCaja(t)
+    }
+
+    /// Puts `t` in the box after what is there (the view focuses the field).
+    private func aCaja(_ t: String) {
+        let actual = texto.trimmingCharacters(in: .whitespacesAndNewlines)
+        texto = actual.isEmpty ? t : actual + "\n" + t
+        borradorNuevo += 1
     }
 
     // MARK: Listen (v8)
@@ -691,6 +809,7 @@ final class Conversacion {
     func abrirAhora(_ id: String) { lanzar { [weak self] in await self?.abrir(id) } }
     func nuevaAhora(agente: String? = nil) { lanzar { [weak self] in await self?.nueva(agente: agente) } }
     func quitarAhora(_ id: String) { lanzar { [weak self] in await self?.quitar(id) } }
+    func enviarYaAhora(pendiente m: WireMessage) { lanzar { [weak self] in await self?.enviarYa(pendiente: m) } }
     func verMasAntiguosAhora() { lanzar { [weak self] in await self?.verMasAntiguos() } }
     func avisosAhora(_ on: Bool) { lanzar { [weak self] in await self?.avisos(on) } }
     func escucharAhora(_ t: WireTurn) { lanzar { [weak self] in await self?.escuchar(t) } }
