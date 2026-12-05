@@ -854,9 +854,9 @@ async fn discover_finds_gateways_on_tailnet_peers() {
 }
 
 /// §0 step 3 (5.2.1): a named peer is probed at `https://<name>` on 8444, 8445, 9443, 10443,
-/// 18443, 443, 8443 and 8004 and at `http://<ip>`, all at once; the first of that list that
-/// answers wins. A peer without a usable name, by IP over `http`. Clear text goes only to the IP
-/// Tailscale reported, never to a name (a LAN resolver could answer it).
+/// 18443, 443, 8443 and 8004 and at `http://<ip>`, in parallel from one queue; the first of
+/// that list that answers wins. A peer without a usable name, by IP over `http`. Clear text goes
+/// only to the IP Tailscale reported, never to a name (a LAN resolver could answer it).
 #[tokio::test(start_paused = true)]
 async fn discover_probes_tailnet_names_over_https_then_http() {
     let mut b = signed_out();
@@ -1059,6 +1059,44 @@ async fn discover_keeps_its_bound_on_a_full_silent_tailnet() {
             "http://100.64.1.31:8004"
         ]
     );
+    assert!(rig.agent.shutdown(Duration::from_secs(4)).await.clean);
+}
+
+/// Review 2 (N1): with 10 silent peers holding workers, the ports gateways really serve start
+/// before the fallbacks, so a 5.1 gateway serving HTTPS on 8004 (only by name: plain HTTP
+/// answers 400) is still found, as before this change.
+#[tokio::test(start_paused = true)]
+async fn discover_finds_an_old_https_gateway_behind_silent_peers() {
+    let mut b = signed_out();
+    let peers: Vec<(String, String)> = (0..11)
+        .map(|i| (format!("100.64.2.{i}"), format!("p{i}.tail1234.ts.net")))
+        .collect();
+    b.silent_hosts = peers
+        .iter()
+        .take(10)
+        .flat_map(|(ip, name)| [ip.clone(), name.clone()])
+        .collect();
+    let dotted: Vec<String> = peers.iter().map(|(_, n)| format!("{n}.")).collect();
+    let named: Vec<(&str, Option<&str>)> = peers
+        .iter()
+        .zip(&dotted)
+        .map(|((ip, _), n)| (ip.as_str(), Some(n.as_str())))
+        .collect();
+    b.tailnet = FakeTailnet::with_named_peers(&named);
+    b.http_addrs = vec!["https://p10.tail1234.ts.net:8004"];
+    let budget = b.cfg.tailnet_timeout + b.cfg.probe_timeout;
+    let rig = b.start();
+    let mut c = client(&rig).await;
+    let r = within(
+        budget + Duration::from_millis(100),
+        c.request(IpcRequest::Discover),
+    )
+    .await;
+    let Some(IpcResponse::Discovered(found)) = r else {
+        panic!("{r:?}")
+    };
+    let addrs: Vec<&str> = found.iter().map(|g| g.address.as_str()).collect();
+    assert_eq!(addrs, ["https://p10.tail1234.ts.net:8004"]);
     assert!(rig.agent.shutdown(Duration::from_secs(4)).await.clean);
 }
 

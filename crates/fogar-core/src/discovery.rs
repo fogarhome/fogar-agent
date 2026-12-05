@@ -8,7 +8,7 @@ use crate::{
 };
 use fogar_ports::{
     clock::Clock,
-    gateway::{DEFAULT_GATEWAY_PORT, GatewayAddr},
+    gateway::{DEFAULT_GATEWAY_PORT, GatewayAddr, Scheme},
     gateway_http::{GatewayHttp, HttpCall, HttpError},
     ipc::GatewayCandidate,
     tailnet::{MAX_TAILNET_PEERS, TailnetPeers},
@@ -17,7 +17,7 @@ use fogar_proto::pairing::WellKnown;
 use std::{
     collections::VecDeque,
     net::SocketAddr,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
 use tokio::task::JoinSet;
 
@@ -28,16 +28,38 @@ const LOCAL_GATEWAY: &str = "127.0.0.1:8004";
 /// HTTPS ports of a tailnet peer, in the spec's order (5.2.1 §0 step 3): `fogar-gw access
 /// setup` takes the first free of 8444…18443 (5.2.1), 443 or 8443 before (5.2.0), 8004 in 5.1.
 const TAILNET_HTTPS_PORTS: [u16; 8] = [8444, 8445, 9443, 10443, 18443, 443, 8443, 8004];
+/// The order tailnet probes START in (not preference: a peer's winner is still its best place
+/// in `TAILNET_HTTPS_PORTS`): the ports gateways really serve first (8444 of 5.2.1, 443 and
+/// 8004 of 5.2.0 and 5.1, 8443), the IP over `http` right after 8444, the fallbacks
+/// `access setup` only takes when 8444 is busy last. A silent peer holds a worker for the
+/// whole `probe_timeout`, so with many silent peers the last of this order go unprobed.
+const TAILNET_START_ORDER: [u16; 8] = [8444, 443, 8004, 8443, 8445, 9443, 10443, 18443];
 /// Tailnet probes running at once in one discovery: 32 peers × 9 addresses would be 288
-/// sockets, over the 256 open files a macOS agent gets by default. They start every peer's
-/// 8444 (5.2.1's first choice) and its IP over `http` (any gateway) first, then every peer's
-/// other ports in the spec's order, so silent peers cannot starve the others' likely
-/// addresses; what is left when `probe_timeout` ends is not probed (only on a large tailnet
-/// with many silent peers: the older HTTPS ports). Start order is not preference: the winner of
-/// a peer is still its best `rank`.
+/// sockets, over the 256 open files a macOS agent gets by default. They take every peer's
+/// addresses in `start` order (see `TAILNET_START_ORDER`), so silent peers cannot starve the
+/// others' likely addresses; what is left when `probe_timeout` ends is not probed.
 const MAX_PROBES_AT_ONCE: usize = 64;
 /// Longest gateway-supplied label we keep (names, versions, ids).
 const MAX_LABEL_CHARS: usize = 128;
+
+/// When a tailnet address starts (lower first): its IP over `http` second, its name over
+/// `https` by `TAILNET_START_ORDER`.
+fn start(addr: &GatewayAddr) -> usize {
+    match addr.scheme() {
+        Scheme::Plain => 1,
+        Scheme::Tls => match TAILNET_START_ORDER.iter().position(|&p| p == addr.port()) {
+            Some(0) => 0,
+            Some(p) => p + 1,
+            None => TAILNET_START_ORDER.len() + 1,
+        },
+    }
+}
+
+/// A lock that ignores poisoning: nothing panics while these are held, and a lost queue or
+/// result list would silently hide every gateway.
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 /// Gateway-supplied text shown in the UI and stored in the account: no control, bidi or
 /// invisible format characters (UI spoofing), at most `MAX_LABEL_CHARS`.
@@ -107,26 +129,26 @@ impl<C: Clock, H: GatewayHttp, T: TailnetPeers> Account<C, H, T> {
     /// or this future dropped) aborts what is still running. A peer that already answered with
     /// a better-ranked address is not probed further. Returns every Fogar that answered.
     async fn probe_tailnet(&self, items: Vec<Item>) -> Vec<Hit> {
+        let workers_n = MAX_PROBES_AT_ONCE.min(items.len());
         let queue = Arc::new(Mutex::new(VecDeque::from(items)));
         let hits: Arc<Mutex<Vec<Hit>>> = Arc::default();
-        let workers_n = MAX_PROBES_AT_ONCE.min(queue.lock().map_or(0, |q| q.len()));
         let mut workers = JoinSet::new();
         for _ in 0..workers_n {
             let (me, queue, hits) = (self.clone(), queue.clone(), hits.clone());
             workers.spawn(async move {
                 // Each lock is a statement of its own: never held across an `await`.
-                while let Some(item) = queue.lock().ok().and_then(|mut q| q.pop_front()) {
-                    let settled = hits.lock().is_ok_and(|h| {
-                        h.iter()
-                            .any(|hit| hit.cand == item.cand && hit.rank < item.rank)
-                    });
+                loop {
+                    let Some(item) = lock(&queue).pop_front() else {
+                        break;
+                    };
+                    let settled = lock(&hits)
+                        .iter()
+                        .any(|hit| hit.cand == item.cand && hit.rank < item.rank);
                     if settled {
                         continue;
                     }
-                    if let Probe::Fogar(wk) = me.probe(&item.addr).await
-                        && let Ok(mut h) = hits.lock()
-                    {
-                        h.push(Hit {
+                    if let Probe::Fogar(wk) = me.probe(&item.addr).await {
+                        lock(&hits).push(Hit {
                             cand: item.cand,
                             rank: item.rank,
                             dup: item.dup,
@@ -140,9 +162,7 @@ impl<C: Clock, H: GatewayHttp, T: TailnetPeers> Account<C, H, T> {
         let all_done = async { while workers.join_next().await.is_some() {} };
         let _ = deadline(&*self.clock, self.cfg.probe_timeout, all_done).await;
         drop(workers);
-        hits.lock()
-            .map(|mut h| std::mem::take(&mut *h))
-            .unwrap_or_default()
+        std::mem::take(&mut *lock(&hits))
     }
 
     /// Saved address, this machine, then each tailnet peer (spec §0 steps 1–3; manual entry is
@@ -205,13 +225,8 @@ impl<C: Clock, H: GatewayHttp, T: TailnetPeers> Account<C, H, T> {
                 seen.extend(addrs.iter().cloned());
                 // After the saved address and this machine (`cand` 0 and 1).
                 let cand = 2 + k;
-                let last = addrs.len().saturating_sub(1);
                 items.extend(addrs.into_iter().enumerate().map(|(rank, addr)| Item {
-                    start: match rank {
-                        0 => 0,
-                        r if r == last => 1,
-                        r => r + 1,
-                    },
+                    start: start(&addr),
                     rank,
                     cand,
                     dup,
