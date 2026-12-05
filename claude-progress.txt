@@ -1,5 +1,25 @@
 fogar-agent — progress log (honest status; update at the end of every agent session)
 ================================================================================
+2026-12-05  S4 closed on main: gateway 5.x client, account/Estado, UX, gateway 5.4, discovery
+-----------------------------------------------------------------------------------------------
+Merged: #62 next/5.0 -> main (192 commits: the 5.x client of S4 PR 2b..6, plus #60 account block
+and Estado with «Tu gateway» for admins, #61 conversation UX, and the folded #59/#58/#53/#12);
+#63 gateway 5.4 (`levels`, mock/CI pinned to v5.4.0); #64 tailnet HTTPS discovery on the 5.2.1
+ports (8444…), reaching main with the docs PR that adds this entry. Details: features.json
+s4-account-and-estado, s4-ux-conversation, s4-gateway-54, s4-discovery-tailnet-https.
+Gates: cargo test --workspace 744/0, clippy -D warnings, fmt; swift test 164/164 on the MacBook;
+CI 7/7 on every PR (agent-config needs a human merge when agent config changes, ADR-0007).
+Every PR had an independent review (#64 two rounds).
+OPEN (honest; Sito chose to do them on main):
+- On the Mac against green-house: a reply split correctly when a message lands mid-turn;
+  «Escuchar» keeps playing across conversations and stops with Parar.
+- Energy on the M2 (fogar-agentd only: CPU, wakeups/s, footprint; 10 quiet minutes) vs S1;
+  suspicion: the /events rotation every 25 s adds wakeups.
+- 21 features still passes=false: most are the WS-era claims retired by S4 PR 4a or need the
+  M2 / a real device; review them against the checks above, do not flip without evidence.
+- Not verified anywhere: the admin path against the real gateway, the real /system/state size
+  of green-house (> 31 KiB is not shown), discovery on a real tailnet, green-house is on 5.3.0.
+
 2026-11-14  S1 core PR (fogar-core + minimal fogar-agentd wiring), branch claude/fervent-franklin-b5139c
 -----------------------------------------------------------------------------------------------
 Done: pairing record in the SecretStore (Config.gateway removed), discover/pair/unpair over the
