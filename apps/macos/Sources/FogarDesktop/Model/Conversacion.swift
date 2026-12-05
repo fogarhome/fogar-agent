@@ -199,6 +199,18 @@ final class Conversacion {
     /// Where the next page starts now.
     private var desde: CursorAntiguos? { cursor ?? vista.map(CursorAntiguos.init) }
 
+    /// The open conversation's first message, when the app has its start (nothing older to
+    /// load): a name for one the gateway has not titled (`Textos.tituloConversacion`).
+    var primerMensaje: String? {
+        guard let v = vista, v.id != nil, desde?.mas == false else { return nil }
+        return Self.primerMensaje(anteriores + v.entries)
+    }
+
+    static func primerMensaje(_ entradas: [WireEntry]) -> String? {
+        for case .message(let m) in entradas { return m.text }
+        return nil
+    }
+
     /// Older entries kept at most (about 25 pages).
     static let anterioresMax = 500
     /// Withdraw, older pages and the notification device wait for a gateway call in the agent

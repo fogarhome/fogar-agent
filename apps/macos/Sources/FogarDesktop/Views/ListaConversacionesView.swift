@@ -64,7 +64,8 @@ struct ListaConversaciones: View {
                             .padding(.top, 6)
                     }
                     ForEach(conv.lista, id: \.id) { c in
-                        FilaConversacion(conversacion: c, abierta: c.id == abierta) { conv.abrirAhora(c.id) }
+                        FilaConversacion(conversacion: c, abierta: c.id == abierta,
+                                         primerMensaje: c.id == abierta ? conv.primerMensaje : nil) { conv.abrirAhora(c.id) }
                             .disabled(!conv.vivo)
                     }
                 }
@@ -82,11 +83,13 @@ struct ListaConversaciones: View {
 private struct FilaConversacion: View {
     let conversacion: WireSummary
     let abierta: Bool
+    /// Names it while the gateway has no title (the open one only).
+    let primerMensaje: String?
     let elegir: () -> Void
     @State private var hover = false
 
     var body: some View {
-        let titulo = Textos.tituloConversacion(conversacion)
+        let titulo = Textos.tituloConversacion(conversacion, primerMensaje: primerMensaje)
         Button(action: elegir) {
             VStack(alignment: .leading, spacing: 4) {
                 Text(titulo)

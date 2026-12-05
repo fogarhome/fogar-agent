@@ -21,8 +21,8 @@
 // is never printed.
 // Typed on stdin: a phase name (above) switches the live state; `quit` stops.
 //
-// Conversations (IPC v7, only for a `same_signer` peer, like the core): two example conversations
-// in the list; typed text goes to the open one (or creates one) and gets a scripted reply
+// Conversations (IPC v7, only for a `same_signer` peer, like the core): three example conversations
+// in the list (the oldest untitled, as one started on the web); typed text goes to the open one (or creates one) and gets a scripted reply
 // (preparing, thinking, a tool, then the text). A text sent while a turn runs waits («pendiente»)
 // and is answered next; «Cancelar» withdraws it, `withdraw` withdraws one, «Enviar ya» cuts the
 // turn. Agents `main` (default) and `cocina`; older pages in «Lista de la compra»; the

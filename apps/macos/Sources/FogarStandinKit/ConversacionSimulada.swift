@@ -65,6 +65,10 @@ public struct ConversacionSimulada: Sendable {
         self.tts = tts
         self.listo = listo
         if ejemplos {
+            // Started on the web and not titled by OpenClaw yet (`title: null`): the oldest.
+            crear("conv-web", titulo: nil, privada: true, cuando: "2026-11-20T18:30:00.123456789+00:00")
+            hilos["conv-web"] = Self.pasado("¿Qué tiempo hará mañana en Lugo? Lo digo por la ropa",
+                                           "Nubes y claros, sin lluvia hasta la noche: puedes tenderla fuera.", "web", 1)
             crear("conv-compra", titulo: "Lista de la compra", privada: true, cuando: "2026-11-26T19:12:00Z")
             hilos["conv-compra"] = Self.pasado("Añade leche y huevos", "Añadidos: leche y huevos.", "compra", 26)
             // Two pages and a bit of older history, to scroll up through.
@@ -380,7 +384,7 @@ public struct ConversacionSimulada: Sendable {
 
     // MARK: Helpers
 
-    private mutating func crear(_ id: String, titulo: String, privada: Bool, cuando: String?) {
+    private mutating func crear(_ id: String, titulo: String?, privada: Bool, cuando: String?) {
         lista.insert(WireSummary(id: id, title: titulo, private: privada, last_turn_at: cuando, running: false), at: 0)
         if lista.count > LimitesConversacion.listaMax { lista.removeLast() }
         hilos[id] = hilos[id] ?? []

@@ -162,10 +162,42 @@ extension Textos {
 
     static let pushEtiqueta = "Fogar te escribió"
 
-    /// A conversation's name in the list (OpenClaw titles it from the first message).
-    static func tituloConversacion(_ c: WireSummary) -> String {
+    /// A conversation's name in the list. OpenClaw titles it from the first message, but one
+    /// started elsewhere (the web) may have no title yet: then its first message when the app has
+    /// it (`Conversacion.primerMensaje`, the open one only), else the day of its last turn. The
+    /// gateway's list carries nothing else (no preview, no first message).
+    static func tituloConversacion(_ c: WireSummary, primerMensaje: String? = nil, zona: TimeZone = .current) -> String {
         let t = c.title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return t.isEmpty ? "Conversación sin título" : t
+        if !t.isEmpty { return t }
+        if let p = primerMensaje.map({ recorte($0) }), !p.isEmpty { return p }
+        if let d = c.last_turn_at.flatMap(fecha) { return "Conversación del \(dia(d, zona: zona))" }
+        return "Conversación nueva"
+    }
+
+    /// One line of at most `max` characters (spaces and line breaks collapsed).
+    static func recorte(_ s: String, max: Int = 40) -> String {
+        let t = s.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+        return t.count > max ? String(t.prefix(max)).trimmingCharacters(in: .whitespaces) + "…" : t
+    }
+
+    /// The gateway's `last_turn_at` (RFC 3339; its fraction may have nanoseconds, more than
+    /// `ISO8601DateFormatter` reads, so it goes: only the day is shown).
+    static func fecha(_ s: String) -> Date? {
+        var t = s
+        if let punto = t.firstIndex(of: "."),
+           let fin = t[punto...].dropFirst().firstIndex(where: { !$0.isNumber }) {
+            t.removeSubrange(punto..<fin)
+        }
+        return ISO8601DateFormatter().date(from: t)
+    }
+
+    /// «27 de noviembre».
+    static func dia(_ d: Date, zona: TimeZone) -> String {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "es_ES")
+        f.timeZone = zona
+        f.dateFormat = "d 'de' MMMM"
+        return f.string(from: d)
     }
 
     /// Over the pending messages, above the box.

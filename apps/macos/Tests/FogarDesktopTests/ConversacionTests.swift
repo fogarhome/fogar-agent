@@ -132,8 +132,8 @@ extension WireTurn {
         #expect(Textos.notaMensaje(mensaje("hola", .failed, codigo: "unknown"))
             == "Puede que se enviara: Fogar tardó en contestar. Mira si aparece antes de volver a escribirlo.")
         #expect(Textos.tituloConversacion(resumen("c", "  La serie ")) == "La serie")
-        #expect(Textos.tituloConversacion(resumen("c", nil)) == "Conversación sin título")
-        #expect(Textos.tituloConversacion(resumen("c", " ")) == "Conversación sin título")
+        #expect(Textos.tituloConversacion(resumen("c", nil)) == "Conversación nueva")
+        #expect(Textos.tituloConversacion(resumen("c", " ")) == "Conversación nueva")
         #expect(Textos.autorMensaje(mensaje("x")) == "Tú")
         #expect(Textos.autorMensaje(mensaje("x", mio: false, de: String(repeating: "a", count: 60))).count == 40)
     }
@@ -1085,6 +1085,41 @@ nonisolated func agenteConversacion(_ registro: Registro, inicial: WireConversat
         #expect(Tecla.de(try #require(evento(".", [.command, .shift], keyCode: 47))) == nil)
         #expect(Tecla.de(try #require(evento("\r", .option, keyCode: 36))) == nil) // Option-Return: a new line
         #expect(Tecla.de(try #require(evento(".", .command, keyCode: 47, repetido: true))) == nil)
+    }
+}
+
+/// A conversation the gateway has not titled (one started on the web): its first message when the
+/// app has it, else the day of its last turn, never «sin título».
+@Suite struct TituloSinTitulo {
+    func sinTitulo(_ cuando: String?) -> WireSummary {
+        WireSummary(id: "w", title: nil, private: true, last_turn_at: cuando, running: false)
+    }
+    let utc = TimeZone(identifier: "UTC")!
+
+    @Test func elTituloGana() {
+        #expect(Textos.tituloConversacion(resumen("c", "La serie"), primerMensaje: "hola") == "La serie")
+    }
+
+    @Test func primerMensajeRecortado() {
+        #expect(Textos.tituloConversacion(sinTitulo(nil), primerMensaje: "  ¿Qué tiempo\nhará?  ") == "¿Qué tiempo hará?")
+        let largo = String(repeating: "palabra ", count: 10)
+        let t = Textos.tituloConversacion(sinTitulo(nil), primerMensaje: largo)
+        #expect(t.hasSuffix("…") && t.count <= 41 && !t.contains("  "))
+        #expect(Textos.tituloConversacion(sinTitulo(nil), primerMensaje: " \n ") == "Conversación nueva")
+    }
+
+    @Test func elDiaDelUltimoTurno() {
+        // The gateway's own format (nanoseconds) and the plain one.
+        #expect(Textos.tituloConversacion(sinTitulo("2026-11-27T10:00:00.000000007+00:00"), zona: utc)
+            == "Conversación del 27 de noviembre")
+        #expect(Textos.tituloConversacion(sinTitulo("2026-12-03T23:30:00Z"), zona: utc) == "Conversación del 3 de diciembre")
+        #expect(Textos.tituloConversacion(sinTitulo("ayer"), zona: utc) == "Conversación nueva")
+    }
+
+    @Test func primerMensajeDeLasEntradas() {
+        #expect(Conversacion.primerMensaje([.turn(turno("t1", outcome: .done, reply: "x")), pasado("hola"), .message(mensaje("y"))])
+            == "hola")
+        #expect(Conversacion.primerMensaje([.turn(turno("t1"))]) == nil)
     }
 }
 

@@ -106,8 +106,9 @@ The sign-in screen keeps the password only in its own state and empties it after
 and when it goes away. The app never prints or logs a `WireRequest`: `login` carries the password
 and the generated `WireLogin` has no redaction.
 
-Conversations (IPC v7, only with `--peer same_signer`, the default): two example conversations in
-the list; «Nueva» (the pencil at the top of the list, «Nueva conversación» for VoiceOver) leaves nothing open and the next text creates one (its menu offers the agents
+Conversations (IPC v7, only with `--peer same_signer`, the default): three example conversations in
+the list, the oldest started on the web and not titled yet (`title: null`): it is named by the day of
+its last turn and, once opened, by its first message (the gateway's list has nothing better); «Nueva» (the pencil at the top of the list, «Nueva conversación» for VoiceOver) leaves nothing open and the next text creates one (its menu offers the agents
 `main`, the default, and `cocina`). Typed text gets a scripted
 reply (preparing → thinking → «Usando ha_call_service…» → text); the conversation shows «en marcha»
 and goes to the top meanwhile. A text sent while a reply runs waits and is answered next: the

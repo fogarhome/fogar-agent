@@ -24,10 +24,11 @@ import Testing
 
     @Test func sinNadaAbiertoElTextoCreaUnaConversacion() {
         var c = ConversacionSimulada(ejemplos: true)
-        #expect(c.lista.count == 2 && c.abierta == nil && c.vista.id == nil)
+        #expect(c.lista.count == 3 && c.abierta == nil && c.vista.id == nil)
+        #expect(c.lista.last?.id == "conv-web" && c.lista.last?.title == nil, "one started on the web, not titled yet")
         let r = c.enviarTexto("¿Qué hay para cenar?")
         #expect(r.respuesta == .textAccepted && r.entregado)
-        #expect(c.abierta == r.en && c.lista.first?.id == r.en && c.lista.count == 3)
+        #expect(c.abierta == r.en && c.lista.first?.id == r.en && c.lista.count == 4)
         guard case .message(let m)? = c.entries.last else { Issue.record("no message"); return }
         #expect(m.mine && m.state == .delivered && m.text == "¿Qué hay para cenar?")
         #expect(c.nueva() == .conversationOpened && c.vista.id == nil && c.entries.isEmpty)
