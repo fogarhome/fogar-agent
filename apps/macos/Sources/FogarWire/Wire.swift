@@ -4,8 +4,45 @@
 
 import Foundation
 
-/// The pairing code on the wire: redacted `Debug`, wiped on drop.
-public typealias WireCode = String
+/// The account password on the wire. In the agent: redacted `Debug`, wiped on drop. In the
+/// Swift app it is a plain `String` that is not wiped: never print or log it.
+public typealias WirePassword = String
+
+/// Who is signed in (v9), from the last `/auth/me`.
+public struct WireAccount: Codable, Sendable, Equatable, Hashable {
+	public let display_name: String
+	public let username: String
+	/// `owner`, `admin`, `member` (may grow).
+	public let role: String
+	/// The home's name; empty when none.
+	public let home: String
+	/// May watch `/system/state`.
+	public let admin: Bool
+
+	public init(display_name: String, username: String, role: String, home: String, admin: Bool) {
+		self.display_name = display_name
+		self.username = username
+		self.role = role
+		self.home = home
+		self.admin = admin
+	}
+}
+
+public enum WireActionRefusal: String, Codable, Sendable, Equatable, Hashable {
+	case agentNotAllowed = "agent_not_allowed"
+	case notReady = "not_ready"
+	case busy
+	case missingScope = "missing_scope"
+	case noHistoryId = "no_history_id"
+}
+
+public struct WireActionRefused: Codable, Sendable, Equatable, Hashable {
+	public let reason: WireActionRefusal
+
+	public init(reason: WireActionRefusal) {
+		self.reason = reason
+	}
+}
 
 public struct WireCandidate: Codable, Sendable, Equatable, Hashable {
 	public let address: String
@@ -71,57 +108,48 @@ public enum WireActivity: String, Codable, Sendable, Equatable, Hashable {
 	case awaitingReply = "awaiting_reply"
 }
 
-public enum WireSource: String, Codable, Sendable, Equatable, Hashable {
-	case mine
-	case push
-}
+public enum WireEntry: Codable, Sendable, Equatable, Hashable {
+	case message(WireMessage)
+	case turn(WireTurn)
 
-public enum WireProgress: String, Codable, Sendable, Equatable, Hashable {
-	case preparing
-	case thinking
-	case tool
-	case working
-}
+	enum CodingKeys: String, CodingKey, Codable {
+		case message,
+			turn
+	}
 
-public enum WireOutcome: String, Codable, Sendable, Equatable, Hashable {
-	case done
-	case cancelled
-	case interrupted
-	case replaced
-	case timeout
-	case error
-	case closed
-}
+	private enum ContainerCodingKeys: String, CodingKey {
+		case type, data
+	}
 
-public enum WireAudio: String, Codable, Sendable, Equatable, Hashable {
-	case none
-	case played
-	case muted
-}
+	public init(from decoder: Decoder) throws {
+		let container = try decoder.container(keyedBy: ContainerCodingKeys.self)
+		if let type = try? container.decode(CodingKeys.self, forKey: .type) {
+			switch type {
+			case .message:
+				if let content = try? container.decode(WireMessage.self, forKey: .data) {
+					self = .message(content)
+					return
+				}
+			case .turn:
+				if let content = try? container.decode(WireTurn.self, forKey: .data) {
+					self = .turn(content)
+					return
+				}
+			}
+		}
+		throw DecodingError.typeMismatch(WireEntry.self, DecodingError.Context(codingPath: decoder.codingPath, debugDescription: "Wrong type for WireEntry"))
+	}
 
-public struct WireTurn: Codable, Sendable, Equatable, Hashable {
-	public let turn_id: String
-	public let conversation: String?
-	public let source: WireSource
-	public let mine: String
-	public let reply: String
-	public let progress: WireProgress?
-	public let tool: String?
-	public let outcome: WireOutcome?
-	public let error_code: String?
-	public let audio: WireAudio
-
-	public init(turn_id: String, conversation: String?, source: WireSource, mine: String, reply: String, progress: WireProgress?, tool: String?, outcome: WireOutcome?, error_code: String?, audio: WireAudio) {
-		self.turn_id = turn_id
-		self.conversation = conversation
-		self.source = source
-		self.mine = mine
-		self.reply = reply
-		self.progress = progress
-		self.tool = tool
-		self.outcome = outcome
-		self.error_code = error_code
-		self.audio = audio
+	public func encode(to encoder: Encoder) throws {
+		var container = encoder.container(keyedBy: ContainerCodingKeys.self)
+		switch self {
+		case .message(let content):
+			try container.encode(CodingKeys.message, forKey: .type)
+			try container.encode(content, forKey: .data)
+		case .turn(let content):
+			try container.encode(CodingKeys.turn, forKey: .type)
+			try container.encode(content, forKey: .data)
+		}
 	}
 }
 
@@ -133,11 +161,13 @@ public enum WireMic: String, Codable, Sendable, Equatable, Hashable {
 	case unknown
 }
 
+/// `reconnecting` (v9): only `WireStatus::orchestrator` uses it.
 public enum WireService: String, Codable, Sendable, Equatable, Hashable {
 	case unknown
 	case up
 	case degraded
 	case down
+	case reconnecting
 }
 
 public enum WireNotice: String, Codable, Sendable, Equatable, Hashable {
@@ -146,29 +176,88 @@ public enum WireNotice: String, Codable, Sendable, Equatable, Hashable {
 	case safetyCut = "safety_cut"
 }
 
+public enum WireListenState: String, Codable, Sendable, Equatable, Hashable {
+	case loading
+	case playing
+	case unavailable
+	case noVoice = "no_voice"
+	case failed
+}
+
+/// The reply being listened to (v8): its conversation (not necessarily the open one: it plays
+/// on when another is opened) and its entry's ids there.
+public struct WireListenView: Codable, Sendable, Equatable, Hashable {
+	public let conversation: String
+	public let turn_id: String?
+	public let history_id: String?
+	public let state: WireListenState
+
+	public init(conversation: String, turn_id: String?, history_id: String?, state: WireListenState) {
+		self.conversation = conversation
+		self.turn_id = turn_id
+		self.history_id = history_id
+		self.state = state
+	}
+}
+
 public struct WireConversation: Codable, Sendable, Equatable, Hashable {
+	public let id: String?
 	public let activity: WireActivity
 	public let live: String
 	public let draft: String?
-	public let turns: [WireTurn]
-	public let speaking: Bool
-	public let awaiting_visible: String?
+	public let entries: [WireEntry]
 	public let mic: WireMic
 	public let transcriber: WireService
-	public let tts: WireService
 	public let notice: WireNotice?
+	public let read_only: Bool
+	public let agents: [String]
+	public let default_agent: String?
+	public let notify_device: Bool?
+	public let has_older: Bool
+	public let older_from: String?
+	/// The reply being listened to (v8), in any conversation (not only `id`); `null` = none.
+	public let listen: WireListenView?
 
-	public init(activity: WireActivity, live: String, draft: String?, turns: [WireTurn], speaking: Bool, awaiting_visible: String?, mic: WireMic, transcriber: WireService, tts: WireService, notice: WireNotice?) {
+	public init(id: String?, activity: WireActivity, live: String, draft: String?, entries: [WireEntry], mic: WireMic, transcriber: WireService, notice: WireNotice?, read_only: Bool, agents: [String], default_agent: String?, notify_device: Bool?, has_older: Bool, older_from: String?, listen: WireListenView?) {
+		self.id = id
 		self.activity = activity
 		self.live = live
 		self.draft = draft
-		self.turns = turns
-		self.speaking = speaking
-		self.awaiting_visible = awaiting_visible
+		self.entries = entries
 		self.mic = mic
 		self.transcriber = transcriber
-		self.tts = tts
 		self.notice = notice
+		self.read_only = read_only
+		self.agents = agents
+		self.default_agent = default_agent
+		self.notify_device = notify_device
+		self.has_older = has_older
+		self.older_from = older_from
+		self.listen = listen
+	}
+}
+
+public struct WireSummary: Codable, Sendable, Equatable, Hashable {
+	public let id: String
+	public let title: String?
+	public let `private`: Bool
+	public let last_turn_at: String?
+	public let running: Bool
+
+	public init(id: String, title: String?, private: Bool, last_turn_at: String?, running: Bool) {
+		self.id = id
+		self.title = title
+		self.private = `private`
+		self.last_turn_at = last_turn_at
+		self.running = running
+	}
+}
+
+public struct WireConversations: Codable, Sendable, Equatable, Hashable {
+	public let conversations: [WireSummary]
+
+	public init(conversations: [WireSummary]) {
+		self.conversations = conversations
 	}
 }
 
@@ -185,12 +274,14 @@ public struct WireGateway: Codable, Sendable, Equatable, Hashable {
 	public let name: String
 	public let version: String
 	public let client_name: String
+	public let user: String
 
-	public init(address: String, name: String, version: String, client_name: String) {
+	public init(address: String, name: String, version: String, client_name: String, user: String) {
 		self.address = address
 		self.name = name
 		self.version = version
 		self.client_name = client_name
+		self.user = user
 	}
 }
 
@@ -202,6 +293,99 @@ public struct WireHello: Codable, Sendable, Equatable, Hashable {
 	}
 }
 
+/// «Escuchar» (v8): the reply named as the view names it (`history_id` wins when both).
+public struct WireListen: Codable, Sendable, Equatable, Hashable {
+	public let conversation: String
+	public let turn_id: String?
+	public let history_id: String?
+
+	public init(conversation: String, turn_id: String?, history_id: String?) {
+		self.conversation = conversation
+		self.turn_id = turn_id
+		self.history_id = history_id
+	}
+}
+
+public struct WireLoadOlder: Codable, Sendable, Equatable, Hashable {
+	/// A page's `next`; `null` or absent: from the view's `older_from`.
+	public let before: String?
+
+	public init(before: String?) {
+		self.before = before
+	}
+}
+
+public struct WireLoggedOut: Codable, Sendable, Equatable, Hashable {
+	public let gateway_reached: Bool
+
+	public init(gateway_reached: Bool) {
+		self.gateway_reached = gateway_reached
+	}
+}
+
+public struct WireLogin: Codable, Sendable, Equatable, Hashable {
+	public let address: String
+	public let username: String
+	public let password: WirePassword
+
+	public init(address: String, username: String, password: WirePassword) {
+		self.address = address
+		self.username = username
+		self.password = password
+	}
+}
+
+public enum WireLoginFailure: String, Codable, Sendable, Equatable, Hashable {
+	case badAddress = "bad_address"
+	case needsSecureAddress = "needs_secure_address"
+	case badCredentialsInput = "bad_credentials_input"
+	case unreachable
+	case notAGateway = "not_a_gateway"
+	case invalidCredentials = "invalid_credentials"
+	case insecureTransport = "insecure_transport"
+	case tooManyAttempts = "too_many_attempts"
+	case gatewayError = "gateway_error"
+	case storageFailed = "storage_failed"
+	case alreadySignedIn = "already_signed_in"
+	case busy
+}
+
+public struct WireLoginFailed: Codable, Sendable, Equatable, Hashable {
+	public let reason: WireLoginFailure
+
+	public init(reason: WireLoginFailure) {
+		self.reason = reason
+	}
+}
+
+public enum WireMessageState: String, Codable, Sendable, Equatable, Hashable {
+	case pending
+	case delivered
+	case past
+	case failed
+}
+
+public struct WireMessage: Codable, Sendable, Equatable, Hashable {
+	public let id: String
+	public let text: String
+	public let mine: Bool
+	public let from_name: String?
+	public let state: WireMessageState
+	public let error_code: String?
+	/// From history: its id (v7).
+	public let history_id: String?
+
+	public init(id: String, text: String, mine: Bool, from_name: String?, state: WireMessageState, error_code: String?, history_id: String?) {
+		self.id = id
+		self.text = text
+		self.mine = mine
+		self.from_name = from_name
+		self.state = state
+		self.error_code = error_code
+		self.history_id = history_id
+	}
+}
+
 public struct WireMicPermission: Codable, Sendable, Equatable, Hashable {
 	public let state: WireMic
 
@@ -210,33 +394,34 @@ public struct WireMicPermission: Codable, Sendable, Equatable, Hashable {
 	}
 }
 
-public struct WirePair: Codable, Sendable, Equatable, Hashable {
-	public let address: String
-	public let code: WireCode
+public struct WireNewConversation: Codable, Sendable, Equatable, Hashable {
+	/// `null` or absent: the gateway's default.
+	public let agent: String?
 
-	public init(address: String, code: WireCode) {
-		self.address = address
-		self.code = code
+	public init(agent: String?) {
+		self.agent = agent
 	}
 }
 
-public enum WirePairFailure: String, Codable, Sendable, Equatable, Hashable {
-	case badAddress = "bad_address"
-	case badCode = "bad_code"
-	case unreachable
-	case notAGateway = "not_a_gateway"
-	case invalidCode = "invalid_code"
-	case gatewayError = "gateway_error"
-	case storageFailed = "storage_failed"
-	case alreadyPaired = "already_paired"
-	case busy
+public struct WireOlderPage: Codable, Sendable, Equatable, Hashable {
+	public let conversation: String
+	public let entries: [WireEntry]
+	public let has_more: Bool
+	public let next: String?
+
+	public init(conversation: String, entries: [WireEntry], has_more: Bool, next: String?) {
+		self.conversation = conversation
+		self.entries = entries
+		self.has_more = has_more
+		self.next = next
+	}
 }
 
-public struct WirePairFailed: Codable, Sendable, Equatable, Hashable {
-	public let reason: WirePairFailure
+public struct WireOpen: Codable, Sendable, Equatable, Hashable {
+	public let id: String
 
-	public init(reason: WirePairFailure) {
-		self.reason = reason
+	public init(id: String) {
+		self.id = id
 	}
 }
 
@@ -250,9 +435,20 @@ public struct WireRefused: Codable, Sendable, Equatable, Hashable {
 
 public struct WireSendText: Codable, Sendable, Equatable, Hashable {
 	public let text: String
+	/// «Enviar ya» (v7); absent = false.
+	public let interrupt: Bool?
 
-	public init(text: String) {
+	public init(text: String, interrupt: Bool?) {
 		self.text = text
+		self.interrupt = interrupt
+	}
+}
+
+public struct WireSetNotifyDevice: Codable, Sendable, Equatable, Hashable {
+	public let on: Bool
+
+	public init(on: Bool) {
+		self.on = on
 	}
 }
 
@@ -280,8 +476,13 @@ public struct WireStatus: Codable, Sendable, Equatable, Hashable {
 	public let peer_check: WirePeerCheck
 	public let transcriber: WireService
 	public let tts: WireService
+	public let read_only: Bool
+	/// v9: `null` until `/auth/me` answered.
+	public let account: WireAccount?
+	/// v9: OpenClaw (`up`, `reconnecting`, `down`), `unknown` while nobody watches the state.
+	public let orchestrator: WireService
 
-	public init(link: String, phase: WirePhase, gateway: WireGateway?, sessions: Int, turns_completed: Int, boot_mode: String, peer_check: WirePeerCheck, transcriber: WireService, tts: WireService) {
+	public init(link: String, phase: WirePhase, gateway: WireGateway?, sessions: Int, turns_completed: Int, boot_mode: String, peer_check: WirePeerCheck, transcriber: WireService, tts: WireService, read_only: Bool, account: WireAccount?, orchestrator: WireService) {
 		self.link = link
 		self.phase = phase
 		self.gateway = gateway
@@ -291,6 +492,30 @@ public struct WireStatus: Codable, Sendable, Equatable, Hashable {
 		self.peer_check = peer_check
 		self.transcriber = transcriber
 		self.tts = tts
+		self.read_only = read_only
+		self.account = account
+		self.orchestrator = orchestrator
+	}
+}
+
+/// `too_large`: did not fit one frame; `unavailable`: no answer, 5xx or an odd body (both: the
+/// next read tries again); `forbidden`: 401/403 or no longer an administrator, the watch
+/// stopped.
+public enum WireSystemStateError: String, Codable, Sendable, Equatable, Hashable {
+	case tooLarge = "too_large"
+	case unavailable
+	case forbidden
+}
+
+/// One read of `/system/state`: exactly one of `json` (the gateway's JSON object as text, to
+/// be parsed again by the app) and `error` is set.
+public struct WireSystemState: Codable, Sendable, Equatable, Hashable {
+	public let json: String?
+	public let error: WireSystemStateError?
+
+	public init(json: String?, error: WireSystemStateError?) {
+		self.json = json
+		self.error = error
 	}
 }
 
@@ -299,6 +524,7 @@ public enum WireTextRefusal: String, Codable, Sendable, Equatable, Hashable {
 	case tooLong = "too_long"
 	case notReady = "not_ready"
 	case recording
+	case missingScope = "missing_scope"
 }
 
 public struct WireTextRefused: Codable, Sendable, Equatable, Hashable {
@@ -309,11 +535,69 @@ public struct WireTextRefused: Codable, Sendable, Equatable, Hashable {
 	}
 }
 
-public struct WireTurnVisible: Codable, Sendable, Equatable, Hashable {
-	public let turn_id: String
+public enum WireSource: String, Codable, Sendable, Equatable, Hashable {
+	case mine
+	case push
+}
 
-	public init(turn_id: String) {
+public enum WireProgress: String, Codable, Sendable, Equatable, Hashable {
+	case preparing
+	case thinking
+	case tool
+	case working
+}
+
+public enum WireOutcome: String, Codable, Sendable, Equatable, Hashable {
+	case done
+	case cancelled
+	case interrupted
+	case replaced
+	case timeout
+	case error
+	case closed
+}
+
+public struct WireTurn: Codable, Sendable, Equatable, Hashable {
+	public let turn_id: String
+	public let source: WireSource
+	public let by_name: String?
+	public let by_self: Bool
+	public let reply: String
+	public let progress: WireProgress?
+	public let tool: String?
+	public let outcome: WireOutcome?
+	public let error_code: String?
+	/// From history: its id (v7).
+	public let history_id: String?
+
+	public init(turn_id: String, source: WireSource, by_name: String?, by_self: Bool, reply: String, progress: WireProgress?, tool: String?, outcome: WireOutcome?, error_code: String?, history_id: String?) {
 		self.turn_id = turn_id
+		self.source = source
+		self.by_name = by_name
+		self.by_self = by_self
+		self.reply = reply
+		self.progress = progress
+		self.tool = tool
+		self.outcome = outcome
+		self.error_code = error_code
+		self.history_id = history_id
+	}
+}
+
+/// `watch_system_state` (request) and `system_state_watch` (its answer).
+public struct WireWatchSystemState: Codable, Sendable, Equatable, Hashable {
+	public let on: Bool
+
+	public init(on: Bool) {
+		self.on = on
+	}
+}
+
+public struct WireWithdraw: Codable, Sendable, Equatable, Hashable {
+	public let message_id: String
+
+	public init(message_id: String) {
+		self.message_id = message_id
 	}
 }
 
@@ -322,32 +606,48 @@ public enum WireRequest: Codable, Sendable, Equatable, Hashable {
 	case status
 	case subscribe
 	case discover
-	case pair(WirePair)
-	case unpair
+	case login(WireLogin)
+	case logout
 	case reconnect
 	case subscribeConversation
 	case sendText(WireSendText)
 	case captureStart(WireCaptureStart)
 	case captureEnd(WireCaptureEnd)
 	case cancelTurn
-	case turnVisible(WireTurnVisible)
 	case requestMicPermission
+	case listConversations
+	case openConversation(WireOpen)
+	case newConversation(WireNewConversation)
+	case withdraw(WireWithdraw)
+	case loadOlder(WireLoadOlder)
+	case setNotifyDevice(WireSetNotifyDevice)
+	case listen(WireListen)
+	case stopListening
+	case watchSystemState(WireWatchSystemState)
 
 	enum CodingKeys: String, CodingKey, Codable {
 		case hello,
 			status,
 			subscribe,
 			discover,
-			pair,
-			unpair,
+			login,
+			logout,
 			reconnect,
 			subscribeConversation = "subscribe_conversation",
 			sendText = "send_text",
 			captureStart = "capture_start",
 			captureEnd = "capture_end",
 			cancelTurn = "cancel_turn",
-			turnVisible = "turn_visible",
-			requestMicPermission = "request_mic_permission"
+			requestMicPermission = "request_mic_permission",
+			listConversations = "list_conversations",
+			openConversation = "open_conversation",
+			newConversation = "new_conversation",
+			withdraw,
+			loadOlder = "load_older",
+			setNotifyDevice = "set_notify_device",
+			listen,
+			stopListening = "stop_listening",
+			watchSystemState = "watch_system_state"
 	}
 
 	private enum ContainerCodingKeys: String, CodingKey {
@@ -372,13 +672,13 @@ public enum WireRequest: Codable, Sendable, Equatable, Hashable {
 			case .discover:
 				self = .discover
 				return
-			case .pair:
-				if let content = try? container.decode(WirePair.self, forKey: .data) {
-					self = .pair(content)
+			case .login:
+				if let content = try? container.decode(WireLogin.self, forKey: .data) {
+					self = .login(content)
 					return
 				}
-			case .unpair:
-				self = .unpair
+			case .logout:
+				self = .logout
 				return
 			case .reconnect:
 				self = .reconnect
@@ -404,14 +704,50 @@ public enum WireRequest: Codable, Sendable, Equatable, Hashable {
 			case .cancelTurn:
 				self = .cancelTurn
 				return
-			case .turnVisible:
-				if let content = try? container.decode(WireTurnVisible.self, forKey: .data) {
-					self = .turnVisible(content)
-					return
-				}
 			case .requestMicPermission:
 				self = .requestMicPermission
 				return
+			case .listConversations:
+				self = .listConversations
+				return
+			case .openConversation:
+				if let content = try? container.decode(WireOpen.self, forKey: .data) {
+					self = .openConversation(content)
+					return
+				}
+			case .newConversation:
+				if let content = try? container.decode(WireNewConversation.self, forKey: .data) {
+					self = .newConversation(content)
+					return
+				}
+			case .withdraw:
+				if let content = try? container.decode(WireWithdraw.self, forKey: .data) {
+					self = .withdraw(content)
+					return
+				}
+			case .loadOlder:
+				if let content = try? container.decode(WireLoadOlder.self, forKey: .data) {
+					self = .loadOlder(content)
+					return
+				}
+			case .setNotifyDevice:
+				if let content = try? container.decode(WireSetNotifyDevice.self, forKey: .data) {
+					self = .setNotifyDevice(content)
+					return
+				}
+			case .listen:
+				if let content = try? container.decode(WireListen.self, forKey: .data) {
+					self = .listen(content)
+					return
+				}
+			case .stopListening:
+				self = .stopListening
+				return
+			case .watchSystemState:
+				if let content = try? container.decode(WireWatchSystemState.self, forKey: .data) {
+					self = .watchSystemState(content)
+					return
+				}
 			}
 		}
 		throw DecodingError.typeMismatch(WireRequest.self, DecodingError.Context(codingPath: decoder.codingPath, debugDescription: "Wrong type for WireRequest"))
@@ -429,11 +765,11 @@ public enum WireRequest: Codable, Sendable, Equatable, Hashable {
 			try container.encode(CodingKeys.subscribe, forKey: .type)
 		case .discover:
 			try container.encode(CodingKeys.discover, forKey: .type)
-		case .pair(let content):
-			try container.encode(CodingKeys.pair, forKey: .type)
+		case .login(let content):
+			try container.encode(CodingKeys.login, forKey: .type)
 			try container.encode(content, forKey: .data)
-		case .unpair:
-			try container.encode(CodingKeys.unpair, forKey: .type)
+		case .logout:
+			try container.encode(CodingKeys.logout, forKey: .type)
 		case .reconnect:
 			try container.encode(CodingKeys.reconnect, forKey: .type)
 		case .subscribeConversation:
@@ -449,11 +785,33 @@ public enum WireRequest: Codable, Sendable, Equatable, Hashable {
 			try container.encode(content, forKey: .data)
 		case .cancelTurn:
 			try container.encode(CodingKeys.cancelTurn, forKey: .type)
-		case .turnVisible(let content):
-			try container.encode(CodingKeys.turnVisible, forKey: .type)
-			try container.encode(content, forKey: .data)
 		case .requestMicPermission:
 			try container.encode(CodingKeys.requestMicPermission, forKey: .type)
+		case .listConversations:
+			try container.encode(CodingKeys.listConversations, forKey: .type)
+		case .openConversation(let content):
+			try container.encode(CodingKeys.openConversation, forKey: .type)
+			try container.encode(content, forKey: .data)
+		case .newConversation(let content):
+			try container.encode(CodingKeys.newConversation, forKey: .type)
+			try container.encode(content, forKey: .data)
+		case .withdraw(let content):
+			try container.encode(CodingKeys.withdraw, forKey: .type)
+			try container.encode(content, forKey: .data)
+		case .loadOlder(let content):
+			try container.encode(CodingKeys.loadOlder, forKey: .type)
+			try container.encode(content, forKey: .data)
+		case .setNotifyDevice(let content):
+			try container.encode(CodingKeys.setNotifyDevice, forKey: .type)
+			try container.encode(content, forKey: .data)
+		case .listen(let content):
+			try container.encode(CodingKeys.listen, forKey: .type)
+			try container.encode(content, forKey: .data)
+		case .stopListening:
+			try container.encode(CodingKeys.stopListening, forKey: .type)
+		case .watchSystemState(let content):
+			try container.encode(CodingKeys.watchSystemState, forKey: .type)
+			try container.encode(content, forKey: .data)
 		}
 	}
 }
@@ -465,9 +823,9 @@ public enum WireResponse: Codable, Sendable, Equatable, Hashable {
 	case subscribed
 	case event(WireStatus)
 	case discovered(WireDiscovered)
-	case paired(WireGateway)
-	case pairFailed(WirePairFailed)
-	case unpaired
+	case loggedIn(WireGateway)
+	case loginFailed(WireLoginFailed)
+	case loggedOut(WireLoggedOut)
 	case reconnecting
 	case conversationSubscribed
 	case conversation(WireConversation)
@@ -477,8 +835,19 @@ public enum WireResponse: Codable, Sendable, Equatable, Hashable {
 	case textAccepted
 	case textRefused(WireTextRefused)
 	case turnCancelSent
-	case turnVisibleNoted
+	case turnCancelNotReady
 	case micPermission(WireMicPermission)
+	case listSubscribed
+	case conversations(WireConversations)
+	case conversationOpened
+	case withdrawn
+	case olderPage(WireOlderPage)
+	case notifyDeviceSet
+	case actionRefused(WireActionRefused)
+	case listenStarted
+	case listenStopped
+	case systemStateWatch(WireWatchSystemState)
+	case systemState(WireSystemState)
 
 	enum CodingKeys: String, CodingKey, Codable {
 		case hello,
@@ -487,9 +856,9 @@ public enum WireResponse: Codable, Sendable, Equatable, Hashable {
 			subscribed,
 			event,
 			discovered,
-			paired,
-			pairFailed = "pair_failed",
-			unpaired,
+			loggedIn = "logged_in",
+			loginFailed = "login_failed",
+			loggedOut = "logged_out",
 			reconnecting,
 			conversationSubscribed = "conversation_subscribed",
 			conversation,
@@ -499,8 +868,19 @@ public enum WireResponse: Codable, Sendable, Equatable, Hashable {
 			textAccepted = "text_accepted",
 			textRefused = "text_refused",
 			turnCancelSent = "turn_cancel_sent",
-			turnVisibleNoted = "turn_visible_noted",
-			micPermission = "mic_permission"
+			turnCancelNotReady = "turn_cancel_not_ready",
+			micPermission = "mic_permission",
+			listSubscribed = "list_subscribed",
+			conversations,
+			conversationOpened = "conversation_opened",
+			withdrawn,
+			olderPage = "older_page",
+			notifyDeviceSet = "notify_device_set",
+			actionRefused = "action_refused",
+			listenStarted = "listen_started",
+			listenStopped = "listen_stopped",
+			systemStateWatch = "system_state_watch",
+			systemState = "system_state"
 	}
 
 	private enum ContainerCodingKeys: String, CodingKey {
@@ -539,19 +919,21 @@ public enum WireResponse: Codable, Sendable, Equatable, Hashable {
 					self = .discovered(content)
 					return
 				}
-			case .paired:
+			case .loggedIn:
 				if let content = try? container.decode(WireGateway.self, forKey: .data) {
-					self = .paired(content)
+					self = .loggedIn(content)
 					return
 				}
-			case .pairFailed:
-				if let content = try? container.decode(WirePairFailed.self, forKey: .data) {
-					self = .pairFailed(content)
+			case .loginFailed:
+				if let content = try? container.decode(WireLoginFailed.self, forKey: .data) {
+					self = .loginFailed(content)
 					return
 				}
-			case .unpaired:
-				self = .unpaired
-				return
+			case .loggedOut:
+				if let content = try? container.decode(WireLoggedOut.self, forKey: .data) {
+					self = .loggedOut(content)
+					return
+				}
 			case .reconnecting:
 				self = .reconnecting
 				return
@@ -585,12 +967,55 @@ public enum WireResponse: Codable, Sendable, Equatable, Hashable {
 			case .turnCancelSent:
 				self = .turnCancelSent
 				return
-			case .turnVisibleNoted:
-				self = .turnVisibleNoted
+			case .turnCancelNotReady:
+				self = .turnCancelNotReady
 				return
 			case .micPermission:
 				if let content = try? container.decode(WireMicPermission.self, forKey: .data) {
 					self = .micPermission(content)
+					return
+				}
+			case .listSubscribed:
+				self = .listSubscribed
+				return
+			case .conversations:
+				if let content = try? container.decode(WireConversations.self, forKey: .data) {
+					self = .conversations(content)
+					return
+				}
+			case .conversationOpened:
+				self = .conversationOpened
+				return
+			case .withdrawn:
+				self = .withdrawn
+				return
+			case .olderPage:
+				if let content = try? container.decode(WireOlderPage.self, forKey: .data) {
+					self = .olderPage(content)
+					return
+				}
+			case .notifyDeviceSet:
+				self = .notifyDeviceSet
+				return
+			case .actionRefused:
+				if let content = try? container.decode(WireActionRefused.self, forKey: .data) {
+					self = .actionRefused(content)
+					return
+				}
+			case .listenStarted:
+				self = .listenStarted
+				return
+			case .listenStopped:
+				self = .listenStopped
+				return
+			case .systemStateWatch:
+				if let content = try? container.decode(WireWatchSystemState.self, forKey: .data) {
+					self = .systemStateWatch(content)
+					return
+				}
+			case .systemState:
+				if let content = try? container.decode(WireSystemState.self, forKey: .data) {
+					self = .systemState(content)
 					return
 				}
 			}
@@ -618,14 +1043,15 @@ public enum WireResponse: Codable, Sendable, Equatable, Hashable {
 		case .discovered(let content):
 			try container.encode(CodingKeys.discovered, forKey: .type)
 			try container.encode(content, forKey: .data)
-		case .paired(let content):
-			try container.encode(CodingKeys.paired, forKey: .type)
+		case .loggedIn(let content):
+			try container.encode(CodingKeys.loggedIn, forKey: .type)
 			try container.encode(content, forKey: .data)
-		case .pairFailed(let content):
-			try container.encode(CodingKeys.pairFailed, forKey: .type)
+		case .loginFailed(let content):
+			try container.encode(CodingKeys.loginFailed, forKey: .type)
 			try container.encode(content, forKey: .data)
-		case .unpaired:
-			try container.encode(CodingKeys.unpaired, forKey: .type)
+		case .loggedOut(let content):
+			try container.encode(CodingKeys.loggedOut, forKey: .type)
+			try container.encode(content, forKey: .data)
 		case .reconnecting:
 			try container.encode(CodingKeys.reconnecting, forKey: .type)
 		case .conversationSubscribed:
@@ -647,10 +1073,37 @@ public enum WireResponse: Codable, Sendable, Equatable, Hashable {
 			try container.encode(content, forKey: .data)
 		case .turnCancelSent:
 			try container.encode(CodingKeys.turnCancelSent, forKey: .type)
-		case .turnVisibleNoted:
-			try container.encode(CodingKeys.turnVisibleNoted, forKey: .type)
+		case .turnCancelNotReady:
+			try container.encode(CodingKeys.turnCancelNotReady, forKey: .type)
 		case .micPermission(let content):
 			try container.encode(CodingKeys.micPermission, forKey: .type)
+			try container.encode(content, forKey: .data)
+		case .listSubscribed:
+			try container.encode(CodingKeys.listSubscribed, forKey: .type)
+		case .conversations(let content):
+			try container.encode(CodingKeys.conversations, forKey: .type)
+			try container.encode(content, forKey: .data)
+		case .conversationOpened:
+			try container.encode(CodingKeys.conversationOpened, forKey: .type)
+		case .withdrawn:
+			try container.encode(CodingKeys.withdrawn, forKey: .type)
+		case .olderPage(let content):
+			try container.encode(CodingKeys.olderPage, forKey: .type)
+			try container.encode(content, forKey: .data)
+		case .notifyDeviceSet:
+			try container.encode(CodingKeys.notifyDeviceSet, forKey: .type)
+		case .actionRefused(let content):
+			try container.encode(CodingKeys.actionRefused, forKey: .type)
+			try container.encode(content, forKey: .data)
+		case .listenStarted:
+			try container.encode(CodingKeys.listenStarted, forKey: .type)
+		case .listenStopped:
+			try container.encode(CodingKeys.listenStopped, forKey: .type)
+		case .systemStateWatch(let content):
+			try container.encode(CodingKeys.systemStateWatch, forKey: .type)
+			try container.encode(content, forKey: .data)
+		case .systemState(let content):
+			try container.encode(CodingKeys.systemState, forKey: .type)
 			try container.encode(content, forKey: .data)
 		}
 	}

@@ -8,7 +8,9 @@
 //!
 //! - `permission`: `AVCaptureDevice` authorization status/request (the only `unsafe` here).
 //! - `capture` / `playback`: one owned thread per open device (`rt::worker`), which builds,
-//!   runs and drops the cpal stream; dropping the handle stops it within a deadline.
+//!   runs and drops the cpal stream. `open` and `close` are futures that await that thread
+//!   within a deadline without blocking the caller's runtime (issue #31); dropping the handle
+//!   only signals the thread to stop.
 
 mod capture;
 mod permission;
@@ -17,8 +19,8 @@ mod playback;
 use fogar_ports::{
     Support,
     audio::{
-        ActiveCapture, ActivePlayback, AudioChunk, AudioError, AudioFormat, AudioSink,
-        AudioSinkCaps, AudioSource, AudioSourceCaps, MicPermission,
+        ActivePlayback, AudioError, AudioFormat, AudioFuture, AudioSink, AudioSinkCaps,
+        AudioSource, AudioSourceCaps, MicPermission, OpenedCapture,
     },
     events::{EventStream, event_channel},
 };
@@ -44,7 +46,8 @@ pub struct AudioCounters {
     pub output_samples_dropped: u64,
     /// `open` refused at once because an earlier timed-out open is still inside CoreAudio.
     pub opens_refused_in_flight: u64,
-    /// Audio threads detached because they did not stop within 1 s of their handle's drop.
+    /// Audio threads nobody waited for to the end: a handle dropped instead of closed, an
+    /// abandoned open, or a close past its 1 s deadline.
     pub threads_detached: u64,
 }
 
@@ -79,16 +82,14 @@ impl AudioSource for MacAudioSource {
         permission::status()
     }
 
-    fn open(
-        &self,
-        capacity: NonZeroUsize,
-    ) -> Result<(Box<dyn ActiveCapture>, EventStream<AudioChunk>), AudioError> {
-        // Port contract: only `Granted` opens. Opening CoreAudio input with an undecided
-        // permission would make macOS prompt by itself, behind the core's consent point.
+    fn open(&self, capacity: NonZeroUsize) -> AudioFuture<Result<OpenedCapture, AudioError>> {
+        // Port contract: only `Granted` opens, read at the call. Opening CoreAudio input with an
+        // undecided permission would make macOS prompt by itself, behind the core's consent
+        // point.
         if permission::status() != MicPermission::Granted {
-            return Err(AudioError::PermissionDenied);
+            return Box::pin(std::future::ready(Err(AudioError::PermissionDenied)));
         }
-        capture::open(capacity)
+        Box::pin(capture::open(capacity))
     }
 
     fn request_mic_permission(&self) -> Result<EventStream<MicPermission>, AudioError> {
@@ -109,7 +110,10 @@ impl AudioSink for MacAudioSink {
         c
     }
 
-    fn open(&self, format: AudioFormat) -> Result<Box<dyn ActivePlayback>, AudioError> {
-        playback::open(format)
+    fn open(
+        &self,
+        format: AudioFormat,
+    ) -> AudioFuture<Result<Box<dyn ActivePlayback>, AudioError>> {
+        Box::pin(playback::open(format))
     }
 }

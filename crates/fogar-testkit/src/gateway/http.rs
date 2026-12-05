@@ -1,17 +1,30 @@
-//! The gateway's pre-session REST surface (`/.well-known/fogar-gateway`, `POST /pair`):
+//! The gateway's REST surface (well-known, the 5.0 calls; routes are keyed by
+//! method and path WITH query, as `HttpCall::path` renders it):
 //! - [`HttpRoutes`]: scripted replies + a log of what was asked;
 //! - [`FakeGatewayHttp`]: an in-memory `GatewayHttp` over those routes (paused-time tests);
 //! - [`MockHttpServer`]: the same routes over a real local HTTP/1.1 socket, for adapter
 //!   contract tests and E2E.
+//!
+//! Streamed routes (`set_stream`) play a script of [`StreamStep`]s: over the socket as
+//! `Transfer-Encoding: chunked` (one wire chunk per `Bytes`), in the fake through a bounded
+//! channel of `FAKE_STREAM_DEPTH` (a full channel makes the script wait, never drop).
 
+use super::events::LiveStream;
 use fogar_ports::{
     gateway::GatewayAddr,
-    gateway_http::{GatewayHttp, HttpCall, HttpError, HttpReply, MAX_BODY_BYTES},
+    gateway_http::{
+        GatewayHttp, HttpCall, HttpError, HttpReply, MAX_CHUNK_BYTES, ResponseBody, StreamReply,
+        request_allowed, stream_allowed,
+    },
 };
-use secrecy::zeroize::Zeroizing;
+use secrecy::{ExposeSecret, SecretString, zeroize::Zeroizing};
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
+    time::Duration,
 };
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -25,8 +38,26 @@ pub struct SeenRequest {
     pub method: String,
     pub path: String,
     pub content_type: Option<String>,
+    /// The `Authorization` header as received. Test-only: this is where a test sees the token.
+    pub authorization: Option<String>,
+    /// The `Last-Event-ID` header (streams).
+    pub last_event_id: Option<String>,
+    /// The `Accept` header. The in-memory fake sees no headers: always `None` there.
+    pub accept: Option<String>,
     pub body: Vec<u8>,
 }
+
+/// One step of a streamed reply.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StreamStep {
+    Bytes(Vec<u8>),
+    Wait(Duration),
+    /// Keep the stream open until the client closes it (counted by `disconnects`).
+    HoldOpen,
+}
+
+/// Depth of the fake's stream channel.
+const FAKE_STREAM_DEPTH: usize = 8;
 
 #[derive(Debug, Clone, Default)]
 struct Reply {
@@ -36,6 +67,36 @@ struct Reply {
     delay: Option<std::time::Duration>,
     /// Declares a huge Content-Length and streams forever.
     endless: bool,
+    /// Sent as `Transfer-Encoding: chunked`, one wire chunk per entry (`body` is unused).
+    chunks: Option<Vec<Vec<u8>>>,
+    /// A streamed reply (`set_stream`).
+    stream: Option<Vec<StreamStep>>,
+}
+
+/// What a [`RouteHook`] answers.
+pub(crate) enum HookReply {
+    Plain {
+        status: u16,
+        body: Vec<u8>,
+    },
+    /// A live SSE stream (200): the transport pulls bytes from it.
+    Stream(LiveStream),
+    /// A scripted streamed reply (`/speech`), played like `HttpRoutes::set_stream`.
+    Script {
+        status: u16,
+        steps: Vec<StreamStep>,
+    },
+}
+
+/// A stateful handler behind the scripted routes (the `/events` hub): asked only for requests
+/// no scripted route matches, so a test can still override one path.
+pub(crate) trait RouteHook: Send + Sync + std::fmt::Debug {
+    fn handle(&self, req: &SeenRequest) -> Option<HookReply>;
+}
+
+enum Answered {
+    Reply(Reply),
+    Live(LiveStream),
 }
 
 /// Scripted routes shared by the fake and the real-socket mock. Unknown routes answer 404.
@@ -43,9 +104,20 @@ struct Reply {
 pub struct HttpRoutes {
     routes: Arc<Mutex<HashMap<(String, String), Reply>>>,
     seen: Arc<Mutex<Vec<SeenRequest>>>,
+    disconnects: Arc<AtomicUsize>,
+    hook: Arc<Mutex<Option<Arc<dyn RouteHook>>>>,
+    /// Soaks switch the request log off (it grows with every call).
+    no_record: Arc<AtomicBool>,
 }
 
 impl HttpRoutes {
+    pub(crate) fn set_hook(&self, hook: Arc<dyn RouteHook>) {
+        *self.hook.lock().unwrap() = Some(hook);
+    }
+    /// Switches the `seen` log on or off (default on).
+    pub fn set_record(&self, on: bool) {
+        self.no_record.store(!on, Ordering::SeqCst);
+    }
     pub fn new() -> Self {
         Self::default()
     }
@@ -78,6 +150,32 @@ impl HttpRoutes {
             },
         );
     }
+    /// Replies with `Transfer-Encoding: chunked`, one chunk per entry (empty ones are skipped).
+    pub fn set_chunked(&self, method: &str, path: &str, status: u16, chunks: Vec<Vec<u8>>) {
+        self.routes.lock().unwrap().insert(
+            (method.into(), path.into()),
+            Reply {
+                status,
+                chunks: Some(chunks.into_iter().filter(|c| !c.is_empty()).collect()),
+                ..Reply::default()
+            },
+        );
+    }
+    /// A streamed reply played from `script` (see [`StreamStep`]).
+    pub fn set_stream(&self, method: &str, path: &str, status: u16, script: Vec<StreamStep>) {
+        self.routes.lock().unwrap().insert(
+            (method.into(), path.into()),
+            Reply {
+                status,
+                stream: Some(script),
+                ..Reply::default()
+            },
+        );
+    }
+    /// Held-open streams (`StreamStep::HoldOpen`) the client closed.
+    pub fn disconnects(&self) -> usize {
+        self.disconnects.load(Ordering::SeqCst)
+    }
     /// 200 with `Content-Length: 100000000` and a body that never ends.
     pub fn set_endless(&self, method: &str, path: &str) {
         self.routes.lock().unwrap().insert(
@@ -99,36 +197,62 @@ impl HttpRoutes {
             },
         );
     }
-    /// A Fogar gateway named `name` (well-known on both paths).
-    pub fn fogar(name: &str) -> Self {
+    /// A 5.0 Fogar gateway: the well-known has no `name` (it arrives at login). Rigs that
+    /// sign in set their own `POST /auth/login`.
+    pub fn fogar() -> Self {
         let r = Self::new();
-        let wk = format!(r#"{{"service":"fogar-gateway","version":"1.29.0","name":"{name}"}}"#);
-        r.set("GET", "/.well-known/fogar-gateway", 200, wk.clone());
+        let wk = r#"{"service":"fogar-gateway","version":"5.0.0","instance_id":"mock-instance"}"#;
+        r.set("GET", "/.well-known/fogar-gateway", 200, wk);
         r
     }
     pub fn seen(&self) -> Vec<SeenRequest> {
         self.seen.lock().unwrap().clone()
     }
-    fn answer(&self, req: SeenRequest) -> Reply {
+    fn answer(&self, req: SeenRequest) -> Answered {
         let key = (req.method.clone(), req.path.clone());
-        self.seen.lock().unwrap().push(req);
-        self.routes
-            .lock()
-            .unwrap()
-            .get(&key)
-            .cloned()
-            .unwrap_or(Reply {
-                status: 404,
-                body: br#"{"detail":"Not Found"}"#.to_vec(),
-                ..Reply::default()
-            })
+        let hook = self.hook.lock().unwrap().clone();
+        // Hook first would hide scripted overrides: scripted routes win.
+        let scripted = self.routes.lock().unwrap().get(&key).cloned();
+        let answered = match (scripted, hook) {
+            (Some(r), _) => Answered::Reply(r),
+            (None, Some(h)) => match h.handle(&req) {
+                Some(HookReply::Plain { status, body }) => Answered::Reply(Reply {
+                    status,
+                    body,
+                    ..Reply::default()
+                }),
+                Some(HookReply::Stream(s)) => Answered::Live(s),
+                Some(HookReply::Script { status, steps }) => Answered::Reply(Reply {
+                    status,
+                    stream: Some(steps),
+                    ..Reply::default()
+                }),
+
+                None => Answered::Reply(not_found()),
+            },
+            (None, None) => Answered::Reply(not_found()),
+        };
+        if !self.no_record.load(Ordering::SeqCst) {
+            self.seen.lock().unwrap().push(req);
+        }
+        answered
     }
 }
 
-/// Fakes apply the clear-text policy to IP literals (they resolve nothing; names pass).
-pub(crate) fn policy_allows(addr: &GatewayAddr) -> bool {
-    use fogar_ports::gateway::{Scheme, cleartext_allowed};
+fn not_found() -> Reply {
+    Reply {
+        status: 404,
+        body: br#"{"detail":"Not Found"}"#.to_vec(),
+        ..Reply::default()
+    }
+}
+
+/// Fakes apply the clear-text policy to IP literals (they resolve nothing; names pass), like the
+/// host adapter: a call carrying a secret uses the stricter `secret_cleartext_allowed`.
+pub(crate) fn policy_allows(addr: &GatewayAddr, secret: bool) -> bool {
+    use fogar_ports::gateway::{Scheme, cleartext_allowed, secret_cleartext_allowed};
     match (addr.scheme(), addr.host().parse::<std::net::IpAddr>()) {
+        (Scheme::Plain, Ok(ip)) if secret => secret_cleartext_allowed(ip),
         (Scheme::Plain, Ok(ip)) => cleartext_allowed(ip),
         _ => true,
     }
@@ -161,14 +285,18 @@ impl FakeGatewayHttp {
     pub fn routes(&self) -> HttpRoutes {
         self.routes.clone()
     }
-    async fn call(
+}
+
+impl GatewayHttp for FakeGatewayHttp {
+    async fn request(
         &self,
         addr: &GatewayAddr,
-        method: &str,
-        call: HttpCall,
-        body: Vec<u8>,
+        call: &HttpCall,
+        token: Option<&SecretString>,
+        body: Option<Zeroizing<Vec<u8>>>,
     ) -> Result<HttpReply, HttpError> {
-        if !policy_allows(addr) {
+        let secret = !matches!(call, HttpCall::WellKnown | HttpCall::WellKnownLegacy);
+        if !request_allowed(call, token) || !policy_allows(addr, secret) {
             return Err(HttpError::Refused);
         }
         // Yield once so a dropped in-flight call is a real cancellation point.
@@ -176,38 +304,117 @@ impl FakeGatewayHttp {
         if *addr != self.addr {
             return Err(HttpError::Unreachable);
         }
-        let r = self.routes.answer(SeenRequest {
-            method: method.into(),
-            path: call.path().into(),
-            content_type: (method == "POST").then(|| "application/json".into()),
-            body,
-        });
+        let r = match self.routes.answer(SeenRequest {
+            method: call.method().into(),
+            path: call.path(),
+            content_type: body.is_some().then(|| "application/json".into()),
+            authorization: token.map(|t| format!("Bearer {}", t.expose_secret())),
+            last_event_id: None,
+            accept: None,
+            body: body.map(|b| b.to_vec()).unwrap_or_default(),
+        }) {
+            Answered::Reply(r) => r,
+            // A hook streams only for stream calls, which `request` refused above.
+            Answered::Live(_) => return Err(HttpError::Refused),
+        };
         if let Some(d) = r.delay {
             tokio::time::sleep(d).await;
         }
-        if r.endless || r.body.len() > MAX_BODY_BYTES {
-            return Err(HttpError::TooLarge {
-                max: MAX_BODY_BYTES,
-            });
+        let max = call.max_body();
+        let len = r
+            .chunks
+            .as_ref()
+            .map_or(r.body.len(), |c| c.iter().map(Vec::len).sum());
+        if r.endless || len > max {
+            return Err(HttpError::TooLarge { max });
         }
-        Ok(HttpReply::new(r.status, r.body))
+        let body = r.chunks.map_or(r.body, |c| c.concat());
+        Ok(HttpReply::new(r.status, body))
+    }
+
+    type Body = FakeStreamBody;
+
+    async fn open_stream(
+        &self,
+        addr: &GatewayAddr,
+        call: &HttpCall,
+        token: &SecretString,
+        last_event_id: Option<&str>,
+        body: Option<Zeroizing<Vec<u8>>>,
+    ) -> Result<StreamReply<FakeStreamBody>, HttpError> {
+        if !stream_allowed(call, token, last_event_id) || !policy_allows(addr, true) {
+            return Err(HttpError::Refused);
+        }
+        tokio::task::yield_now().await;
+        if *addr != self.addr {
+            return Err(HttpError::Unreachable);
+        }
+        let r = match self.routes.answer(SeenRequest {
+            method: call.method().into(),
+            path: call.path(),
+            content_type: body.is_some().then(|| "application/json".into()),
+            authorization: Some(format!("Bearer {}", token.expose_secret())),
+            last_event_id: last_event_id.map(Into::into),
+            accept: None,
+            body: body.map(|b| b.to_vec()).unwrap_or_default(),
+        }) {
+            Answered::Reply(r) => r,
+            Answered::Live(live) => {
+                return Ok(StreamReply {
+                    status: 200,
+                    body: FakeStreamBody(Inner::Live(live)),
+                });
+            }
+        };
+        let script = r
+            .stream
+            .unwrap_or_else(|| vec![StreamStep::Bytes(r.chunks.map_or(r.body, |c| c.concat()))]);
+        let (tx, rx) = tokio::sync::mpsc::channel(FAKE_STREAM_DEPTH);
+        let disconnects = self.routes.disconnects.clone();
+        // Ends with the script, or when the body is dropped (a send fails).
+        tokio::spawn(async move {
+            for step in script {
+                match step {
+                    StreamStep::Bytes(b) => {
+                        for piece in b.chunks(MAX_CHUNK_BYTES) {
+                            if tx.send(piece.to_vec()).await.is_err() {
+                                return;
+                            }
+                        }
+                    }
+                    StreamStep::Wait(d) => tokio::time::sleep(d).await,
+                    StreamStep::HoldOpen => {
+                        tx.closed().await;
+                        disconnects.fetch_add(1, Ordering::SeqCst);
+                        return;
+                    }
+                }
+            }
+        });
+        Ok(StreamReply {
+            status: r.status,
+            body: FakeStreamBody(Inner::Script(rx)),
+        })
     }
 }
 
-impl GatewayHttp for FakeGatewayHttp {
-    async fn get(&self, addr: &GatewayAddr, call: HttpCall) -> Result<HttpReply, HttpError> {
-        if matches!(call, HttpCall::Pair) {
-            return Err(HttpError::Refused);
+/// The fake's streamed body: a script's bytes through a bounded channel, or a live hub stream.
+#[derive(Debug)]
+pub struct FakeStreamBody(Inner);
+
+#[derive(Debug)]
+enum Inner {
+    Script(tokio::sync::mpsc::Receiver<Vec<u8>>),
+    Live(LiveStream),
+}
+
+impl ResponseBody for FakeStreamBody {
+    async fn chunk(&mut self) -> Result<Option<Vec<u8>>, HttpError> {
+        // Both `recv` and `LiveStream::next` are cancel-safe.
+        match &mut self.0 {
+            Inner::Script(rx) => Ok(rx.recv().await),
+            Inner::Live(live) => Ok(live.next().await),
         }
-        self.call(addr, "GET", call, Vec::new()).await
-    }
-    async fn post_json(
-        &self,
-        addr: &GatewayAddr,
-        call: HttpCall,
-        body: Zeroizing<Vec<u8>>,
-    ) -> Result<HttpReply, HttpError> {
-        self.call(addr, "POST", call, body.to_vec()).await
     }
 }
 
@@ -264,9 +471,15 @@ pub(crate) async fn serve_http(mut sock: TcpStream, routes: HttpRoutes) {
     let Some(req) = read_request(&mut sock).await else {
         return;
     };
-    let rep = routes.answer(req);
+    let rep = match routes.answer(req) {
+        Answered::Reply(r) => r,
+        Answered::Live(live) => return serve_live(sock, live).await,
+    };
     if let Some(d) = rep.delay {
         tokio::time::sleep(d).await;
+    }
+    if let Some(script) = rep.stream {
+        return serve_stream(sock, rep.status, script, &routes).await;
     }
     if rep.endless {
         let _ = sock
@@ -276,17 +489,88 @@ pub(crate) async fn serve_http(mut sock: TcpStream, routes: HttpRoutes) {
         while sock.write_all(&chunk).await.is_ok() {}
         return;
     }
+    let framing = match &rep.chunks {
+        Some(_) => "Transfer-Encoding: chunked".to_owned(),
+        None => format!("Content-Length: {}", rep.body.len()),
+    };
     let mut head = format!(
-        "HTTP/1.1 {} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n",
-        rep.status,
-        rep.body.len()
+        "HTTP/1.1 {} X\r\nContent-Type: application/json\r\n{framing}\r\nConnection: close\r\n",
+        rep.status
     );
     if let Some(l) = rep.location {
         head.push_str(&format!("Location: {l}\r\n"));
     }
     head.push_str("\r\n");
     let _ = sock.write_all(head.as_bytes()).await;
-    let _ = sock.write_all(&rep.body).await;
+    if let Some(chunks) = &rep.chunks {
+        for c in chunks {
+            let _ = sock
+                .write_all(format!("{:x}\r\n", c.len()).as_bytes())
+                .await;
+            let _ = sock.write_all(c).await;
+            let _ = sock.write_all(b"\r\n").await;
+        }
+        let _ = sock.write_all(b"0\r\n\r\n").await;
+    } else {
+        let _ = sock.write_all(&rep.body).await;
+    }
+    let _ = sock.shutdown().await;
+}
+
+/// Plays `script` as a `Transfer-Encoding: chunked` reply; ends with the terminating chunk
+/// unless it holds the connection open.
+async fn serve_stream(
+    mut sock: TcpStream,
+    status: u16,
+    script: Vec<StreamStep>,
+    routes: &HttpRoutes,
+) {
+    let head = format!(
+        "HTTP/1.1 {status} X\r\nContent-Type: application/octet-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+    );
+    if sock.write_all(head.as_bytes()).await.is_err() {
+        return;
+    }
+    for step in script {
+        match step {
+            StreamStep::Bytes(b) if !b.is_empty() => {
+                let mut wire = format!("{:x}\r\n", b.len()).into_bytes();
+                wire.extend_from_slice(&b);
+                wire.extend_from_slice(b"\r\n");
+                if sock.write_all(&wire).await.is_err() {
+                    return;
+                }
+            }
+            StreamStep::Bytes(_) => {}
+            StreamStep::Wait(d) => tokio::time::sleep(d).await,
+            StreamStep::HoldOpen => {
+                // EOF or a reset (unread data on the client side): the client closed.
+                let _ = sock.read(&mut [0u8; 1]).await;
+                routes.disconnects.fetch_add(1, Ordering::SeqCst);
+                return;
+            }
+        }
+    }
+    let _ = sock.write_all(b"0\r\n\r\n").await;
+    let _ = sock.shutdown().await;
+}
+
+/// Plays a live hub stream as a `Transfer-Encoding: chunked` reply until it ends or the client
+/// goes (a failed write, seen at the next ping at the latest).
+async fn serve_live(mut sock: TcpStream, mut live: LiveStream) {
+    let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n";
+    if sock.write_all(head.as_bytes()).await.is_err() {
+        return;
+    }
+    while let Some(b) = live.next().await {
+        let mut wire = format!("{:x}\r\n", b.len()).into_bytes();
+        wire.extend_from_slice(&b);
+        wire.extend_from_slice(b"\r\n");
+        if sock.write_all(&wire).await.is_err() {
+            return;
+        }
+    }
+    let _ = sock.write_all(b"0\r\n\r\n").await;
     let _ = sock.shutdown().await;
 }
 
@@ -306,11 +590,17 @@ async fn read_request(sock: &mut TcpStream) -> Option<SeenRequest> {
     let (method, path) = (first.next()?.to_owned(), first.next()?.to_owned());
     let mut len = 0usize;
     let mut content_type = None;
+    let mut authorization = None;
+    let mut last_event_id = None;
+    let mut accept = None;
     for l in lines {
         if let Some((k, v)) = l.split_once(':') {
             match k.trim().to_ascii_lowercase().as_str() {
                 "content-length" => len = v.trim().parse().ok()?,
                 "content-type" => content_type = Some(v.trim().to_owned()),
+                "authorization" => authorization = Some(v.trim().to_owned()),
+                "last-event-id" => last_event_id = Some(v.trim().to_owned()),
+                "accept" => accept = Some(v.trim().to_owned()),
                 _ => {}
             }
         }
@@ -326,6 +616,9 @@ async fn read_request(sock: &mut TcpStream) -> Option<SeenRequest> {
         method,
         path,
         content_type,
+        authorization,
+        last_event_id,
+        accept,
         body,
     })
 }

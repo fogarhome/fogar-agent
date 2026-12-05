@@ -1,12 +1,13 @@
 //! The single output point (spec S2, «Punto único de salida de audio», Sito 2026-11-19).
 //!
-//! **Rule: Fogar never sounds without something visible on screen.**
+//! **Rule: Fogar never sounds without something visible on screen.** It binds the audio Fogar
+//! plays on its own (notices, pushes). A reply the person asked to hear («Escuchar») plays to the
+//! end whatever the window shows, and through a link drop (Sito 2026-12-01).
 //! - [`PlaybackGate`] is the only owner of the speaker port: `AgentPorts` hands it the
 //!   `AudioSink` and the engine keeps only the gate (archtest R12: no other file names the port).
 //! - A turn's audio reaches the speaker only after the app confirms it is SHOWING that turn
-//!   (`IpcRequest::TurnVisible`, from a same-signer connection subscribed to the conversation;
-//!   `ipc.rs` checks both). The app confirms its own turns at `turn_start`, and a push only while
-//!   the conversation window is on screen; the core treats both alike.
+//!   (IPC v5's `TurnVisible`; IPC v6 has no confirmation and nothing feeds the gate until PR 5,
+//!   which decides how the app confirms). [`PlaybackGate::visible`] is that one entry.
 //! - Until then the turn's audio waits in a bounded buffer of [`UNSEEN_MAX_SAMPLES`] (3 s at
 //!   24 kHz, ~144 KB). If no confirmation arrives within [`VISIBLE_DEADLINE`] (2 s from the
 //!   `turn_start`), or the buffer fills, the turn's audio is discarded (counted in
@@ -16,15 +17,16 @@
 //! - Without the app (nobody subscribed) nothing ever confirms, so nothing sounds.
 //! - Barge-in / Cancel ([`PlaybackGate::stop`]) silences at once and discards what waits.
 //!
-//! **Off the runtime (issue #24).** `AudioSink::open` and dropping an `ActivePlayback` may block
-//! (`OPEN_BLOCK_MAX` / `DROP_BLOCK_MAX`). Both run on the blocking pool through the crate's
-//! single `spawn_device_job` (the temporary exception of issue #31, see `capture.rs`), with the
-//! handle moved in; at most one open is in flight, a late open (past [`OPEN_DEADLINE`]) is
-//! released, never used, and no open starts while a release still runs.
+//! **Async device calls (issues #24, #31).** `AudioSink::open` and `ActivePlayback::close` are
+//! futures that wait inside the adapter and never block the runtime; each runs as a task of the
+//! gate's own `JoinSet`. At most one open is in flight; past [`OPEN_DEADLINE`] it is aborted (the
+//! adapter abandons it; a result that already arrived is released, never used), a close past
+//! `capture::CLOSE_DEADLINE` is aborted too (the dropped handle stops on its own), and no open
+//! starts while a close still runs.
 //!
 //! **A dead output recovers (issue #25).** Before writing, the gate asks `is_alive()`. A dead
-//! playback is released off the runtime and a new one is opened (lazily, when there is audio to
-//! play) with backoff ([`OPEN_BACKOFF_BASE`] doubling up to [`OPEN_BACKOFF_CAP`]), without
+//! playback is closed (a gate task), what waited for it is dropped (as after a failed open)
+//! and a new one is opened (lazily, when there is audio to play) with backoff ([`OPEN_BACKOFF_BASE`] doubling up to [`OPEN_BACKOFF_CAP`]), without
 //! waiting for `SessionDown`. `tts_frames_played` counts only frames a live output accepted (at
 //! least one sample); everything else goes to `tts_samples_dropped`.
 //!
@@ -35,28 +37,36 @@
 //!
 //! **No content kept.** Samples are held only while they wait (bounded); `Debug` shows sizes.
 
-use crate::{capture::spawn_device_job, conversation, stats::Stats, time::sleep_until_opt};
+use crate::{capture::Releases, conversation, stats::Stats, time::sleep_until_opt};
 use fogar_ports::{
-    audio::{ActivePlayback, AudioError, AudioFormat, AudioSink, OPEN_BLOCK_MAX},
+    audio::{ActivePlayback, AudioError, AudioFormat, AudioSink, OPEN_MAX},
     clock::{Clock, Mono},
-    ipc::TurnAudio,
 };
+
+/// Whether a turn's reply was heard (IPC v5 showed it; v6 has no audio mark until PR 5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TurnAudio {
+    Played,
+    /// Audio arrived but nobody confirmed the turn was on screen: text only.
+    Muted,
+}
 use fogar_proto::audio::{TTS_RATE_HZ, TtsFrame};
 use std::{sync::Arc, time::Duration};
-use tokio::task::JoinSet;
+use tokio::task::{AbortHandle, JoinSet};
 
 /// How long a turn's audio may wait for `TurnVisible`, from its `turn_start` (spec S2).
+// shortcut: no turn is followed until PR 5 (nothing feeds the gate in S4 PR 4a).
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) const VISIBLE_DEADLINE: Duration = Duration::from_secs(2);
 /// Unconfirmed (or not yet writable) audio kept per turn: 3 s at 24 kHz (spec S2, ~144 KB).
 pub(crate) const UNSEEN_MAX_SAMPLES: usize = 3 * TTS_RATE_HZ as usize;
 /// The output closes this long after it drained with no turn open (energy; spec S2 B).
 pub(crate) const IDLE_CLOSE: Duration = Duration::from_secs(2);
 /// Core-side bound on one open (the adapter's own bound plus slack).
-pub(crate) const OPEN_DEADLINE: Duration =
-    OPEN_BLOCK_MAX.saturating_add(Duration::from_millis(500));
+pub(crate) const OPEN_DEADLINE: Duration = OPEN_MAX.saturating_add(Duration::from_millis(500));
 /// Shortest interval between two drain checks while audio is queued.
 pub(crate) const DRAIN_POLL_MIN: Duration = Duration::from_millis(100);
-/// How long shutdown waits for the device release before leaving it to the blocking pool.
+/// How long shutdown waits for the device jobs before it aborts what is left (never blocks).
 const RELEASE_WAIT_ON_STOP: Duration = Duration::from_millis(500);
 const OPEN_BACKOFF_BASE: Duration = Duration::from_millis(500);
 const OPEN_BACKOFF_CAP: Duration = Duration::from_secs(8);
@@ -65,6 +75,8 @@ const OPEN_BACKOFF_CAP: Duration = Duration::from_secs(8);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Visible {
     /// Not yet; the audio waits (bounded) until `until`.
+    // shortcut: built only by `follow`, idle until PR 5.
+    #[cfg_attr(not(test), allow(dead_code))]
     Waiting { until: Mono },
     /// Confirmed in time: its audio plays.
     Seen,
@@ -75,7 +87,6 @@ enum Visible {
 /// The turn whose audio the gate handles (the turn machine's current or last turn).
 #[derive(Debug)]
 struct TurnPlay {
-    turn_id: String,
     turn_seq: u16,
     /// The id as the view shows it (and the app confirms it).
     view_id: String,
@@ -86,14 +97,14 @@ struct TurnPlay {
     marked: Option<TurnAudio>,
 }
 
-/// Result of a blocking device job.
+/// Result of a device job.
 enum Job {
     Opened(Result<Box<dyn ActivePlayback>, AudioError>),
     Released,
 }
 
 struct OpenJob {
-    id: tokio::task::Id,
+    job: AbortHandle,
     since: Mono,
     /// `false` once nobody waits for it (deadline passed, link down): released on arrival.
     wanted: bool,
@@ -104,13 +115,16 @@ pub(crate) struct PlaybackGate {
     sink: Arc<dyn AudioSink>,
     stats: Arc<Stats>,
     format: AudioFormat,
-    /// Blocking open/release jobs: one open at most, plus the releases.
+    /// Device open/close tasks: one open at most, plus the closes.
     jobs: JoinSet<Job>,
     open_job: Option<OpenJob>,
-    releasing: usize,
+    releasing: Releases,
     device: Option<Box<dyn ActivePlayback>>,
     failures: u32,
     retry_at: Option<Mono>,
+    /// First `DeviceBusy` of the current wait for the output: the audio that waits is kept
+    /// only until `OPEN_DEADLINE` after it (review N1 of #31).
+    busy_since: Option<Mono>,
     turn: Option<TurnPlay>,
     /// Audio of `turn` not written yet (unconfirmed, or waiting for the device), with its frame
     /// boundaries. Both bounded by `UNSEEN_MAX_SAMPLES`.
@@ -121,8 +135,6 @@ pub(crate) struct PlaybackGate {
     speaking: bool,
     drain_at: Option<Mono>,
     idle_close_at: Option<Mono>,
-    /// A view change the engine must publish (turn id as the view shows it).
-    mark: Option<(String, TurnAudio)>,
 }
 
 impl std::fmt::Debug for PlaybackGate {
@@ -166,10 +178,11 @@ impl PlaybackGate {
             format: AudioFormat::mono(TTS_RATE_HZ),
             jobs: JoinSet::new(),
             open_job: None,
-            releasing: 0,
+            releasing: Releases::default(),
             device: None,
             failures: 0,
             retry_at: None,
+            busy_since: None,
             turn: None,
             pending: Vec::new(),
             pending_frames: Vec::new(),
@@ -177,23 +190,21 @@ impl PlaybackGate {
             speaking: false,
             drain_at: None,
             idle_close_at: None,
-            mark: None,
         }
     }
 
     /// Audio is playing or about to (for barge-in: a new text or take cuts it).
+    // shortcut: barge-in has nothing to cut in S4 PR 4a; Task 4 / PR 5 call it again.
+    #[allow(dead_code)]
     pub(crate) fn playing(&self) -> bool {
         self.speaking
             || self.device.as_ref().is_some_and(|d| d.queued_samples() > 0)
             || (self.seen() && !self.pending.is_empty())
     }
 
-    /// For the view: audio is playing now.
-    pub(crate) fn speaking(&self) -> bool {
-        self.speaking
-    }
-
     /// For the view: the turn whose audio waits for `TurnVisible`.
+    // shortcut: IPC v6 shows no playback state until PR 5.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn awaiting_visible(&self) -> Option<&str> {
         self.turn
             .as_ref()
@@ -201,9 +212,11 @@ impl PlaybackGate {
             .map(|t| t.view_id.as_str())
     }
 
-    /// A turn's audio changed state (played or muted) since the last call.
-    pub(crate) fn take_mark(&mut self) -> Option<(String, TurnAudio)> {
-        self.mark.take()
+    /// The output accepted some audio of `view_id` (the current or last followed turn).
+    pub(crate) fn played(&self, view_id: &str) -> bool {
+        self.turn
+            .as_ref()
+            .is_some_and(|t| t.view_id == view_id && t.marked == Some(TurnAudio::Played))
     }
 
     fn seen(&self) -> bool {
@@ -214,11 +227,15 @@ impl PlaybackGate {
 
     /// Follows the turn machine's current turn (`None` = no turn open). A new turn starts
     /// waiting for its confirmation now; whatever the previous one still had waiting is dropped.
+    // shortcut: no turn is followed until PR 5 (nothing feeds the gate in S4 PR 4a).
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn follow(&mut self, turn: Option<(&str, u16)>, now: Mono) {
         // Review F1 of #32: a `turn_start` repeating the (id, seq) of a turn that already ended
         // (turn_end, Cancel, barge-in) is a NEW turn: it waits for its own confirmation.
         let same = match (turn, self.turn.as_ref()) {
-            (Some((id, seq)), Some(t)) => t.turn_seq == seq && t.turn_id == id && !t.over,
+            (Some((id, seq)), Some(t)) => {
+                t.turn_seq == seq && t.view_id == conversation::bounded(id) && !t.over
+            }
             _ => false,
         };
         match turn {
@@ -226,9 +243,8 @@ impl PlaybackGate {
             Some((id, seq)) => {
                 self.discard_pending();
                 self.turn = Some(TurnPlay {
-                    turn_id: id.to_owned(),
                     turn_seq: seq,
-                    view_id: conversation::bounded_id(id).to_owned(),
+                    view_id: conversation::bounded(id).to_owned(),
                     visible: Visible::Waiting {
                         until: now.saturating_add(VISIBLE_DEADLINE),
                     },
@@ -247,6 +263,8 @@ impl PlaybackGate {
 
     /// The app confirmed `view_id` is on screen. Only the current turn, only while it waits:
     /// a late or unknown confirmation changes nothing.
+    // shortcut: IPC v6 has no visibility confirmation until PR 5.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn visible(&mut self, view_id: &str, now: Mono) {
         let Some(t) = self.turn.as_mut() else {
             return;
@@ -267,7 +285,37 @@ impl PlaybackGate {
         self.rearm(now);
     }
 
+    /// Samples waiting to sound: queued in the device plus waiting in the gate. The engine
+    /// reads a listened reply's stream only while this is low (backpressure on the stream).
+    pub(crate) fn queued_samples(&self) -> usize {
+        self.device
+            .as_ref()
+            .map_or(0, |d| d.queued_samples())
+            .saturating_add(self.pending.len())
+    }
+
+    /// PCM16 little-endian samples (`pcm.len()` even; the caller carries an odd byte) of the
+    /// turn `turn_seq` (S4 PR 6: a reply listened to on demand).
+    pub(crate) fn on_pcm(&mut self, turn_seq: u16, pcm: &[u8], now: Mono) {
+        self.scratch.clear();
+        self.scratch.extend(pcm.chunks_exact(2).map(|s| {
+            i16::from_le_bytes([
+                s.first().copied().unwrap_or(0),
+                s.get(1).copied().unwrap_or(0),
+            ])
+        }));
+        let n = self.scratch.len();
+        if n == 0 {
+            return;
+        }
+        self.take_frame(turn_seq, n, now);
+        wipe(&mut self.scratch);
+        self.rearm(now);
+    }
+
     /// One TTS frame of the current turn (the engine already checked its `turn_seq`).
+    // shortcut: nothing feeds the gate in S4 PR 4a (no audio is played); PR 5 calls it again.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn on_frame(&mut self, frame: &TtsFrame<'_>, now: Mono) {
         self.scratch.clear();
         self.scratch.extend(frame.samples());
@@ -305,7 +353,7 @@ impl PlaybackGate {
                 }
             }
             Visible::Seen => {
-                if self.pending.is_empty() && self.alive_device() {
+                if self.pending.is_empty() && self.alive_device(now) {
                     let frame = std::mem::take(&mut self.scratch);
                     self.write(&frame, now);
                     self.scratch = frame;
@@ -326,6 +374,7 @@ impl PlaybackGate {
             d.stop();
         }
         wipe(&mut self.pending);
+        self.busy_since = None;
         self.pending_frames.clear();
         self.speaking = false;
         self.drain_at = None;
@@ -338,10 +387,13 @@ impl PlaybackGate {
         self.discard_pending();
         self.turn = None;
         if let Some(j) = self.open_job.as_mut() {
+            // Nobody waits for it now: aborted (the adapter abandons it; a result that
+            // already arrived is released).
             j.wanted = false;
+            j.job.abort();
         }
         if let Some(d) = self.device.take() {
-            self.release(d);
+            self.release(d, now);
         }
         self.rearm(now);
     }
@@ -353,6 +405,8 @@ impl PlaybackGate {
 
     /// Drops what waits (the turn is gone or replaced). Unconfirmed audio counts as muted.
     fn discard_pending(&mut self) {
+        // Nothing waits for the output now: a later wait gets its own busy grace (review N4).
+        self.busy_since = None;
         let n = self.pending.len() as u64;
         if n > 0 {
             match self.turn.as_ref().map(|t| t.visible) {
@@ -389,7 +443,6 @@ impl PlaybackGate {
         {
             t.marked = Some(TurnAudio::Muted);
             Stats::inc(&self.stats.tts_turns_muted);
-            self.mark = Some((t.view_id.clone(), TurnAudio::Muted));
         }
     }
 
@@ -398,13 +451,12 @@ impl PlaybackGate {
             && t.marked.is_none()
         {
             t.marked = Some(TurnAudio::Played);
-            self.mark = Some((t.view_id.clone(), TurnAudio::Played));
         }
     }
 
-    /// `true` if an open device is alive. A dead one (issue #25) is released off the runtime
-    /// and the next open backs off.
-    fn alive_device(&mut self) -> bool {
+    /// `true` if an open device is alive. A dead one (issue #25) is closed (a gate task) and the
+    /// next open backs off.
+    fn alive_device(&mut self, now: Mono) -> bool {
         match self.device.as_ref().map(|d| d.is_alive()) {
             Some(true) => true,
             Some(false) => {
@@ -412,9 +464,12 @@ impl PlaybackGate {
                 self.speaking = false;
                 self.drain_at = None;
                 if let Some(d) = self.device.take() {
-                    self.release(d);
+                    self.release(d, now);
                 }
                 self.failures = self.failures.saturating_add(1);
+                // Like a failed open: what waited will not play in time. Kept, it would hold a
+                // listen's stream back (`listen::AHEAD`) for good while the device stays dead.
+                self.drop_confirmed();
                 false
             }
             None => false,
@@ -449,7 +504,7 @@ impl PlaybackGate {
         if !self.seen() || self.pending.is_empty() {
             return;
         }
-        if !self.alive_device() {
+        if !self.alive_device(now) {
             self.ensure_open(now);
             return;
         }
@@ -471,7 +526,7 @@ impl PlaybackGate {
 
     /// Starts an open if none runs, no release runs and the backoff allows it.
     fn ensure_open(&mut self, now: Mono) {
-        if self.device.is_some() || self.open_job.is_some() || self.releasing > 0 {
+        if self.device.is_some() || self.open_job.is_some() || !self.releasing.is_empty() {
             return;
         }
         if self.retry_at.is_some_and(|t| now < t) {
@@ -486,13 +541,13 @@ impl PlaybackGate {
             self.drop_confirmed();
             return;
         }
-        let sink = self.sink.clone();
-        let format = self.format;
+        // Called here (cheap): only the wait runs in the task.
+        let open = self.sink.open(self.format);
         Stats::inc(&self.stats.playback_audio_jobs);
-        let handle = spawn_device_job(&mut self.jobs, move || Job::Opened(sink.open(format)));
+        let job = self.jobs.spawn(async move { Job::Opened(open.await) });
         self.retry_at = None;
         self.open_job = Some(OpenJob {
-            id: handle.id(),
+            job,
             since: now,
             wanted: true,
         });
@@ -508,11 +563,17 @@ impl PlaybackGate {
     }
 
     fn open_failed(&mut self, now: Mono) {
+        self.busy_since = None;
+        self.backoff_busy(now);
+        // What waited for this device will not play in time.
+        self.drop_confirmed();
+    }
+
+    /// A failed open that keeps what waits (the device was only busy).
+    fn backoff_busy(&mut self, now: Mono) {
         Stats::inc(&self.stats.playback_open_failures);
         self.failures = self.failures.saturating_add(1);
         self.retry_at = Some(now.saturating_add(self.backoff()));
-        // What waited for this device will not play in time.
-        self.drop_confirmed();
     }
 
     /// Confirmed audio that waited for the device is lost (failed or late open, no output).
@@ -531,18 +592,19 @@ impl PlaybackGate {
         {
             t.marked = Some(TurnAudio::Muted);
             Stats::inc(&self.stats.tts_turns_unplayed);
-            self.mark = Some((t.view_id.clone(), TurnAudio::Muted));
         }
     }
 
-    /// Releases a device handle on the blocking pool. Never refused: a release must happen.
-    fn release(&mut self, d: Box<dyn ActivePlayback>) {
+    /// Closes a device handle (a gate task, bounded by `capture::CLOSE_DEADLINE`). Never
+    /// refused: a release must happen.
+    fn release(&mut self, d: Box<dyn ActivePlayback>, now: Mono) {
         Stats::inc(&self.stats.playback_audio_jobs);
-        self.releasing += 1;
-        spawn_device_job(&mut self.jobs, move || {
-            drop(d);
+        let close = d.close();
+        let job = self.jobs.spawn(async move {
+            close.await;
             Job::Released
         });
+        self.releasing.push(job, now);
     }
 
     /// Open, and no confirmed turn needs it: nothing playing, nothing confirmed waiting, and
@@ -586,11 +648,18 @@ impl PlaybackGate {
                 && !self.pending.is_empty()
                 && self.device.is_none()
                 && self.open_job.is_none()
-                && self.releasing == 0
+                && self.releasing.is_empty()
         });
-        [visible, open, retry, self.drain_at, self.idle_close_at]
-            .into_iter()
-            .fold(None, earliest)
+        [
+            visible,
+            open,
+            retry,
+            self.drain_at,
+            self.idle_close_at,
+            self.releasing.due(),
+        ]
+        .into_iter()
+        .fold(None, earliest)
     }
 
     /// Waits for the next thing the gate must do by itself, and does it. Cancel-safe (a
@@ -615,6 +684,8 @@ impl PlaybackGate {
     }
 
     fn on_deadline(&mut self, now: Mono) {
+        // A close out of time: aborted, it comes back as a finished job.
+        self.releasing.abort_due(now);
         if let Some(Visible::Waiting { until }) = self.turn.as_ref().map(|t| t.visible)
             && now >= until
         {
@@ -624,13 +695,14 @@ impl PlaybackGate {
             && j.wanted
             && now >= j.since.saturating_add(OPEN_DEADLINE)
         {
-            // Its late result, if any, is released on arrival.
+            // Aborted: the adapter abandons it; a result that already arrived is released.
             j.wanted = false;
+            j.job.abort();
             self.open_failed(now);
         }
         if self.drain_at.is_some_and(|t| now >= t) {
             let queued = self.device.as_ref().map_or(0, |d| d.queued_samples());
-            if queued > 0 && self.alive_device() {
+            if queued > 0 && self.alive_device(now) {
                 self.drain_at =
                     Some(now.saturating_add(samples_duration(queued).max(DRAIN_POLL_MIN)));
             } else {
@@ -644,7 +716,7 @@ impl PlaybackGate {
                 && let Some(d) = self.device.take()
             {
                 Stats::inc(&self.stats.playback_idle_closes);
-                self.release(d);
+                self.release(d, now);
             }
         }
         if self.retry_at.is_some_and(|t| now >= t) {
@@ -657,29 +729,42 @@ impl PlaybackGate {
             Ok((id, _)) => *id,
             Err(e) => e.id(),
         };
-        let is_open = self.open_job.as_ref().is_some_and(|o| o.id == id);
+        let is_open = self.open_job.as_ref().is_some_and(|o| o.job.id() == id);
         if !is_open {
-            // A release finished (or panicked: the handle is gone either way).
-            self.releasing = self.releasing.saturating_sub(1);
+            // A close finished (or panicked, or was aborted past its deadline: the handle is
+            // gone either way).
+            self.releasing.finished(id);
             self.pump(now);
             return;
         }
         let wanted = self.open_job.take().is_some_and(|o| o.wanted);
         let result = match j {
+            // The output is still stopping (e.g. an open abandoned a moment ago): transient.
+            // Back off, but keep what waits for it (review M2 of #31); bounded by the turn's
+            // own limits.
+            Ok((_, Job::Opened(Err(AudioError::DeviceBusy))))
+                if wanted
+                    && now.saturating_since(*self.busy_since.get_or_insert(now))
+                        < OPEN_DEADLINE =>
+            {
+                self.backoff_busy(now);
+                return;
+            }
             Ok((_, Job::Opened(r))) => r.ok(),
             // A panicking adapter during an open: a failed open.
             Ok((_, Job::Released)) | Err(_) => None,
         };
         match (wanted, result) {
-            (false, Some(d)) => self.release(d),
+            (false, Some(d)) => self.release(d, now),
             (false, None) => {}
             (true, None) => self.open_failed(now),
             (true, Some(d)) if d.format() != self.format => {
                 // v1 TTS is PCM16 24 kHz mono only; the adapter must convert.
-                self.release(d);
+                self.release(d, now);
                 self.open_failed(now);
             }
             (true, Some(d)) => {
+                self.busy_since = None;
                 Stats::inc(&self.stats.playback_opens);
                 self.device = Some(d);
                 self.pump(now);
@@ -688,16 +773,18 @@ impl PlaybackGate {
     }
 
     /// Agent stop: silence, release the output and wait (bounded) for the device jobs, then
-    /// leave what still runs to the blocking pool (each job is bounded by the adapter).
+    /// abort what still runs (a dropped open or handle never blocks and never leaves the
+    /// output open: port contract, issue #31).
     pub(crate) async fn shutdown<C: Clock>(&mut self, clock: &C) {
         self.link_down(clock.now());
         let jobs = &mut self.jobs;
         let drained = crate::time::deadline(clock, RELEASE_WAIT_ON_STOP, async {
             while let Some(j) = jobs.join_next().await {
-                // A late open still releases its device, on the blocking pool.
+                // A late open still closes its device.
                 if let Ok(Job::Opened(Ok(d))) = j {
-                    spawn_device_job(jobs, move || {
-                        drop(d);
+                    let close = d.close();
+                    jobs.spawn(async move {
+                        close.await;
                         Job::Released
                     });
                 }
@@ -705,7 +792,7 @@ impl PlaybackGate {
         })
         .await;
         if drained.is_none() {
-            self.jobs.detach_all();
+            self.jobs.abort_all();
         }
     }
 }
@@ -714,64 +801,12 @@ impl PlaybackGate {
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::disallowed_methods)]
     use super::*;
-    use fogar_ports::{Support, audio::AudioSinkCaps};
-    use fogar_testkit::TestClock;
-    use std::{
-        sync::{Mutex, mpsc as std_mpsc},
-        thread::ThreadId,
+    use crate::capture::CLOSE_DEADLINE;
+    use fogar_ports::{
+        Support,
+        audio::{AudioFuture, AudioSinkCaps},
     };
-
-    #[derive(Debug, Default)]
-    struct Seen {
-        open_thread: Option<ThreadId>,
-        drop_thread: Option<ThreadId>,
-        written: usize,
-    }
-
-    /// A speaker whose `open` blocks until the test lets it go (the macOS adapter may block up
-    /// to `OPEN_BLOCK_MAX`) and that records the threads that open and drop it.
-    #[derive(Debug)]
-    struct BlockingSpeaker {
-        release: Mutex<std_mpsc::Receiver<()>>,
-        seen: Arc<Mutex<Seen>>,
-    }
-
-    #[derive(Debug)]
-    struct SeenPlayback(Arc<Mutex<Seen>>);
-
-    impl ActivePlayback for SeenPlayback {
-        fn format(&self) -> AudioFormat {
-            AudioFormat::mono(TTS_RATE_HZ)
-        }
-        fn write(&mut self, pcm: &[i16]) -> usize {
-            self.0.lock().unwrap().written += pcm.len();
-            pcm.len()
-        }
-        fn stop(&mut self) {}
-        fn queued_samples(&self) -> usize {
-            0
-        }
-    }
-
-    impl Drop for SeenPlayback {
-        fn drop(&mut self) {
-            self.0.lock().unwrap().drop_thread = Some(std::thread::current().id());
-        }
-    }
-
-    impl AudioSink for BlockingSpeaker {
-        fn capabilities(&self) -> AudioSinkCaps {
-            let mut c = AudioSinkCaps::NONE;
-            c.playback = Support::Native;
-            c
-        }
-        fn open(&self, _format: AudioFormat) -> Result<Box<dyn ActivePlayback>, AudioError> {
-            self.seen.lock().unwrap().open_thread = Some(std::thread::current().id());
-            // Blocks this thread like a slow CoreAudio start would.
-            let _ = self.release.lock().unwrap().recv();
-            Ok(Box::new(SeenPlayback(self.seen.clone())))
-        }
-    }
+    use fogar_testkit::{FakeSpeaker, TestClock};
 
     fn frame(seq: u16, n: usize) -> Vec<u8> {
         let mut b = Vec::new();
@@ -779,103 +814,110 @@ mod tests {
         b
     }
 
-    /// Issue #24: open and drop of the output run off the async runtime. The test runs on a
-    /// current-thread runtime (like fogar-agentd): if `open` ran on it, the test task could
-    /// never send the release below and the gate would never get its device.
-    #[tokio::test(flavor = "current_thread")]
-    async fn open_and_release_happen_off_the_runtime_thread() {
-        let runtime_thread = std::thread::current().id();
-        let (release_tx, release_rx) = std_mpsc::channel();
-        let seen = Arc::new(Mutex::new(Seen::default()));
+    /// A gate following turn `t-1`, already confirmed visible, with one 480-sample frame waiting.
+    fn confirmed_frame(spk: FakeSpeaker, clock: &TestClock) -> (PlaybackGate, Arc<Stats>) {
         let stats = Arc::new(Stats::default());
-        let mut g = PlaybackGate::new(
-            Arc::new(BlockingSpeaker {
-                release: Mutex::new(release_rx),
-                seen: seen.clone(),
-            }),
-            stats.clone(),
-        );
-        let clock = TestClock::new();
+        let mut g = PlaybackGate::new(Arc::new(spk), stats.clone());
         g.follow(Some(("t-1", 1)), clock.now());
         g.visible("t-1", clock.now());
         let buf = frame(1, 480);
         g.on_frame(&fogar_proto::parse_tts_frame(&buf).unwrap(), clock.now());
-        // The runtime is free while the device opens: this task keeps running.
-        for _ in 0..10 {
-            tokio::task::yield_now().await;
-        }
-        assert_eq!(seen.lock().unwrap().written, 0, "still opening");
-        release_tx.send(()).unwrap();
-        tokio::time::timeout(Duration::from_secs(10), g.next(&clock))
-            .await
-            .expect("the open came back");
-        assert_eq!(
-            seen.lock().unwrap().written,
-            480,
-            "the waiting frame played"
-        );
+        (g, stats)
+    }
+
+    /// Issue #31: the output's open and close are awaited as gate tasks, in paused time; the
+    /// confirmed frame waits for the open and then plays.
+    #[tokio::test(start_paused = true)]
+    async fn open_and_close_are_awaited_as_gate_tasks() {
+        let spk = FakeSpeaker::healthy()
+            .with_open_delay(Duration::from_secs(1))
+            .with_close_delay(Duration::from_millis(200));
+        let clock = TestClock::new();
+        let t0 = clock.now();
+        let (mut g, stats) = confirmed_frame(spk.clone(), &clock);
+        tokio::task::yield_now().await;
+        let snap = spk.snapshot();
+        assert_eq!((snap.open_calls, snap.opens, snap.played), (1, 0, 0));
+        g.next(&clock).await;
+        assert_eq!(clock.now().saturating_since(t0), Duration::from_secs(1));
+        assert_eq!(spk.snapshot().played, 480, "the waiting frame played");
         g.link_down(clock.now());
-        // The release job finishes on the blocking pool.
-        tokio::time::timeout(Duration::from_secs(10), g.next(&clock))
-            .await
-            .expect("the release came back");
-        let seen = seen.lock().unwrap();
-        assert!(seen.open_thread.is_some() && seen.drop_thread.is_some());
-        assert_ne!(seen.open_thread, Some(runtime_thread));
-        assert_ne!(seen.drop_thread, Some(runtime_thread));
+        g.next(&clock).await;
+        let snap = spk.snapshot();
+        assert_eq!((snap.closes, snap.open_now), (1, 0));
         let s = stats.snapshot();
         assert_eq!((s.playback_audio_jobs, s.playback_opens), (2, 1));
     }
 
-    /// An open that outlives `OPEN_DEADLINE` fails, backs off, and its late handle is released
-    /// (never used).
+    /// An open that outlives `OPEN_DEADLINE` fails, backs off and is aborted: the output is
+    /// never opened (issue #31; before, its late handle had to be released).
     #[tokio::test(start_paused = true)]
-    async fn a_late_open_fails_and_its_handle_is_released() {
-        let (release_tx, release_rx) = std_mpsc::channel();
-        let seen = Arc::new(Mutex::new(Seen::default()));
-        let stats = Arc::new(Stats::default());
-        let mut g = PlaybackGate::new(
-            Arc::new(BlockingSpeaker {
-                release: Mutex::new(release_rx),
-                seen: seen.clone(),
-            }),
-            stats.clone(),
-        );
+    async fn a_late_open_fails_and_is_aborted() {
+        let spk = FakeSpeaker::healthy().with_open_delay(OPEN_DEADLINE + Duration::from_secs(10));
         let clock = TestClock::new();
-        g.follow(Some(("t-1", 1)), clock.now());
-        g.visible("t-1", clock.now());
-        let buf = frame(1, 480);
-        g.on_frame(&fogar_proto::parse_tts_frame(&buf).unwrap(), clock.now());
-        // A running blocking job stops tokio's auto-advance: move the paused clock by hand.
-        let ((), ()) = tokio::join!(g.next(&clock), async {
-            tokio::task::yield_now().await;
-            tokio::time::advance(OPEN_DEADLINE + Duration::from_millis(1)).await;
-        });
+        let (mut g, stats) = confirmed_frame(spk.clone(), &clock);
+        g.next(&clock).await;
         let s = stats.snapshot();
         assert_eq!((s.playback_open_failures, s.tts_samples_dropped), (1, 480));
-        release_tx.send(()).unwrap();
-        // The late open arrives and goes straight to a release.
-        while seen.lock().unwrap().drop_thread.is_none() {
+        // The aborted open comes back; nothing else is due.
+        tokio::time::timeout(Duration::from_secs(1), g.next(&clock))
+            .await
+            .expect("the aborted open came back");
+        let snap = spk.snapshot();
+        assert_eq!((snap.open_calls, snap.opens, snap.open_now), (1, 0, 0));
+        assert_eq!(stats.snapshot().playback_opens, 0, "never used");
+    }
+
+    /// Review M2 of #31: an output still stopping (`DeviceBusy`) backs off but keeps the
+    /// confirmed audio waiting, which plays once the device opens.
+    #[tokio::test(start_paused = true)]
+    async fn a_busy_output_keeps_the_waiting_audio() {
+        let spk = FakeSpeaker::healthy();
+        spk.set_busy(true);
+        let clock = TestClock::new();
+        let (mut g, stats) = confirmed_frame(spk.clone(), &clock);
+        g.next(&clock).await;
+        let s = stats.snapshot();
+        assert_eq!((s.playback_open_failures, s.tts_samples_dropped), (1, 0));
+        spk.set_busy(false);
+        while spk.snapshot().played == 0 {
             g.next(&clock).await;
         }
-        let s = stats.snapshot();
-        assert_eq!(s.playback_opens, 0, "a late device is never used");
-        assert_eq!(seen.lock().unwrap().written, 0);
+        assert_eq!(spk.snapshot().played, 480, "the waiting frame played");
     }
 
-    /// A speaker whose playbacks have the wrong format and whose drop blocks until the test
-    /// lets it go (a slow CoreAudio teardown).
-    #[derive(Debug)]
-    struct SlowDropSpeaker {
-        release: Arc<Mutex<std_mpsc::Receiver<()>>>,
+    /// Review N1 of #31: a `DeviceBusy` that never clears keeps the waiting audio only for
+    /// `OPEN_DEADLINE`; then it is dropped like after a failed open (a listen can end).
+    #[tokio::test(start_paused = true)]
+    async fn a_busy_output_that_never_clears_drops_the_waiting_audio() {
+        let spk = FakeSpeaker::healthy();
+        spk.set_busy(true);
+        let clock = TestClock::new();
+        let t0 = clock.now();
+        let (mut g, stats) = confirmed_frame(spk.clone(), &clock);
+        while stats.snapshot().tts_samples_dropped == 0 {
+            g.next(&clock).await;
+        }
+        assert!(clock.now().saturating_since(t0) >= OPEN_DEADLINE);
+        assert!(clock.now().saturating_since(t0) < OPEN_DEADLINE * 3);
+        assert!(!g.playing(), "nothing waits any more");
+        assert_eq!(spk.snapshot().opens, 0);
     }
 
+    /// A speaker whose playbacks have the wrong format and whose close never resolves by
+    /// itself (a stuck CoreAudio teardown).
     #[derive(Debug)]
-    struct WrongFormat(Arc<Mutex<std_mpsc::Receiver<()>>>);
+    struct StuckCloseSpeaker;
+
+    #[derive(Debug)]
+    struct WrongFormat;
 
     impl ActivePlayback for WrongFormat {
         fn format(&self) -> AudioFormat {
             AudioFormat::mono(48_000)
+        }
+        fn close(self: Box<Self>) -> AudioFuture<()> {
+            Box::pin(std::future::pending())
         }
         fn write(&mut self, pcm: &[i16]) -> usize {
             pcm.len()
@@ -886,59 +928,55 @@ mod tests {
         }
     }
 
-    impl Drop for WrongFormat {
-        fn drop(&mut self) {
-            let _ = self.0.lock().unwrap().recv();
-        }
-    }
-
-    impl AudioSink for SlowDropSpeaker {
+    impl AudioSink for StuckCloseSpeaker {
         fn capabilities(&self) -> AudioSinkCaps {
             let mut c = AudioSinkCaps::NONE;
             c.playback = Support::Native;
             c
         }
-        fn open(&self, _format: AudioFormat) -> Result<Box<dyn ActivePlayback>, AudioError> {
-            Ok(Box::new(WrongFormat(self.release.clone())))
+        fn open(
+            &self,
+            _format: AudioFormat,
+        ) -> AudioFuture<Result<Box<dyn ActivePlayback>, AudioError>> {
+            let pb: Box<dyn ActivePlayback> = Box::new(WrongFormat);
+            Box::pin(std::future::ready(Ok(pb)))
         }
     }
 
-    /// Review H1 of #32: confirmed audio waiting while a slow release runs must not make
-    /// `next` spin once the backoff has passed (real time, current-thread runtime).
-    #[tokio::test(flavor = "current_thread")]
-    async fn a_slow_release_with_audio_waiting_does_not_spin() {
-        let (release_tx, release_rx) = std_mpsc::channel();
+    /// Review H1 of #32: confirmed audio waiting while a stuck close runs must not make `next`
+    /// spin once the backoff has passed; issue #31: past `CLOSE_DEADLINE` the close is aborted
+    /// and the gate tries the device again.
+    #[tokio::test(start_paused = true)]
+    async fn a_stuck_close_with_audio_waiting_does_not_spin_and_is_aborted() {
         let stats = Arc::new(Stats::default());
-        let mut g = PlaybackGate::new(
-            Arc::new(SlowDropSpeaker {
-                release: Arc::new(Mutex::new(release_rx)),
-            }),
-            stats.clone(),
-        );
+        let mut g = PlaybackGate::new(Arc::new(StuckCloseSpeaker), stats.clone());
         let clock = TestClock::new();
         g.follow(Some(("t-1", 1)), clock.now());
         g.visible("t-1", clock.now());
         let buf = frame(1, 480);
         let f = fogar_proto::parse_tts_frame(&buf).unwrap();
         g.on_frame(&f, clock.now());
-        // The open comes back with the wrong format: released (slowly), backoff 0.5 s.
-        tokio::time::timeout(Duration::from_secs(10), g.next(&clock))
-            .await
-            .expect("the open came back");
+        // The open comes back with the wrong format: closed (stuck), backoff 0.5 s.
+        g.next(&clock).await;
+        let t0 = clock.now();
         assert_eq!(stats.snapshot().playback_open_failures, 1);
-        // More confirmed audio arrives while the release is stuck.
+        // More confirmed audio arrives while the close is stuck.
         g.on_frame(&f, clock.now());
         let mut turns = 0u32;
-        let _ = tokio::time::timeout(Duration::from_millis(1500), async {
+        let _ = tokio::time::timeout(CLOSE_DEADLINE - Duration::from_millis(1), async {
             loop {
                 g.next(&clock).await;
                 turns += 1;
-                tokio::task::yield_now().await;
             }
         })
         .await;
-        assert!(turns <= 2, "next() spun {turns} times during the release");
-        drop(release_tx);
+        assert_eq!(turns, 0, "next() woke {turns} times during the stuck close");
+        assert_eq!(stats.snapshot().playback_audio_jobs, 2, "no reopen yet");
+        // Past the deadline: aborted, then the device is tried again (and fails again).
+        while stats.snapshot().playback_audio_jobs < 3 {
+            g.next(&clock).await;
+        }
+        assert!(clock.now().saturating_since(t0) >= CLOSE_DEADLINE);
     }
 
     /// Review H2 of #32: empty frames cost nothing (no boundary entries, no mute).

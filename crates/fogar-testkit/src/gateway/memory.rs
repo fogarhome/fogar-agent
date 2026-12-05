@@ -1,9 +1,11 @@
 //! In-memory `GatewayLink` backed by the protocol-v1 driver. For paused-time tests.
 
+use super::RouteLog;
+use super::dictation::{DictationSlot, run_dictation};
 use super::driver::{
     ClientIn, Ctl, GatewayLog, MockConfig, ServerOut, ServerTransport, SharedLog, run_conn,
 };
-use fogar_ports::gateway::{Frame, GatewayLink, LinkError, LinkEvent, LinkSession};
+use fogar_ports::gateway::{Frame, GatewayLink, LinkError, LinkEvent, LinkSession, WsRoute};
 use std::{
     sync::{
         Arc, Mutex,
@@ -24,7 +26,10 @@ pub struct FakeGatewayLink {
 struct Inner {
     cfg: Mutex<MockConfig>,
     log: SharedLog,
+    routes: Mutex<Vec<WsRoute>>,
     ctls: Mutex<Vec<mpsc::Sender<Ctl>>>,
+    /// The device's open `/speech/dictation` (one per device).
+    dictation: DictationSlot,
     fail_connects: AtomicU32,
     uplink_delay: Arc<Mutex<Option<Duration>>>,
     tasks: TaskTracker,
@@ -36,7 +41,9 @@ impl FakeGatewayLink {
             inner: Arc::new(Inner {
                 cfg: Mutex::new(cfg),
                 log: Arc::default(),
+                routes: Mutex::default(),
                 ctls: Mutex::default(),
+                dictation: DictationSlot::default(),
                 fail_connects: AtomicU32::new(0),
                 uplink_delay: Arc::new(Mutex::new(None)),
                 tasks: TaskTracker::new(),
@@ -155,13 +162,21 @@ impl LinkSession for FakeSession {
     }
 }
 
+impl RouteLog for FakeGatewayLink {
+    fn routes_used(&self) -> Vec<WsRoute> {
+        self.inner.routes.lock().unwrap().clone()
+    }
+}
+
 impl GatewayLink for FakeGatewayLink {
     type Session = FakeSession;
     async fn connect(
         &self,
         addr: &fogar_ports::gateway::GatewayAddr,
+        route: WsRoute,
     ) -> Result<FakeSession, LinkError> {
-        if !super::http::policy_allows(addr) {
+        // Every session carries the account token.
+        if !super::http::policy_allows(addr, true) {
             return Err(LinkError::NotConfigured);
         }
         let fail = self
@@ -172,20 +187,27 @@ impl GatewayLink for FakeGatewayLink {
         if fail {
             return Err(LinkError::Transport("scripted connect failure".into()));
         }
+        self.inner.routes.lock().unwrap().push(route);
         let (c2s_tx, c2s_rx) = mpsc::channel(64);
         let (s2c_tx, s2c_rx) = mpsc::channel(256);
         let (ctl_tx, ctl_rx) = mpsc::channel(8);
-        self.inner.ctls.lock().unwrap().push(ctl_tx);
+        self.inner.ctls.lock().unwrap().push(ctl_tx.clone());
         let cfg = self.inner.cfg.lock().unwrap().clone();
-        self.inner.tasks.spawn(run_conn(
-            MemTransport {
-                rx: c2s_rx,
-                tx: s2c_tx,
-            },
-            cfg,
-            self.inner.log.clone(),
-            ctl_rx,
-        ));
+        let transport = MemTransport {
+            rx: c2s_rx,
+            tx: s2c_tx,
+        };
+        let log = self.inner.log.clone();
+        if route == WsRoute::Dictation {
+            let slot = self.inner.dictation.clone();
+            self.inner
+                .tasks
+                .spawn(run_dictation(transport, cfg, log, slot, ctl_tx, ctl_rx));
+        } else {
+            self.inner
+                .tasks
+                .spawn(run_conn(transport, cfg, log, ctl_rx));
+        }
         Ok(FakeSession {
             tx: c2s_tx,
             rx: s2c_rx,

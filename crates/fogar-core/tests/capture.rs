@@ -1,18 +1,20 @@
-//! S2 sub-PR 3b acceptance (paused time, fakes + mock gateway + in-memory IPC): takes and the
-//! single consent point. Every take here is opened by an explicit `CaptureStart` from a signed,
-//! subscribed connection; every other path must leave `FakeMic::opens() == 0`.
+//! Takes and the single consent point (paused time, fakes + the `/events` hub + in-memory IPC +
+//! the mock `/speech/dictation`). S4 PR 5b: a take opens one `/speech/dictation`; its finals go
+//! out as my text (`Send`), to the text box (`Review`) or nowhere (`Discard`). Every take here is
+//! opened by an explicit `CaptureStart` from a signed, subscribed connection; every other path
+//! must leave `FakeMic::opens() == 0`.
 #![allow(clippy::disallowed_methods)] // the harness drives tokio's paused clock directly
-#![allow(clippy::unwrap_used, clippy::field_reassign_with_default)]
+#![allow(clippy::unwrap_used)]
 
 mod common;
 use common::*;
 use fogar_ports::audio::MicPermission;
 use fogar_ports::ipc::{
     CaptureGesture, CaptureRefusal, CaptureThen, ConversationView, IpcRequest, IpcResponse, Notice,
-    TextRefusal, UserActivity, UserText,
+    SEND_TEXT_MAX_BYTES, ServiceState, TextRefusal, UserActivity, UserText,
 };
 use fogar_testkit::{
-    FakeGatewayLink, FakeIpcClient, FakeMic, MockConfig, gateway::Ctl, tone_chunks,
+    FakeGatewayLink, FakeIpcClient, FakeMic, MockConfig, RouteLog, Scope, tone_chunks,
 };
 use std::time::Duration;
 
@@ -43,11 +45,17 @@ async fn subscribe(rig: &Rig) -> (FakeIpcClient, ConversationView) {
     }
 }
 
+/// Writes the request without reading anything back.
+async fn tx(c: &mut FakeIpcClient, r: &IpcRequest) {
+    c.send_half(r, true).await;
+    c.send_half(r, false).await;
+}
+
 /// Sends `req` on a subscribed connection and returns its answer, skipping the pushes that
 /// arrive before it.
 async fn ask(c: &mut FakeIpcClient, req: IpcRequest) -> IpcResponse {
     within(Duration::from_secs(60), async {
-        c.tx_request(req).await;
+        tx(c, &req).await;
         loop {
             match c.next().await {
                 Some(IpcResponse::Conversation(_)) => {}
@@ -78,7 +86,7 @@ async fn until(
 
 /// Starts a take on a subscribed connection; returns the first view pushed after the answer.
 async fn start_take(c: &mut FakeIpcClient) -> ConversationView {
-    c.tx_request(START).await;
+    tx(c, &START).await;
     loop {
         match c.next().await {
             Some(IpcResponse::Conversation(_)) => {}
@@ -89,18 +97,6 @@ async fn start_take(c: &mut FakeIpcClient) -> ConversationView {
     match within(Duration::from_secs(60), c.next()).await {
         Some(IpcResponse::Conversation(v)) => v,
         other => panic!("{other:?}"),
-    }
-}
-
-trait TxRequest {
-    async fn tx_request(&mut self, r: IpcRequest);
-}
-
-impl TxRequest for FakeIpcClient {
-    /// Writes the request without reading anything back.
-    async fn tx_request(&mut self, r: IpcRequest) {
-        self.send_half(&r, true).await;
-        self.send_half(&r, false).await;
     }
 }
 
@@ -117,12 +113,36 @@ async fn settle() {
     tokio::time::sleep(Duration::from_millis(200)).await;
 }
 
+/// The texts the agent posted (`POST …/messages` `text`, `POST /conversations` `message`).
+fn posted(rig: &Rig) -> Vec<String> {
+    rest(&rig.routes)
+        .into_iter()
+        .filter(|r| r.method == "POST" && r.path.starts_with("/conversations"))
+        .filter_map(|r| {
+            let v: serde_json::Value = serde_json::from_slice(&r.body).ok()?;
+            v.get("text")
+                .or_else(|| v.get("message"))
+                .and_then(|t| t.as_str())
+                .map(str::to_owned)
+        })
+        .collect()
+}
+
+/// Every dictation went through the mock, and none of its sessions is left over.
+async fn no_dictation_left(rig: &Rig) {
+    eventually(Duration::from_secs(30), || {
+        rig.link.live_server_tasks() == 0
+    })
+    .await;
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_take_ended_with_send_sends_its_transcript() {
     let mut rig = rig_with(MockConfig::default()).start();
     wait_ready(&mut rig.health).await;
     let (mut sub, first) = subscribe(&rig).await;
     assert_eq!(first.activity, UserActivity::Idle);
+    assert_eq!(first.transcriber, ServiceState::Up);
     assert!(!rig.mic.is_open(), "never open at start");
 
     let v = start_take(&mut sub).await;
@@ -133,20 +153,24 @@ async fn a_take_ended_with_send_sends_its_transcript() {
         ask(&mut sub, end(CaptureThen::Send)).await,
         IpcResponse::CaptureEnded
     );
-    let v = until(&mut sub, |v| {
-        v.turns.last().is_some_and(|t| t.mine == "pon la serie")
-    })
-    .await;
+    assert!(!rig.mic.is_open(), "released at once");
+    until(&mut sub, |v| v.activity == UserActivity::Transcribing).await;
+    // Nothing was open: the take starts a conversation, shown like a typed text.
+    let v = until(&mut sub, |v| v.id.is_some()).await;
     assert_eq!(v.live, "");
+    assert_eq!(posted(&rig), ["pon la serie"]);
     let log = rig.link.log();
     assert!(log.audio_frames > 0, "the take's audio reached the gateway");
-    assert_eq!(log.sends, ["pon la serie"]);
-    let end_at = log.client_msgs.iter().position(|m| m == "end").unwrap();
-    let send_at = log.client_msgs.iter().position(|m| m == "send").unwrap();
-    assert!(end_at < send_at, "{:?}", log.client_msgs);
-    assert!(!rig.mic.is_open(), "released");
+    assert_eq!(log.client_msgs, ["end"]);
+    until(&mut sub, |v| v.activity == UserActivity::Idle).await;
     let s = rig.health.snapshot().stats;
     assert_eq!((rig.mic.opens(), s.captures_opened), (1, 1));
+    assert_eq!(s.dictations_started, 1);
+    assert_eq!(
+        rig.link.routes_used(),
+        [fogar_ports::gateway::WsRoute::Dictation]
+    );
+    no_dictation_left(&rig).await;
     assert!(rig.agent.shutdown(Duration::from_secs(5)).await.clean);
 }
 
@@ -175,15 +199,18 @@ async fn review_and_discard_never_send() {
     until(&mut sub, |v| v.activity == UserActivity::Idle).await;
     settle().await;
 
-    let log = rig.link.log();
-    assert!(
-        log.sends.is_empty(),
-        "Review and Discard never send: {:?}",
-        log.client_msgs
+    assert!(posted(&rig).is_empty(), "Review and Discard never send");
+    assert_eq!(
+        rig.link.log().count("end"),
+        1,
+        "a discarded take closes without `end`"
     );
-    assert_eq!(log.client_msgs.iter().filter(|m| *m == "end").count(), 2);
     assert_eq!(rig.mic.opens(), 2);
-    assert!(rig.health.conversation().turns.is_empty());
+    assert!(
+        rig.health.conversation().draft.is_none(),
+        "a new take clears it"
+    );
+    no_dictation_left(&rig).await;
     assert!(rig.agent.shutdown(Duration::from_secs(5)).await.clean);
 }
 
@@ -200,7 +227,8 @@ async fn a_take_under_250_ms_is_discarded_even_with_send() {
     );
     until(&mut sub, |v| v.activity == UserActivity::Idle).await;
     settle().await;
-    assert!(rig.link.log().sends.is_empty());
+    assert!(posted(&rig).is_empty());
+    assert_eq!(rig.link.log().count("end"), 0);
     assert_eq!(rig.health.snapshot().stats.captures_discarded, 1);
     assert!(rig.agent.shutdown(Duration::from_secs(5)).await.clean);
 }
@@ -217,13 +245,9 @@ async fn closing_the_connection_closes_and_discards_the_take() {
     settle().await;
     let v = rig.health.conversation();
     assert_eq!((v.activity, v.draft), (UserActivity::Idle, None));
-    let log = rig.link.log();
-    assert!(log.sends.is_empty());
-    assert!(
-        log.client_msgs.contains(&"end".to_owned()),
-        "the utterance is closed"
-    );
+    assert!(posted(&rig).is_empty());
     assert_eq!(rig.health.snapshot().stats.captures_discarded, 1);
+    no_dictation_left(&rig).await;
     assert!(rig.agent.shutdown(Duration::from_secs(5)).await.clean);
 }
 
@@ -248,10 +272,7 @@ async fn nothing_heard_for_5_s_cuts_to_review() {
     assert!(!rig.mic.is_open());
     let v = until(&mut sub, |v| v.draft.is_some()).await;
     assert_eq!(v.draft.as_deref(), Some("pon la serie"));
-    assert!(
-        rig.link.log().sends.is_empty(),
-        "an automatic cut never sends"
-    );
+    assert!(posted(&rig).is_empty(), "an automatic cut never sends");
     assert_eq!(rig.health.snapshot().stats.captures_silence_cut, 1);
     assert!(rig.agent.shutdown(Duration::from_secs(5)).await.clean);
 }
@@ -274,9 +295,18 @@ async fn the_safety_cut_closes_a_take_that_keeps_hearing() {
     assert_eq!(v.live, "", "the live line goes with the take");
     let v = until(&mut sub, |v| v.draft.is_some()).await;
     assert_eq!(v.draft.as_deref(), Some("pon la serie"));
-    assert!(rig.link.log().sends.is_empty());
+    assert!(posted(&rig).is_empty());
     assert_eq!(rig.health.snapshot().stats.captures_safety_cut, 1);
     assert!(rig.agent.shutdown(Duration::from_secs(5)).await.clean);
+}
+
+/// The safety cut sits below the gateway's own 120 s maximum (Sito, S4 PR 5b).
+#[test]
+fn the_safety_cut_comes_before_the_gateways_maximum() {
+    let c = fogar_core::Config::default();
+    assert_eq!(c.capture_safety_cut, Duration::from_secs(115));
+    assert!(c.capture_safety_cut < MockConfig::default().dictation_max);
+    assert!(c.dictation_end_wait > MockConfig::default().dictation_final_wait);
 }
 
 #[tokio::test(start_paused = true)]
@@ -295,76 +325,358 @@ async fn the_live_partial_shows_while_recording() {
     assert!(rig.agent.shutdown(Duration::from_secs(5)).await.clean);
 }
 
+/// Several sentences in one take: their finals go out as one text, joined by a space, and never
+/// past what `SendText` accepts.
+#[tokio::test(start_paused = true)]
+async fn several_finals_are_joined_and_capped() {
+    let mut rig = rig_with(MockConfig {
+        dictation_final_every_frames: Some(10),
+        ..MockConfig::default()
+    })
+    .start();
+    wait_ready(&mut rig.health).await;
+    let (mut sub, _) = subscribe(&rig).await;
+    start_take(&mut sub).await;
+    speak(&rig, 600).await; // 30 frames: three finals
+    assert_eq!(
+        ask(&mut sub, end(CaptureThen::Send)).await,
+        IpcResponse::CaptureEnded
+    );
+    until(&mut sub, |v| v.id.is_some()).await;
+    assert_eq!(posted(&rig), ["pon la serie pon la serie pon la serie"]);
+    assert!(rig.agent.shutdown(Duration::from_secs(5)).await.clean);
+
+    // A long sentence with a two-byte character: capped at a char boundary.
+    let long = format!("a{}", "é".repeat(3000));
+    let mut rig = rig_with(MockConfig {
+        transcript: long.clone(),
+        dictation_final_every_frames: Some(10),
+        ..MockConfig::default()
+    })
+    .start();
+    wait_ready(&mut rig.health).await;
+    let (mut sub, _) = subscribe(&rig).await;
+    start_take(&mut sub).await;
+    speak(&rig, 600).await;
+    assert_eq!(
+        ask(&mut sub, end(CaptureThen::Review)).await,
+        IpcResponse::CaptureEnded
+    );
+    let v = until(&mut sub, |v| v.draft.is_some()).await;
+    let d = v.draft.unwrap();
+    assert!(d.len() <= SEND_TEXT_MAX_BYTES && d.len() > SEND_TEXT_MAX_BYTES - 4);
+    assert!(d.starts_with(&format!("{long} a")));
+    assert!(rig.agent.shutdown(Duration::from_secs(5)).await.clean);
+}
+
+/// The gateway ends a take on its own (10 s without audio, or 120 s): that is a cut, never a
+/// send, and the device closes.
+#[tokio::test(start_paused = true)]
+async fn the_gateway_ending_the_take_is_a_cut_to_review() {
+    let mut rig = rig_with(MockConfig {
+        partial_every_frames: Some(5),
+        dictation_max: Duration::from_secs(2),
+        ..MockConfig::default()
+    })
+    .start();
+    wait_ready(&mut rig.health).await;
+    let (mut sub, _) = subscribe(&rig).await;
+    start_take(&mut sub).await;
+    let watch = async {
+        until(&mut sub, |v| {
+            v.notice == Some(Notice::SafetyCut) && v.draft.is_some()
+        })
+        .await
+    };
+    let (v, ()) = tokio::join!(watch, speak(&rig, 3000));
+    assert_eq!(v.draft.as_deref(), Some("pon la serie"));
+    assert!(!rig.mic.is_open());
+    // The person's late «Send» changes nothing.
+    assert_eq!(
+        ask(&mut sub, end(CaptureThen::Send)).await,
+        IpcResponse::CaptureEnded
+    );
+    settle().await;
+    assert!(posted(&rig).is_empty());
+    assert_eq!(rig.link.log().count("end"), 0);
+    assert_eq!(rig.health.conversation().activity, UserActivity::Idle);
+    assert!(rig.agent.shutdown(Duration::from_secs(5)).await.clean);
+}
+
+/// No STT at the gateway: the dictation closes 4901 before anything was heard. The take ends,
+/// the transcriber shows down and takes are refused for the cooldown, then it is up again.
+#[tokio::test(start_paused = true)]
+async fn no_stt_ends_the_take_and_cools_down() {
+    let mut rig = rig_with(MockConfig {
+        voice: false,
+        ..MockConfig::default()
+    })
+    .start();
+    wait_ready(&mut rig.health).await;
+    let (mut sub, _) = subscribe(&rig).await;
+    start_take(&mut sub).await;
+    let v = until(&mut sub, |v| v.transcriber == ServiceState::Down).await;
+    assert_eq!((v.activity, v.draft.clone()), (UserActivity::Idle, None));
+    assert!(!rig.mic.is_open());
+    assert_eq!(
+        ask(&mut sub, START).await,
+        IpcResponse::CaptureRefused(CaptureRefusal::NoTranscriber)
+    );
+    assert_eq!(rig.mic.opens(), 1, "the refusal never touched the device");
+    let t0 = tokio::time::Instant::now();
+    until(&mut sub, |v| v.transcriber == ServiceState::Up).await;
+    let waited = t0.elapsed();
+    assert!(
+        waited >= Duration::from_secs(29) && waited <= Duration::from_secs(30),
+        "{waited:?}"
+    );
+    let s = rig.health.snapshot().stats;
+    assert_eq!((s.dictations_unavailable, s.dictations_started), (1, 1));
+    assert_eq!(rig.link.log().connections, 1, "never retried on its own");
+    assert!(rig.agent.shutdown(Duration::from_secs(5)).await.clean);
+}
+
+/// A sentence left without its final after `end` (4901): what was heard goes at most to the
+/// text box, never out, and the transcriber is not marked down.
+#[tokio::test(start_paused = true)]
+async fn a_hanging_sentence_is_never_sent() {
+    let mut rig = rig_with(MockConfig {
+        partial_every_frames: Some(5),
+        dictation_hang_final: true,
+        ..MockConfig::default()
+    })
+    .start();
+    wait_ready(&mut rig.health).await;
+    let (mut sub, _) = subscribe(&rig).await;
+    start_take(&mut sub).await;
+    speak(&rig, 1000).await;
+    assert_eq!(
+        ask(&mut sub, end(CaptureThen::Send)).await,
+        IpcResponse::CaptureEnded
+    );
+    let v = until(&mut sub, |v| v.draft.is_some()).await;
+    assert_eq!(v.draft.as_deref(), Some("pon la serie"));
+    assert_eq!(v.transcriber, ServiceState::Up);
+    assert!(posted(&rig).is_empty());
+    assert_eq!(rig.health.snapshot().stats.dictations_unavailable, 1);
+    assert!(rig.agent.shutdown(Duration::from_secs(5)).await.clean);
+}
+
+/// The key revoked mid-take (4200): the take ends, nothing is sent, nothing reconnects.
+#[tokio::test(start_paused = true)]
+async fn a_revoked_dictation_ends_the_take_and_never_reconnects() {
+    let mut rig = rig_with(MockConfig {
+        partial_every_frames: Some(5),
+        ..MockConfig::default()
+    })
+    .start();
+    wait_ready(&mut rig.health).await;
+    let (mut sub, _) = subscribe(&rig).await;
+    start_take(&mut sub).await;
+    speak(&rig, 500).await;
+    assert_eq!(rig.link.close_all(4200, "credential revoked"), 1);
+    let watch = async { until(&mut sub, |v| v.activity == UserActivity::Idle).await };
+    let (v, ()) = tokio::join!(watch, speak(&rig, 200));
+    assert!(!rig.mic.is_open());
+    // What was heard (a partial) is offered for review, never sent.
+    assert_eq!(v.draft.as_deref(), Some("pon la serie"));
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    assert!(posted(&rig).is_empty());
+    assert_eq!(rig.link.log().connections, 1);
+    assert_eq!(rig.mic.opens(), 1);
+    assert_eq!(rig.health.snapshot().stats.dictation_failures, 1);
+    assert!(rig.agent.shutdown(Duration::from_secs(5)).await.clean);
+}
+
+/// While the previous take still waits for its final, a new one is refused busy (a new
+/// connect would close the old one with 4901 and lose its words).
+#[tokio::test(start_paused = true)]
+async fn busy_while_the_previous_dictation_is_open() {
+    let mut rig = rig_with(MockConfig {
+        partial_every_frames: Some(5),
+        dictation_hang_final: true,
+        ..MockConfig::default()
+    })
+    .start();
+    wait_ready(&mut rig.health).await;
+    let (mut sub, _) = subscribe(&rig).await;
+    start_take(&mut sub).await;
+    speak(&rig, 1000).await;
+    assert_eq!(
+        ask(&mut sub, end(CaptureThen::Review)).await,
+        IpcResponse::CaptureEnded
+    );
+    assert_eq!(
+        ask(&mut sub, START).await,
+        IpcResponse::CaptureRefused(CaptureRefusal::Busy)
+    );
+    assert_eq!(rig.mic.opens(), 1);
+    until(&mut sub, |v| v.draft.is_some()).await;
+    start_take(&mut sub).await;
+    assert_eq!(rig.link.log().connections, 2);
+    assert!(rig.agent.shutdown(Duration::from_secs(5)).await.clean);
+}
+
+/// The `/events` link dropping (or a sign-out) closes the take and discards its dictation.
 #[tokio::test(start_paused = true)]
 async fn a_dropped_link_closes_the_take_and_nothing_reopens_it() {
+    let mut b = rig_with(MockConfig::default());
+    // Only the dropped link may end this take (the link sees a silent stream after 40 s).
+    b.cfg.capture_silence_cut = Duration::from_secs(600);
+    let mut rig = b.start();
+    wait_ready(&mut rig.health).await;
+    let (mut sub, _) = subscribe(&rig).await;
+    start_take(&mut sub).await;
+    speak(&rig, 500).await;
+    rig.hub.go_silent();
+    let watch = async { until(&mut sub, |v| v.activity == UserActivity::Idle).await };
+    let (v, ()) = tokio::join!(watch, speak(&rig, 60_000));
+    assert_eq!(v.draft, None);
+    assert!(!rig.mic.is_open());
+    wait_ready(&mut rig.health).await;
+    tokio::time::sleep(Duration::from_secs(30)).await;
+    assert_eq!(rig.mic.opens(), 1);
+    assert!(!rig.mic.is_open());
+    assert!(posted(&rig).is_empty());
+    assert_eq!(rig.link.log().count("end"), 0);
+    no_dictation_left(&rig).await;
+    assert!(rig.agent.shutdown(Duration::from_secs(5)).await.clean);
+}
+
+#[tokio::test(start_paused = true)]
+async fn signing_out_closes_the_take() {
     let mut rig = rig_with(MockConfig::default()).start();
     wait_ready(&mut rig.health).await;
     let (mut sub, _) = subscribe(&rig).await;
     start_take(&mut sub).await;
     speak(&rig, 500).await;
-    rig.link.control(Ctl::Abort);
-    let watch = async { until(&mut sub, |v| v.activity == UserActivity::Idle).await };
-    let ((), _) = tokio::join!(speak(&rig, 200), watch);
-    assert!(!rig.mic.is_open());
-    // Reconnects, pushes, more closes: the microphone stays closed.
-    wait_state(
-        &mut rig.health,
-        |v| matches!(v.state, fogar_core::LinkState::Ready { session } if session >= 2),
-    )
+    let mut c = rig.ipc.as_ref().unwrap().client().await;
+    tx(&mut c, &IpcRequest::Logout).await;
+    let v = until(&mut sub, |v| {
+        v.activity == UserActivity::Idle && v.transcriber == ServiceState::Unknown
+    })
     .await;
-    rig.link.control(Ctl::Push);
-    settle().await;
-    assert_eq!(rig.mic.opens(), 1);
+    assert_eq!(v.draft, None);
     assert!(!rig.mic.is_open());
+    assert!(posted(&rig).is_empty());
+    no_dictation_left(&rig).await;
+    assert!(rig.agent.shutdown(Duration::from_secs(5)).await.clean);
+}
+
+/// Audio the dictation cannot take fast enough is never dropped silently: the take is cut to
+/// Review.
+#[tokio::test(start_paused = true)]
+async fn a_full_audio_queue_cuts_the_take_to_review() {
+    let mut rig = rig_with(MockConfig {
+        partial_every_frames: Some(5),
+        ..MockConfig::default()
+    })
+    .start();
+    wait_ready(&mut rig.health).await;
+    let (mut sub, _) = subscribe(&rig).await;
+    start_take(&mut sub).await;
+    rig.link.set_uplink_delay(Some(Duration::from_millis(100)));
+    let watch = async { until(&mut sub, |v| v.activity != UserActivity::Recording).await };
+    let (_, ()) = tokio::join!(watch, speak(&rig, 10_000));
+    assert!(!rig.mic.is_open());
+    assert_eq!(rig.health.snapshot().stats.dictation_audio_cuts, 1);
+    let v = until(&mut sub, |v| v.draft.is_some()).await;
+    assert_eq!(v.draft.as_deref(), Some("pon la serie"));
+    assert!(posted(&rig).is_empty());
+    assert!(rig.agent.shutdown(Duration::from_secs(5)).await.clean);
+}
+
+/// Review M2: a read-only account (no `conversations:write`), as the real gateway has it: the
+/// REST writes answer 403 and `/speech/dictation` closes its handshake 4011. The transcriber is
+/// not shown up and a take is refused before the microphone opens.
+#[tokio::test(start_paused = true)]
+async fn a_read_only_account_cannot_dictate() {
+    let rig = rig_with(MockConfig {
+        missing_scope: true,
+        ..MockConfig::default()
+    });
+    rig.hub.missing_scope(Scope::Write);
+    let mut rig = rig.start();
+    wait_ready(&mut rig.health).await;
+    let (mut sub, first) = subscribe(&rig).await;
+    let v = if first.read_only {
+        first
+    } else {
+        until(&mut sub, |v| v.read_only).await
+    };
+    assert_eq!(v.transcriber, ServiceState::Unknown);
+    assert_eq!(
+        ask(&mut sub, START).await,
+        IpcResponse::CaptureRefused(CaptureRefusal::NoTranscriber)
+    );
+    assert_eq!((rig.mic.opens(), rig.link.log().connections), (0, 0));
+    assert!(rig.agent.shutdown(Duration::from_secs(5)).await.clean);
+}
+
+/// Review M2: a dictation closed 4011 (the scope was taken away, or `/auth/me` did not say)
+/// marks the account read-only like a REST `403 missing_scope`: the take ends, nothing is
+/// sent, and the next take is refused without touching the microphone.
+#[tokio::test(start_paused = true)]
+async fn a_dictation_closed_4011_makes_the_account_read_only() {
+    let mut rig = rig_with(MockConfig {
+        missing_scope: true,
+        ..MockConfig::default()
+    })
+    .start();
+    wait_ready(&mut rig.health).await;
+    let (mut sub, first) = subscribe(&rig).await;
+    assert_eq!(
+        (first.read_only, first.transcriber),
+        (false, ServiceState::Up)
+    );
+    start_take(&mut sub).await;
+    let v = until(&mut sub, |v| v.read_only).await;
+    assert_eq!(
+        (v.activity, v.transcriber, v.draft.clone()),
+        (UserActivity::Idle, ServiceState::Unknown, None)
+    );
+    assert!(!rig.mic.is_open());
+    assert_eq!(
+        ask(&mut sub, START).await,
+        IpcResponse::CaptureRefused(CaptureRefusal::NoTranscriber)
+    );
+    assert_eq!(rig.mic.opens(), 1);
+    assert_eq!(rig.link.log().connections, 1, "never retried");
+    assert!(posted(&rig).is_empty());
     assert!(rig.agent.shutdown(Duration::from_secs(5)).await.clean);
 }
 
 #[tokio::test(start_paused = true)]
 async fn refusals_never_touch_the_device() {
-    // (mic, mock) -> refusal
-    let voiceless = MockConfig {
-        voice: false,
-        ..MockConfig::default()
-    };
-    for (name, mic, mock, want) in [
+    for (name, mic, want) in [
         (
             "not determined",
             FakeMic::not_determined(),
-            MockConfig::default(),
             CaptureRefusal::PermissionNotDetermined,
         ),
         (
             "denied",
             FakeMic::denied(),
-            MockConfig::default(),
             CaptureRefusal::PermissionDenied,
         ),
         (
             "restricted",
             FakeMic::healthy().with_permission(MicPermission::Restricted),
-            MockConfig::default(),
             CaptureRefusal::PermissionDenied,
         ),
         (
             "unknown on a platform with a model",
             FakeMic::healthy().with_permission(MicPermission::Unknown),
-            MockConfig::default(),
             CaptureRefusal::PermissionNotDetermined,
         ),
         (
             "no capture",
             FakeMic::minimal(),
-            MockConfig::default(),
             CaptureRefusal::NoMicrophone,
         ),
-        (
-            "no transcriber",
-            FakeMic::healthy(),
-            voiceless.clone(),
-            CaptureRefusal::NoTranscriber,
-        ),
+        // "No transcriber" comes only after a 4901: `no_stt_ends_the_take_and_cools_down`.
     ] {
-        let mut b = rig_with(mock);
+        let mut b = rig_with(MockConfig::default());
         b.mic = mic;
         let mut rig = b.start();
         wait_ready(&mut rig.health).await;
@@ -375,6 +687,7 @@ async fn refusals_never_touch_the_device() {
             "{name}"
         );
         assert_eq!((rig.mic.opens(), rig.mic.prompts()), (0, 0), "{name}");
+        assert_eq!(rig.link.log().connections, 0, "{name}");
         assert!(rig.agent.shutdown(Duration::from_secs(5)).await.clean);
     }
 }
@@ -388,37 +701,13 @@ async fn a_start_while_offline_is_refused() {
         v.state == fogar_core::LinkState::NotPaired
     })
     .await;
-    let (mut sub, _) = subscribe(&rig).await;
+    let (mut sub, first) = subscribe(&rig).await;
+    assert_eq!(first.transcriber, ServiceState::Unknown);
     assert_eq!(
         ask(&mut sub, START).await,
         IpcResponse::CaptureRefused(CaptureRefusal::NotReady)
     );
     assert_eq!(rig.mic.opens(), 0);
-    assert!(rig.agent.shutdown(Duration::from_secs(5)).await.clean);
-}
-
-#[tokio::test(start_paused = true)]
-async fn asking_for_the_permission_prompts_once_then_a_take_opens() {
-    let mut b = rig_with(MockConfig::default());
-    b.mic = FakeMic::not_determined().answering(MicPermission::Granted);
-    let mut rig = b.start();
-    wait_ready(&mut rig.health).await;
-    let (mut sub, first) = subscribe(&rig).await;
-    assert_eq!(first.mic, MicPermission::NotDetermined);
-    assert_eq!(
-        (rig.mic.prompts(), rig.mic.opens()),
-        (0, 0),
-        "never at start"
-    );
-    assert_eq!(
-        ask(&mut sub, IpcRequest::RequestMicPermission).await,
-        IpcResponse::MicPermission(MicPermission::Granted)
-    );
-    assert_eq!(rig.mic.prompts(), 1);
-    assert_eq!(rig.mic.opens(), 0, "allowing is not recording");
-    until(&mut sub, |v| v.mic == MicPermission::Granted).await;
-    let v = start_take(&mut sub).await;
-    assert_eq!(v.activity, UserActivity::Recording);
     assert!(rig.agent.shutdown(Duration::from_secs(5)).await.clean);
 }
 
@@ -477,7 +766,8 @@ async fn one_take_at_a_time_and_no_text_while_recording() {
         ask(
             &mut b,
             IpcRequest::SendText {
-                text: UserText("hola".into())
+                text: UserText("hola".into()),
+                interrupt: false,
             }
         )
         .await,
@@ -486,26 +776,32 @@ async fn one_take_at_a_time_and_no_text_while_recording() {
     assert_eq!(rig.mic.opens(), 1);
     assert!(rig.agent.shutdown(Duration::from_secs(5)).await.clean);
     assert!(!rig.mic.is_open(), "stopping the agent closes the take");
+    let link = rig.link.clone();
+    eventually(Duration::from_secs(30), || link.live_server_tasks() == 0).await;
 }
 
 /// Issue #26: once `CaptureStarted` is answered, no view with another activity may follow
-/// while the take is open, even with a turn streaming tokens (pending pushes) at that moment.
+/// while the take is open, even with another device's turn streaming at that moment.
 #[tokio::test(start_paused = true)]
 async fn the_recording_view_is_published_before_capture_started() {
     let mut rig = rig_with(MockConfig {
-        tts_frames: 200,
-        frame_interval: Duration::from_millis(20),
+        partial_every_frames: Some(5),
         ..MockConfig::default()
     })
     .start();
+    rig.hub.seed_conversation("c-1", "Serie");
+    rig.hub.set_reply(
+        &["uno ", "dos ", "tres ", "cuatro "],
+        Duration::from_millis(200),
+    );
     wait_ready(&mut rig.health).await;
     let (mut sub, _) = subscribe(&rig).await;
-    rig.link.control(Ctl::Push);
-    until(&mut sub, |v| {
-        v.speaking || v.turns.iter().any(|t| !t.reply.is_empty())
-    })
-    .await;
-    sub.tx_request(START).await;
+    assert_eq!(
+        ask(&mut sub, IpcRequest::OpenConversation { id: "c-1".into() }).await,
+        IpcResponse::ConversationOpened
+    );
+    rig.hub.other_device_send("c-1", "pon la serie");
+    tx(&mut sub, &START).await;
     loop {
         match sub.next().await {
             Some(IpcResponse::Conversation(_)) => {}
@@ -518,8 +814,6 @@ async fn the_recording_view_is_published_before_capture_started() {
         UserActivity::Recording,
         "published before the answer"
     );
-    // Every push after the answer carries Recording while the take is open (the cut push
-    // turn's turn_end and the chunks keep the agent busy meanwhile).
     let mut pushes = 0;
     let watch = async {
         while let Ok(Some(r)) = tokio::time::timeout(Duration::from_secs(2), sub.next()).await {
@@ -540,61 +834,104 @@ async fn the_recording_view_is_published_before_capture_started() {
 
 #[tokio::test(start_paused = true)]
 async fn gateway_traffic_alone_never_opens_the_microphone() {
-    let mut rig = rig_with(MockConfig {
-        partial_every_frames: Some(1),
-        ..MockConfig::default()
-    })
-    .start();
+    let mut rig = rig_with(MockConfig::default()).start();
+    rig.hub.seed_conversation("c-1", "Serie");
+    rig.hub.set_config(|c| c.audio_to_all = true);
     wait_ready(&mut rig.health).await;
     let (_sub, _) = subscribe(&rig).await;
     for i in 0..5u64 {
-        rig.link.control(Ctl::Push);
+        rig.hub.push("c-1", "hola", true);
+        rig.hub.other_device_send("c-1", "pon la serie");
         tokio::time::sleep(Duration::from_secs(2)).await;
         if i % 2 == 0 {
-            rig.link.control(Ctl::Close {
-                code: 1012,
-                reason: "restart".into(),
-            });
+            rig.hub.drop_streams();
         } else {
-            rig.link.control(Ctl::Abort);
+            rig.hub.go_silent();
         }
-        tokio::time::sleep(Duration::from_secs(30)).await;
+        tokio::time::sleep(Duration::from_secs(60)).await;
     }
     wait_ready(&mut rig.health).await;
     assert_eq!((rig.mic.opens(), rig.mic.permission_requests()), (0, 0));
+    assert_eq!(rig.link.log().connections, 0, "no dictation without a take");
     assert!(rig.agent.shutdown(Duration::from_secs(5)).await.clean);
 }
 
-/// Review M1: another connection of the same signed app cannot end someone else's take; the
-/// owner can, and ending again stays idempotent for it.
+/// Review M1: a take waiting for its final (`Transcribing`) whose `/events` link drops is
+/// discarded: its dictation closes the socket at once, and once the link is back a new take
+/// opens (not `Busy`).
 #[tokio::test(start_paused = true)]
-async fn only_the_connection_that_opened_the_take_can_end_it() {
-    let mut rig = rig_with(MockConfig::default()).start();
+async fn a_dropped_link_while_transcribing_stops_the_dictation() {
+    let mut b = rig_with(MockConfig {
+        partial_every_frames: Some(5),
+        dictation_hang_final: true,
+        // The gateway would hold the socket open for two minutes after `end`.
+        dictation_final_wait: Duration::from_secs(120),
+        ..MockConfig::default()
+    });
+    // Longer than the 40 s the link needs to see the silent stream.
+    b.cfg.dictation_end_wait = Duration::from_secs(120);
+    let mut rig = b.start();
     wait_ready(&mut rig.health).await;
-    let (mut a, _) = subscribe(&rig).await;
-    let (mut b, _) = subscribe(&rig).await;
-    start_take(&mut a).await;
-    speak(&rig, 500).await;
-    for then in [CaptureThen::Send, CaptureThen::Review, CaptureThen::Discard] {
-        assert_eq!(
-            ask(&mut b, end(then)).await,
-            IpcResponse::Refused {
-                reason: "no take on this connection"
-            }
-        );
-    }
-    assert!(rig.mic.is_open(), "untouched by the other connection");
-    assert_eq!(rig.health.conversation().activity, UserActivity::Recording);
+    let (mut sub, _) = subscribe(&rig).await;
+    start_take(&mut sub).await;
+    speak(&rig, 1000).await;
     assert_eq!(
-        ask(&mut a, end(CaptureThen::Discard)).await,
+        ask(&mut sub, end(CaptureThen::Review)).await,
         IpcResponse::CaptureEnded
     );
-    eventually(Duration::from_secs(5), || !rig.mic.is_open()).await;
-    assert_eq!(
-        ask(&mut a, end(CaptureThen::Send)).await,
-        IpcResponse::CaptureEnded
-    );
-    settle().await;
-    assert!(rig.link.log().sends.is_empty());
+    until(&mut sub, |v| v.activity == UserActivity::Transcribing).await;
+    rig.hub.go_silent(); // `Down` after `events_read_timeout` (40 s)
+    let v = until(&mut sub, |v| v.activity == UserActivity::Idle).await;
+    assert_eq!(v.draft, None, "discarded");
+    let t0 = tokio::time::Instant::now();
+    eventually(Duration::from_secs(5), || rig.link.log().client_closes == 1).await;
+    no_dictation_left(&rig).await;
+    assert!(t0.elapsed() <= Duration::from_secs(2), "{:?}", t0.elapsed());
+    wait_ready(&mut rig.health).await;
+    let v = start_take(&mut sub).await;
+    assert_eq!(v.activity, UserActivity::Recording, "not Busy");
+    assert_eq!(rig.link.log().connections, 2);
     assert!(rig.agent.shutdown(Duration::from_secs(5)).await.clean);
+}
+
+/// Review M1: signing out or stopping the agent while `Transcribing` closes the dictation (the
+/// old account's token does not live on).
+#[tokio::test(start_paused = true)]
+async fn signing_out_or_stopping_while_transcribing_closes_the_dictation() {
+    let cfg = MockConfig {
+        partial_every_frames: Some(5),
+        dictation_hang_final: true,
+        dictation_final_wait: Duration::from_secs(120),
+        ..MockConfig::default()
+    };
+    for logout in [true, false] {
+        let mut rig = rig_with(cfg.clone()).start();
+        wait_ready(&mut rig.health).await;
+        let (mut sub, _) = subscribe(&rig).await;
+        start_take(&mut sub).await;
+        speak(&rig, 1000).await;
+        assert_eq!(
+            ask(&mut sub, end(CaptureThen::Review)).await,
+            IpcResponse::CaptureEnded
+        );
+        until(&mut sub, |v| v.activity == UserActivity::Transcribing).await;
+        let t0 = tokio::time::Instant::now();
+        if logout {
+            let mut c = rig.ipc.as_ref().unwrap().client().await;
+            tx(&mut c, &IpcRequest::Logout).await;
+            until(&mut sub, |v| v.activity == UserActivity::Idle).await;
+            eventually(Duration::from_secs(5), || rig.link.log().client_closes == 1).await;
+            assert!(t0.elapsed() <= Duration::from_secs(2), "{:?}", t0.elapsed());
+            assert!(rig.agent.shutdown(Duration::from_secs(5)).await.clean);
+        } else {
+            assert!(rig.agent.shutdown(Duration::from_secs(5)).await.clean);
+            assert_eq!(
+                rig.link.log().client_closes,
+                1,
+                "a close frame, not an abort"
+            );
+        }
+        let link = rig.link.clone();
+        eventually(Duration::from_secs(5), || link.live_server_tasks() == 0).await;
+    }
 }

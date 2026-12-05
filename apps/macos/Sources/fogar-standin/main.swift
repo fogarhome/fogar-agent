@@ -2,27 +2,48 @@
 // the Rust agent. It speaks the same frames (FogarWire) and plays scripted states. Synthetic data.
 //
 //   swift run fogar-standin [--socket PATH (default /tmp/fogar-standin/agent.sock)] [--phase not_paired|connecting|ready|reconnecting|
-//       parked_repair|parked_agent_refused|parked_conversation_taken|parked_client_error|stopping]
+//       parked_repair|parked_agent_refused|parked_missing_scope|parked_upgrade_client|parked_client_error|stopping]
 //       [--version N]
-//       [--gateways 0|1|2] [--refuse-pair] [--peer uid_only|same_signer] [--boot safe] [--old]
+//       [--gateways 0|1|2] [--refuse-login] [--logout-offline] [--peer uid_only|same_signer] [--boot safe] [--old]
 //       [--mic granted|denied|not_determined|restricted] [--mic-deny] [--transcriber up|down|degraded]
 //       [--tts up|down] [--mic-prompt-secs N] [--no-mic]
+//       [--cuenta admin|miembro] [--openclaw up|reconnecting|down] [--casa ok|grande|caida|prohibido]
 //
 // Never the real agent's socket: it refuses that path. The app trusts this unsigned stand-in only
 // in a debug build started with FOGAR_AGENT_UNSIGNED=1 (see the README).
 //
-// Pairing codes decide the outcome: 482913 pairs; 111111 invalid_code, 222222 unreachable,
-// 333333 not_a_gateway, 444444 gateway_error, 555555 storage_failed, 666666 busy,
-// 777777 bad_address; any other 6 digits invalid_code. Pairing while paired -> already_paired.
+// Sign in as `sito` with password `fogar` (fixed test credentials, synthetic). Other passwords
+// script the failures: inseguro insecure_transport, muchos too_many_attempts, lejos unreachable,
+// otro not_a_gateway, roto gateway_error, llavero storage_failed, ocupado busy, mal bad_address;
+// anything else invalid_credentials. Like the core, an address that is not https://, .ts.net,
+// a 100.x tailnet IP or this Mac is needs_secure_address, and signing in while signed in is
+// already_signed_in. `--logout-offline`: logout says the gateway did not answer. The password
+// is never printed.
 // Typed on stdin: a phase name (above) switches the live state; `quit` stops.
 //
-// Conversation (IPC v4, only for a `same_signer` peer, like the core): typed text gets a scripted
-// reply (preparing, thinking, a tool, then the text, with audio that plays only after the app's
-// `turn_visible`, or is dropped 2 s later). Text with «error» ends in an error, «lento» in a
-// timeout. A take plays partials of a scripted phrase, then stops hearing: 5 s later the agent
-// cuts it to review (silence_cut). `--mic-deny` answers the permission prompt with «no».
-// More stdin words: `push` (Fogar writes on its own), `dia` (a new gateway conversation),
+// Conversations (IPC v7, only for a `same_signer` peer, like the core): three example conversations
+// in the list (the oldest untitled, as one started on the web); typed text goes to the open one (or creates one) and gets a scripted reply
+// (preparing, thinking, a tool, then the text). A text sent while a turn runs waits («pendiente»)
+// and is answered next; «Cancelar» withdraws it, `withdraw` withdraws one, «Enviar ya» cuts the
+// turn. Agents `main` (default) and `cocina`; older pages in «Lista de la compra»; the
+// notification device switch. Text with «error» ends in an error, «lento» in a
+// timeout, «markdown» in a reply with Markdown, «largo» in the same reply, slow (write meanwhile:
+// the queue over the box). Dictation works like the agent's (the transcriber is `up`): a scripted take gives
+// partials of a phrase, then 5 s later the agent cuts it to review (silence_cut);
+// `--transcriber down` shows the microphone without a transcriber. `--mic-deny` answers the
+// permission prompt with «no».
+// More stdin words: `push` (Fogar writes on its own), `otro <texto>` (another device, «Cocina»,
+// writes in the open conversation), `pendientes` (a slow reply and, behind it, a text of mine and
+// one of «Cocina» waiting), `solo_lectura` / `escritura` (the account's write scope),
 // `mic <state>`, `transcriber <state>`, `tts <state>`, `silencio`, `seguridad`, `frase_perdida`.
+//
+// The account and the home's state (IPC v9): signed in, the status carries the account «Sito» in
+// «Casa de Sito», owner and administrator (`--cuenta miembro`: member, no home's state). An
+// administrator's `watch_system_state` gets a synthetic `/system/state` every 2.5 s while ready,
+// and OpenClaw (`--openclaw`) shows in the status only while someone watches, like the core.
+// `--casa` scripts the reads: `grande` too_large, `caida` unavailable, `prohibido` forbidden (the
+// watch stops). On stdin: `cuenta admin|miembro` (losing admin stops the watch with forbidden),
+// `openclaw <state>`, `casa <modo>`.
 import FogarStandinKit
 import FogarWire
 import Foundation
@@ -34,18 +55,22 @@ struct Options {
     var phase = "not_paired"
     var version: UInt32 = ipcVersion
     var gateways = 1
-    var refusePair = false
+    var refuseLogin = false
+    var logoutOffline = false
     var peer = WirePeerCheck.sameSigner
     var boot = "normal"
-    /// Plays today's pre-S1 core: `subscribe`, `discover`, `pair`, `unpair` answered `refused`.
+    /// Plays a pre-S1 core: everything but `hello` and `status` answered `refused`.
     var old = false
     var mic = WireMic.notDetermined
     var micDeny = false
     var transcriber = WireService.up
-    var tts = WireService.up
+    var tts = WireService.unknown
     /// How long the «system prompt» takes to answer `request_mic_permission`.
     var micPromptSecs = 0.7
     var noMic = false
+    var admin = true
+    var openclaw = WireService.up
+    var casa = "ok"
 
     init(_ args: [String]) {
         var it = args.dropFirst().makeIterator()
@@ -55,7 +80,8 @@ struct Options {
             case "--phase": phase = it.next() ?? phase
             case "--version": version = UInt32(it.next() ?? "") ?? version
             case "--gateways": gateways = Int(it.next() ?? "") ?? gateways
-            case "--refuse-pair": refusePair = true
+            case "--refuse-login": refuseLogin = true
+            case "--logout-offline": logoutOffline = true
             case "--peer": peer = WirePeerCheck(rawValue: it.next() ?? "") ?? peer
             case "--boot": boot = it.next() ?? boot
             case "--old": old = true
@@ -65,6 +91,9 @@ struct Options {
             case "--tts": tts = WireService(rawValue: it.next() ?? "") ?? tts
             case "--mic-prompt-secs": micPromptSecs = Double(it.next() ?? "") ?? micPromptSecs
             case "--no-mic": noMic = true
+            case "--cuenta": admin = (it.next() ?? "admin") == "admin"
+            case "--openclaw": openclaw = WireService(rawValue: it.next() ?? "") ?? openclaw
+            case "--casa": casa = it.next() ?? casa
             default: fail("unknown argument \(a)")
             }
         }
@@ -77,7 +106,7 @@ func fail(_ message: String) -> Never {
 }
 
 let greenHouse = WireGateway(
-    address: "http://green-house:8004", name: "green-house", version: "1.29.0", client_name: "Mac de Sito")
+    address: "https://green-house.tail1234.ts.net", name: "green-house", version: "1.29.0", client_name: "Mac de Sito", user: "Sito")
 
 /// The agent's state and its subscribers. Phases follow `LinkState::label` / `LinkPhase`.
 actor StandIn {
@@ -85,16 +114,30 @@ actor StandIn {
     private var link: String
     private var gateway: WireGateway?
     private var subscribers: [ObjectIdentifier: FramedConnection] = [:]
-    private var pairing = false
+    private var iniciando = false
     private var sim: ConversacionSimulada
     private var conversacion: [Int: FramedConnection] = [:]
+    /// Connections subscribed to the list, and the list they were last sent.
+    private var listas: [Int: FramedConnection] = [:]
+    private var ultimaLista: [WireSummary]?
+    /// The home's state (IPC v9): the account's admin flag, OpenClaw, the scripted reads, and the
+    /// connections that watch it.
+    private var admin: Bool
+    private var openclaw: WireService
+    private var casa: String
+    private var vigias: [Int: FramedConnection] = [:]
+    private var latido: Task<Void, Never>?
+    private let arranque = Date()
 
     init(_ options: Options) {
         self.options = options
+        admin = options.admin
+        openclaw = options.openclaw
+        casa = options.casa
         link = options.phase
         gateway = options.phase == "not_paired" ? nil : greenHouse
         sim = ConversacionSimulada(mic: options.mic, transcriber: options.transcriber, tts: options.tts,
-                                   listo: options.phase == "ready")
+                                   listo: options.phase == "ready", ejemplos: true)
         sim.sinMicro = options.noMic
     }
 
@@ -123,14 +166,114 @@ actor StandIn {
             link: link == "reconnecting" ? "backoff" : link, phase: phase, gateway: gateway,
             sessions: phase == .ready ? 3 : 0, turns_completed: 7,
             boot_mode: options.boot, peer_check: options.peer,
-            transcriber: phase == .ready ? sim.transcriber : .unknown, tts: phase == .ready ? sim.tts : .unknown)
+            transcriber: phase == .ready ? sim.transcriber : .unknown, tts: phase == .ready ? sim.tts : .unknown,
+            read_only: sim.soloLectura, account: cuenta,
+            orchestrator: phase == .ready && admin && !vigias.isEmpty ? openclaw : .unknown)
+    }
+
+    /// Like the core's `/auth/me`: known while signed in.
+    private var cuenta: WireAccount? {
+        guard gateway != nil else { return nil }
+        return WireAccount(display_name: "Sito", username: "sito", role: admin ? "owner" : "member",
+                           home: "Casa de Sito", admin: admin)
+    }
+
+    // MARK: The home's state (IPC v9)
+
+    /// `watch_system_state` from connection `id`: like the core, signed app and administrator only.
+    func vigilar(_ on: Bool, conexion id: Int, _ c: FramedConnection) async -> WireResponse {
+        guard options.peer == .sameSigner, !options.old else { return soloAppFirmada }
+        guard on else {
+            if vigias.removeValue(forKey: id) != nil { pararLatido(); await broadcast() }
+            return .systemStateWatch(WireWatchSystemState(on: false))
+        }
+        guard admin, gateway != nil else { return .actionRefused(WireActionRefused(reason: .missingScope)) }
+        let nueva = vigias[id] == nil
+        vigias[id] = c
+        if latido == nil {
+            latido = Task {
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .milliseconds(2500))
+                    await self.empujarCasa()
+                }
+            }
+        }
+        if nueva { await broadcast() }
+        return .systemStateWatch(WireWatchSystemState(on: true))
+    }
+
+    /// The heartbeat runs only while someone watches.
+    private func pararLatido() {
+        guard vigias.isEmpty else { return }
+        latido?.cancel()
+        latido = nil
+    }
+
+    /// One read to every watcher (only while ready, like the core offline). `forbidden` ends
+    /// every watch.
+    func empujarCasa() async {
+        guard link == "ready", !vigias.isEmpty else { return }
+        let lectura = lecturaCasa()
+        let push = WireResponse.systemState(lectura)
+        let antes = vigias.count
+        for (id, c) in vigias {
+            do { try await withDeadline(.seconds(2)) { try await c.send(WireCodec.encode(push)) } } catch { vigias[id] = nil }
+        }
+        if lectura.error == .forbidden { vigias.removeAll() }
+        if vigias.count != antes { pararLatido(); await broadcast() } // OpenClaw leaves the status with the last watcher
+    }
+
+    private func cambiarAdmin(_ nuevo: Bool) async {
+        admin = nuevo
+        if !admin, !vigias.isEmpty {
+            let push = WireResponse.systemState(WireSystemState(json: nil, error: .forbidden))
+            for (_, c) in vigias { try? await withDeadline(.seconds(2)) { try await c.send(WireCodec.encode(push)) } }
+            vigias.removeAll()
+            pararLatido()
+        }
+        await broadcast()
+    }
+
+    /// A synthetic `/system/state` (the gateway's `_build_state` shape), or the scripted failure.
+    private func lecturaCasa() -> WireSystemState {
+        switch casa {
+        case "grande": return WireSystemState(json: nil, error: .tooLarge)
+        case "caida": return WireSystemState(json: nil, error: .unavailable)
+        case "prohibido": return WireSystemState(json: nil, error: .forbidden)
+        default: break
+        }
+        func servicio(_ s: WireService, _ proveedor: String?) -> [String: Any] {
+            let estado: String
+            switch s {
+            case .up: estado = "CONNECTED"
+            case .reconnecting: estado = "RECONNECTING"
+            case .down, .degraded: estado = "DEGRADED"
+            case .unknown: estado = "UNKNOWN"
+            }
+            var d: [String: Any] = ["state": estado, "last_error": NSNull()]
+            if s != .up { d["last_error"] = "ConnectError: sin respuesta en 5 s" }
+            if let proveedor { d["provider"] = proveedor }
+            return d
+        }
+        let encendido = Date().timeIntervalSince(arranque) + 3 * 3600 + 17 * 60
+        let cuerpo: [String: Any] = [
+            "gateway": ["started_at": ISO8601DateFormatter().string(from: Date(timeIntervalSinceNow: -encendido)),
+                        "uptime_s": encendido, "version": "5.2.1", "dashboards": 1] as [String: Any],
+            "services": ["orchestrator": servicio(openclaw, nil), "stt": servicio(sim.transcriber, "whisper"),
+                         "tts": servicio(sim.tts, "piper")] as [String: Any],
+            "totals": ["sessions_active": 5, "sessions_opened": 41] as [String: Any],
+            "sessions": ["Mac de Sito", "Cocina", "Salón", "Móvil de Ana", "Tele"].map { ["client_name": $0, "input_mode": "text"] },
+            "home_assistant": ["connected": true, "ha_version": "2026.11.3",
+                               "device": ["id": "ha-1", "name": "Home Assistant"]] as [String: Any],
+        ]
+        let datos = (try? JSONSerialization.data(withJSONObject: cuerpo)) ?? Data("{}".utf8)
+        return WireSystemState(json: String(decoding: datos, as: UTF8.self), error: nil)
     }
 
     func set(link: String) async {
         self.link = link
         if link == "not_paired" { gateway = nil } else if gateway == nil { gateway = greenHouse }
         sim.listo = link == "ready"
-        if !sim.listo, let t = sim.turnoAbierto { sim.cerrar(t.turn_id, .closed) }
         await broadcast()
         await difundir()
     }
@@ -159,47 +302,49 @@ actor StandIn {
         case .discover:
             try? await Task.sleep(for: .milliseconds(800))
             let all = [
-                WireCandidate(address: "http://green-house:8004", name: "green-house", version: "1.29.0"),
-                WireCandidate(address: "http://100.101.7.12:8004", name: "estudio", version: "1.28.2"),
+                WireCandidate(address: "https://green-house.tail1234.ts.net", name: "green-house", version: "1.29.0"),
+                WireCandidate(address: "http://100.64.0.21:8004", name: "estudio", version: "1.28.2"),
             ]
             return .discovered(WireDiscovered(gateways: Array(all.prefix(max(0, options.gateways)))))
-        case .pair(let p):
-            // Like the core: pair/unpair only for a verified same-signer peer.
-            if options.refusePair || options.peer == .uidOnly { return .refused(WireRefused(reason: "peer not allowed to pair")) }
-            if pairing { return .pairFailed(WirePairFailed(reason: .busy)) }
-            if link != "not_paired" { return .pairFailed(WirePairFailed(reason: .alreadyPaired)) }
-            guard let code = parsePairCode(p.code) else { return .pairFailed(WirePairFailed(reason: .badCode)) }
-            pairing = true
+        case .login(let l):
+            // Like the core: login/logout only for a verified same-signer peer.
+            if options.refuseLogin || options.peer == .uidOnly { return .refused(WireRefused(reason: "needs the signed Fogar app")) }
+            if iniciando { return .loginFailed(WireLoginFailed(reason: .busy)) }
+            if link != "not_paired" { return .loginFailed(WireLoginFailed(reason: .alreadySignedIn)) }
+            let usuario = l.username.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !usuario.isEmpty, !l.password.isEmpty else { return .loginFailed(WireLoginFailed(reason: .badCredentialsInput)) }
+            guard Self.direccionSegura(l.address) else { return .loginFailed(WireLoginFailed(reason: .needsSecureAddress)) }
+            iniciando = true
             try? await Task.sleep(for: .milliseconds(1200))
-            pairing = false
-            let failure: WirePairFailure? = switch code {
-            case "482913": nil
-            case "222222": .unreachable
-            case "333333": .notAGateway
-            case "444444": .gatewayError
-            case "555555": .storageFailed
-            case "666666": .busy
-            case "777777": .badAddress
-            default: .invalidCode
+            iniciando = false
+            let failure: WireLoginFailure? = switch l.password {
+            case "fogar": usuario == "sito" ? nil : .invalidCredentials
+            case "inseguro": .insecureTransport
+            case "muchos": .tooManyAttempts
+            case "lejos": .unreachable
+            case "otro": .notAGateway
+            case "roto": .gatewayError
+            case "llavero": .storageFailed
+            case "ocupado": .busy
+            case "mal": .badAddress
+            default: .invalidCredentials
             }
-            if let failure { return .pairFailed(WirePairFailed(reason: failure)) }
-            let paired = WireGateway(address: greenHouse.address, name: greenHouse.name,
-                                     version: greenHouse.version, client_name: greenHouse.client_name)
-            gateway = paired
+            if let failure { return .loginFailed(WireLoginFailed(reason: failure)) }
+            gateway = greenHouse
             await set(link: "connecting")
             Task {
                 try? await Task.sleep(for: .milliseconds(1500))
                 await self.set(link: "ready")
             }
-            return .paired(paired)
-        case .unpair:
-            if options.refusePair || options.peer == .uidOnly { return .refused(WireRefused(reason: "peer not allowed to unpair")) }
+            return .loggedIn(greenHouse)
+        case .logout:
+            if options.refuseLogin || options.peer == .uidOnly { return .refused(WireRefused(reason: "needs the signed Fogar app")) }
             await set(link: "not_paired")
-            return .unpaired
+            return .loggedOut(WireLoggedOut(gateway_reached: !options.logoutOffline))
         case .reconnect:
             // Like the core: signed peers only, and only from a pause the person can settle.
-            if options.refusePair || options.peer == .uidOnly { return .refused(WireRefused(reason: "peer not allowed to reconnect")) }
-            guard link == "parked_conversation_taken" || link == "parked_agent_refused" else {
+            if options.refuseLogin || options.peer == .uidOnly { return .refused(WireRefused(reason: "peer not allowed to reconnect")) }
+            guard link == "parked_missing_scope" || link == "parked_agent_refused" || link == "parked_upgrade_client" else {
                 return .refused(WireRefused(reason: "nothing to reconnect"))
             }
             await set(link: "connecting")
@@ -209,13 +354,34 @@ actor StandIn {
             }
             return .reconnecting
         case .subscribeConversation, .sendText, .captureStart, .captureEnd, .cancelTurn,
-             .turnVisible, .requestMicPermission:
+             .requestMicPermission, .listConversations, .openConversation, .newConversation,
+             .withdraw, .loadOlder, .setNotifyDevice, .listen, .stopListening, .watchSystemState:
             // Like the core: the conversation is strictly for the signed app (no dev opt-in).
             return .refused(WireRefused(reason: "needs the signed Fogar app"))
         }
     }
 
-    // MARK: Conversation (IPC v4)
+    /// The requests `conversar` answers (strictly for the signed app).
+    static func esDeConversacion(_ r: WireRequest) -> Bool {
+        switch r {
+        case .subscribeConversation, .sendText, .captureStart, .captureEnd, .cancelTurn, .requestMicPermission,
+             .listConversations, .openConversation, .newConversation, .withdraw, .loadOlder, .setNotifyDevice,
+             .listen, .stopListening: true
+        default: false
+        }
+    }
+
+    /// The core's option-B check, simplified: https, a .ts.net name or a 100.x tailnet IP. Not this
+    /// Mac: the agent refuses loopback unless built with its development switch.
+    // shortcut: the core also asks Tailscale whether a 100.x address is a peer; the stand-in trusts it.
+    static func direccionSegura(_ address: String) -> Bool {
+        if address.hasPrefix("https://") { return true }
+        let sinEsquema = address.hasPrefix("http://") ? String(address.dropFirst(7)) : address
+        let host = sinEsquema.split(separator: ":").first.map(String.init) ?? ""
+        return host.hasSuffix(".ts.net") || host.hasPrefix("100.")
+    }
+
+    // MARK: Conversations (IPC v7)
 
     /// A conversation request from connection `id` (`suscrita`: it sent `subscribe_conversation`).
     /// Like the core, the view that changed is pushed AFTER the answer (`serve` calls `difundir`).
@@ -225,20 +391,44 @@ actor StandIn {
         switch request {
         case .subscribeConversation:
             return .conversationSubscribed // the view follows from `serve`
+        case .listConversations:
+            return .listSubscribed // the list follows from `serve`
+        case .openConversation(let o):
+            respuesta = sim.abrir(o.id)
+        case .newConversation(let n):
+            respuesta = sim.nueva(agente: n.agent)
         case .sendText(let t):
-            respuesta = sim.enviarTexto(t.text)
-            if case .textAccepted = respuesta { responder(a: t.text) }
+            let r = sim.enviarTexto(t.text, interrumpir: t.interrupt == true)
+            respuesta = r.respuesta
+            // «Enviar ya»: a text that waited behind the cut turn goes first, as in the gateway.
+            if let en = r.en, let s = r.siguiente { responder(a: s, en: en) }
+            if let en = r.en, r.entregado { responder(a: t.text, en: en) }
+        case .withdraw(let w):
+            respuesta = sim.quitar(w.message_id)
+        case .loadOlder(let l):
+            try? await Task.sleep(for: .milliseconds(600)) // the gateway call
+            respuesta = sim.masAntiguos(antes: l.before)
+        case .setNotifyDevice(let s):
+            try? await Task.sleep(for: .milliseconds(400))
+            respuesta = sim.avisos(s.on)
         case .captureStart:
             respuesta = sim.empezarToma(conexion: id, suscrita: suscrita)
             if case .captureStarted = respuesta { escuchar() }
         case .captureEnd(let e):
             let (r, enviar) = sim.terminarToma(e.then, conexion: id)
             respuesta = r
-            if let enviar { responder(a: enviar) }
+            // Like the core's take: a sent transcript is typed text.
+            if let enviar {
+                let r = sim.enviarTexto(enviar)
+                if let en = r.en, r.entregado { responder(a: enviar, en: en) }
+            }
+        case .listen(let l):
+            respuesta = sim.escuchar(l, conexion: id)
+            if sim.escucha?.state == .loading { simularVoz() }
+        case .stopListening:
+            respuesta = sim.pararEscucha()
         case .cancelTurn:
             respuesta = sim.cancelar()
-        case .turnVisible(let v):
-            respuesta = sim.turnoVisible(v.turn_id, suscrita: suscrita)
         case .requestMicPermission:
             try? await Task.sleep(for: .seconds(options.micPromptSecs)) // the system prompt
             respuesta = sim.pedirPermiso(concede: !options.micDeny)
@@ -253,13 +443,21 @@ actor StandIn {
         return .conversation(sim.vista)
     }
 
+    func suscribirLista(_ id: Int, _ c: FramedConnection) -> WireResponse {
+        listas[id] = c
+        return .conversations(WireConversations(conversations: sim.lista))
+    }
+
     func soltar(_ id: Int) async {
         conversacion[id] = nil
+        listas[id] = nil
+        if vigias.removeValue(forKey: id) != nil { pararLatido(); await broadcast() }
         sim.conexionPerdida(id)
         await difundir()
     }
 
-    /// Latest view to every conversation subscriber (a slow one is dropped, like the core).
+    /// Latest view to every conversation subscriber, and the list when it changed (a slow one is
+    /// dropped, like the core).
     func difundir() async {
         let push = WireResponse.conversation(sim.vista)
         for (id, c) in conversacion {
@@ -269,6 +467,15 @@ actor StandIn {
                 sim.conexionPerdida(id)
             }
         }
+        guard sim.lista != ultimaLista else { return }
+        ultimaLista = sim.lista
+        let lista = WireResponse.conversations(WireConversations(conversations: sim.lista))
+        for (id, c) in listas {
+            do { try await withDeadline(.seconds(2)) { try await c.send(WireCodec.encode(lista)) } } catch {
+                listas[id] = nil
+                c.cancel()
+            }
+        }
     }
 
     private func cambiar(_ f: (inout ConversacionSimulada) -> Void) async {
@@ -276,14 +483,15 @@ actor StandIn {
         await difundir()
     }
 
-    /// The scripted reply to a sent text: preparing, thinking, a tool, then the words.
-    private func responder(a texto: String, push: Bool = false) {
+    /// The scripted reply to a text delivered in `conv` (`por`: the device that sent it, `nil` =
+    /// this Mac): preparing, thinking, a tool, then the words. The next pending text follows.
+    private func responder(a texto: String, en conv: String, push: Bool = false, por nombre: String? = nil) {
         let n = registrar()
         tareas[n] = Task {
             defer { olvidar(n) }
             try? await Task.sleep(for: .milliseconds(push ? 0 : 400))
             var abierto = ""
-            await cambiar { abierto = $0.abrirTurno(source: push ? .push : .mine, mine: push ? "" : texto) }
+            await cambiar { abierto = $0.abrirTurno(source: push ? .push : .mine, en: conv, por: nombre) }
             let id = abierto
             let minusculas = texto.lowercased()
             if !push {
@@ -295,33 +503,65 @@ actor StandIn {
                 await cambiar { $0.progreso(id, .tool, herramienta: "ha_call_service") }
                 try? await Task.sleep(for: .milliseconds(1000))
             }
-            if minusculas.contains("error") { await cambiar { $0.cerrar(id, .error, codigo: "upstream_unavailable") }; return }
-            if minusculas.contains("lento") { await cambiar { $0.cerrar(id, .timeout) }; return }
+            if minusculas.contains("error") { await terminar(id, en: conv, .error, codigo: "upstream_unavailable"); return }
+            if minusculas.contains("lento") { await terminar(id, en: conv, .timeout); return }
             let respuesta = push ? "Te recuerdo que a las 19:00 tienes que sacar la ropa de la lavadora."
+                : minusculas.contains("markdown") || minusculas.contains("largo") ? Self.respuestaMarkdown
                 : minusculas.contains("luz") ? "Hecho: he encendido la luz del salón al 60 %. ¿Quieres que la baje más tarde?"
                 : "Aquí tienes una respuesta de prueba del agente sustituto. Llega por trozos, como la del gateway, para ver cómo se va escribiendo en la conversación."
+            // «largo»: a slow reply, to write meanwhile and see the queue over the box.
+            let pausa = minusculas.contains("largo") ? 350 : 70
             var primero = true
             for palabra in respuesta.split(separator: " ") {
                 guard sigueAbierto(id) else { return }
                 await cambiar { $0.texto(id, primero ? String(palabra) : " " + palabra) }
-                if primero {
-                    primero = false
-                    await cambiar { $0.llegaAudio(id) }
-                    let m = registrar()
-                    tareas[m] = Task {
-                        defer { olvidar(m) }
-                        try? await Task.sleep(for: .seconds(2))
-                        await cambiar { $0.plazoVencido(id) }
-                    }
-                }
-                try? await Task.sleep(for: .milliseconds(70))
+                primero = false
+                try? await Task.sleep(for: .milliseconds(pausa))
             }
-            try? await Task.sleep(for: .milliseconds(1200)) // the audio runs a little past the text
-            await cambiar { $0.audioTermina(id); $0.cerrar(id, .done) }
+            await terminar(id, en: conv, .done)
         }
     }
 
+    /// A reply with the Markdown a model writes (bold, italic, code, a heading, lists, a web link
+    /// and one that is not web). Single spaces only: the reply is streamed word by word.
+    static let respuestaMarkdown = """
+        Hecho. Te resumo lo de **esta noche**:
+        ## Luces
+        - Salón al *60 %*
+        - Pasillo **apagado**
+        ## Para mañana
+        1. Sacar la ropa de la lavadora a las `19:00`
+        2. Mirar el tiempo en [la previsión](https://example.com/tiempo)
+        Este [enlace](ftp://example.com/x) no es web: sale como texto. Si quieres que cambie algo, dímelo.
+        """
+
+    /// `turn_end`; a text that waited behind it is delivered and answered.
+    private func terminar(_ id: String, en conv: String, _ o: WireOutcome, codigo: String? = nil) async {
+        var siguiente: String?
+        await cambiar { siguiente = $0.cerrar(id, o, codigo: codigo) }
+        if let siguiente { responder(a: siguiente, en: conv) }
+    }
+
     private func sigueAbierto(_ id: String) -> Bool { sim.turno(id)?.outcome == nil }
+
+    /// The voice of a reply (no sound): loading for a moment, playing for ~2 s, then nothing. A
+    /// later listen or a stop wins (the state no longer matches).
+    // shortcut: listening to the SAME reply again mid-way is not told apart (the older timer may end
+    // it early); fine for trying the UI, use a per-listen counter if a test ever needs it.
+    private func simularVoz() {
+        let n = registrar()
+        let pedida = sim.escucha
+        tareas[n] = Task {
+            defer { olvidar(n) }
+            try? await Task.sleep(for: .milliseconds(700))
+            guard sim.escucha == pedida else { return }
+            await cambiar { $0.sonar() }
+            let sonando = sim.escucha
+            try? await Task.sleep(for: .seconds(2))
+            guard sim.escucha == sonando else { return }
+            await cambiar { $0.acabarEscucha() }
+        }
+    }
 
     /// A take: partials of a scripted phrase, then nothing (the agent cuts to review after 5 s).
     private func escuchar() {
@@ -345,14 +585,39 @@ actor StandIn {
     /// A word typed on the stand-in's stdin. Returns false when it is not a conversation word.
     func orden(_ palabras: [String]) async -> Bool {
         switch (palabras.first ?? "", palabras.dropFirst().first) {
-        case ("push", _): responder(a: "", push: true)
-        case ("dia", _): await cambiar { $0.nuevoDia("conv-\(UUID().uuidString.prefix(6))") }
+        case ("push", _):
+            guard let conv = sim.abierta ?? sim.lista.first?.id else { return true }
+            responder(a: "", en: conv, push: true)
+        case ("otro", _):
+            guard let conv = sim.abierta ?? sim.lista.first?.id else { return true }
+            let texto = palabras.dropFirst().joined(separator: " ")
+            var entregado = false
+            await cambiar { entregado = $0.mensaje(texto.isEmpty ? "¿Qué tiempo hace?" : texto, en: conv, mio: false, de: "Cocina") }
+            if entregado { responder(a: texto, en: conv, por: "Cocina") }
+        case ("pendientes", _):
+            // A slow reply in the open conversation and, behind it, one text of mine and one of
+            // «Cocina» waiting: the queue over the box, with «Enviar ya» and «Quitar».
+            guard let conv = sim.abierta ?? sim.lista.first?.id else { return true }
+            if sim.turnoAbierto(en: conv) == nil {
+                responder(a: "largo", en: conv)
+                try? await Task.sleep(for: .milliseconds(500))
+            }
+            await cambiar {
+                $0.mensaje("Y después apaga la luz del pasillo", en: conv, mio: true, de: nil, esperar: true)
+                $0.mensaje("¿Qué tiempo hará mañana en Lugo? Lo pregunto para saber si tiendo la ropa fuera o dentro",
+                           en: conv, mio: false, de: "Cocina", esperar: true)
+            }
+        case ("solo_lectura", _): await cambiar { $0.soloLectura = true }; await broadcast()
+        case ("escritura", _): await cambiar { $0.soloLectura = false }; await broadcast()
         case ("mic", let e?): await cambiar { $0.mic = WireMic(rawValue: e) ?? $0.mic }
         case ("transcriber", let e?): await cambiar { $0.transcriber = WireService(rawValue: e) ?? $0.transcriber }; await broadcast()
         case ("tts", let e?): await cambiar { $0.tts = WireService(rawValue: e) ?? $0.tts }; await broadcast()
         case ("silencio", _): await cambiar { $0.cortarToma(.silenceCut) }
         case ("seguridad", _): await cambiar { $0.cortarToma(.safetyCut) }
         case ("frase_perdida", _): await cambiar { $0.notice = .phraseLost }
+        case ("cuenta", let e?): await cambiarAdmin(e == "admin")
+        case ("openclaw", let e?): openclaw = WireService(rawValue: e) ?? openclaw; await broadcast()
+        case ("casa", let e?): casa = e
         default: return false
         }
         return true
@@ -384,16 +649,18 @@ func serve(_ c: FramedConnection, _ agent: StandIn) async {
             if case .hello = request { saludado = true } else if !saludado { return }
             let response: WireResponse
             var conversacion = false
-            switch request {
-            case .subscribeConversation, .sendText, .captureStart, .captureEnd, .cancelTurn, .turnVisible,
-                 .requestMicPermission:
+            if case .watchSystemState(let w) = request {
+                response = await agent.vigilar(w.on, conexion: id, c)
+            } else if StandIn.esDeConversacion(request) {
                 response = await agent.conversar(request, conexion: id, suscrita: suscrita)
                 conversacion = true
-            default:
+            } else {
                 response = await agent.answer(request)
             }
             // Every write has a deadline: a client that stops reading is dropped, like the core.
             try await enviar(c, response)
+            // Like the core: the first read soon after the watch starts.
+            if case .systemStateWatch(let w) = response, w.on { await agent.empujarCasa() }
             if case .subscribe = request, case .subscribed = response {
                 await agent.subscribe(c)
                 try await enviar(c, WireResponse.event(await agent.status))
@@ -401,6 +668,8 @@ func serve(_ c: FramedConnection, _ agent: StandIn) async {
             if case .conversationSubscribed = response {
                 suscrita = true
                 try await enviar(c, await agent.suscribirConversacion(id, c))
+            } else if case .listSubscribed = response {
+                try await enviar(c, await agent.suscribirLista(id, c))
             } else if conversacion {
                 // Like the core: the changed view follows the answer.
                 await agent.difundir()

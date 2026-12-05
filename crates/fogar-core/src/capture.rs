@@ -20,12 +20,15 @@
 //!   (`Review`); the link going down; the agent stopping. Closing = releasing the
 //!   `ActiveCapture`.
 //!
-//! **Off the runtime (issue #24).** `AudioSource::open` and dropping an `ActiveCapture` may block
-//! (`OPEN_BLOCK_MAX` / `DROP_BLOCK_MAX`). The gate runs both on the blocking pool through its own
-//! `JoinSet` (handles moved in), at most [`queues::CAPTURE_JOBS`] at a time; the engine task, the
-//! WebSocket, the heartbeat and the signals keep running meanwhile. An open is bounded by
-//! [`OPEN_DEADLINE`] on the core side too; a late result is released, never used. Failed opens back
-//! off (`OPEN_BACKOFF_BASE` doubling up to `OPEN_BACKOFF_CAP`) before the device is touched again.
+//! **Async device calls (issues #24, #31).** `AudioSource::open` and `ActiveCapture::close` are
+//! futures that wait inside the adapter and never block the runtime (port contract). The gate
+//! runs each as a task of its own `JoinSet`, at most [`queues::CAPTURE_JOBS`] opens at a time; the
+//! engine task, the WebSocket, the heartbeat and the signals keep running meanwhile. An open is
+//! bounded by [`OPEN_DEADLINE`] and a close by [`CLOSE_DEADLINE`] on the core side too: past it
+//! the task is aborted, which drops the future (an abandoned open never leaves the device on, a
+//! dropped handle stops without blocking). A late open result is released, never used. Failed
+//! opens back off (`OPEN_BACKOFF_BASE` doubling up to `OPEN_BACKOFF_CAP`) before the device is
+//! touched again.
 //!
 //! **Logging without content.** The core has no logger: every open, refusal (by reason) and cut
 //! is counted in `Stats`; nothing about the audio or the transcript is kept here.
@@ -34,8 +37,8 @@ use crate::{config::Config, ipc::UserAct, queues, stats::Stats, time::sleep_unti
 use fogar_ports::{
     Support,
     audio::{
-        ActiveCapture, AudioChunk, AudioError, AudioFormat, AudioSource, MicPermission,
-        OPEN_BLOCK_MAX,
+        ActiveCapture, AudioChunk, AudioError, AudioFormat, AudioSource, CLOSE_MAX, MicPermission,
+        OPEN_MAX, OpenedCapture,
     },
     clock::{Clock, Mono},
     events::EventStream,
@@ -47,15 +50,14 @@ use tokio::{
     task::{AbortHandle, JoinSet},
 };
 
-/// **Issue #31.** Running the device calls on tokio's blocking pool is a temporary exception
-/// (review M2, see [`spawn_device_job`]) until the audio port is async in the adapter.
-///
 /// Core-side bound on one open (the adapter's own bound plus slack): past it the take is
-/// refused and the open's late result, if any, is released.
-pub(crate) const OPEN_DEADLINE: Duration =
-    OPEN_BLOCK_MAX.saturating_add(Duration::from_millis(500));
-/// How long shutdown waits for the device release before it leaves it to the blocking pool
-/// (the adapter bounds the drop itself by `DROP_BLOCK_MAX`).
+/// refused and the open is aborted (its late result, if any, is released).
+pub(crate) const OPEN_DEADLINE: Duration = OPEN_MAX.saturating_add(Duration::from_millis(500));
+/// Core-side bound on one close (the adapter's own bound plus slack): past it the close is
+/// aborted, which drops the handle (the device stops on its own, without blocking).
+pub(crate) const CLOSE_DEADLINE: Duration = CLOSE_MAX.saturating_add(Duration::from_millis(500));
+/// How long shutdown waits for the device closes before it aborts what is left (dropping a
+/// handle or an open never blocks and never leaves the device on).
 pub(crate) const RELEASE_WAIT_ON_STOP: Duration = Duration::from_millis(500);
 const OPEN_BACKOFF_BASE: Duration = Duration::from_millis(500);
 const OPEN_BACKOFF_CAP: Duration = Duration::from_secs(8);
@@ -135,17 +137,46 @@ fn permission_allows(query: Support, p: MicPermission) -> Result<(), CaptureRefu
     }
 }
 
-/// The ONLY spawn of blocking work in fogar-core. Review M2 (architecture owner's decision): a
-/// TEMPORARY exception to "no blocking work in core" until the audio port becomes async in the
-/// adapter (issue #31); then this function and its `allow` go away. Every device call of the
-/// two audio gates (open and drop of a capture here; open and drop of a playback in
-/// `playback.rs`, S2 3c) goes through here and nothing else may.
-#[allow(clippy::disallowed_methods)] // M2 exception, issue #31 (see above).
-pub(crate) fn spawn_device_job<T: Send + 'static>(
-    jobs: &mut JoinSet<T>,
-    job: impl FnOnce() -> T + Send + 'static,
-) -> AbortHandle {
-    jobs.spawn_blocking(job)
+/// The device closes in flight of one audio gate, each with its core-side deadline
+/// ([`CLOSE_DEADLINE`]). Shared by the capture and the playback gate.
+#[derive(Debug, Default)]
+/// Each entry: the close task, when it started, and whether it was already aborted (then it
+/// only waits to be reaped and no longer has a deadline: `next` must not wake for it again).
+pub(crate) struct Releases(Vec<(AbortHandle, Mono, bool)>);
+
+impl Releases {
+    pub(crate) fn push(&mut self, job: AbortHandle, now: Mono) {
+        self.0.push((job, now, false));
+    }
+    /// A job finished: `true` if it was one of the closes (now forgotten).
+    pub(crate) fn finished(&mut self, id: tokio::task::Id) -> bool {
+        let Some(i) = self.0.iter().position(|(j, ..)| j.id() == id) else {
+            return false;
+        };
+        self.0.swap_remove(i);
+        true
+    }
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+    /// When the oldest close runs out of time.
+    pub(crate) fn due(&self) -> Option<Mono> {
+        self.0
+            .iter()
+            .filter(|(.., aborted)| !aborted)
+            .map(|(_, since, _)| since.saturating_add(CLOSE_DEADLINE))
+            .min()
+    }
+    /// Aborts every close past its deadline; each comes back from the `JoinSet` as cancelled
+    /// (and is then [`Releases::finished`]).
+    pub(crate) fn abort_due(&mut self, now: Mono) {
+        for (job, since, aborted) in &mut self.0 {
+            if !*aborted && now >= since.saturating_add(CLOSE_DEADLINE) {
+                job.abort();
+                *aborted = true;
+            }
+        }
+    }
 }
 
 /// Why a take is being closed by something other than the person.
@@ -155,7 +186,7 @@ pub(crate) enum Cut {
     OwnerGone,
     /// The adapter ended the chunk stream (device lost, fatal error).
     DeviceEnded,
-    /// Nothing new heard for `capture_silence_cut`, or the gateway's second silence warning.
+    /// Nothing new heard for `capture_silence_cut`.
     Silence,
     /// `capture_safety_cut` reached.
     Safety,
@@ -188,14 +219,10 @@ pub(crate) type Owner = oneshot::Receiver<Infallible>;
 pub(crate) enum GateEvent {
     /// The device is open and the take is now open: the engine starts the utterance, publishes
     /// the recording view and only THEN answers `reply` (issue #26).
-    Opened {
-        reply: Reply,
-    },
+    Opened { reply: Reply },
     /// The open failed or timed out: answer the request.
-    Refused {
-        reply: Reply,
-        why: CaptureRefusal,
-    },
+    Refused { reply: Reply, why: CaptureRefusal },
+    /// A capture chunk of the open take: streamed to its dictation.
     Chunk(AudioChunk),
     /// The take must close (the engine calls [`CaptureGate::close`]).
     Cut(Cut),
@@ -212,11 +239,9 @@ pub(crate) struct Closed {
     pub(crate) gesture: CaptureGesture,
 }
 
-type Opened = (Box<dyn ActiveCapture>, EventStream<AudioChunk>);
-
-/// Result of a blocking device job.
+/// Result of a device job.
 enum Job {
-    Opened(Result<Opened, AudioError>),
+    Opened(Result<OpenedCapture, AudioError>),
     Released,
 }
 
@@ -230,8 +255,6 @@ struct OpenTake {
     heard_at: Mono,
     /// Last non-empty partial (only to tell a new one from a repeat).
     last_partial: String,
-    /// Gateway silence warnings (`status transcriber degraded` without a code) in this take.
-    silence_warnings: u8,
 }
 
 enum Take {
@@ -242,8 +265,8 @@ enum Take {
         gesture: CaptureGesture,
         since: Mono,
         /// `None` while a previous take's release still runs: the open starts when it ends
-        /// (the device is never opened while it is still closing). The handle aborts an open
-        /// that has not started yet when nobody waits for it any more (review B3).
+        /// (the device is never opened while it is still closing). The handle aborts the open
+        /// when nobody waits for it any more (review B3; the adapter abandons it, issue #31).
         job: Option<AbortHandle>,
     },
     Open(Box<OpenTake>),
@@ -270,12 +293,12 @@ pub(crate) struct CaptureGate {
     silence_cut: Duration,
     safety_cut: Duration,
     format: AudioFormat,
-    /// Blocking open/release jobs (`queues::CAPTURE_JOBS`).
+    /// Device open/close tasks (`queues::CAPTURE_JOBS`).
     jobs: JoinSet<Job>,
     /// Ids of the open jobs in flight (the current one, or a late one past its deadline).
     opens: Vec<tokio::task::Id>,
-    /// Release jobs in flight.
-    releasing: usize,
+    /// Close jobs in flight.
+    releasing: Releases,
     take: Take,
     open_failures: u32,
     retry_at: Option<Mono>,
@@ -308,7 +331,7 @@ impl CaptureGate {
             format: AudioFormat::mono(cfg.upload_rate_hz),
             jobs: JoinSet::new(),
             opens: Vec::new(),
-            releasing: 0,
+            releasing: Releases::default(),
             take: Take::Idle,
             open_failures: 0,
             retry_at: None,
@@ -334,7 +357,7 @@ impl CaptureGate {
         !matches!(self.take, Take::Idle) || self.opens.len() >= queues::CAPTURE_JOBS
     }
 
-    /// The consent point. Decides, and on success starts the device open off the runtime; the
+    /// The consent point. Decides, and on success starts the device open (a gate task); the
     /// answer comes later as [`GateEvent::Opened`] / [`GateEvent::Refused`]. On refusal `reply`
     /// is answered at once and nothing touches the device.
     pub(crate) fn start(
@@ -360,7 +383,7 @@ impl CaptureGate {
             return;
         }
         // Right after a take ended its release may still run: open once it is done.
-        let job = (self.releasing == 0).then(|| self.spawn_open());
+        let job = self.releasing.is_empty().then(|| self.spawn_open());
         self.take = Take::Opening {
             owner,
             reply,
@@ -371,11 +394,10 @@ impl CaptureGate {
     }
 
     fn spawn_open(&mut self) -> AbortHandle {
-        let mic = self.mic.clone();
+        // Called here (cheap; the permission is read now): only the wait runs in the task.
+        let open = self.mic.open(queues::MIC_CHUNKS);
         Stats::inc(&self.stats.capture_audio_jobs);
-        let handle = spawn_device_job(&mut self.jobs, move || {
-            Job::Opened(mic.open(queues::MIC_CHUNKS))
-        });
+        let handle = self.jobs.spawn(async move { Job::Opened(open.await) });
         self.opens.push(handle.id());
         handle
     }
@@ -437,19 +459,7 @@ impl CaptureGate {
         }
     }
 
-    /// A gateway silence warning (`status transcriber degraded`, no `code`) during the take.
-    /// `true` = the second one: cut now (the third makes the gateway close the session).
-    pub(crate) fn on_silence_warning(&mut self) -> bool {
-        match &mut self.take {
-            Take::Open(t) => {
-                t.silence_warnings = t.silence_warnings.saturating_add(1);
-                t.silence_warnings >= 2
-            }
-            _ => false,
-        }
-    }
-
-    /// Closes whatever take there is. An open take's device is released off the runtime and its
+    /// Closes whatever take there is. An open take's device is closed (a gate task) and its
     /// duration returned. A take still opening is abandoned (`opening` answers its request; the
     /// open's late result is released).
     pub(crate) fn close(&mut self, now: Mono, opening: CaptureRefusal) -> Option<Closed> {
@@ -457,8 +467,8 @@ impl CaptureGate {
             Take::Idle => None,
             Take::Opening { reply, job, .. } => {
                 // Abandoned before the device opened (review B2): counted, no backoff (a
-                // failure of the device is not what happened); an open not started yet is
-                // aborted, a running one is released when it comes back.
+                // failure of the device is not what happened); the open is aborted (a result
+                // that already arrived is released when it comes back).
                 if let Some(job) = job {
                     job.abort();
                 }
@@ -474,7 +484,7 @@ impl CaptureGate {
                     started,
                     ..
                 } = *t;
-                self.release(capture, stream);
+                self.release(capture, stream, now);
                 Some(Closed {
                     duration: now.saturating_since(started),
                     gesture,
@@ -483,19 +493,26 @@ impl CaptureGate {
         }
     }
 
-    /// Releases a device handle on the blocking pool. Never refused: a release must happen.
-    fn release(&mut self, capture: Box<dyn ActiveCapture>, stream: EventStream<AudioChunk>) {
+    /// Closes a device handle (a gate task, bounded by [`CLOSE_DEADLINE`]). Never refused: a
+    /// release must happen.
+    fn release(
+        &mut self,
+        capture: Box<dyn ActiveCapture>,
+        stream: EventStream<AudioChunk>,
+        now: Mono,
+    ) {
         drop(stream);
         Stats::inc(&self.stats.capture_audio_jobs);
-        self.releasing += 1;
-        spawn_device_job(&mut self.jobs, move || {
-            drop(capture);
+        let close = capture.close();
+        let job = self.jobs.spawn(async move {
+            close.await;
             Job::Released
         });
+        self.releasing.push(job, now);
     }
 
-    /// Next instant the gate must act by itself (open deadline, silence and safety cuts). One
-    /// timer per take, derived from its state.
+    /// Next instant the take must act by itself (open deadline, silence and safety cuts). One
+    /// timer per take, derived from its state (the close deadlines are `Releases::due`).
     fn deadline(&self) -> Option<(Mono, Cut)> {
         match &self.take {
             Take::Idle => None,
@@ -517,6 +534,10 @@ impl CaptureGate {
     /// polling a oneshot by `&mut`, a clock sleep).
     pub(crate) async fn next<C: Clock>(&mut self, clock: &C) -> GateEvent {
         let deadline = self.deadline();
+        let wake_at = [deadline.map(|(at, _)| at), self.releasing.due()]
+            .into_iter()
+            .flatten()
+            .min();
         let woke = {
             let (stream, owner) = match &mut self.take {
                 Take::Idle => (None, None),
@@ -532,7 +553,7 @@ impl CaptureGate {
                 biased;
                 Some(j) = jobs.join_next_with_id(), if !jobs.is_empty() => Woke::Job(j),
                 _ = async { if let Some(o) = owner { let _ = o.await; } }, if has_owner => Woke::OwnerGone,
-                () = sleep_until_opt(clock, deadline.map(|(at, _)| at)), if deadline.is_some() => Woke::Deadline,
+                () = sleep_until_opt(clock, wake_at), if wake_at.is_some() => Woke::Deadline,
                 c = async { match stream { Some(s) => s.next().await, None => None } }, if has_stream => Woke::Chunk(c),
                 p = async { match answer { Some(a) => a.next().await, None => None } }, if has_answer => Woke::Permission(p),
                 // Nothing to wait for (no take, no job, no prompt): idle until the engine's
@@ -551,8 +572,9 @@ impl CaptureGate {
                     GateEvent::Cut(Cut::OwnerGone)
                 }
                 Take::Opening { job, .. } => {
-                    // Nobody waits for this take any more (review B3): an open not started yet
-                    // is aborted; a running one is released when it comes back.
+                    // Nobody waits for this take any more (review B3): the open is aborted
+                    // (issue #31: the adapter abandons it); a result that already arrived is
+                    // released when it comes back.
                     if let Some(job) = job {
                         job.abort();
                     }
@@ -562,16 +584,27 @@ impl CaptureGate {
                 Take::Idle => GateEvent::Nothing,
             },
             Woke::Deadline => match (&self.take, deadline) {
+                // A close out of time: aborted, it comes back as a finished job.
+                _ if self.releasing.due().is_some_and(|t| now >= t)
+                    && deadline.is_none_or(|(at, _)| now < at) =>
+                {
+                    self.releasing.abort_due(now);
+                    GateEvent::Nothing
+                }
+                (_, Some((at, _))) if now < at => GateEvent::Nothing,
                 (Take::Open(_), Some((_, cut))) => GateEvent::Cut(cut),
                 (Take::Opening { .. }, _) => {
+                    self.releasing.abort_due(now);
                     let Take::Opening { reply, job, .. } =
                         std::mem::replace(&mut self.take, Take::Idle)
                     else {
                         return GateEvent::Nothing;
                     };
                     // Review B2: back off only if the device was actually being opened (not
-                    // while waiting for the previous release); counted either way.
-                    if job.is_some() {
+                    // while waiting for the previous release); counted either way. The open is
+                    // aborted (the adapter abandons it; a late result is released).
+                    if let Some(job) = job {
+                        job.abort();
                         self.open_failed(now);
                     }
                     self.count_refusal(CaptureRefusal::NoMicrophone);
@@ -620,11 +653,13 @@ impl CaptureGate {
             (Ok((_, Job::Opened(r))), _) => r.map_err(Some),
             // A panicking adapter during an open: a failed open.
             (Err(_), Some(_)) => Err(None),
-            // A release finished (or panicked: the handle is gone either way). A take waiting
-            // for it may open now.
+            // A close finished (or panicked, or was aborted past its deadline: the handle is
+            // gone either way). A take waiting for it may open now.
             (Ok((_, Job::Released)), _) | (Err(_), None) => {
-                self.releasing = self.releasing.saturating_sub(1);
-                if self.releasing > 0 || !matches!(self.take, Take::Opening { job: None, .. }) {
+                self.releasing.finished(id);
+                if !self.releasing.is_empty()
+                    || !matches!(self.take, Take::Opening { job: None, .. })
+                {
                     return GateEvent::Nothing;
                 }
                 // Review F3: the permission may have changed while waiting for the release.
@@ -653,7 +688,7 @@ impl CaptureGate {
         if !ours {
             // A late open nobody waits for: release it at once, never use it.
             if let Ok((capture, stream)) = result {
-                self.release(capture, stream);
+                self.release(capture, stream, now);
             }
             return GateEvent::Nothing;
         }
@@ -668,6 +703,15 @@ impl CaptureGate {
         };
         let (capture, stream) = match result {
             Ok(opened) => opened,
+            // The device is still stopping (e.g. the build of an open abandoned a moment ago):
+            // transient, an honest `Busy` without backoff (review M2 of #31).
+            Err(Some(AudioError::DeviceBusy)) => {
+                self.count_refusal(CaptureRefusal::Busy);
+                return GateEvent::Refused {
+                    reply,
+                    why: CaptureRefusal::Busy,
+                };
+            }
             Err(e) => {
                 self.open_failed(now);
                 let why = match e {
@@ -680,7 +724,7 @@ impl CaptureGate {
         };
         if capture.format() != self.format {
             // v1 uploads f32le 16 kHz mono only; the adapter must resample.
-            self.release(capture, stream);
+            self.release(capture, stream, now);
             self.open_failed(now);
             self.count_refusal(CaptureRefusal::NoMicrophone);
             return GateEvent::Refused {
@@ -693,7 +737,7 @@ impl CaptureGate {
         if reply.is_closed() || owner_gone {
             // The request was given up (and answered "busy"), or its connection left, while the
             // device opened: nobody would hear this take.
-            self.release(capture, stream);
+            self.release(capture, stream, now);
             Stats::inc(&self.stats.captures_discarded);
             return GateEvent::Nothing;
         }
@@ -708,23 +752,24 @@ impl CaptureGate {
             started: now,
             heard_at: now,
             last_partial: String::new(),
-            silence_warnings: 0,
         }));
         GateEvent::Opened { reply }
     }
 
-    /// Agent stop: closes any take and waits (bounded) for the device jobs, then leaves what is
-    /// still running to the blocking pool (each job is bounded by the adapter's own budget).
+    /// Agent stop: closes any take and waits (bounded) for the device jobs, then aborts what is
+    /// still running: a dropped open never leaves the device on and a dropped handle stops
+    /// without blocking (port contract, issue #31).
     pub(crate) async fn shutdown<C: Clock>(&mut self, clock: &C) {
         self.close(clock.now(), CaptureRefusal::NotReady);
         self.permission = None;
         let jobs = &mut self.jobs;
         let drained = crate::time::deadline(clock, RELEASE_WAIT_ON_STOP, async {
             while let Some(j) = jobs.join_next().await {
-                // A late open still releases its device, on the blocking pool.
+                // A late open still closes its device.
                 if let Ok(Job::Opened(Ok((capture, _stream)))) = j {
-                    spawn_device_job(jobs, move || {
-                        drop(capture);
+                    let close = capture.close();
+                    jobs.spawn(async move {
+                        close.await;
                         Job::Released
                     });
                 }
@@ -732,7 +777,7 @@ impl CaptureGate {
         })
         .await;
         if drained.is_none() {
-            self.jobs.detach_all();
+            self.jobs.abort_all();
         }
     }
 }
@@ -741,15 +786,8 @@ impl CaptureGate {
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::disallowed_methods)]
     use super::*;
-    use fogar_ports::{
-        audio::{AudioSourceCaps, MicPermission as P},
-        events::event_channel,
-    };
+    use fogar_ports::audio::MicPermission as P;
     use fogar_testkit::{FakeMic, TestClock};
-    use std::{
-        sync::{Mutex, mpsc as std_mpsc},
-        thread::ThreadId,
-    };
 
     const READY: Readiness = Readiness {
         link_ready: true,
@@ -866,127 +904,85 @@ mod tests {
         (owner_tx, answer)
     }
 
-    #[derive(Debug, Default)]
-    struct Seen {
-        open_thread: Option<ThreadId>,
-        drop_thread: Option<ThreadId>,
-    }
-
-    /// A microphone whose `open` blocks until the test lets it go (the macOS adapter may block
-    /// up to `OPEN_BLOCK_MAX`) and records the threads that open and drop it.
-    #[derive(Debug)]
-    struct BlockingMic {
-        release: Mutex<std_mpsc::Receiver<()>>,
-        seen: Arc<Mutex<Seen>>,
-    }
-
-    #[derive(Debug)]
-    struct SeenCapture(Arc<Mutex<Seen>>);
-
-    impl ActiveCapture for SeenCapture {
-        fn format(&self) -> AudioFormat {
-            AudioFormat::mono(16_000)
-        }
-    }
-
-    impl Drop for SeenCapture {
-        fn drop(&mut self) {
-            self.0.lock().unwrap().drop_thread = Some(std::thread::current().id());
-        }
-    }
-
-    impl AudioSource for BlockingMic {
-        fn capabilities(&self) -> AudioSourceCaps {
-            let mut c = AudioSourceCaps::NONE;
-            c.capture = Support::Native;
-            c.permission_query = Support::Native;
-            c
-        }
-        fn mic_permission(&self) -> P {
-            P::Granted
-        }
-        fn open(
-            &self,
-            capacity: std::num::NonZeroUsize,
-        ) -> Result<(Box<dyn ActiveCapture>, EventStream<AudioChunk>), AudioError> {
-            self.seen.lock().unwrap().open_thread = Some(std::thread::current().id());
-            // Blocks this thread like a slow CoreAudio start would.
-            let _ = self.release.lock().unwrap().recv();
-            let (_tx, rx) = event_channel(capacity);
-            Ok((Box::new(SeenCapture(self.seen.clone())), rx))
-        }
-    }
-
-    /// Issue #24: open and drop run off the async runtime. The test runs on a current-thread
-    /// runtime (like fogar-agentd): if `open` ran on it, the test task could never send the
-    /// release below and the gate would never answer.
-    #[tokio::test(flavor = "current_thread")]
-    async fn open_and_release_happen_off_the_runtime_thread() {
-        let runtime_thread = std::thread::current().id();
-        let (release_tx, release_rx) = std_mpsc::channel();
-        let seen = Arc::new(Mutex::new(Seen::default()));
-        let (mut g, stats) = gate(Arc::new(BlockingMic {
-            release: Mutex::new(release_rx),
-            seen: seen.clone(),
-        }));
+    /// Issue #31: the open and the close are awaited as gate tasks, in paused time, while the
+    /// gate (and the engine around it) keeps running.
+    #[tokio::test(start_paused = true)]
+    async fn open_and_close_are_awaited_as_gate_tasks() {
+        let mic = FakeMic::healthy()
+            .with_open_delay(Duration::from_secs(1))
+            .with_close_delay(Duration::from_millis(200));
+        let (mut g, stats) = gate(Arc::new(mic.clone()));
         let clock = TestClock::new();
+        let t0 = clock.now();
         let (_owner, mut answer) = start(&mut g, &clock).await;
-        // The runtime is free while the device opens: this task keeps running.
-        for _ in 0..10 {
-            tokio::task::yield_now().await;
-        }
+        tokio::task::yield_now().await;
         assert!(answer.try_recv().is_err(), "still opening");
-        release_tx.send(()).unwrap();
+        assert_eq!((mic.open_calls(), mic.opens()), (1, 0));
         match g.next(&clock).await {
             GateEvent::Opened { reply } => reply.send(Ok(())).unwrap(),
             other => panic!("{other:?}"),
         }
-        assert!(g.is_open());
+        assert_eq!(clock.now().saturating_since(t0), Duration::from_secs(1));
+        assert!(g.is_open() && mic.is_open());
         assert!(g.close(clock.now(), CaptureRefusal::Busy).is_some());
-        // The release job finishes on the blocking pool.
-        assert!(matches!(g.next(&clock).await, GateEvent::Nothing));
-        let seen = seen.lock().unwrap();
-        assert_ne!(seen.open_thread, Some(runtime_thread));
-        assert_ne!(seen.drop_thread, Some(runtime_thread));
-        assert!(seen.open_thread.is_some() && seen.drop_thread.is_some());
+        assert!(matches!(g.next(&clock).await, GateEvent::Nothing), "closed");
+        assert!(!mic.is_open());
+        assert_eq!(mic.closes(), 1);
         assert_eq!(stats.snapshot().capture_audio_jobs, 2);
     }
 
-    /// An open that outlives `OPEN_DEADLINE` is refused, backs off, and its late handle is
-    /// released (never used).
+    /// An open that outlives `OPEN_DEADLINE` is refused, backs off and is aborted: the device
+    /// is never switched on (issue #31; before, its late handle had to be released).
     #[tokio::test(start_paused = true)]
-    async fn a_late_open_is_refused_then_released_and_backs_off() {
-        let (release_tx, release_rx) = std_mpsc::channel();
-        let seen = Arc::new(Mutex::new(Seen::default()));
-        let (mut g, _) = gate(Arc::new(BlockingMic {
-            release: Mutex::new(release_rx),
-            seen: seen.clone(),
-        }));
+    async fn a_late_open_is_refused_aborted_and_backs_off() {
+        let mic = FakeMic::healthy().with_open_delay(OPEN_DEADLINE + Duration::from_secs(10));
+        let (mut g, _) = gate(Arc::new(mic.clone()));
         let clock = TestClock::new();
         let (_owner, _answer) = start(&mut g, &clock).await;
-        // A running blocking job stops tokio's auto-advance: move the paused clock by hand.
-        let (ev, ()) = tokio::join!(g.next(&clock), async {
-            tokio::task::yield_now().await;
-            tokio::time::advance(OPEN_DEADLINE + Duration::from_millis(1)).await;
-        });
-        match ev {
+        match g.next(&clock).await {
             GateEvent::Refused { why, .. } => assert_eq!(why, CaptureRefusal::NoMicrophone),
             other => panic!("{other:?}"),
         }
-        // Still busy while the stuck open runs; and backing off afterwards.
         let (_o, mut busy) = start(&mut g, &clock).await;
         assert_eq!(busy.try_recv().unwrap(), Err(CaptureRefusal::NoMicrophone));
-        release_tx.send(()).unwrap();
         assert!(
             matches!(g.next(&clock).await, GateEvent::Nothing),
-            "late open"
+            "the aborted open"
         );
-        assert!(
-            matches!(g.next(&clock).await, GateEvent::Nothing),
-            "released"
-        );
-        assert!(seen.lock().unwrap().drop_thread.is_some());
-        assert!(!g.is_open());
+        assert_eq!((mic.open_calls(), mic.opens()), (1, 0));
+        assert!(!mic.is_open() && !g.is_open() && !g.busy());
+    }
+
+    /// Issue #31: a close stuck past `CLOSE_DEADLINE` is aborted (its handle dropped, which
+    /// never blocks), and the take waiting for it opens then instead of waiting for good.
+    #[tokio::test(start_paused = true)]
+    async fn a_stuck_close_is_aborted_and_the_next_take_opens() {
+        let mic = FakeMic::healthy().with_close_delay(Duration::from_secs(3600));
+        let (mut g, _) = gate(Arc::new(mic.clone()));
+        let clock = TestClock::new();
+        let (_o1, _a1) = start(&mut g, &clock).await;
+        let GateEvent::Opened { reply } = g.next(&clock).await else {
+            panic!()
+        };
+        reply.send(Ok(())).unwrap();
+        let t0 = clock.now();
+        assert!(g.close(t0, CaptureRefusal::Busy).is_some());
+        let (_o2, mut a2) = start(&mut g, &clock).await;
+        assert!(a2.try_recv().is_err(), "waiting for the close");
+        let mut wakes = 0;
+        let opened = loop {
+            match g.next(&clock).await {
+                GateEvent::Nothing => wakes += 1,
+                GateEvent::Opened { reply } => break reply,
+                other => panic!("{other:?}"),
+            }
+        };
+        // Deadline (abort), the aborted close reaped: no spin on the aborted entry (review L1).
+        assert!(wakes <= 2, "next() woke {wakes} times");
+        opened.send(Ok(())).unwrap();
+        assert_eq!(clock.now().saturating_since(t0), CLOSE_DEADLINE);
+        assert_eq!((mic.opens(), mic.closes()), (2, 0));
+        assert!(g.is_open() && mic.is_open());
     }
 
     #[tokio::test(start_paused = true)]
@@ -1018,7 +1014,7 @@ mod tests {
         assert!(g.close(clock.now(), CaptureRefusal::Busy).is_some());
         assert!(
             matches!(g.next(&clock).await, GateEvent::Nothing),
-            "the release job"
+            "the close job"
         );
         assert!(!mic.is_open(), "the device is released");
         assert!(!g.is_active() && !g.busy());
@@ -1055,18 +1051,9 @@ mod tests {
         assert!(g.is_open() && mic.is_open());
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn the_second_silence_warning_cuts_and_cuts_never_send() {
-        let (mut g, _) = gate(Arc::new(FakeMic::healthy()));
-        let clock = TestClock::new();
-        assert!(!g.on_silence_warning(), "no take: nothing to cut");
-        let (_owner, _answer) = start(&mut g, &clock).await;
-        let GateEvent::Opened { reply } = g.next(&clock).await else {
-            panic!()
-        };
-        reply.send(Ok(())).unwrap();
-        assert!(!g.on_silence_warning());
-        assert!(g.on_silence_warning());
+    #[test]
+    fn automatic_cuts_never_send() {
+        // 5.0: the gateway's `degraded` no longer cuts; only the agent's own cuts remain.
         for cut in [Cut::Silence, Cut::Safety, Cut::DeviceEnded, Cut::OwnerGone] {
             assert_ne!(cut.then(), CaptureThen::Send, "{cut:?}");
         }
@@ -1086,22 +1073,34 @@ mod tests {
         assert!(!mic.is_open());
     }
 
-    /// Branch pinned: the connection leaves while `open` is still blocked, so the gate sees
-    /// `OwnerGone` first (abandons the take); the open's late result is then released.
-    #[tokio::test(flavor = "current_thread")]
+    /// Review M2 of #31: an open answered `DeviceBusy` (the device of an abandoned open still
+    /// stopping) is an honest `Busy`, with no backoff: the next press opens.
+    #[tokio::test(start_paused = true)]
+    async fn a_busy_device_is_refused_busy_without_backoff() {
+        let mic = FakeMic::healthy();
+        let (mut g, stats) = gate(Arc::new(mic.clone()));
+        let clock = TestClock::new();
+        mic.set_busy(true);
+        let (_o1, _a1) = start(&mut g, &clock).await;
+        match g.next(&clock).await {
+            GateEvent::Refused { why, .. } => assert_eq!(why, CaptureRefusal::Busy),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(stats.snapshot().captures_refused_busy, 1);
+        mic.set_busy(false);
+        let (_o2, _a2) = start(&mut g, &clock).await;
+        assert!(matches!(g.next(&clock).await, GateEvent::Opened { .. }));
+        assert!(mic.is_open());
+    }
+
+    /// The connection leaves while the open is still pending: the take is abandoned and the
+    /// open aborted, so the device is never switched on (review B3, issue #31).
+    #[tokio::test(start_paused = true)]
     async fn an_owner_gone_while_opening_never_records() {
-        let (release_tx, release_rx) = std_mpsc::channel();
-        let seen = Arc::new(Mutex::new(Seen::default()));
-        let (mut g, stats) = gate(Arc::new(BlockingMic {
-            release: Mutex::new(release_rx),
-            seen: seen.clone(),
-        }));
+        let mic = FakeMic::healthy().with_open_delay(Duration::from_secs(1));
+        let (mut g, stats) = gate(Arc::new(mic.clone()));
         let clock = TestClock::new();
         let (owner, _answer) = start(&mut g, &clock).await;
-        // The open is running (blocked in the device), so B3's abort cannot cancel it.
-        while seen.lock().unwrap().open_thread.is_none() {
-            std::thread::sleep(Duration::from_millis(1));
-        }
         drop(owner);
         assert!(
             matches!(g.next(&clock).await, GateEvent::Nothing),
@@ -1109,34 +1108,28 @@ mod tests {
         );
         assert!(!g.is_active());
         assert_eq!(stats.snapshot().captures_discarded, 1);
-        release_tx.send(()).unwrap();
         assert!(
             matches!(g.next(&clock).await, GateEvent::Nothing),
-            "late open"
+            "the aborted open"
         );
-        assert!(
-            matches!(g.next(&clock).await, GateEvent::Nothing),
-            "released"
-        );
-        assert!(seen.lock().unwrap().drop_thread.is_some());
-        assert!(!g.is_open() && !g.busy());
+        assert_eq!((mic.open_calls(), mic.opens()), (1, 0), "never switched on");
+        assert!(!mic.is_open() && !g.busy());
         assert_eq!(stats.snapshot().captures_opened, 0);
     }
 
     /// Branch pinned: the open already finished when the gate looks, and its connection is
-    /// gone: the job branch wins (biased) and the handle is released, never used.
-    #[tokio::test(flavor = "current_thread")]
+    /// gone: the job branch wins (biased) and the handle is closed, never used.
+    #[tokio::test(start_paused = true)]
     async fn an_open_finished_after_its_owner_left_is_released() {
         let mic = FakeMic::healthy();
         let (mut g, stats) = gate(Arc::new(mic.clone()));
         let clock = TestClock::new();
         let (owner, _answer) = start(&mut g, &clock).await;
         drop(owner);
-        // Let the blocking pool finish the (instant) open before the gate polls.
+        // Let the open task finish before the gate polls.
         while mic.opens() == 0 {
-            std::thread::sleep(Duration::from_millis(1));
+            tokio::task::yield_now().await;
         }
-        std::thread::sleep(Duration::from_millis(20));
         assert!(
             matches!(g.next(&clock).await, GateEvent::Nothing),
             "open done"

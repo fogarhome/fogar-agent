@@ -1,6 +1,7 @@
 //! Boot ledger for the crash-loop breaker (ADR-0003). Policy lives in `fogar_core::crashloop`;
 //! this file only persists lines `<unix_ms> start|clean|stable`, bounded to the policy retention.
 
+use crate::logfile::log;
 use crate::state_dir;
 use fogar_core::crashloop::{
     BootMode, BreakerPolicy, LedgerEntry, LedgerKind, evaluate, record_boot, retain,
@@ -73,7 +74,7 @@ impl Ledger {
         let out: String = retain(&entries, now, &policy).iter().map(render).collect();
         // The state dir itself was validated by the caller (state_dir::ensure_private_dir).
         if let Err(e) = state_dir::replace_private(&self.path, out.as_bytes()) {
-            eprintln!("fogar-agentd: boot ledger not writable ({e}); crash-loop breaker degraded");
+            log!("boot ledger not writable ({e}); crash-loop breaker degraded");
         }
         mode
     }
@@ -94,7 +95,7 @@ impl Ledger {
                 f.sync_all()
             });
         if let Err(e) = r {
-            eprintln!("fogar-agentd: boot ledger append failed: {e}");
+            log!("boot ledger append failed: {e}");
         }
     }
 

@@ -232,7 +232,11 @@ pub mod secret_store {
     /// Round trip, overwrite, delete-missing is Ok. Adapters backed by a real user store must be
     /// constructed on a TEST location (temp dir / test keychain service name).
     pub fn put_get_delete(s: &dyn SecretStore) {
-        for k in [SecretKey::GatewayClientKey, SecretKey::GatewayPairing] {
+        for k in [
+            SecretKey::GatewayClientKey,
+            SecretKey::GatewayPairing,
+            SecretKey::GatewayAccount,
+        ] {
             put_get_delete_one(s, k);
         }
     }
@@ -252,6 +256,15 @@ pub mod secret_store {
             r#"{"json":"record"}"#
         );
         assert!(s.get(a).unwrap().is_none());
+        // The account never clobbers the pairing record (S4: both may coexist during migration).
+        let c = SecretKey::GatewayAccount;
+        s.put(b, SecretString::from("pairing".to_owned())).unwrap();
+        s.put(c, SecretString::from("account".to_owned())).unwrap();
+        assert_eq!(s.get(b).unwrap().unwrap().expose_secret(), "pairing");
+        assert_eq!(s.get(c).unwrap().unwrap().expose_secret(), "account");
+        s.delete(c).unwrap();
+        assert!(s.get(c).unwrap().is_none());
+        assert_eq!(s.get(b).unwrap().unwrap().expose_secret(), "pairing");
         s.delete(b).unwrap();
     }
 
@@ -313,8 +326,9 @@ pub mod secret_store {
 }
 
 pub mod audio_source {
+    use super::audio_timing::{CLOSED_WITHIN, DROP_PROMPT, poll_once, retry_busy};
     use fogar_ports::audio::{AudioError, AudioSource, MicPermission};
-    use std::num::NonZeroUsize;
+    use std::{num::NonZeroUsize, time::Duration};
 
     pub fn caps_are_stable(a: &dyn AudioSource) {
         let c = a.capabilities();
@@ -339,14 +353,11 @@ pub mod audio_source {
         }
     }
 
-    /// Unsupported capture => `open` fails with `Unsupported`; supported => mono format and a
-    /// bounded stream of the requested capacity. A permission that is not `Granted`/`Unknown`
-    /// (denied, restricted or still undecided) => `PermissionDenied` without opening (no OS
-    /// prompt behind the core's back). `NoDevice` is valid (CI runners have no microphone).
-    /// Never panics, never prompts.
-    pub fn open_matches_caps(a: &dyn AudioSource) {
+    /// One open checked against the caps (see [`open_matches_caps`]); an opened capture is
+    /// closed again, within `CLOSE_MAX`.
+    async fn open_and_check(a: &dyn AudioSource) {
         let perm = a.mic_permission();
-        let r = a.open(NonZeroUsize::new(8).unwrap());
+        let r = retry_busy(|| a.open(NonZeroUsize::new(8).unwrap())).await;
         match (a.capabilities().capture.is_available(), r) {
             (false, Err(AudioError::Unsupported(_))) => {}
             (false, other) => panic!(
@@ -362,7 +373,9 @@ pub mod audio_source {
                 );
                 assert_eq!(cap.format().channels, 1, "the port delivers mono");
                 assert_eq!(stream.capacity(), 8);
-                drop(cap);
+                tokio::time::timeout(CLOSED_WITHIN, cap.close())
+                    .await
+                    .expect("close must resolve within CLOSE_MAX");
             }
             (true, Err(AudioError::PermissionDenied)) => {
                 assert!(
@@ -375,14 +388,28 @@ pub mod audio_source {
         }
     }
 
-    /// Dropping the capture closes its stream (the device stops; nothing keeps listening).
+    /// Unsupported capture => `open` fails with `Unsupported`; supported => mono format and a
+    /// bounded stream of the requested capacity. A permission that is not `Granted`/`Unknown`
+    /// (denied, restricted or still undecided) => `PermissionDenied` without opening (no OS
+    /// prompt behind the core's back). `NoDevice` is valid (CI runners have no microphone).
+    /// The open resolves within `OPEN_MAX` and the close within `CLOSE_MAX` (issue #31).
+    /// Never panics, never prompts.
+    pub fn open_matches_caps(a: &dyn AudioSource) {
+        crate::run_async(open_and_check(a));
+    }
+
+    /// Dropping the capture returns at once (never blocks: issue #31) and ends its stream (the
+    /// device stops; nothing keeps listening).
     pub fn drop_stops_capture(a: &dyn AudioSource) {
-        let Ok((cap, mut stream)) = a.open(NonZeroUsize::new(4).unwrap()) else {
-            return;
-        };
-        drop(cap);
         crate::run_async(async {
-            let end = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            let Ok((cap, mut stream)) = retry_busy(|| a.open(NonZeroUsize::new(4).unwrap())).await
+            else {
+                return;
+            };
+            let t0 = std::time::Instant::now();
+            drop(cap);
+            assert!(t0.elapsed() < DROP_PROMPT, "dropping a capture blocked");
+            let end = tokio::time::timeout(Duration::from_secs(2), async {
                 while stream.next().await.is_some() {}
             })
             .await;
@@ -390,6 +417,42 @@ pub mod audio_source {
                 end.is_ok(),
                 "the chunk stream did not end after the capture was dropped"
             );
+        });
+    }
+
+    /// `close` resolves within `CLOSE_MAX` and the chunk stream has ended by then.
+    pub fn close_stops_capture(a: &dyn AudioSource) {
+        crate::run_async(async {
+            let Ok((cap, mut stream)) = retry_busy(|| a.open(NonZeroUsize::new(4).unwrap())).await
+            else {
+                return;
+            };
+            tokio::time::timeout(CLOSED_WITHIN, cap.close())
+                .await
+                .expect("close must resolve within CLOSE_MAX");
+            let end = tokio::time::timeout(Duration::from_millis(200), async {
+                while stream.next().await.is_some() {}
+            })
+            .await;
+            assert!(end.is_ok(), "the chunk stream outlived the close");
+        });
+    }
+
+    /// Dropping an `open` future after its first poll (before it resolves, if it does not at
+    /// once) leaves nothing open: once the abandoned device had `CLOSE_MAX` to stop, a new open
+    /// behaves exactly as [`open_matches_caps`] says (no `DeviceBusy` left behind).
+    pub fn open_can_be_abandoned(a: &dyn AudioSource) {
+        crate::run_async(async {
+            let mut fut = a.open(NonZeroUsize::new(4).unwrap());
+            match poll_once(&mut fut).await {
+                Some(Ok((cap, _stream))) => drop(cap),
+                Some(Err(_)) => {}
+                None => {
+                    drop(fut);
+                    tokio::time::sleep(fogar_ports::audio::CLOSE_MAX).await;
+                }
+            }
+            open_and_check(a).await;
         });
     }
 
@@ -464,6 +527,14 @@ pub mod audio_source {
                     c::drop_stops_capture(&$make)
                 }
                 #[test]
+                fn close_stops_capture() {
+                    c::close_stops_capture(&$make)
+                }
+                #[test]
+                fn open_can_be_abandoned() {
+                    c::open_can_be_abandoned(&$make)
+                }
+                #[test]
                 fn unknown_only_without_a_permission_model() {
                     c::unknown_only_without_a_permission_model(&$make)
                 }
@@ -480,28 +551,95 @@ pub mod audio_source {
     }
 }
 
+/// Shared bounds of the audio clauses (issue #31).
+pub mod audio_timing {
+    use fogar_ports::audio::{AudioError, CLOSE_MAX, OPEN_MAX};
+    use std::{future::Future, pin::Pin, time::Duration};
+
+    /// Slack over the port bounds for loaded CI runners.
+    const SLACK: Duration = Duration::from_secs(1);
+    pub const OPENED_WITHIN: Duration = OPEN_MAX.saturating_add(SLACK);
+    pub const CLOSED_WITHIN: Duration = CLOSE_MAX.saturating_add(SLACK);
+    /// How long a parallel clause's abandoned device may keep its direction busy.
+    const BUSY_WITHIN: Duration = OPENED_WITHIN.saturating_add(CLOSED_WITHIN);
+    /// A drop only signals the device: it must come back far sooner than a close may take.
+    pub const DROP_PROMPT: Duration = Duration::from_millis(250);
+
+    /// One open within `OPEN_MAX`, retried while it fails with `DeviceBusy` for up to
+    /// `OPEN_MAX + CLOSE_MAX` (plus slack): another clause, running in parallel on the same real
+    /// device, may have just abandoned an open still inside the OS (up to `OPEN_MAX`) that then
+    /// has to stop (up to `CLOSE_MAX`); the port allows `DeviceBusy` until then.
+    pub async fn retry_busy<T>(
+        mut open: impl FnMut() -> Pin<Box<dyn Future<Output = Result<T, AudioError>> + Send>>,
+    ) -> Result<T, AudioError> {
+        let t0 = std::time::Instant::now();
+        loop {
+            let r = tokio::time::timeout(OPENED_WITHIN, open())
+                .await
+                .expect("open must resolve within OPEN_MAX");
+            match r {
+                Err(AudioError::DeviceBusy) if t0.elapsed() < BUSY_WITHIN => {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+                r => return r,
+            }
+        }
+    }
+
+    /// Polls `fut` exactly once: `Some` if it resolved on that poll.
+    pub async fn poll_once<T>(fut: &mut Pin<Box<dyn Future<Output = T> + Send>>) -> Option<T> {
+        std::future::poll_fn(|cx| {
+            std::task::Poll::Ready(match fut.as_mut().poll(cx) {
+                std::task::Poll::Ready(v) => Some(v),
+                std::task::Poll::Pending => None,
+            })
+        })
+        .await
+    }
+}
+
 pub mod audio_sink {
+    use super::audio_timing::{CLOSED_WITHIN, DROP_PROMPT, poll_once, retry_busy};
     use fogar_ports::audio::{ActivePlayback, AudioError, AudioFormat, AudioSink};
 
-    /// Issue #25: a fresh playback is alive; without `health` support `is_alive` is the default
-    /// `true`. Cheap: the core may call it before every `write`.
-    pub fn fresh_playback_is_alive(s: &dyn AudioSink) {
-        match s.open(AudioFormat::mono(24_000)) {
+    const F: AudioFormat = AudioFormat::mono(24_000);
+
+    /// Opens at 24 kHz within `OPEN_MAX`: `None` when playback is Unsupported (checked).
+    async fn open(s: &dyn AudioSink) -> Option<Box<dyn ActivePlayback>> {
+        match retry_busy(|| s.open(F)).await {
             Err(AudioError::Unsupported(_)) => {
                 assert!(!s.capabilities().playback.is_available());
                 assert!(
                     !s.capabilities().health.is_available(),
                     "health without playback"
                 );
+                None
             }
             Err(e) => panic!("open failed: {e}"),
             Ok(pb) => {
-                assert!(pb.is_alive(), "a fresh playback must be alive");
-                for _ in 0..1000 {
-                    assert!(pb.is_alive());
-                }
+                assert!(s.capabilities().playback.is_available());
+                Some(pb)
             }
         }
+    }
+
+    async fn close(pb: Box<dyn ActivePlayback>) {
+        tokio::time::timeout(CLOSED_WITHIN, pb.close())
+            .await
+            .expect("close must resolve within CLOSE_MAX");
+    }
+
+    /// Issue #25: a fresh playback is alive; without `health` support `is_alive` is the default
+    /// `true`. Cheap: the core may call it before every `write`.
+    pub fn fresh_playback_is_alive(s: &dyn AudioSink) {
+        crate::run_async(async {
+            let Some(pb) = open(s).await else { return };
+            assert!(pb.is_alive(), "a fresh playback must be alive");
+            for _ in 0..1000 {
+                assert!(pb.is_alive());
+            }
+            close(pb).await;
+        });
     }
 
     /// Issue #25: a playback that reports `!is_alive()` accepts nothing, queues nothing, and
@@ -524,30 +662,60 @@ pub mod audio_sink {
 
     /// `write` never blocks and never accepts more than offered; `stop` empties the queue.
     pub fn write_is_bounded_and_stop_flushes(s: &dyn AudioSink) {
-        match s.open(AudioFormat::mono(24_000)) {
-            Err(AudioError::Unsupported(_)) => assert!(!s.capabilities().playback.is_available()),
-            Err(e) => panic!("open failed: {e}"),
-            Ok(mut pb) => {
-                assert!(s.capabilities().playback.is_available());
-                let chunk = vec![0i16; 4800];
-                let mut total = 0usize;
-                for _ in 0..1000 {
-                    let n = pb.write(&chunk);
-                    assert!(n <= chunk.len());
-                    total += n;
-                    if n < chunk.len() {
-                        break;
-                    }
+        crate::run_async(async {
+            let Some(mut pb) = open(s).await else { return };
+            let chunk = vec![0i16; 4800];
+            let mut total = 0usize;
+            for _ in 0..1000 {
+                let n = pb.write(&chunk);
+                assert!(n <= chunk.len());
+                total += n;
+                if n < chunk.len() {
+                    break;
                 }
-                assert!(total > 0, "a fresh playback must accept some audio");
-                assert!(
-                    total < 1000 * chunk.len(),
-                    "playback buffer must be bounded"
-                );
-                pb.stop();
-                assert_eq!(pb.queued_samples(), 0);
             }
-        }
+            assert!(total > 0, "a fresh playback must accept some audio");
+            assert!(
+                total < 1000 * chunk.len(),
+                "playback buffer must be bounded"
+            );
+            pb.stop();
+            assert_eq!(pb.queued_samples(), 0);
+            close(pb).await;
+        });
+    }
+
+    /// Issue #31: `close` resolves within `CLOSE_MAX` and the output can be opened again right
+    /// after; dropping a playback instead returns at once (never blocks).
+    pub fn close_and_drop_release_the_output(s: &dyn AudioSink) {
+        crate::run_async(async {
+            let Some(pb) = open(s).await else { return };
+            close(pb).await;
+            let Some(pb) = open(s).await else { return };
+            assert!(pb.is_alive(), "a reopen after a close is alive");
+            let t0 = std::time::Instant::now();
+            drop(pb);
+            assert!(t0.elapsed() < DROP_PROMPT, "dropping a playback blocked");
+        });
+    }
+
+    /// Dropping an `open` future after its first poll leaves nothing open: once the abandoned
+    /// device had `CLOSE_MAX` to stop, a new open is alive.
+    pub fn open_can_be_abandoned(s: &dyn AudioSink) {
+        crate::run_async(async {
+            let mut fut = s.open(F);
+            match poll_once(&mut fut).await {
+                Some(Ok(pb)) => close(pb).await,
+                Some(Err(_)) => {}
+                None => {
+                    drop(fut);
+                    tokio::time::sleep(fogar_ports::audio::CLOSE_MAX).await;
+                }
+            }
+            let Some(pb) = open(s).await else { return };
+            assert!(pb.is_alive());
+            close(pb).await;
+        });
     }
 
     #[macro_export]
@@ -564,6 +732,14 @@ pub mod audio_sink {
                 #[test]
                 fn fresh_playback_is_alive() {
                     c::fresh_playback_is_alive(&$make)
+                }
+                #[test]
+                fn close_and_drop_release_the_output() {
+                    c::close_and_drop_release_the_output(&$make)
+                }
+                #[test]
+                fn open_can_be_abandoned() {
+                    c::open_can_be_abandoned(&$make)
                 }
             }
         };
@@ -621,16 +797,16 @@ pub mod gateway_link {
     //! Clauses run against a link and the address of a running mock gateway expecting
     //! `MockConfig::default().client_key`. `$make` builds `(link, mock_handle)` inside the
     //! runtime; the handle has `.addr() -> GatewayAddr` and `.control(Ctl) -> usize`.
-    use crate::gateway::{Ctl, MockConfig};
+    use crate::gateway::{Ctl, MockConfig, RouteLog};
     use fogar_ports::gateway::{
-        Frame, GatewayAddr, GatewayLink, LinkError, LinkEvent, LinkSession,
+        Frame, GatewayAddr, GatewayLink, LinkError, LinkEvent, LinkSession, WsRoute,
     };
     use fogar_proto::{ServerMsg, decode_server};
     use std::time::Duration;
 
     pub fn handshake() -> String {
         format!(
-            r#"{{"client_key":"{}","input_mode":"audio","output_mode":["audio","text"]}}"#,
+            r#"{{"token":"{}","protocol":5,"input_mode":"audio","output_mode":["audio","text"]}}"#,
             MockConfig::default().client_key
         )
     }
@@ -651,7 +827,7 @@ pub mod gateway_link {
     }
 
     pub async fn connects_and_gets_ready<L: GatewayLink>(link: &L, addr: &GatewayAddr) {
-        let mut s = link.connect(addr).await.expect("connect");
+        let mut s = link.connect(addr, WsRoute::Stream).await.expect("connect");
         s.send(Frame::Text(handshake())).await.unwrap();
         loop {
             match next_msg(&mut s).await {
@@ -664,11 +840,22 @@ pub mod gateway_link {
         s.close(1000, "").await.unwrap(); // idempotent
     }
 
+    /// `connect(addr, WsRoute::Stream)` reaches the stream route.
+    pub async fn stream_route_is_recorded<L: GatewayLink>(
+        link: &L,
+        addr: &GatewayAddr,
+        gw: &impl RouteLog,
+    ) {
+        let mut s = link.connect(addr, WsRoute::Stream).await.expect("connect");
+        assert_eq!(gw.routes_used().last(), Some(&WsRoute::Stream));
+        s.close(1000, "").await.unwrap();
+    }
+
     pub async fn oversized_frame_is_rejected_and_session_survives<L: GatewayLink>(
         link: &L,
         addr: &GatewayAddr,
     ) {
-        let mut s = link.connect(addr).await.unwrap();
+        let mut s = link.connect(addr, WsRoute::Stream).await.unwrap();
         let big = Frame::Binary(vec![0; s.max_frame() + 1]);
         assert!(matches!(s.send(big).await, Err(LinkError::TooLarge { .. })));
         s.send(Frame::Text(handshake())).await.unwrap();
@@ -684,7 +871,7 @@ pub mod gateway_link {
     /// idle nor while frames are streaming in (review code#8: the first version only cancelled
     /// while nothing was in flight, so a `recv` that loses a frame it already took passed).
     pub async fn recv_is_cancel_safe<L: GatewayLink>(link: &L, addr: &GatewayAddr) {
-        let mut s = link.connect(addr).await.unwrap();
+        let mut s = link.connect(addr, WsRoute::Stream).await.unwrap();
         s.send(Frame::Text(handshake())).await.unwrap();
         loop {
             if let ServerMsg::Ready(_) = next_msg(&mut s).await {
@@ -757,7 +944,7 @@ pub mod gateway_link {
         addr: &GatewayAddr,
         control: impl Fn(Ctl) -> usize,
     ) {
-        let mut s = link.connect(addr).await.unwrap();
+        let mut s = link.connect(addr, WsRoute::Stream).await.unwrap();
         s.send(Frame::Text(handshake())).await.unwrap();
         loop {
             if let ServerMsg::Ready(_) = next_msg(&mut s).await {
@@ -788,10 +975,25 @@ pub mod gateway_link {
     /// NET-1: clear text to a public address is refused before any byte is sent.
     pub async fn cleartext_to_public_ip_is_refused<L: GatewayLink>(link: &L) {
         let public = GatewayAddr::parse("203.0.113.7:8004").expect("addr");
-        let r = tokio::time::timeout(Duration::from_secs(1), link.connect(&public)).await;
+        let r = tokio::time::timeout(
+            Duration::from_secs(1),
+            link.connect(&public, WsRoute::Stream),
+        )
+        .await;
         assert!(
             matches!(r, Ok(Err(LinkError::NotConfigured))),
             "plain ws to a public IP must be NotConfigured at once"
+        );
+    }
+
+    /// Option B: the session carries the token, so plain ws to the home LAN is refused at once.
+    pub async fn secret_in_clear_to_lan_is_refused<L: GatewayLink>(link: &L) {
+        let lan = GatewayAddr::parse("192.168.1.50:8004").expect("addr");
+        let r =
+            tokio::time::timeout(Duration::from_secs(1), link.connect(&lan, WsRoute::Stream)).await;
+        assert!(
+            matches!(r, Ok(Err(LinkError::NotConfigured))),
+            "plain ws to a LAN IP must be NotConfigured at once"
         );
     }
 
@@ -799,9 +1001,9 @@ pub mod gateway_link {
     /// Whatever protocol generation the mock speaks (M19 4010, or 1008 + the old text), the
     /// close reaches the core intact and classifies as "re-pair".
     pub async fn bad_key_is_closed_as_repair<L: GatewayLink>(link: &L, addr: &GatewayAddr) {
-        let mut s = link.connect(addr).await.unwrap();
+        let mut s = link.connect(addr, WsRoute::Stream).await.unwrap();
         s.send(Frame::Text(
-            r#"{"client_key":"wrong","input_mode":"audio","output_mode":["audio"]}"#.into(),
+            r#"{"token":"wrong","protocol":5,"input_mode":"audio","output_mode":["audio"]}"#.into(),
         ))
         .await
         .unwrap();
@@ -824,8 +1026,25 @@ pub mod gateway_link {
         }
     }
 
+    /// A dictation connect reaches the gateway on `/speech/dictation`.
+    pub async fn route_selects_the_path<L: GatewayLink>(
+        link: &L,
+        gw: &impl RouteLog,
+        addr: &GatewayAddr,
+    ) {
+        let mut s = tokio::time::timeout(
+            Duration::from_secs(5),
+            link.connect(addr, WsRoute::Dictation),
+        )
+        .await
+        .expect("connect timed out")
+        .expect("connect");
+        assert_eq!(gw.routes_used().last(), Some(&WsRoute::Dictation));
+        s.close(1000, "").await.unwrap();
+    }
+
     /// `$make` must evaluate (inside the runtime) to `(link, gateway)` where `gateway` has
-    /// `.control(Ctl) -> usize`.
+    /// `.control(Ctl) -> usize` and implements `RouteLog`.
     #[macro_export]
     macro_rules! gateway_link_contract {
         ($make:expr) => {
@@ -838,6 +1057,13 @@ pub mod gateway_link {
                     $crate::run_async(async {
                         let (link, gw) = $make;
                         c::connects_and_gets_ready(&link, &gw.addr()).await
+                    })
+                }
+                #[test]
+                fn stream_route_is_recorded() {
+                    $crate::run_async(async {
+                        let (link, gw) = $make;
+                        c::stream_route_is_recorded(&link, &gw.addr(), &gw).await
                     })
                 }
                 #[test]
@@ -869,6 +1095,20 @@ pub mod gateway_link {
                     })
                 }
                 #[test]
+                fn secret_in_clear_to_lan_is_refused() {
+                    $crate::run_async(async {
+                        let (link, _gw) = $make;
+                        c::secret_in_clear_to_lan_is_refused(&link).await
+                    })
+                }
+                #[test]
+                fn route_selects_the_path() {
+                    $crate::run_async(async {
+                        let (link, gw) = $make;
+                        c::route_selects_the_path(&link, &gw, &gw.addr()).await
+                    })
+                }
+                #[test]
                 fn bad_key_is_closed_as_repair() {
                     $crate::run_async(async {
                         let (link, gw) = $make;
@@ -885,9 +1125,10 @@ pub mod ipc_server {
     //! yields a client speaking the adapter's wire format through [`IpcTestClient`].
     use fogar_ports::audio::MicPermission;
     use fogar_ports::ipc::{
-        CaptureGesture, CaptureThen, ConversationView, GatewayInfo, IpcConn, IpcRequest,
-        IpcResponse, IpcServer, LinkPhase, PairCode, PairFailure, PeerCheck, StatusReport,
-        TurnView, UserText,
+        ActionRefusal, CaptureGesture, CaptureThen, ConversationSummary, ConversationView,
+        GatewayInfo, IpcConn, IpcRequest, IpcResponse, IpcServer, LinkPhase, LoginFailure,
+        LoginForm, MessageState, MessageView, OlderPage, Password, PeerCheck, StatusReport,
+        TurnOutcome, TurnView, UserText, ViewEntry,
     };
     use std::{future::Future, time::Duration};
 
@@ -946,22 +1187,19 @@ pub mod ipc_server {
                     }
                     continue;
                 }
-                IpcRequest::Pair { code: None, .. } => {
-                    IpcResponse::PairFailed(PairFailure::BadCode)
-                }
-                IpcRequest::Pair {
-                    address,
-                    code: Some(c),
-                } => {
-                    assert_eq!(c.digits(), "482913", "code must cross the wire intact");
-                    IpcResponse::Paired(GatewayInfo::new(
-                        address,
-                        "gw".into(),
-                        "1".into(),
-                        "Mac".into(),
-                    ))
-                }
-                IpcRequest::Unpair => IpcResponse::Unpaired,
+                IpcRequest::Login(form) => match form.password {
+                    None => IpcResponse::LoginFailed(LoginFailure::BadCredentialsInput),
+                    Some(p) => {
+                        assert_eq!(p.expose(), PASSWORD, "password must cross the wire intact");
+                        IpcResponse::LoggedIn(Box::new(
+                            GatewayInfo::new(form.address, "gw".into(), "1".into(), "Mac".into())
+                                .with_user(form.username),
+                        ))
+                    }
+                },
+                IpcRequest::Logout => IpcResponse::LoggedOut {
+                    gateway_reached: true,
+                },
                 IpcRequest::Reconnect => IpcResponse::Reconnecting,
                 IpcRequest::SubscribeConversation => {
                     conn.send(IpcResponse::ConversationSubscribed)
@@ -972,9 +1210,21 @@ pub mod ipc_server {
                         .expect("push a near-limit view");
                     continue;
                 }
-                IpcRequest::SendText { text } => {
+                IpcRequest::SendText { text, interrupt } => {
                     assert_eq!(text.0, USER_TEXT, "user text must cross the wire intact");
-                    IpcResponse::TextAccepted
+                    if interrupt {
+                        IpcResponse::Withdrawn // tells the client the flag crossed (v7)
+                    } else {
+                        IpcResponse::TextAccepted
+                    }
+                }
+                IpcRequest::Withdraw { message_id } if message_id == "r-9" => {
+                    IpcResponse::Withdrawn
+                }
+                IpcRequest::LoadOlder { .. } => IpcResponse::OlderPage(Box::new(older())),
+                IpcRequest::SetNotifyDevice { on: true } => IpcResponse::NotifyDeviceSet,
+                IpcRequest::SetNotifyDevice { on: false } => {
+                    IpcResponse::ActionRefused(ActionRefusal::NotReady)
                 }
                 IpcRequest::CaptureStart {
                     gesture: CaptureGesture::Hold,
@@ -983,8 +1233,19 @@ pub mod ipc_server {
                     then: CaptureThen::Review,
                 } => IpcResponse::CaptureEnded,
                 IpcRequest::CancelTurn => IpcResponse::TurnCancelSent,
-                IpcRequest::TurnVisible { turn_id } if turn_id == "t-9" => {
-                    IpcResponse::TurnVisibleNoted
+                IpcRequest::ListConversations => {
+                    conn.send(IpcResponse::ListSubscribed).await.expect("send");
+                    conn.send(IpcResponse::Conversations(list()))
+                        .await
+                        .expect("push the list");
+                    continue;
+                }
+                IpcRequest::OpenConversation { id } if id == "c-9" => {
+                    IpcResponse::ConversationOpened
+                }
+                IpcRequest::NewConversation { agent: None } => IpcResponse::ConversationOpened,
+                IpcRequest::NewConversation { agent: Some(a) } if a == "cocina" => {
+                    IpcResponse::ActionRefused(ActionRefusal::AgentNotAllowed)
                 }
                 IpcRequest::RequestMicPermission => {
                     IpcResponse::MicPermission(MicPermission::NotDetermined)
@@ -1001,14 +1262,55 @@ pub mod ipc_server {
 
     /// A view whose frame is close to `MAX_FRAME_BYTES` but fits untouched.
     fn big_view() -> ConversationView {
+        let mut m = MessageView::default();
+        m.id = "r-9".into();
+        m.text = USER_TEXT.into();
+        m.mine = true;
+        m.state = MessageState::Pending;
         let mut t = TurnView::default();
         t.turn_id = "t-9".into();
-        t.mine = USER_TEXT.into();
+        t.by_name = Some("Cocina".into());
         t.reply = "x".repeat(60 * 1024);
         let mut v = ConversationView::default();
-        v.turns = vec![t];
+        v.id = Some("c-9".into());
+        v.entries = vec![ViewEntry::Message(m), ViewEntry::Turn(t)];
         v.live = "pon".into();
+        v.agents = vec!["main".into(), "cocina".into()];
+        v.default_agent = Some("main".into());
+        v.notify_device = Some(false);
+        v.has_older = true;
+        v.older_from = Some("h-0".into());
         v
+    }
+
+    /// IPC v7: an older page (history entries, user text with escapes).
+    fn older() -> OlderPage {
+        let mut m = MessageView::default();
+        m.text = USER_TEXT.into();
+        m.mine = true;
+        m.state = MessageState::Past;
+        m.history_id = Some("h-1".into());
+        let mut t = TurnView::default();
+        t.reply = USER_TEXT.into();
+        t.outcome = Some(TurnOutcome::Done);
+        t.history_id = Some("h-2".into());
+        let mut p = OlderPage::default();
+        p.conversation = "c-9".into();
+        p.entries = vec![ViewEntry::Message(m), ViewEntry::Turn(t)];
+        p.has_more = true;
+        p.next = Some("h-1".into());
+        p
+    }
+
+    /// IPC v6: the conversation list.
+    fn list() -> Vec<ConversationSummary> {
+        let mut c = ConversationSummary::default();
+        c.id = "c-9".into();
+        c.title = Some(USER_TEXT.into());
+        c.private = true;
+        c.last_turn_at = Some("2026-11-27T10:00:00Z".into());
+        c.running = true;
+        vec![c, ConversationSummary::default()]
     }
 
     /// IPC v4: every conversation request and answer crosses the adapter intact, including a
@@ -1031,8 +1333,42 @@ pub mod ipc_server {
                 (
                     IpcRequest::SendText {
                         text: UserText(USER_TEXT.into()),
+                        interrupt: false,
                     },
                     IpcResponse::TextAccepted,
+                ),
+                (
+                    IpcRequest::SendText {
+                        text: UserText(USER_TEXT.into()),
+                        interrupt: true,
+                    },
+                    IpcResponse::Withdrawn,
+                ),
+                (
+                    IpcRequest::Withdraw {
+                        message_id: "r-9".into(),
+                    },
+                    IpcResponse::Withdrawn,
+                ),
+                (
+                    IpcRequest::LoadOlder {
+                        before: Some("h-1".into()),
+                    },
+                    IpcResponse::OlderPage(Box::new(older())),
+                ),
+                (
+                    IpcRequest::SetNotifyDevice { on: true },
+                    IpcResponse::NotifyDeviceSet,
+                ),
+                (
+                    IpcRequest::SetNotifyDevice { on: false },
+                    IpcResponse::ActionRefused(ActionRefusal::NotReady),
+                ),
+                (
+                    IpcRequest::NewConversation {
+                        agent: Some("cocina".into()),
+                    },
+                    IpcResponse::ActionRefused(ActionRefusal::AgentNotAllowed),
                 ),
                 (
                     IpcRequest::CaptureStart {
@@ -1048,10 +1384,12 @@ pub mod ipc_server {
                 ),
                 (IpcRequest::CancelTurn, IpcResponse::TurnCancelSent),
                 (
-                    IpcRequest::TurnVisible {
-                        turn_id: "t-9".into(),
-                    },
-                    IpcResponse::TurnVisibleNoted,
+                    IpcRequest::OpenConversation { id: "c-9".into() },
+                    IpcResponse::ConversationOpened,
+                ),
+                (
+                    IpcRequest::NewConversation { agent: None },
+                    IpcResponse::ConversationOpened,
                 ),
                 (
                     IpcRequest::RequestMicPermission,
@@ -1060,6 +1398,11 @@ pub mod ipc_server {
             ] {
                 assert_eq!(c.request(req).await, Some(want));
             }
+            assert_eq!(
+                c.request(IpcRequest::ListConversations).await,
+                Some(IpcResponse::ListSubscribed)
+            );
+            assert_eq!(c.next().await, Some(IpcResponse::Conversations(list())));
             drop(c);
         };
         bounded(async { tokio::join!(serve_one(&server, 0), client) }).await;
@@ -1088,8 +1431,10 @@ pub mod ipc_server {
                 Some(IpcResponse::Status(report(1)))
             );
             assert_eq!(
-                c.request(IpcRequest::Unpair).await,
-                Some(IpcResponse::Unpaired)
+                c.request(IpcRequest::Logout).await,
+                Some(IpcResponse::LoggedOut {
+                    gateway_reached: true
+                })
             );
             assert_eq!(
                 c.request(IpcRequest::Reconnect).await,
@@ -1127,9 +1472,20 @@ pub mod ipc_server {
         bounded(async { tokio::join!(serve_one(&server, 3), client) }).await;
     }
 
-    /// The pairing code crosses the adapter intact; a typo arrives as `code: None` (decoded, not
-    /// dropped), so the core can answer `BadCode`.
-    pub async fn pair_request_crosses_intact<S, F, Fut, K>(server: S, connect: F)
+    /// Escapes, spaces and non-ASCII on purpose: nothing may trim or re-encode a password.
+    const PASSWORD: &str = " contraseña \"con\" \\ escapes ";
+
+    fn login(address: &str, password: &str) -> IpcRequest {
+        IpcRequest::Login(Box::new(LoginForm {
+            address: address.into(),
+            username: "sito".into(),
+            password: Password::parse(password),
+        }))
+    }
+
+    /// The password crosses the adapter intact; an empty one arrives as `password: None`
+    /// (decoded, not dropped), so the core can answer `BadCredentialsInput`.
+    pub async fn login_request_crosses_intact<S, F, Fut, K>(server: S, connect: F)
     where
         S: IpcServer,
         F: FnOnce() -> Fut,
@@ -1138,23 +1494,16 @@ pub mod ipc_server {
     {
         let client = async {
             let mut c = connect().await;
-            match c
-                .request(IpcRequest::Pair {
-                    address: "green-house:8004".into(),
-                    code: PairCode::parse("482 913"),
-                })
-                .await
-            {
-                Some(IpcResponse::Paired(g)) => assert_eq!(g.address, "green-house:8004"),
+            match c.request(login("green-house:8004", PASSWORD)).await {
+                Some(IpcResponse::LoggedIn(g)) => {
+                    assert_eq!(g.address, "green-house:8004");
+                    assert_eq!(g.user, "sito");
+                }
                 other => panic!("{other:?}"),
             }
             assert_eq!(
-                c.request(IpcRequest::Pair {
-                    address: "x".into(),
-                    code: None
-                })
-                .await,
-                Some(IpcResponse::PairFailed(PairFailure::BadCode))
+                c.request(login("x", "")).await,
+                Some(IpcResponse::LoginFailed(LoginFailure::BadCredentialsInput))
             );
             drop(c);
         };
@@ -1185,10 +1534,7 @@ pub mod ipc_server {
     {
         let (half_tx, half_rx) = tokio::sync::oneshot::channel::<()>();
         let (pushed_tx, pushed_rx) = tokio::sync::oneshot::channel::<()>();
-        let req = IpcRequest::Pair {
-            address: "green-house".into(),
-            code: PairCode::parse("482913"),
-        };
+        let req = req_clone();
         let serve = async {
             let (_peer, mut conn) = server.accept().await.expect("accept");
             half_rx.await.expect("half written");
@@ -1208,7 +1554,7 @@ pub mod ipc_server {
                 Ok(Some(r)) => assert_eq!(r, req_clone(), "cancel-safety: request corrupted"),
                 other => panic!("cancel-safety: request lost: {other:?}"),
             }
-            conn.send(IpcResponse::Unpaired).await.expect("send");
+            conn.send(IpcResponse::Subscribed).await.expect("send");
             // Keep the connection until the client read the reply.
             let _ = conn.recv().await;
         };
@@ -1219,17 +1565,14 @@ pub mod ipc_server {
             pushed_rx.await.expect("pushed");
             assert_eq!(c.next().await, Some(IpcResponse::Event(report(9))));
             c.send_half(&req, false).await;
-            assert_eq!(c.next().await, Some(IpcResponse::Unpaired));
+            assert_eq!(c.next().await, Some(IpcResponse::Subscribed));
             drop(c);
         };
         bounded(async { tokio::join!(serve, client) }).await;
     }
 
     fn req_clone() -> IpcRequest {
-        IpcRequest::Pair {
-            address: "green-house".into(),
-            code: PairCode::parse("482913"),
-        }
+        login("green-house", PASSWORD)
     }
 
     /// Dropping a pending `accept` must not lose the next connection.
@@ -1289,10 +1632,10 @@ pub mod ipc_server {
                     })
                 }
                 #[test]
-                fn pair_request_crosses_intact() {
+                fn login_request_crosses_intact() {
                     $crate::run_async(async {
                         let (server, connect) = $make;
-                        c::pair_request_crosses_intact(server, connect).await
+                        c::login_request_crosses_intact(server, connect).await
                     })
                 }
             }
@@ -1301,7 +1644,9 @@ pub mod ipc_server {
 }
 
 pub mod tailnet {
-    use fogar_ports::tailnet::{MAX_TAILNET_PEERS, TailnetError, TailnetPeers, is_tailnet_ip};
+    use fogar_ports::tailnet::{
+        MAX_TAILNET_PEERS, TailnetError, TailnetPeers, is_tailnet_ip, tailnet_dns_name,
+    };
     use std::time::Duration;
 
     async fn bounded<F: std::future::Future>(f: F) -> F::Output {
@@ -1310,18 +1655,25 @@ pub mod tailnet {
             .expect("tailnet clause timed out")
     }
 
-    /// Unsupported answers `Unavailable`; any list is bounded, unique and tailnet-only.
+    /// Unsupported answers `Unavailable`; any list is bounded, unique and tailnet-only. Names
+    /// need no adapter check: `TailnetPeer::new` is the only constructor and keeps only clean
+    /// `.ts.net` hostnames, so the type is the guard (the name assert below is a tripwire for a
+    /// future second constructor, it cannot fail today).
     pub async fn answer_matches_caps_and_bounds<T: TailnetPeers>(t: &T) {
         let caps = t.capabilities();
         let r = bounded(t.peers()).await;
         if !caps.is_available() {
             assert_eq!(r, Err(TailnetError::Unavailable));
         }
-        if let Ok(ips) = r {
-            assert!(ips.len() <= MAX_TAILNET_PEERS, "{} peers", ips.len());
+        if let Ok(peers) = r {
+            assert!(peers.len() <= MAX_TAILNET_PEERS, "{} peers", peers.len());
+            let ips: Vec<_> = peers.iter().map(|p| p.ip()).collect();
             assert!(ips.iter().all(|ip| is_tailnet_ip(*ip)), "{ips:?}");
             let unique: std::collections::BTreeSet<_> = ips.iter().collect();
             assert_eq!(unique.len(), ips.len(), "duplicates: {ips:?}");
+            for name in peers.iter().filter_map(|p| p.dns_name()) {
+                assert_eq!(tailnet_dns_name(name).as_deref(), Some(name), "{name:?}");
+            }
         }
         assert_eq!(caps, t.capabilities(), "caps must not change");
     }
@@ -1359,9 +1711,12 @@ pub mod gateway_http {
     use crate::gateway::HttpRoutes;
     use fogar_ports::{
         gateway::GatewayAddr,
-        gateway_http::{GatewayHttp, HttpCall, HttpError, MAX_BODY_BYTES},
+        gateway_http::{
+            GatewayHttp, HttpCall, HttpError, MAX_BODY_BYTES, MAX_LIST_BODY_BYTES, PathId,
+            SYSTEM_STATE_MAX_BODY_BYTES,
+        },
     };
-    use secrecy::zeroize::Zeroizing;
+    use secrecy::{SecretString, zeroize::Zeroizing};
     use std::time::Duration;
 
     const WK: HttpCall = HttpCall::WellKnown;
@@ -1377,8 +1732,10 @@ pub mod gateway_http {
         addr: &GatewayAddr,
         routes: &HttpRoutes,
     ) {
-        routes.set("GET", WK.path(), 200, r#"{"service":"fogar-gateway"}"#);
-        let r = bounded(h.get(addr, WK)).await.expect("get");
+        routes.set("GET", &WK.path(), 200, r#"{"service":"fogar-gateway"}"#);
+        let r = bounded(h.request(addr, &WK, None, None))
+            .await
+            .expect("get");
         assert_eq!(r.status, 200);
         assert_eq!(&r.body[..], br#"{"service":"fogar-gateway"}"#);
         assert!(
@@ -1388,7 +1745,7 @@ pub mod gateway_http {
         let seen = routes.seen();
         assert_eq!(
             (seen[0].method.as_str(), seen[0].path.as_str()),
-            ("GET", WK.path())
+            ("GET", WK.path().as_str())
         );
     }
 
@@ -1397,20 +1754,22 @@ pub mod gateway_http {
         addr: &GatewayAddr,
         routes: &HttpRoutes,
     ) {
-        routes.set("POST", "/pair", 201, r#"{"client_key":"k"}"#);
-        let body = br#"{"code":"482913"}"#.to_vec();
-        let r = bounded(h.post_json(addr, HttpCall::Pair, Zeroizing::new(body.clone())))
-            .await
-            .expect("post");
-        assert_eq!(
-            (r.status, &r.body[..]),
-            (201, &br#"{"client_key":"k"}"#[..])
-        );
+        routes.set("POST", "/auth/login", 201, r#"{"token":"k"}"#);
+        let body = br#"{"username":"u","password":"p"}"#.to_vec();
+        let r = bounded(h.request(
+            addr,
+            &HttpCall::Login,
+            None,
+            Some(Zeroizing::new(body.clone())),
+        ))
+        .await
+        .expect("post");
+        assert_eq!((r.status, &r.body[..]), (201, &br#"{"token":"k"}"#[..]));
         let seen = routes.seen();
         let last = seen.last().expect("request seen");
         assert_eq!(
             (last.method.as_str(), last.path.as_str()),
-            ("POST", "/pair")
+            ("POST", "/auth/login")
         );
         assert_eq!(last.body, body);
         assert!(
@@ -1420,8 +1779,7 @@ pub mod gateway_http {
         );
     }
 
-    /// 4xx/5xx are replies (the core reads `detail`), not transport errors; a GET of `/pair`
-    /// is refused locally.
+    /// 4xx/5xx are replies (the core reads `detail`), not transport errors.
     pub async fn error_statuses_are_replies<H: GatewayHttp>(
         h: &H,
         addr: &GatewayAddr,
@@ -1429,22 +1787,23 @@ pub mod gateway_http {
     ) {
         routes.set(
             "POST",
-            "/pair",
+            "/auth/login",
             400,
             r#"{"detail":"invalid or expired code"}"#,
         );
-        let r = bounded(h.post_json(addr, HttpCall::Pair, Zeroizing::new(b"{}".to_vec())))
-            .await
-            .expect("400 is a reply");
+        let r = bounded(h.request(
+            addr,
+            &HttpCall::Login,
+            None,
+            Some(Zeroizing::new(b"{}".to_vec())),
+        ))
+        .await
+        .expect("400 is a reply");
         assert_eq!(r.status, 400);
-        let r = bounded(h.get(addr, HttpCall::WellKnownLegacy))
+        let r = bounded(h.request(addr, &HttpCall::WellKnownLegacy, None, None))
             .await
             .expect("404 reply");
         assert_eq!(r.status, 404);
-        assert!(matches!(
-            bounded(h.get(addr, HttpCall::Pair)).await,
-            Err(HttpError::Refused)
-        ));
     }
 
     pub async fn oversized_body_is_refused<H: GatewayHttp>(
@@ -1452,16 +1811,16 @@ pub mod gateway_http {
         addr: &GatewayAddr,
         routes: &HttpRoutes,
     ) {
-        routes.set("GET", WK.path(), 200, vec![b' '; MAX_BODY_BYTES + 1]);
+        routes.set("GET", &WK.path(), 200, vec![b' '; MAX_BODY_BYTES + 1]);
         assert!(matches!(
-            bounded(h.get(addr, WK)).await,
+            bounded(h.request(addr, &WK, None, None)).await,
             Err(HttpError::TooLarge { .. })
         ));
         // A lying Content-Length + an endless body: refused once the limit is crossed, not
         // after buffering it all (the 5 s bound would fire first).
-        routes.set_endless("GET", WK.path());
+        routes.set_endless("GET", WK.path().as_str());
         assert!(matches!(
-            bounded(h.get(addr, WK)).await,
+            bounded(h.request(addr, &WK, None, None)).await,
             Err(HttpError::TooLarge { .. })
         ));
     }
@@ -1469,17 +1828,43 @@ pub mod gateway_http {
     /// NET-1: clear text to a public address is refused before any byte is sent.
     pub async fn cleartext_to_public_ip_is_refused<H: GatewayHttp>(h: &H) {
         let public = GatewayAddr::parse("203.0.113.7:8004").expect("addr");
-        let t = tokio::time::timeout(Duration::from_secs(1), h.get(&public, WK)).await;
+        let t =
+            tokio::time::timeout(Duration::from_secs(1), h.request(&public, &WK, None, None)).await;
         assert!(
             matches!(t, Ok(Err(HttpError::Refused))),
             "plain http to a public IP must be Refused at once"
         );
         let t = tokio::time::timeout(
             Duration::from_secs(1),
-            h.post_json(&public, HttpCall::Pair, Zeroizing::new(b"{}".to_vec())),
+            h.request(
+                &public,
+                &HttpCall::Login,
+                None,
+                Some(Zeroizing::new(b"{}".to_vec())),
+            ),
         )
         .await;
         assert!(matches!(t, Ok(Err(HttpError::Refused))));
+    }
+
+    /// Option B: a call carrying a secret (here the login password) in plain http to the home
+    /// LAN is refused before any byte is sent.
+    pub async fn secret_in_clear_to_lan_is_refused<H: GatewayHttp>(h: &H) {
+        let lan = GatewayAddr::parse("192.168.1.50:8004").expect("addr");
+        let t = tokio::time::timeout(
+            Duration::from_secs(1),
+            h.request(
+                &lan,
+                &HttpCall::Login,
+                None,
+                Some(Zeroizing::new(b"{}".to_vec())),
+            ),
+        )
+        .await;
+        assert!(
+            matches!(t, Ok(Err(HttpError::Refused))),
+            "plain http login to a LAN IP must be Refused at once"
+        );
     }
 
     /// A redirect could move the key exchange elsewhere: it is returned, never followed.
@@ -1488,17 +1873,22 @@ pub mod gateway_http {
         addr: &GatewayAddr,
         routes: &HttpRoutes,
     ) {
-        routes.set_redirect("POST", "/pair", "http://evil.example/pair");
-        let r = bounded(h.post_json(addr, HttpCall::Pair, Zeroizing::new(b"{}".to_vec())))
-            .await
-            .expect("redirect reply");
+        routes.set_redirect("POST", "/auth/login", "http://evil.example/auth/login");
+        let r = bounded(h.request(
+            addr,
+            &HttpCall::Login,
+            None,
+            Some(Zeroizing::new(b"{}".to_vec())),
+        ))
+        .await
+        .expect("redirect reply");
         assert_eq!(r.status, 302);
         assert_eq!(routes.seen().len(), 1);
     }
 
     pub async fn unreachable_is_reported<H: GatewayHttp>(h: &H, dead: &GatewayAddr) {
         assert!(matches!(
-            bounded(h.get(dead, WK)).await,
+            bounded(h.request(dead, &WK, None, None)).await,
             Err(HttpError::Unreachable)
         ));
     }
@@ -1510,19 +1900,21 @@ pub mod gateway_http {
         addr: &GatewayAddr,
         routes: &HttpRoutes,
     ) {
-        routes.set("GET", WK.path(), 200, "{}");
+        routes.set("GET", &WK.path(), 200, "{}");
         for _ in 0..5 {
-            let mut f = std::pin::pin!(h.get(addr, WK));
+            let wk = WK;
+            let mut f = std::pin::pin!(h.request(addr, &wk, None, None));
             std::future::poll_fn(|cx| {
                 let _ = f.as_mut().poll(cx);
                 std::task::Poll::Ready(())
             })
             .await;
         }
-        routes.set_delayed("POST", "/pair", 201, "{}", Duration::from_millis(500));
+        routes.set_delayed("POST", "/auth/login", 201, "{}", Duration::from_millis(500));
         let before = routes.seen().len();
         {
-            let call = h.post_json(addr, HttpCall::Pair, Zeroizing::new(b"{}".to_vec()));
+            let login = HttpCall::Login;
+            let call = h.request(addr, &login, None, Some(Zeroizing::new(b"{}".to_vec())));
             let wait_seen = async {
                 while routes.seen().len() == before {
                     tokio::time::sleep(Duration::from_millis(2)).await;
@@ -1533,8 +1925,171 @@ pub mod gateway_http {
                 () = bounded(wait_seen) => {}
             }
         }
-        let r = bounded(h.get(addr, WK)).await.expect("get after cancels");
+        let r = bounded(h.request(addr, &WK, None, None))
+            .await
+            .expect("get after cancels");
         assert_eq!((r.status, &r.body[..]), (200, &b"{}"[..]));
+    }
+
+    pub async fn bearer_and_method_reach_the_server<H: GatewayHttp>(
+        h: &H,
+        addr: &GatewayAddr,
+        routes: &HttpRoutes,
+    ) {
+        routes.set("DELETE", "/conversations/c1/messages/m9", 204, "");
+        let tok = SecretString::from("tok-123");
+        let call = HttpCall::Withdraw {
+            id: PathId::new("c1").unwrap(),
+            message: PathId::new("m9").unwrap(),
+        };
+        let r = bounded(h.request(addr, &call, Some(&tok), None))
+            .await
+            .expect("delete");
+        assert_eq!(r.status, 204);
+        let last = routes.seen().pop().unwrap();
+        assert_eq!(
+            (last.method.as_str(), last.path.as_str()),
+            ("DELETE", "/conversations/c1/messages/m9")
+        );
+        assert_eq!(last.authorization.as_deref(), Some("Bearer tok-123"));
+    }
+
+    pub async fn bad_token_is_refused<H: GatewayHttp>(
+        h: &H,
+        addr: &GatewayAddr,
+        routes: &HttpRoutes,
+    ) {
+        for t in ["a\r\nX-Evil: 1", "a b", "", "a\x7fb", "tök", "\n"] {
+            let r =
+                bounded(h.request(addr, &HttpCall::Me, Some(&SecretString::from(t)), None)).await;
+            assert!(matches!(r, Err(HttpError::Refused)), "{t:?}");
+        }
+        assert!(matches!(
+            bounded(h.request(addr, &HttpCall::Me, None, None)).await,
+            Err(HttpError::Refused)
+        ));
+        // A token never rides on an unauthenticated call (discovery would leak it).
+        let tok = SecretString::from("tok-123");
+        let r = bounded(h.request(addr, &HttpCall::WellKnown, Some(&tok), None)).await;
+        assert!(matches!(r, Err(HttpError::Refused)), "token on WellKnown");
+        assert!(routes.seen().is_empty(), "nothing reached the wire");
+    }
+
+    pub async fn list_body_limit_is_larger<H: GatewayHttp>(
+        h: &H,
+        addr: &GatewayAddr,
+        routes: &HttpRoutes,
+    ) {
+        let tok = SecretString::from("t");
+        let list = HttpCall::ListConversations;
+        routes.set(
+            "GET",
+            "/conversations",
+            200,
+            vec![b' '; MAX_LIST_BODY_BYTES],
+        );
+        assert!(
+            bounded(h.request(addr, &list, Some(&tok), None))
+                .await
+                .is_ok()
+        );
+        routes.set(
+            "GET",
+            "/conversations",
+            200,
+            vec![b' '; MAX_LIST_BODY_BYTES + 1],
+        );
+        assert!(matches!(
+            bounded(h.request(addr, &list, Some(&tok), None)).await,
+            Err(HttpError::TooLarge { .. })
+        ));
+        routes.set("GET", "/auth/me", 200, vec![b' '; MAX_BODY_BYTES + 1]);
+        assert!(matches!(
+            bounded(h.request(addr, &HttpCall::Me, Some(&tok), None)).await,
+            Err(HttpError::TooLarge { .. })
+        ));
+        // `/system/state` rides in one IPC frame: its cap is below the list cap.
+        routes.set(
+            "GET",
+            "/system/state",
+            200,
+            vec![b' '; SYSTEM_STATE_MAX_BODY_BYTES],
+        );
+        assert!(
+            bounded(h.request(addr, &HttpCall::SystemState, Some(&tok), None))
+                .await
+                .is_ok()
+        );
+        routes.set(
+            "GET",
+            "/system/state",
+            200,
+            vec![b' '; SYSTEM_STATE_MAX_BODY_BYTES + 1],
+        );
+        assert!(matches!(
+            bounded(h.request(addr, &HttpCall::SystemState, Some(&tok), None)).await,
+            Err(HttpError::TooLarge { .. })
+        ));
+    }
+
+    pub async fn chunked_reply_is_decoded_and_bounded<H: GatewayHttp>(
+        h: &H,
+        addr: &GatewayAddr,
+        routes: &HttpRoutes,
+    ) {
+        let tok = SecretString::from("t");
+        routes.set_chunked(
+            "GET",
+            "/auth/me",
+            200,
+            vec![b"{\"a\":".to_vec(), b"1}".to_vec()],
+        );
+        let r = bounded(h.request(addr, &HttpCall::Me, Some(&tok), None))
+            .await
+            .expect("chunked");
+        assert_eq!(&r.body[..], b"{\"a\":1}");
+        routes.set_chunked("GET", "/auth/me", 200, vec![vec![b' '; MAX_BODY_BYTES]; 2]);
+        assert!(matches!(
+            bounded(h.request(addr, &HttpCall::Me, Some(&tok), None)).await,
+            Err(HttpError::TooLarge { .. })
+        ));
+    }
+
+    pub async fn stream_calls_are_refused_here<H: GatewayHttp>(
+        h: &H,
+        addr: &GatewayAddr,
+        routes: &HttpRoutes,
+    ) {
+        let r = bounded(h.request(
+            addr,
+            &HttpCall::Events { audio: false },
+            Some(&SecretString::from("t")),
+            None,
+        ))
+        .await;
+        assert!(matches!(r, Err(HttpError::Refused)));
+        assert!(routes.seen().is_empty(), "nothing reached the wire");
+    }
+
+    /// A query string goes out with the path (`?limit=&before=`).
+    pub async fn query_reaches_the_server<H: GatewayHttp>(
+        h: &H,
+        addr: &GatewayAddr,
+        routes: &HttpRoutes,
+    ) {
+        let call = HttpCall::GetMessages {
+            id: PathId::new("c1").unwrap(),
+            before: Some(PathId::new("m5").unwrap()),
+            limit: 50,
+        };
+        let tok = SecretString::from("t");
+        // Unrouted: a 404 is fine, only what the server saw matters.
+        bounded(h.request(addr, &call, Some(&tok), None))
+            .await
+            .expect("query");
+        let seen = routes.seen().pop().unwrap();
+        assert!(seen.path.ends_with("?limit=50&before=m5"), "{}", seen.path);
+        assert!(seen.path.starts_with("/conversations/c1/messages?"));
     }
 
     #[macro_export]
@@ -1594,10 +2149,379 @@ pub mod gateway_http {
                     })
                 }
                 #[test]
+                fn secret_in_clear_to_lan_is_refused() {
+                    $crate::run_async(async {
+                        let (h, _s) = $make;
+                        c::secret_in_clear_to_lan_is_refused(&h).await
+                    })
+                }
+                #[test]
                 fn cancelled_call_leaves_adapter_usable() {
                     $crate::run_async(async {
                         let (h, s) = $make;
                         c::cancelled_call_leaves_adapter_usable(&h, &s.addr(), &s.routes()).await
+                    })
+                }
+                #[test]
+                fn bearer_and_method_reach_the_server() {
+                    $crate::run_async(async {
+                        let (h, s) = $make;
+                        c::bearer_and_method_reach_the_server(&h, &s.addr(), &s.routes()).await
+                    })
+                }
+                #[test]
+                fn bad_token_is_refused() {
+                    $crate::run_async(async {
+                        let (h, s) = $make;
+                        c::bad_token_is_refused(&h, &s.addr(), &s.routes()).await
+                    })
+                }
+                #[test]
+                fn list_body_limit_is_larger() {
+                    $crate::run_async(async {
+                        let (h, s) = $make;
+                        c::list_body_limit_is_larger(&h, &s.addr(), &s.routes()).await
+                    })
+                }
+                #[test]
+                fn chunked_reply_is_decoded_and_bounded() {
+                    $crate::run_async(async {
+                        let (h, s) = $make;
+                        c::chunked_reply_is_decoded_and_bounded(&h, &s.addr(), &s.routes()).await
+                    })
+                }
+                #[test]
+                fn stream_calls_are_refused_here() {
+                    $crate::run_async(async {
+                        let (h, s) = $make;
+                        c::stream_calls_are_refused_here(&h, &s.addr(), &s.routes()).await
+                    })
+                }
+                #[test]
+                fn query_reaches_the_server() {
+                    $crate::run_async(async {
+                        let (h, s) = $make;
+                        c::query_reaches_the_server(&h, &s.addr(), &s.routes()).await
+                    })
+                }
+            }
+        };
+    }
+}
+
+pub mod gateway_stream {
+    //! `GatewayHttp::open_stream` (SSE `/events` and the `…/speech` PCM). Same `$make` as
+    //! `gateway_http`. Streams carry bytes only; nothing is lost under backpressure or
+    //! cancellation, and dropping the body closes the connection.
+    use crate::gateway::{HttpRoutes, StreamStep};
+    use fogar_ports::{
+        gateway::GatewayAddr,
+        gateway_http::{GatewayHttp, HttpCall, HttpError, MAX_CHUNK_BYTES, PathId, ResponseBody},
+    };
+    use secrecy::SecretString;
+    use std::time::Duration;
+
+    const EVENTS: HttpCall = HttpCall::Events { audio: false };
+
+    async fn bounded<F: std::future::Future>(f: F) -> F::Output {
+        tokio::time::timeout(Duration::from_secs(5), f)
+            .await
+            .expect("stream clause timed out")
+    }
+
+    /// For the 1 MiB clauses.
+    async fn bounded_long<F: std::future::Future>(f: F) -> F::Output {
+        tokio::time::timeout(Duration::from_secs(10), f)
+            .await
+            .expect("stream clause timed out")
+    }
+
+    fn tok() -> SecretString {
+        SecretString::from("t")
+    }
+
+    /// Non-uniform bytes: a reordering or a duplicate changes the content, not just the length.
+    fn pattern(len: usize, seed: usize) -> Vec<u8> {
+        (0..len).map(|i| ((i + seed) % 251) as u8).collect()
+    }
+
+    async fn drain<B: ResponseBody>(b: &mut B) -> Vec<u8> {
+        let mut all = Vec::new();
+        while let Some(c) = bounded(b.chunk()).await.expect("chunk") {
+            assert!(c.len() <= MAX_CHUNK_BYTES, "chunk of {} bytes", c.len());
+            assert!(!c.is_empty(), "an empty chunk is not the end");
+            all.extend(c);
+        }
+        all
+    }
+
+    pub async fn stream_delivers_headers_and_body<H: GatewayHttp>(
+        h: &H,
+        addr: &GatewayAddr,
+        routes: &HttpRoutes,
+    ) {
+        routes.set_stream(
+            "GET",
+            "/events",
+            200,
+            vec![StreamStep::Bytes(b"event: ready\n\n".to_vec())],
+        );
+        let mut s = bounded(h.open_stream(addr, &EVENTS, &tok(), Some("41"), None))
+            .await
+            .expect("open");
+        assert_eq!(s.status, 200);
+        assert_eq!(format!("{s:?}"), "StreamReply(200)");
+        assert_eq!(drain(&mut s.body).await, b"event: ready\n\n");
+        let req = routes.seen().pop().expect("request seen");
+        assert_eq!((req.method.as_str(), req.path.as_str()), ("GET", "/events"));
+        assert_eq!(req.authorization.as_deref(), Some("Bearer t"));
+        assert_eq!(req.last_event_id.as_deref(), Some("41"));
+    }
+
+    /// One 100 KiB write: every chunk is at most `MAX_CHUNK_BYTES`, the total is intact.
+    pub async fn chunks_are_bounded<H: GatewayHttp>(
+        h: &H,
+        addr: &GatewayAddr,
+        routes: &HttpRoutes,
+    ) {
+        let sent = pattern(100 * 1024, 0);
+        routes.set_stream("GET", "/events", 200, vec![StreamStep::Bytes(sent.clone())]);
+        let mut s = bounded(h.open_stream(addr, &EVENTS, &tok(), None, None))
+            .await
+            .expect("open");
+        assert!(
+            bounded_long(drain(&mut s.body)).await == sent,
+            "100 KiB altered"
+        );
+    }
+
+    /// 1 MiB in 4 KiB steps, read slowly (1 ms per chunk): backpressure, never loss.
+    pub async fn slow_reader_gets_every_byte<H: GatewayHttp>(
+        h: &H,
+        addr: &GatewayAddr,
+        routes: &HttpRoutes,
+    ) {
+        let steps: Vec<Vec<u8>> = (0..256).map(|i| pattern(4096, i)).collect();
+        let sent = steps.concat();
+        routes.set_stream(
+            "GET",
+            "/events",
+            200,
+            steps.into_iter().map(StreamStep::Bytes).collect(),
+        );
+        let mut s = bounded(h.open_stream(addr, &EVENTS, &tok(), None, None))
+            .await
+            .expect("open");
+        let got = bounded_long(async {
+            let mut all = Vec::new();
+            while let Some(c) = s.body.chunk().await.expect("chunk") {
+                assert!(c.len() <= MAX_CHUNK_BYTES);
+                all.extend(c);
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+            all
+        })
+        .await;
+        assert_eq!(got.len(), sent.len());
+        assert!(got == sent, "1 MiB altered under a slow reader");
+    }
+
+    /// Dropping a pending `chunk()` loses nothing: 50 poll-once-and-drop rounds spread over the
+    /// 200 ms gap between the two parts, then a drain; both parts arrive whole and in order.
+    pub async fn chunk_is_cancel_safe<H: GatewayHttp>(
+        h: &H,
+        addr: &GatewayAddr,
+        routes: &HttpRoutes,
+    ) {
+        let (a, b) = (pattern(3000, 1), pattern(5000, 7));
+        routes.set_stream(
+            "GET",
+            "/events",
+            200,
+            vec![
+                StreamStep::Bytes(a.clone()),
+                StreamStep::Wait(Duration::from_millis(200)),
+                StreamStep::Bytes(b.clone()),
+            ],
+        );
+        let mut s = bounded(h.open_stream(addr, &EVENTS, &tok(), None, None))
+            .await
+            .expect("open");
+        let mut got = Vec::new();
+        for _ in 0..50 {
+            {
+                let mut f = std::pin::pin!(s.body.chunk());
+                let ready =
+                    std::future::poll_fn(|cx| std::task::Poll::Ready(f.as_mut().poll(cx))).await;
+                // A ready chunk belongs to the reader: keep it.
+                if let std::task::Poll::Ready(r) = ready {
+                    got.extend(r.expect("chunk").unwrap_or_default());
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        got.extend(drain(&mut s.body).await);
+        assert!(
+            got == [a, b].concat(),
+            "cancel-safety: bytes lost or reordered"
+        );
+    }
+
+    /// `HoldOpen`: the server keeps the stream open; dropping the reply closes the socket.
+    pub async fn drop_closes_the_socket<H: GatewayHttp>(
+        h: &H,
+        addr: &GatewayAddr,
+        routes: &HttpRoutes,
+    ) {
+        routes.set_stream(
+            "GET",
+            "/events",
+            200,
+            vec![
+                StreamStep::Bytes(b": hi\n\n".to_vec()),
+                StreamStep::HoldOpen,
+            ],
+        );
+        let mut s = bounded(h.open_stream(addr, &EVENTS, &tok(), None, None))
+            .await
+            .expect("open");
+        assert_eq!(
+            bounded(s.body.chunk()).await.expect("chunk").as_deref(),
+            Some(&b": hi\n\n"[..])
+        );
+        assert_eq!(routes.disconnects(), 0);
+        drop(s);
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while routes.disconnects() != 1 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("dropping the body must close the socket within 1 s");
+    }
+
+    /// A non-2xx stream still has a readable body (the core caps it at `MAX_BODY_BYTES`).
+    pub async fn error_status_body_is_readable<H: GatewayHttp>(
+        h: &H,
+        addr: &GatewayAddr,
+        routes: &HttpRoutes,
+    ) {
+        let body = br#"{"code":"tts_unavailable"}"#.to_vec();
+        routes.set_stream(
+            "POST",
+            "/conversations/c1/messages/m9/speech",
+            503,
+            vec![StreamStep::Bytes(body.clone())],
+        );
+        let speech = HttpCall::Speech {
+            id: PathId::new("c1").expect("id"),
+            message: PathId::new("m9").expect("id"),
+        };
+        let mut s = bounded(h.open_stream(addr, &speech, &tok(), None, None))
+            .await
+            .expect("open");
+        assert_eq!(s.status, 503);
+        assert_eq!(drain(&mut s.body).await, body);
+        let req = routes.seen().pop().expect("request seen");
+        assert_eq!(req.method, "POST");
+        assert_eq!(req.last_event_id, None);
+    }
+
+    pub async fn non_stream_calls_and_bad_ids_are_refused<H: GatewayHttp>(
+        h: &H,
+        addr: &GatewayAddr,
+        routes: &HttpRoutes,
+    ) {
+        let r = bounded(h.open_stream(addr, &HttpCall::Me, &tok(), None, None)).await;
+        assert!(matches!(r, Err(HttpError::Refused)), "non-stream call");
+        let long = "x".repeat(129);
+        for id in ["a\nb", "a b", "ñ", "", long.as_str()] {
+            let r = bounded(h.open_stream(addr, &EVENTS, &tok(), Some(id), None)).await;
+            assert!(matches!(r, Err(HttpError::Refused)), "last_event_id {id:?}");
+        }
+        for t in ["a\r\nX-Evil: 1", "a b", ""] {
+            let r = bounded(h.open_stream(addr, &EVENTS, &SecretString::from(t), None, None)).await;
+            assert!(matches!(r, Err(HttpError::Refused)), "token {t:?}");
+        }
+        assert!(routes.seen().is_empty(), "nothing reached the wire");
+    }
+
+    /// NET-1, as for `request`: clear text to a public address is refused before any byte.
+    pub async fn cleartext_to_public_ip_is_refused<H: GatewayHttp>(h: &H) {
+        let public = GatewayAddr::parse("203.0.113.7:8004").expect("addr");
+        let t = tokio::time::timeout(
+            Duration::from_secs(1),
+            h.open_stream(&public, &EVENTS, &tok(), None, None),
+        )
+        .await;
+        assert!(
+            matches!(t, Ok(Err(HttpError::Refused))),
+            "plain http to a public IP must be Refused at once"
+        );
+    }
+
+    #[macro_export]
+    macro_rules! gateway_stream_contract {
+        ($make:expr) => {
+            mod gateway_stream_contract {
+                #[allow(unused_imports)]
+                use super::*;
+                use $crate::contract::gateway_stream as c;
+                #[test]
+                fn stream_delivers_headers_and_body() {
+                    $crate::run_async(async {
+                        let (h, s) = $make;
+                        c::stream_delivers_headers_and_body(&h, &s.addr(), &s.routes()).await
+                    })
+                }
+                #[test]
+                fn chunks_are_bounded() {
+                    $crate::run_async(async {
+                        let (h, s) = $make;
+                        c::chunks_are_bounded(&h, &s.addr(), &s.routes()).await
+                    })
+                }
+                #[test]
+                fn slow_reader_gets_every_byte() {
+                    $crate::run_async(async {
+                        let (h, s) = $make;
+                        c::slow_reader_gets_every_byte(&h, &s.addr(), &s.routes()).await
+                    })
+                }
+                #[test]
+                fn chunk_is_cancel_safe() {
+                    $crate::run_async(async {
+                        let (h, s) = $make;
+                        c::chunk_is_cancel_safe(&h, &s.addr(), &s.routes()).await
+                    })
+                }
+                #[test]
+                fn drop_closes_the_socket() {
+                    $crate::run_async(async {
+                        let (h, s) = $make;
+                        c::drop_closes_the_socket(&h, &s.addr(), &s.routes()).await
+                    })
+                }
+                #[test]
+                fn error_status_body_is_readable() {
+                    $crate::run_async(async {
+                        let (h, s) = $make;
+                        c::error_status_body_is_readable(&h, &s.addr(), &s.routes()).await
+                    })
+                }
+                #[test]
+                fn non_stream_calls_and_bad_ids_are_refused() {
+                    $crate::run_async(async {
+                        let (h, s) = $make;
+                        c::non_stream_calls_and_bad_ids_are_refused(&h, &s.addr(), &s.routes())
+                            .await
+                    })
+                }
+                #[test]
+                fn cleartext_to_public_ip_is_refused() {
+                    $crate::run_async(async {
+                        let (h, _s) = $make;
+                        c::cleartext_to_public_ip_is_refused(&h).await
                     })
                 }
             }

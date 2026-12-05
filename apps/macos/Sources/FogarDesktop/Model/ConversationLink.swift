@@ -17,16 +17,17 @@ enum EnlaceConversacion: Equatable {
     case viva
 }
 
-/// The app's conversation with the agent (IPC v4): ONE long connection that is subscribed to the
-/// conversation and also carries the conversation's requests. It has to be one: the agent only
-/// lets the subscribed connection start a take or confirm a turn as visible, and a take ends with
+/// The app's conversation with the agent (IPC v7): ONE long connection that is subscribed to the
+/// open conversation and to the list, and also carries the conversation's requests. It has to be
+/// one: the agent only lets the subscribed connection start a take, and a take ends with
 /// `discard` when its connection goes. (`request_mic_permission` is the exception: it may wait
 /// for the person at the system prompt, so it goes on a single-use connection of its own and
-/// never holds up a Cancel.)
+/// never holds up a Cancel. So do v7's `withdraw`, `load_older` and `set_notify_device`, which
+/// wait on a gateway call in the agent.)
 ///
 /// No request ids on the wire: the agent answers a connection's requests in order, and the only
-/// frame it sends unasked here is `conversation`. So every other frame answers the oldest request
-/// still waiting. A request that gets no answer in time (counted from when its frame was written)
+/// frames it sends unasked here are `conversation` and `conversations`. So every other frame
+/// answers the oldest request still waiting. A request that gets no answer in time (counted from when its frame was written)
 /// closes the connection (the order could no longer be trusted) and every waiting request fails;
 /// the loop reconnects.
 ///
@@ -38,7 +39,18 @@ final class ConversationLink {
     /// The latest view the agent pushed. Kept after the connection drops (shown as stale) and
     /// replaced by the next subscription's first push.
     private(set) var vista: WireConversation?
-    /// Called on every new view (the model confirms visible turns and takes the draft from here).
+    /// The conversations, newest first, as the agent last pushed them (kept like `vista`).
+    private(set) var lista: [WireSummary] = []
+    /// The home's state (IPC v9, administrators, while `vigilarCasa(true)` holds on this
+    /// connection): the last read that parsed, and what went wrong with the latest one. An
+    /// unparsable body counts as `unavailable`; `forbidden` (the agent stopped the watch) drops it.
+    private(set) var casa: EstadoSistema?
+    private(set) var casaError: WireSystemStateError?
+    /// The latest watch turn taken (`nuevoTurnoCasa`).
+    @ObservationIgnored private var turnoCasa = 0
+    /// A watch is on (asked, not stopped): a read already on its way when the stop goes is dropped.
+    @ObservationIgnored private var vigilando = false
+    /// Called on every new view, before `vista` changes (the model takes the draft from here).
     @ObservationIgnored var alCambiar: (WireConversation) -> Void = { _ in }
     /// Called when the connection drops (any take on it ended with `discard` in the agent).
     @ObservationIgnored var alPerder: () -> Void = {}
@@ -55,6 +67,10 @@ final class ConversationLink {
     @ObservationIgnored private var siguienteId: UInt64 = 0
     /// Sends go out one after another, in the order they were asked for (the answers' order).
     @ObservationIgnored private var cola: Task<Void, Never>?
+    /// The side-request lane (`pedirAparte`): one runs, the rest wait in order. Bounded by the
+    /// model (one page, one notice switch, one withdraw per pending message on screen).
+    @ObservationIgnored private var aparteOcupado = false
+    @ObservationIgnored private var aparteEsperan: [CheckedContinuation<Void, Never>] = []
 
     init(socketPath: String = AgentLink.defaultSocketPath, verificacion: VerificacionPar = AgentLink.verificacionPorDefecto) {
         self.socketPath = socketPath
@@ -88,16 +104,29 @@ final class ConversationLink {
                 let v = verificacion
                 let c = try await FramedConnection.connect(path: socketPath, verificacion: v)
                 defer { c.cancel() }
-                try await withDeadline(.seconds(5)) {
+                let primera = try await withDeadline(.seconds(5)) { () -> WireConversation? in
                     try await Self.saludar(c, v)
                     try await c.send(WireCodec.encode(WireRequest.subscribeConversation))
-                    // `conversation_subscribed`, then the first view (read by the loop below).
+                    // `conversation_subscribed`, then the first view.
                     switch try WireCodec.decodeResponse(await c.receive()) {
                     case .conversationSubscribed: break
                     case .refused: throw CommandError.refused // not the signed app (strictly same signer)
                     default: throw CommandError.unexpected
                     }
+                    // The list on the same connection: `list_subscribed`, then the first list (read
+                    // by the loop below). The latest view pushed meanwhile is kept.
+                    try await c.send(WireCodec.encode(WireRequest.listConversations))
+                    var ultima: WireConversation?
+                    while true {
+                        switch try WireCodec.decodeResponseTolerante(await c.receive()) {
+                        case .listSubscribed: return ultima
+                        case .conversation(let vista): ultima = vista
+                        case .refused: throw CommandError.refused
+                        default: throw CommandError.unexpected
+                        }
+                    }
                 }
+                if let primera { recibir(.conversation(primera)) }
                 conexion = c
                 enlace = .viva
                 estuvoViva = true
@@ -123,9 +152,21 @@ final class ConversationLink {
     private func recibir(_ r: WireResponse) {
         switch r {
         case .conversation(let v):
-            vista = v
+            // Before `vista` moves on: the model compares the new view with the one it replaces.
             alCambiar(v)
-        case .event, .status, .subscribed, .conversationSubscribed:
+            vista = v
+        case .conversations(let l):
+            lista = l.conversations
+        case .systemState(let s):
+            guard vigilando else { break }
+            if let json = s.json, let leido = EstadoSistema.leer(json) {
+                casa = leido
+                casaError = nil
+            } else {
+                casaError = s.error ?? .unavailable
+                if casaError == .forbidden { casa = nil }
+            }
+        case .event, .status, .subscribed, .conversationSubscribed, .listSubscribed:
             break // nothing asked for these on this connection
         default:
             // The answer to the oldest request waiting. An answer nobody waits for (one that came
@@ -211,10 +252,49 @@ final class ConversationLink {
         }
     }
 
+    /// Takes the next watch turn: whoever starts a watch takes one first (synchronously, before
+    /// any await) and passes it to `vigilarCasa`, so a stop that runs late, after a newer screen
+    /// started its own watch, finds the turn moved on and does nothing.
+    func nuevoTurnoCasa() -> Int {
+        turnoCasa += 1
+        return turnoCasa
+    }
+
+    /// Starts or stops the home's state on this connection: it has to be this one, subscribed and
+    /// signed, because the agent pushes the reads to the connection that asked and closes an idle
+    /// one; the watch ends with the connection. Returns the agent's answer (`system_state_watch`
+    /// or `action_refused`), `nil` when there was none or when `turno` is no longer the current
+    /// one (nothing is sent then). Stopping forgets the last read, before the await, so it never
+    /// wipes one that a later start brings in.
+    @discardableResult
+    func vigilarCasa(_ on: Bool, turno: Int) async -> WireResponse? {
+        guard turno == turnoCasa else { return nil }
+        vigilando = on
+        if !on {
+            casa = nil
+            casaError = nil
+        }
+        return try? await pedir(.watchSystemState(WireWatchSystemState(on: on)))
+    }
+
     /// One request on a connection of its own (`hello` → request → answer → close), for what may
     /// wait on the person (the microphone permission prompt). Does not need the subscription.
-    /// `plazo` counts from when the request was written.
-    func pedirAparte(_ request: WireRequest, plazo: Duration) async throws(CommandError) -> WireResponse {
+    /// `plazo` counts from when the request was written. `enFila` (withdraw, older pages, the
+    /// notification device): one at a time, so quick repeated clicks never take more than one of
+    /// the agent's `IPC_MAX_CONNS`; the microphone prompt, which waits on the person, goes apart.
+    func pedirAparte(_ request: WireRequest, plazo: Duration, enFila: Bool = true) async throws(CommandError) -> WireResponse {
+        guard enFila else { return try await aparte(request, plazo: plazo) }
+        if aparteOcupado {
+            await withCheckedContinuation { aparteEsperan.append($0) }
+        }
+        aparteOcupado = true
+        defer {
+            if aparteEsperan.isEmpty { aparteOcupado = false } else { aparteEsperan.removeFirst().resume() }
+        }
+        return try await aparte(request, plazo: plazo)
+    }
+
+    private func aparte(_ request: WireRequest, plazo: Duration) async throws(CommandError) -> WireResponse {
         let path = socketPath
         let v = verificacion
         do {
@@ -227,7 +307,7 @@ final class ConversationLink {
             return try await withDeadline(plazo) {
                 while true {
                     switch try WireCodec.decodeResponseTolerante(await c.receive()) {
-                    case .event, .status, .conversation: continue // never the answer
+                    case .event, .status, .conversation, .conversations, .systemState: continue // never the answer
                     case let answer: return answer
                     }
                 }

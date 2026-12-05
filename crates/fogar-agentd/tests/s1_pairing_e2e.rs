@@ -1,138 +1,43 @@
-//! S1 end-to-end: the whole pairing lifecycle over the REAL transport. Real HTTP
-//! (`fogar_host::HttpGateway`) and real WebSocket (`WsGatewayLink`), against two gateways:
-//! - the Rust mock (`MockGateway`), which serves `/pair` and `/ws/stream` on one loopback port
-//!   like the real one: always runs, covers v3 (4200) and 2.x (1008 "revoked");
-//! - the REAL fogar-gateway (Python) with its own fake OpenClaw and no STT/TTS, started by
+//! S4 end-to-end (the file keeps its S1 name: CI runs it by name): the whole account lifecycle
+//! over the REAL transport (`fogar_host::HttpGateway`: `/auth/*` and the `GET /events` link),
+//! against two gateways:
+//! - the Rust mock (`MockGateway` + `EventsHub`), which serves `/auth/*` and `/events` on one
+//!   loopback port like the real one: always runs;
+//! - the REAL fogar-gateway (Python) with its own fake OpenClaw and no STT/TTS (which answers a
+//!   text, so the chat over `/events` is checked there too: send, reply, list, reopen), started by
 //!   `real_gateway/launch.py` from the checkout in `FOGAR_GATEWAY_DIR` (skipped when unset; CI
 //!   job `.github/workflows/e2e-gateway.yml` checks out the commit in `real_gateway/GATEWAY_REF`).
 //!
+//! Loopback is one of the addresses option B allows for a password over plain HTTP.
 //! The app side of the IPC is the in-memory `FakeIpc` (the real socket's code-signing check
 //! cannot accept a test binary). Real sockets, so real time, not paused time.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use fogar_core::{Agent, AgentPorts, Config, HealthProbe, LinkState, crashloop::BootMode};
-use fogar_host::{HttpConfig, HttpGateway, TokioClock, WsConfig, WsGatewayLink};
+mod common;
+use common::*;
+use fogar_core::LinkState;
 use fogar_ports::{
-    ipc::{IpcRequest, IpcResponse, LinkPhase, PairCode},
-    secrets::{SecretCaps, SecretError, SecretKey, SecretStore, SecretString},
-};
-use fogar_testkit::{
-    FakeIpc, FakeIpcClient, FakeMic, FakeSpeaker, MemorySecretStore, MockConfig, MockGateway,
-    SeededRandom,
-};
-use std::{
-    sync::{
-        Arc,
-        atomic::{AtomicU32, Ordering},
+    ipc::{
+        CaptureGesture, CaptureRefusal, CaptureThen, IpcRequest, IpcResponse, LinkPhase,
+        ListenState, MessageState, ServiceState, TurnOutcome, UserText, ViewEntry,
     },
-    time::Duration,
+    secrets::SecretKey,
 };
+use fogar_testkit::{EventsHub, FakeMic, FakeSpeaker, MockConfig, MockGateway, tone_chunks};
+use std::{sync::atomic::Ordering, time::Duration};
 
-/// Memory store that counts deletions of the pairing record.
-#[derive(Debug, Default)]
-struct CountingStore {
-    inner: MemorySecretStore,
-    pairing_deletes: AtomicU32,
-}
-
-impl SecretStore for CountingStore {
-    fn capabilities(&self) -> SecretCaps {
-        self.inner.capabilities()
-    }
-    fn get(&self, key: SecretKey) -> Result<Option<SecretString>, SecretError> {
-        self.inner.get(key)
-    }
-    fn put(&self, key: SecretKey, value: SecretString) -> Result<(), SecretError> {
-        self.inner.put(key, value)
-    }
-    fn delete(&self, key: SecretKey) -> Result<(), SecretError> {
-        if key == SecretKey::GatewayPairing {
-            self.pairing_deletes.fetch_add(1, Ordering::SeqCst);
-        }
-        self.inner.delete(key)
-    }
-}
-
-fn fast_config() -> Config {
-    let mut c = Config::default();
-    c.backoff.base = Duration::from_millis(20);
-    c.backoff.cap = Duration::from_millis(200);
-    c.backoff.floor = Duration::from_millis(5);
-    c
-}
-
-/// The gateway's `201` for `POST /pair` (spec §0), handing out `key`.
-fn pair_ok(key: &str) -> String {
-    format!(
-        r#"{{"client_id":"c-1","name":"Mac de Sito","client_key":"{key}","gateway":{{"name":"mock","version":"2.0.0"}}}}"#
-    )
-}
-
-async fn within<F: std::future::Future>(d: Duration, f: F) -> F::Output {
-    tokio::time::timeout(d, f).await.expect("timed out")
-}
-
-async fn ready(h: &mut HealthProbe, session: u64) {
-    within(
-        Duration::from_secs(10),
-        h.wait_link(|v| v.state == LinkState::Ready { session }),
-    )
-    .await;
-}
-
-async fn pair(c: &mut FakeIpcClient, address: &str, code: &str) {
-    let r = c
-        .request(IpcRequest::Pair {
-            address: address.into(),
-            code: PairCode::parse(code),
-        })
-        .await;
-    assert!(matches!(r, Some(IpcResponse::Paired(_))), "{r:?}");
-}
-
-async fn phase(c: &mut FakeIpcClient) -> LinkPhase {
-    match c.request(IpcRequest::Status).await {
-        Some(IpcResponse::Status(s)) => s.phase,
-        other => panic!("expected Status, got {other:?}"),
-    }
-}
-
-fn alive_tasks() -> usize {
-    tokio::runtime::Handle::current()
-        .metrics()
-        .num_alive_tasks()
-}
-
-/// An unpaired agent on the real adapters, with a counting store and a signed fake IPC.
-fn start_agent() -> (Agent<TokioClock>, Arc<CountingStore>, FakeIpc) {
-    let secrets = Arc::new(CountingStore::default());
-    let ipc = FakeIpc::signed();
-    let ports = AgentPorts {
-        clock: Arc::new(TokioClock::new()),
-        link: WsGatewayLink::new(WsConfig::default()),
-        ipc: Some(ipc.clone()),
-        http: HttpGateway::new(HttpConfig::default()),
-        tailnet: fogar_core::NoTailnet,
-        secrets: secrets.clone(),
-        random: Arc::new(SeededRandom::new(11)),
-        audio_in: Arc::new(FakeMic::minimal()),
-        audio_out: Arc::new(FakeSpeaker::minimal()),
-        probe: None,
-    };
-    let agent = Agent::start(ports, fast_config(), BootMode::Normal);
-    (agent, secrets, ipc)
-}
-
-/// unpaired -> pair -> ready -> gateway restart (1012) -> ready again -> revoked -> key deleted
-/// once, not_paired, no retry -> pair again with a new key -> ready.
-async fn lifecycle(m19: bool, revoke: (u16, &str)) {
-    let mock = MockConfig {
-        client_key: "key-1".into(),
-        m19,
-        ..MockConfig::default()
-    };
-    let gw = MockGateway::start(mock.clone()).await.unwrap();
-    gw.routes().set("POST", "/pair", 201, pair_ok("key-1"));
+/// signed out -> login -> ready -> stream lost -> ready again -> revoked (401) -> account deleted
+/// once, signed out, no retry -> login again with a new token -> ready -> logout (gateway told
+/// with the token, account deleted) -> signed out. The chat link is `GET /events` (S4 PR 4a):
+/// the mock serves it from `EventsHub` on the same port.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn login_lifecycle_against_the_mock_gateway() {
+    let gw = MockGateway::start(MockConfig::default()).await.unwrap();
+    let hub = EventsHub::new();
+    hub.install(&gw.routes());
+    gw.routes()
+        .set("POST", "/auth/login", 201, login_ok("key-1"));
+    gw.routes().set("POST", "/auth/logout", 204, "");
     let baseline = alive_tasks();
     let (agent, secrets, ipc) = start_agent();
     let mut h = agent.health();
@@ -144,82 +49,255 @@ async fn lifecycle(m19: bool, revoke: (u16, &str)) {
     let mut app = ipc.client().await;
     assert_eq!(phase(&mut app).await, LinkPhase::NotPaired);
 
-    // Pair over HTTP, then the link comes up over WebSocket with the key /pair handed out.
-    pair(&mut app, &gw.addr().to_string(), "482 913").await;
+    // Sign in over HTTP, then the link comes up over `/events` with the token it handed out.
+    let info = login(&mut app, &gw.addr().to_string(), " sito ", "contraseña-1").await;
+    assert_eq!((info.user.as_str(), info.name.as_str()), ("Sito", "mock"));
     ready(&mut h, 1).await;
-    let post = gw
+    let seen = gw.routes().seen();
+    let post = seen.iter().find(|r| r.method == "POST").unwrap();
+    assert_eq!(post.path, "/auth/login");
+    assert_eq!(post.authorization, None);
+    let body = String::from_utf8_lossy(&post.body);
+    assert!(
+        body.contains(r#""username":"sito","password":"contraseña-1""#),
+        "{body}"
+    );
+    let events = seen.iter().find(|r| r.path == "/events").unwrap();
+    assert_eq!(events.authorization.as_deref(), Some("Bearer key-1"));
+    assert_eq!(events.accept.as_deref(), Some("text/event-stream"));
+    assert_eq!(hub.subscribers(), 1);
+
+    // The stream dies (silent): reconnects by itself, resuming, and keeps the token.
+    hub.go_silent();
+    within(
+        Duration::from_secs(60),
+        h.wait_link(|v| v.state == LinkState::Ready { session: 2 }),
+    )
+    .await;
+    assert_eq!(secrets.account_deletes.load(Ordering::SeqCst), 0);
+    // The read timeout outlasted the IPC idle close: the app reconnects.
+    let mut app = ipc.client().await;
+    let resumed = gw
         .routes()
         .seen()
         .into_iter()
-        .find(|r| r.method == "POST")
-        .unwrap();
-    assert_eq!(post.path, "/pair");
-    let body = String::from_utf8_lossy(&post.body);
-    assert!(body.contains(r#""code":"482913""#), "{body}");
-    assert_eq!(gw.log().handshakes_ok, 1);
-    assert_eq!(
-        gw.log().connections,
-        1,
-        "the REST calls are not WS sessions"
-    );
+        .rfind(|r| r.path == "/events");
+    assert!(resumed.unwrap().last_event_id.is_some());
 
-    // Gateway restart: reconnects by itself, keeps the key.
-    assert_eq!(gw.close_all(1012, ""), 1);
-    ready(&mut h, 2).await;
-    assert_eq!(secrets.pairing_deletes.load(Ordering::SeqCst), 0);
-    assert_eq!(gw.log().handshakes_ok, 2);
-
-    // The admin revokes the key. From now on the gateway only knows the next one, so a retry
-    // with the old key would be refused (and delete again).
-    gw.set_config(MockConfig {
-        client_key: "key-2".into(),
-        ..mock
-    });
-    gw.routes().set("POST", "/pair", 201, pair_ok("key-2"));
-    assert_eq!(gw.close_all(revoke.0, revoke.1), 1);
+    // The device is removed (web or admin): 401, the account is deleted once, no retry.
+    gw.routes()
+        .set("POST", "/auth/login", 201, login_ok("key-2"));
+    hub.revoke();
     within(
         Duration::from_secs(10),
         h.wait_link(|v| v.state == LinkState::NotPaired),
     )
     .await;
     assert_eq!(phase(&mut app).await, LinkPhase::NotPaired);
+    let opens = hub.stream_opens();
     tokio::time::sleep(Duration::from_millis(500)).await;
-    let log = gw.log();
-    assert_eq!(log.connections, 2, "no reconnect after revocation");
-    assert_eq!(log.handshakes_rejected, 0);
-    assert_eq!(secrets.pairing_deletes.load(Ordering::SeqCst), 1);
-    assert!(!secrets.inner.contains(SecretKey::GatewayPairing));
+    assert_eq!(hub.stream_opens(), opens, "no reconnect after revocation");
+    assert_eq!(secrets.account_deletes.load(Ordering::SeqCst), 1);
+    assert!(!secrets.inner.contains(SecretKey::GatewayAccount));
 
-    // Pairing again works and the link comes up with the new key.
-    pair(&mut app, &gw.addr().to_string(), "105 772").await;
+    // Signing in again works and the link comes up with the new token, on a fresh stream.
+    hub.restore();
+    login(&mut app, &gw.addr().to_string(), "sito", "contraseña-1").await;
+    ready(&mut h, 3).await;
+    let fresh = gw
+        .routes()
+        .seen()
+        .into_iter()
+        .rfind(|r| r.path == "/events");
+    let fresh = fresh.unwrap();
+    assert_eq!(
+        (fresh.authorization.as_deref(), fresh.last_event_id),
+        (Some("Bearer key-2"), None)
+    );
+
+    // Logout: the gateway hears it with the token, the account is gone, no reconnect.
+    assert!(logout(&mut app).await);
+    let out = gw
+        .routes()
+        .seen()
+        .into_iter()
+        .rfind(|r| r.path == "/auth/logout")
+        .unwrap();
+    assert_eq!(out.authorization.as_deref(), Some("Bearer key-2"));
+    assert_eq!(secrets.account_deletes.load(Ordering::SeqCst), 2);
     within(
         Duration::from_secs(10),
-        h.wait_link(|v| matches!(v.state, LinkState::Ready { .. })),
+        h.wait_link(|v| v.state == LinkState::NotPaired),
     )
     .await;
-    assert_eq!(phase(&mut app).await, LinkPhase::Ready);
-    assert_eq!(gw.log().handshakes_ok, 3);
-    assert_eq!(secrets.pairing_deletes.load(Ordering::SeqCst), 1);
+    let opens = hub.stream_opens();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(hub.stream_opens(), opens, "no reconnect after logout");
+    // (The mock notices a closed socket only at its next write: no subscriber check here.)
 
     drop(app);
     assert!(agent.shutdown(Duration::from_secs(5)).await.clean);
+    // The mock's per-stream tasks only end at their next write: stop the mock first, then
+    // nothing of the agent may be left.
+    gw.shutdown().await;
+    drop(hub);
     within(Duration::from_secs(5), async {
-        while alive_tasks() != baseline {
+        while alive_tasks() > baseline {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
     })
     .await;
+}
+
+/// S4 PR 5b, dictation end to end on the real adapters (WebSocket link, HTTP) against the mock:
+/// a take goes over `/speech/dictation` (no query, never the token in the URL: the token only in
+/// the first frame), ends with Send, and its transcript is posted like a typed text.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dictation_against_the_mock_gateway() {
+    let cfg = MockConfig {
+        client_key: "key-1".into(),
+        ..MockConfig::default()
+    };
+    let gw = MockGateway::start(cfg).await.unwrap();
+    let hub = EventsHub::new();
+    hub.install(&gw.routes());
+    gw.routes()
+        .set("POST", "/auth/login", 201, login_ok("key-1"));
+    let mic = FakeMic::healthy();
+    let (agent, _secrets, ipc) = start_agent_dictating(mic.clone());
+    let mut h = agent.health();
+    let mut app = ipc.client().await;
+    login(&mut app, &gw.addr().to_string(), "sito", "contraseña-1").await;
+    ready(&mut h, 1).await;
+    let mut chat = App::open(&ipc).await;
+    chat.until("the transcriber", Duration::from_secs(10), |a| {
+        a.view.transcriber == ServiceState::Up
+    })
+    .await;
+    assert_eq!(
+        chat.ask(IpcRequest::CaptureStart {
+            gesture: CaptureGesture::Toggle
+        })
+        .await,
+        IpcResponse::CaptureStarted
+    );
+    within(Duration::from_secs(5), async {
+        while !mic.is_open() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await;
+    mic.push_all(tone_chunks(25, 0.3)); // half a second of speech
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    assert_eq!(
+        chat.ask(IpcRequest::CaptureEnd {
+            then: CaptureThen::Send
+        })
+        .await,
+        IpcResponse::CaptureEnded
+    );
+    chat.until("the dictated text, sent", Duration::from_secs(30), |a| {
+        a.view
+            .entries
+            .iter()
+            .any(|e| matches!(e, ViewEntry::Message(m) if m.mine && m.text == "pon la serie"))
+    })
+    .await;
+    let targets = gw.request_targets();
+    assert!(
+        targets.iter().any(|t| t == "/speech/dictation"),
+        "{targets:?}"
+    );
+    assert!(
+        targets
+            .iter()
+            .all(|t| !t.contains('?') && !t.contains("key-1")),
+        "{targets:?}"
+    );
+    assert!(gw.log().audio_frames > 0, "the take streamed audio");
+    drop(chat);
+    drop(app);
+    assert!(agent.shutdown(Duration::from_secs(5)).await.clean);
     gw.shutdown().await;
 }
 
+/// S4 PR 6, «Escuchar» end to end on the real HTTP adapter against the mock: a reply from the
+/// history plays through the single output point only when asked (PCM16 over a chunked
+/// `/speech` body with samples split across chunks), then the view goes idle; without TTS the
+/// view says no voice.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn pairing_lifecycle_v3_gateway_revokes_with_4200() {
-    lifecycle(true, (4200, "credential revoked")).await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn pairing_lifecycle_v2_gateway_revokes_with_1008() {
-    lifecycle(false, (1008, "revoked")).await;
+async fn listen_against_the_mock_gateway() {
+    let cfg = MockConfig {
+        client_key: "key-1".into(),
+        ..MockConfig::default()
+    };
+    let gw = MockGateway::start(cfg).await.unwrap();
+    let hub = EventsHub::new();
+    hub.install(&gw.routes());
+    hub.seed_conversation("c-1", "Serie");
+    hub.seed_history("c-1", "user", "hola");
+    let reply = hub.seed_history("c-1", "assistant", "Hola, Sito.").unwrap();
+    hub.set_config(|c| c.speech_ms = 500);
+    gw.routes()
+        .set("POST", "/auth/login", 201, login_ok("key-1"));
+    let speaker = FakeSpeaker::healthy();
+    let (agent, _secrets, ipc) = start_agent_listening(speaker.clone());
+    let mut h = agent.health();
+    let mut app = ipc.client().await;
+    login(&mut app, &gw.addr().to_string(), "sito", "contraseña-1").await;
+    ready(&mut h, 1).await;
+    let mut chat = App::open(&ipc).await;
+    assert_eq!(
+        chat.ask(IpcRequest::OpenConversation { id: "c-1".into() })
+            .await,
+        IpcResponse::ConversationOpened
+    );
+    chat.until("the reply from history", Duration::from_secs(10), |a| {
+        a.view.entries.iter().any(
+            |e| matches!(e, ViewEntry::Turn(t) if t.history_id.as_deref() == Some(reply.as_str())),
+        )
+    })
+    .await;
+    assert!(
+        speaker.played_samples().is_empty(),
+        "nothing sounds unasked"
+    );
+    let listen = IpcRequest::Listen {
+        conversation: "c-1".into(),
+        turn_id: None,
+        history_id: Some(reply.clone()),
+    };
+    assert_eq!(chat.ask(listen.clone()).await, IpcResponse::ListenStarted);
+    chat.until("playing", Duration::from_secs(10), |a| {
+        a.view.listen.as_ref().map(|l| l.state) == Some(ListenState::Playing)
+    })
+    .await;
+    within(Duration::from_secs(10), async {
+        while speaker.played_samples().len() < 12_000 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    assert_eq!(
+        speaker.played_samples().len(),
+        12_000,
+        "half a second, whole samples"
+    );
+    speaker.drain();
+    chat.until("idle again", Duration::from_secs(10), |a| {
+        a.view.listen.is_none()
+    })
+    .await;
+    hub.set_config(|c| c.tts = false);
+    assert_eq!(chat.ask(listen).await, IpcResponse::ListenStarted);
+    chat.until("no voice", Duration::from_secs(10), |a| {
+        a.view.listen.as_ref().map(|l| l.state) == Some(ListenState::NoVoice)
+    })
+    .await;
+    drop(chat);
+    drop(app);
+    assert!(agent.shutdown(Duration::from_secs(5)).await.clean);
+    gw.shutdown().await;
 }
 
 /// The real gateway, driven over `launch.py`'s line protocol. Dropping it closes stdin, which
@@ -291,6 +369,244 @@ impl RealGateway {
     }
 }
 
+fn my_message(
+    v: &fogar_ports::ipc::ConversationView,
+    text: &str,
+) -> Option<(String, MessageState)> {
+    v.entries.iter().find_map(|e| match e {
+        ViewEntry::Message(m) if m.mine && m.text == text && !m.id.is_empty() => {
+            Some((m.id.clone(), m.state))
+        }
+        _ => None,
+    })
+}
+
+fn last_turn(v: &fogar_ports::ipc::ConversationView) -> Option<(&str, Option<TurnOutcome>)> {
+    v.entries.iter().rev().find_map(|e| match e {
+        ViewEntry::Turn(t) => Some((t.reply.as_str(), t.outcome)),
+        _ => None,
+    })
+}
+
+fn send(text: &str, interrupt: bool) -> IpcRequest {
+    IpcRequest::SendText {
+        text: UserText(text.into()),
+        interrupt,
+    }
+}
+
+/// S4 PR 4b against the real gateway (290efa0) and its fake OpenClaw: the device's agents, «Nueva»
+/// with the default one; in the fake's queue mode a text sent during a held turn is `pending`,
+/// «Quitar» withdraws it (`DELETE …/messages/{id}` → 204 → `message(withdrawn)`); «Enviar ya»
+/// aborts the held run (`interrupted`) and is answered; «Quitar» of a message that already
+/// started is quiet (404 `not_pending`); this Mac as the notification device and back
+/// (`PATCH /auth/me`); an older page (`GET …/messages?before=`).
+async fn writing_for_real(chat: &mut App, gw: &mut RealGateway) {
+    let long = Duration::from_secs(30);
+    chat.until("the agents and the notification device", long, |a| {
+        a.view.agents.iter().any(|x| x == "main")
+            && a.view.default_agent.as_deref() == Some("main")
+            && a.view.notify_device == Some(false)
+    })
+    .await;
+    assert_eq!(
+        chat.ask(IpcRequest::NewConversation {
+            agent: Some("main".into())
+        })
+        .await,
+        IpcResponse::ConversationOpened
+    );
+    gw.cmd("queue on", "queue on", Duration::from_secs(10))
+        .await;
+    assert_eq!(
+        chat.ask(send("hold", false)).await,
+        IpcResponse::TextAccepted
+    );
+    chat.until("the held turn runs", long, |a| {
+        a.view.id.is_some() && last_turn(&a.view).is_some_and(|(_, o)| o.is_none())
+    })
+    .await;
+    let conv = chat.view.id.clone().unwrap();
+
+    // Sent during the turn: pending; «Quitar» makes it disappear.
+    assert_eq!(
+        chat.ask(send("luego", false)).await,
+        IpcResponse::TextAccepted
+    );
+    chat.until("pending", long, |a| {
+        my_message(&a.view, "luego").is_some_and(|(_, s)| s == MessageState::Pending)
+    })
+    .await;
+    let (pending, _) = my_message(&chat.view, "luego").unwrap();
+    assert_eq!(
+        chat.ask(IpcRequest::Withdraw {
+            message_id: pending
+        })
+        .await,
+        IpcResponse::Withdrawn
+    );
+    chat.until("withdrawn", long, |a| {
+        my_message(&a.view, "luego").is_none()
+    })
+    .await;
+
+    // «Enviar ya»: the held run is aborted (`interrupted`), then mine runs and is answered.
+    assert_eq!(chat.ask(send("ya", true)).await, IpcResponse::TextAccepted);
+    chat.until("interrupted, then mine answered", long, |a| {
+        let interrupted = a.view.entries.iter().any(
+            |e| matches!(e, ViewEntry::Turn(t) if t.outcome == Some(TurnOutcome::Interrupted)),
+        );
+        let mine = my_message(&a.view, "ya").is_some_and(|(_, s)| s == MessageState::Delivered);
+        interrupted && mine && last_turn(&a.view) == Some(("reply-ya", Some(TurnOutcome::Done)))
+    })
+    .await;
+    gw.cmd("queue off", "queue off", Duration::from_secs(10))
+        .await;
+    // Already started: quiet, nothing changes.
+    let (started, _) = my_message(&chat.view, "ya").unwrap();
+    let before = chat.view.entries.clone();
+    assert_eq!(
+        chat.ask(IpcRequest::Withdraw {
+            message_id: started
+        })
+        .await,
+        IpcResponse::Withdrawn
+    );
+    chat.settle(Duration::from_secs(2)).await;
+    assert_eq!(chat.view.entries, before);
+
+    // This Mac as the notification device, and back.
+    assert_eq!(
+        chat.ask(IpcRequest::SetNotifyDevice { on: true }).await,
+        IpcResponse::NotifyDeviceSet
+    );
+    chat.until("this Mac notifies", long, |a| {
+        a.view.notify_device == Some(true)
+    })
+    .await;
+    assert_eq!(
+        chat.ask(IpcRequest::SetNotifyDevice { on: false }).await,
+        IpcResponse::NotifyDeviceSet
+    );
+    chat.until("not any more", long, |a| {
+        a.view.notify_device == Some(false)
+    })
+    .await;
+
+    // Final review M-B: more history than the view (40 entries) AND than one 50-row page, so
+    // paging really goes on from a page's `next`.
+    const SENT: usize = 50;
+    for i in 0..SENT {
+        let t = format!("m{i:02}");
+        assert_eq!(chat.ask(send(&t, false)).await, IpcResponse::TextAccepted);
+        let reply = format!("reply-{t}");
+        chat.until("its reply", long, |a| {
+            last_turn(&a.view) == Some((reply.as_str(), Some(TurnOutcome::Done)))
+        })
+        .await;
+    }
+    assert_eq!(
+        chat.ask(IpcRequest::NewConversation { agent: None }).await,
+        IpcResponse::ConversationOpened
+    );
+    assert_eq!(
+        chat.ask(IpcRequest::OpenConversation { id: conv.clone() })
+            .await,
+        IpcResponse::ConversationOpened
+    );
+    chat.until("its history, with older", long, |a| {
+        a.view.id.as_deref() == Some(conv.as_str())
+            && a.view.has_older
+            && a.view.older_from.is_some()
+            && a.view.entries.iter().any(|e| {
+                matches!(e, ViewEntry::Message(m) if m.text == "m49" && m.state == MessageState::Past)
+            })
+    })
+    .await;
+    // The person's numbered texts, oldest first (the fake's replies may repeat, so only these
+    // are compared).
+    let mine = |entries: &[ViewEntry]| -> Vec<String> {
+        entries
+            .iter()
+            .filter_map(|e| match e {
+                ViewEntry::Message(m)
+                    if m.text.len() == 3
+                        && m.text.starts_with('m')
+                        && m.text[1..].parse::<u8>().is_ok() =>
+                {
+                    Some(m.text.clone())
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    let shown = mine(&chat.view.entries);
+    let mut pages = Vec::new();
+    let mut before = None;
+    loop {
+        let IpcResponse::OlderPage(page) = chat.ask(IpcRequest::LoadOlder { before }).await else {
+            panic!("not a page");
+        };
+        assert_eq!(page.conversation, conv);
+        assert!(!page.entries.is_empty());
+        // `next` exactly when there is more.
+        assert_eq!(page.has_more, page.next.is_some(), "{:?}", page.next);
+        before = page.next.clone();
+        pages.push(page);
+        if before.is_none() {
+            break;
+        }
+        assert!(pages.len() < 5, "paging never ends");
+    }
+    assert!(pages.len() >= 2, "more than one page: {}", pages.len());
+    assert!(
+        pages
+            .last()
+            .unwrap()
+            .entries
+            .iter()
+            .any(|e| matches!(e, ViewEntry::Message(m) if m.text == "hold")),
+        "the oldest message is on the last page"
+    );
+    // Oldest page first, then the view: every text sent, once, in order.
+    let mut all: Vec<String> = pages.iter().rev().flat_map(|p| mine(&p.entries)).collect();
+    let paged = all.clone();
+    assert!(
+        paged.iter().all(|t| !shown.contains(t)),
+        "pages and view share nothing"
+    );
+    all.extend(shown);
+    let want: Vec<String> = (0..SENT).map(|i| format!("m{i:02}")).collect();
+    assert_eq!(all, want, "no gap, no repeat");
+
+    // S4 PR 6: «Escuchar» a reply from history. This gateway runs without TTS: the reply is
+    // found (the lookup comes first), then 503 `tts_unavailable`.
+    let reply = chat
+        .view
+        .entries
+        .iter()
+        .rev()
+        .find_map(|e| match e {
+            ViewEntry::Turn(t) if t.outcome.is_some() => t.history_id.clone(),
+            _ => None,
+        })
+        .expect("a reply from history");
+    let listen = |history_id: &str| IpcRequest::Listen {
+        conversation: conv.clone(),
+        turn_id: None,
+        history_id: Some(history_id.to_owned()),
+    };
+    assert_eq!(chat.ask(listen(&reply)).await, IpcResponse::ListenStarted);
+    chat.until("no voice", long, |a| {
+        a.view.listen.as_ref().map(|l| l.state) == Some(ListenState::NoVoice)
+    })
+    .await;
+    assert_eq!(
+        chat.ask(IpcRequest::StopListening).await,
+        IpcResponse::ListenStopped
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn pairing_lifecycle_against_the_real_gateway() {
     let Some(mut gw) = RealGateway::start().await else {
@@ -298,7 +614,7 @@ async fn pairing_lifecycle_against_the_real_gateway() {
         return;
     };
     let baseline = alive_tasks();
-    let (agent, secrets, ipc) = start_agent();
+    let (agent, secrets, ipc) = start_agent_dictating(FakeMic::healthy());
     let mut h = agent.health();
     within(
         Duration::from_secs(10),
@@ -307,33 +623,111 @@ async fn pairing_lifecycle_against_the_real_gateway() {
     .await;
     let mut app = ipc.client().await;
 
-    // Pair with a code the admin opened, then the session comes up.
-    let code = gw.cmd("code", "code", Duration::from_secs(10)).await;
-    pair(&mut app, &gw.addr, &code).await;
+    // A member the admin created; sign in over plain HTTP to loopback, then the session comes up.
+    let creds = gw.cmd("user", "user", Duration::from_secs(10)).await;
+    let (user, password) = creds.split_once(' ').unwrap();
+    let info = login(&mut app, &gw.addr, user, password).await;
+    assert_eq!(info.user, "Sito");
+    assert!(!info.name.is_empty(), "the home's name: {info:?}");
     ready(&mut h, 1).await;
 
-    // Restart (uvicorn closes with 1012): reconnects by itself once it is back, same key.
+    // S4 PR 4a, the chat over `/events`: with nothing open a text creates a conversation; its
+    // `message` and the turn the gateway's fake OpenClaw answers (`ok`: one delta and a final)
+    // arrive over the stream; the list shows it; «Nueva», then opening it again shows its
+    // history (`GET /conversations/{id}` + `…/messages`).
+    let mut chat = App::open(&ipc).await;
+    assert_eq!(
+        chat.ask(IpcRequest::SendText {
+            text: fogar_ports::ipc::UserText("ok".into()),
+            interrupt: false,
+        })
+        .await,
+        IpcResponse::TextAccepted
+    );
+    chat.until("the reply", Duration::from_secs(30), |a| {
+        let mine = a.view.entries.iter().any(|e| {
+            matches!(e, ViewEntry::Message(m) if m.mine && m.text == "ok" && m.state == MessageState::Delivered)
+        });
+        let done = a.view.entries.iter().any(|e| {
+            matches!(e, ViewEntry::Turn(t) if t.outcome == Some(TurnOutcome::Done) && !t.reply.is_empty())
+        });
+        mine && done
+    })
+    .await;
+    let id = chat.view.id.clone().expect("the new conversation is open");
+    chat.until("listed, not running", Duration::from_secs(30), |a| {
+        a.list.iter().any(|c| c.id == id && !c.running)
+    })
+    .await;
+    assert_eq!(
+        chat.ask(IpcRequest::NewConversation { agent: None }).await,
+        IpcResponse::ConversationOpened
+    );
+    chat.until("nothing open", Duration::from_secs(10), |a| {
+        a.view.id.is_none() && a.view.entries.is_empty()
+    })
+    .await;
+    assert_eq!(
+        chat.ask(IpcRequest::OpenConversation { id: id.clone() })
+            .await,
+        IpcResponse::ConversationOpened
+    );
+    chat.until("its history", Duration::from_secs(30), |a| {
+        a.view.id.as_deref() == Some(id.as_str())
+            && a.view.entries.iter().any(|e| {
+                matches!(e, ViewEntry::Message(m) if m.text == "ok" && m.state == MessageState::Past)
+            })
+            && a.view.entries.iter().any(|e| matches!(e, ViewEntry::Turn(t) if !t.reply.is_empty()))
+    })
+    .await;
+    writing_for_real(&mut chat, &mut gw).await;
+    // S4 PR 5b: the CI gateway has no STT (`STT_PROVIDER=off`): a take opens, the dictation
+    // handshake gets 4901 (not 4000/4003: the handshake itself is right), the take ends, the
+    // transcriber shows down, and the next take is refused until the cooldown ends.
+    assert_eq!(
+        chat.ask(IpcRequest::CaptureStart {
+            gesture: CaptureGesture::Toggle
+        })
+        .await,
+        IpcResponse::CaptureStarted
+    );
+    chat.until("no transcriber", Duration::from_secs(30), |a| {
+        a.view.transcriber == ServiceState::Down
+    })
+    .await;
+    assert_eq!(
+        chat.ask(IpcRequest::CaptureStart {
+            gesture: CaptureGesture::Toggle
+        })
+        .await,
+        IpcResponse::CaptureRefused(CaptureRefusal::NoTranscriber)
+    );
+    assert!(
+        matches!(h.snapshot().link, LinkState::Ready { session: 1 }),
+        "the notification switch reopened `/events`, never a new session"
+    );
+    drop(chat);
+
+    // Restart: the `/events` stream ends; the link reconnects by itself once the gateway is
+    // back, same token.
     gw.cmd("restart", "restarted", Duration::from_secs(180))
         .await;
-    let v = within(
+    within(
         Duration::from_secs(30),
         h.wait_link(|v| matches!(v.state, LinkState::Ready { session } if session > 1)),
     )
     .await;
-    assert_eq!(v.last_close.map(|c| c.0), Some(1012));
-    assert_eq!(secrets.pairing_deletes.load(Ordering::SeqCst), 0);
+    assert_eq!(secrets.account_deletes.load(Ordering::SeqCst), 0);
 
-    // The admin deletes the client: 4200 on the live session, key deleted once, no retry.
-    assert_eq!(
-        gw.cmd("revoke", "revoked", Duration::from_secs(10)).await,
-        "1"
-    );
+    // The admin removes the device: the stream is cut, the reopen gets 401, the account is
+    // deleted once, no retry.
+    gw.cmd("revoke", "revoked", Duration::from_secs(10)).await;
     let v = within(
         Duration::from_secs(10),
         h.wait_link(|v| v.state == LinkState::NotPaired),
     )
     .await;
-    assert_eq!(v.last_close.map(|c| c.0), Some(4200));
+    assert_eq!(v.last_close.map(|c| c.0), Some(401));
     let attempts = h.snapshot().stats.connect_attempts;
     tokio::time::sleep(Duration::from_secs(1)).await;
     assert_eq!(phase(&mut app).await, LinkPhase::NotPaired);
@@ -342,17 +736,29 @@ async fn pairing_lifecycle_against_the_real_gateway() {
         attempts,
         "no reconnect after revocation"
     );
-    assert_eq!(secrets.pairing_deletes.load(Ordering::SeqCst), 1);
+    assert_eq!(secrets.account_deletes.load(Ordering::SeqCst), 1);
 
-    // A new code pairs again.
-    let code = gw.cmd("code", "code", Duration::from_secs(10)).await;
-    pair(&mut app, &gw.addr, &code).await;
+    // Signing in again makes a new device.
+    login(&mut app, &gw.addr, user, password).await;
     within(
         Duration::from_secs(10),
         h.wait_link(|v| matches!(v.state, LinkState::Ready { .. })),
     )
     .await;
-    assert_eq!(secrets.pairing_deletes.load(Ordering::SeqCst), 1);
+
+    // Logout: the gateway accepts the token (204) and retires the device; the account is gone.
+    // The gateway also closes the live session (4200), which may delete the account first.
+    assert!(logout(&mut app).await, "the gateway answered the logout");
+    assert!(!secrets.inner.contains(SecretKey::GatewayAccount));
+    within(
+        Duration::from_secs(10),
+        h.wait_link(|v| v.state == LinkState::NotPaired),
+    )
+    .await;
+    assert_eq!(
+        gw.cmd("devices", "devices", Duration::from_secs(10)).await,
+        "0"
+    );
 
     drop(app);
     assert!(agent.shutdown(Duration::from_secs(5)).await.clean);

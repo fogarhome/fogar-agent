@@ -1,7 +1,11 @@
 # Fogar Desktop (macOS)
 
-The companion app for `fogar-agent`: a SwiftUI app with a main window (Conversación, Estado, Emparejar, Ajustes),
-Settings (⌘,) and a menu bar quick view. It talks to the agent over the agent's Unix socket
+The companion app for `fogar-agent`: a SwiftUI app with a main window (Conversación ⌘1, Estado ⌘2; at the
+foot of the sidebar the account block: who, the home and the role, with the agent's state as its icon; a click opens
+Ajustes (⌘,, shown in the window; there is no separate Settings window) and «Cerrar sesión…», or
+«Iniciar sesión» without a session) and a menu bar quick view.
+Estado draws this Mac → agent → gateway → its services (OpenClaw for administrators, transcription, voice); an
+administrator also gets «Tu gateway», the gateway's own `/system/state` (IPC v9), watched only while Estado shows. It talks to the agent over the agent's Unix socket
 (ADR-0002) using the wire types generated from `crates/fogar-host/src/ipc_wire.rs` (ADR-0004).
 macOS 14+. Bundle id `com.fogar.desktop` (GUESSED: the agent's peer check requires exactly this).
 
@@ -14,7 +18,7 @@ open "build/Fogar Desktop.app"
 
 Signing uses the first "Apple Development" identity in the keychain (free Personal Team), with the
 hardened runtime the agent's "same signer" check needs. Without one the app is signed ad hoc and the
-agent treats it as `uid_only`: status works, pair/unpair are refused.
+agent treats it as `uid_only`: status works, login/logout are refused.
 
 ## The agent inside the app (S2 PR 6)
 
@@ -47,14 +51,15 @@ inside out, no `--deep`; then it checks what it signed and fails on any mismatch
 - From the S1 hand-run agent to the bundled one: stop the hand-run agent first (Ctrl-C, or
   `launchctl bootout gui/$(id -u)/<label>` if you loaded a plist of your own, then delete that
   plist); otherwise the bundled agent finds the socket in use and exits. The state directory
-  (`~/Library/Application Support/com.fogar.agent`) and the Keychain item (`com.fogar.agent` /
-  `gateway_pairing`) are the same, so the pairing carries over. **GUESSED:** that the bundled
-  agent reads that Keychain item without a dialog (the item was created by another binary);
-  if macOS asks, «Permitir siempre» once, or unpair and pair again from the app.
+  (`~/Library/Application Support/com.fogar.agent`) and the Keychain service (`com.fogar.agent`)
+  are the same. The session is ONE item, `gateway_account`; a 4.x `gateway_pairing` item is never
+  read and is deleted at the next sign-in. **GUESSED:** that the bundled agent reads the item
+  without a dialog (it may have been created by another binary); if macOS asks, «Permitir
+  siempre» once, or sign out and in again from the app.
 - After rebuilding: macOS keeps the microphone permission while the signer stays the same (spike,
   step 0). If the plist changes, remove the registration and register again.
 - Agents started by hand with `--state-dir` other than the default use their own Keychain service
-  (`com.fogar.agent.dir-<hash of the path>`), so measurement runs never touch the real pairing.
+  (`com.fogar.agent.dir-<hash of the path>`), so measurement runs never touch the real session.
 
 `build-app.sh` is **for development only**: Apple Development identity (Personal Team), no
 secure timestamp (`--timestamp=none`), no notarization. A build to give to anyone else needs
@@ -77,30 +82,66 @@ The app authenticates the server behind the socket before sending anything (ADR-
 Always: the socket and its directory are the user's (directory 0700, no symlinks) and the server
 runs as the same user. That is enough for the read-only status (`hello`, `status`, `subscribe`,
 `discover`), so an agent not yet packaged and signed still shows its state. The conversation and
-`pair`, `unpair`, `reconnect` also need the agent's code signed by the app's own Team with the
+`login` (it carries the password), `logout`, `reconnect` also need the agent's code signed by the app's own Team with the
 identifier `com.fogar.agent` (GUESSED until PR 6 packages the agent), the hardened runtime, no
 `get-task-allow` and no debugger attached. The unsigned stand-in passes those only in a debug build
 started with `FOGAR_AGENT_UNSIGNED=1`; a release build has no such switch (CI checks the release
 binary does not even contain the name).
 
 Only debug builds honour `FOGAR_AGENT_SOCKET`. Phases: `not_paired`, `connecting`, `ready`,
-`reconnecting`, `parked_repair`, `parked_agent_refused`, `parked_client_error`, `stopping` (also typed
-on the stand-in's stdin to change the live state). `--version 3` plays a newer agent, `--refuse-pair`
+`reconnecting`, `parked_repair`, `parked_agent_refused`, `parked_missing_scope`, `parked_upgrade_client`, `parked_client_error`, `stopping` (also typed
+on the stand-in's stdin to change the live state). `--version 6` plays a newer agent, `--refuse-login`
 an agent that refuses this app, `--boot safe` the crash-loop safe mode, `--peer uid_only` an unverified
-app (pair/unpair refused, like the core), `--old` today's pre-S1 core (no live status). Pairing codes decide the outcome: `482913` pairs; `111111` invalid_code, `222222` unreachable,
-`333333` not_a_gateway, `444444` gateway_error, `555555` storage_failed, `666666` busy, `777777`
-bad_address.
+app (login/logout refused, like the core), `--old` a pre-S1 core (no live status),
+`--logout-offline` a logout the gateway did not hear.
 
-Conversation (IPC v4, only with `--peer same_signer`, the default): typed text gets a scripted
-reply (preparing → thinking → «Usando ha_call_service…» → text); text with «error» or «lento» ends in
-an error or a timeout. The reply's audio «plays» only after the app's `turn_visible` and is dropped
-2 s later otherwise (the turn shows «sin sonido»). A take plays partials of a phrase, then goes quiet:
-5 s later the agent cuts it to review. `--mic not_determined|granted|denied|restricted` (default
+Sign in as `sito` / `fogar` (fixed test credentials, synthetic). Other passwords script the
+failures: `inseguro` insecure_transport, `muchos` too_many_attempts, `lejos` unreachable, `otro`
+not_a_gateway, `roto` gateway_error, `llavero` storage_failed, `ocupado` busy, `mal` bad_address;
+anything else invalid_credentials. Like the agent, an address that is not `https://`, a `.ts.net`
+name, a `100.x` tailnet address or this Mac is needs_secure_address (the password would cross the
+home network in clear text), and signing in while signed in is already_signed_in.
+
+The sign-in screen keeps the password only in its own state and empties it after every attempt
+and when it goes away. The app never prints or logs a `WireRequest`: `login` carries the password
+and the generated `WireLogin` has no redaction.
+
+Conversations (IPC v7, only with `--peer same_signer`, the default): three example conversations in
+the list, the oldest started on the web and not titled yet (`title: null`): it is named by the day of
+its last turn and, once opened, by its first message (the gateway's list has nothing better); «Nueva» (the pencil at the top of the list, «Nueva conversación» for VoiceOver) leaves nothing open and the next text creates one (its menu offers the agents
+`main`, the default, and `cocina`). Typed text gets a scripted
+reply (preparing → thinking → «Usando ha_call_service…» → text); the conversation shows «en marcha»
+and goes to the top meanwhile. A text sent while a reply runs waits and is answered next: the
+waiting texts stay over the box («En cola», like a chat's queue), each with «Quitar» and, for your
+own, «Enviar ya» (withdrawn and sent again cutting the reply; never twice if it had started; after a
+cancel, a dropped connection or the conversation read again it goes back to the box instead, as
+whether it went cannot be told); once delivered it takes its place in the thread. Tab reaches the
+queue's buttons only with System Settings → Keyboard → «Navegación con teclado» on; VoiceOver always
+has them as actions of the row. «Enviar ya» next to the box cuts the reply (`interrupted`)
+for the text in the box; «Cancelar» withdraws what waits (it disappears). Replies read Markdown
+(bold, italic, code, web links; headings in bold, list items with «•», fenced code in monospace;
+what does not parse stays plain text): text with «markdown» gets such a reply, and «largo» the same,
+slow (time to queue texts); `pendientes` on stdin starts one and queues a text of yours and
+one of «Cocina» behind it. «Lista de la compra» has older history that loads when you scroll to the top (pages of 20),
+and Ajustes → Avisos switches this Mac as the notification device. Text with «error» or «lento» ends in an error or a
+timeout. Nothing plays. Dictation works like the agent's: a scripted take gives partials of a
+phrase, then 5 s later the agent cuts it to review; `--transcriber down` shows the microphone
+without a transcriber. `--mic not_determined|granted|denied|restricted` (default
 `not_determined`), `--mic-deny` (the permission prompt says no), `--mic-prompt-secs N` (how long the
-prompt takes), `--no-mic`, `--transcriber down`, `--tts down`.
-On stdin: `push` (Fogar writes on its own), `dia` (a new day), `mic <state>`, `transcriber <state>`,
-`tts <state>`, `silencio` / `seguridad` (cut the open take), `frase_perdida`. Launch arguments `-seccion emparejar` and `-apariencia clara|oscura|sistema` pick the
+prompt takes), `--no-mic`, `--transcriber up|down`, `--tts up|down` (status only).
+On stdin: `push` (Fogar writes on its own), `otro <texto>` (another device, «Cocina», writes in the
+open conversation), `solo_lectura` / `escritura` (the account loses / gets `conversations:write`),
+`mic <state>`, `transcriber <state>`, `tts <state>`, `silencio` / `seguridad` (cut the open take),
+`frase_perdida`. Launch arguments `-seccion iniciarSesion` and `-apariencia clara|oscura|sistema` pick the
 screen and appearance.
+
+The account and the home's state (IPC v9): signed in, the account is «Sito» in «Casa de Sito», owner and
+administrator; `--cuenta miembro` plays a member (no OpenClaw, no «Tu gateway»). While Estado shows, an
+administrator's app watches the home's state and gets a synthetic `/system/state` every 2.5 s.
+`--openclaw up|reconnecting|down`, `--casa ok|grande|caida|prohibido` (too_large, unavailable, forbidden). On stdin:
+`cuenta admin|miembro` (losing admin stops the watch with forbidden), `openclaw <state>`, `casa <modo>`. Everything at
+once: `swift run fogar-standin --phase ready --tts up` and type `tts down` or `openclaw down` to see the headline
+change.
 
 ## Wire types
 
@@ -117,7 +158,7 @@ scripts/gen-wire.sh --check  # fails if the committed file is stale
 swift test
 ```
 
-Golden JSON from the Rust tests, framing, the pairing code check, the app's links to the agent
+Golden JSON from the Rust tests, framing, the app's links to the agent
 (status and conversation) against a scripted agent on a real Unix socket, the conversation model
 (take gestures, visible-turn rule, microphone states), the agent's registration (`ServicioAgente`
 against a fake registry), and the stand-in's conversation rules. In CI (`macos` job),

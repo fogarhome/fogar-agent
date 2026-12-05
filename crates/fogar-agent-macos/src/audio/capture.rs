@@ -21,8 +21,11 @@ use crate::rt::{
 };
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use fogar_ports::{
-    audio::{ActiveCapture, AudioChunk, AudioError, AudioFormat, MicPermission},
-    events::{EventSink, EventStream, event_channel},
+    audio::{
+        ActiveCapture, AudioChunk, AudioError, AudioFormat, AudioFuture, MicPermission,
+        OpenedCapture,
+    },
+    events::{EventSink, event_channel},
     power::{PowerPolicy, WorkClass},
 };
 use std::{
@@ -72,12 +75,15 @@ pub(crate) fn is_fatal(kind: cpal::ErrorKind) -> bool {
 
 #[derive(Debug)]
 pub(crate) struct MacCapture {
-    _worker: worker::Worker,
+    worker: worker::Worker,
 }
 
 impl ActiveCapture for MacCapture {
     fn format(&self) -> AudioFormat {
         AudioFormat::mono(CAPTURE_HZ)
+    }
+    fn close(self: Box<Self>) -> AudioFuture<()> {
+        Box::pin(self.worker.close())
     }
 }
 
@@ -171,6 +177,9 @@ fn body(ctx: Ctx<()>, sink: EventSink<AudioChunk>) {
     }
     // 0.18: streams do not auto-start.
     if let Err(e) = b.stream.play() {
+        // The stream goes BEFORE the report: the `Ctx` must outlive every CoreAudio call, so
+        // the owner never mistakes a thread still tearing down for one that ended.
+        drop(b);
         return ctx.start_failed(map_cpal(&e, None));
     }
     if !ctx.ready(()) {
@@ -184,17 +193,17 @@ fn body(ctx: Ctx<()>, sink: EventSink<AudioChunk>) {
 }
 
 /// Opens the default input. The caller has already checked the permission (port contract).
-pub(crate) fn open(
-    capacity: NonZeroUsize,
-) -> Result<(Box<dyn ActiveCapture>, EventStream<AudioChunk>), AudioError> {
+/// Dropping the future before it resolves abandons the open (`worker::spawn`).
+pub(crate) async fn open(capacity: NonZeroUsize) -> Result<OpenedCapture, AudioError> {
     let (sink, stream) = event_channel(capacity);
-    let (w, ()) = worker::spawn(
+    let (worker, ()) = worker::spawn(
         "fogar-audio-in",
         &worker::INPUT,
         worker::OPEN_DEADLINE,
         move |ctx| body(ctx, sink),
-    )?;
-    Ok((Box::new(MacCapture { _worker: w }), stream))
+    )
+    .await?;
+    Ok((Box::new(MacCapture { worker }), stream))
 }
 
 #[cfg(test)]

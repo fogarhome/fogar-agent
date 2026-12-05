@@ -1,7 +1,9 @@
 //! Transport-independent server side of protocol v1 (one connection).
 
 use fogar_proto::{
-    ClientMsg, Handshake, InputMode, OutputMode, decode_client, encode_tts_frame,
+    ClientMsg, Handshake, InputMode, OutputMode,
+    client::PROTOCOL_VERSION,
+    decode_client, encode_tts_frame,
     limits::HANDSHAKE_MAX_CHARS,
     server::{
         Capabilities, ErrorMsg, ProgressPhase, Ready, ServerMsg, Status, Token, Transcription,
@@ -21,6 +23,8 @@ pub const REASON_NOT_TEXT: &str = "Handshake invalido. Se esperaba texto.";
 pub const REASON_BAD_JSON: &str = "Handshake invalido. Se esperaba JSON de configuración.";
 pub const REASON_TOO_LARGE: &str = "Handshake too large";
 pub const REASON_TIMEOUT: &str = "Handshake timeout";
+pub const REASON_PROTOCOL: &str = "protocol version not supported";
+const REASON_SCOPE: &str = "missing scope";
 
 #[derive(Debug, Clone)]
 pub struct MockConfig {
@@ -52,6 +56,24 @@ pub struct MockConfig {
     /// `false` plays a gateway without voice: `status transcriber/tts unavailable` before
     /// `ready` and `live_capabilities` all false (3.0.1 §3). Text still works.
     pub voice: bool,
+    /// 5.0 (CERTAIN, M22): a valid key whose device lacks `conversations:write` is closed with
+    /// 4011 `missing scope` instead of getting `ready`. Default `false`.
+    pub missing_scope: bool,
+    /// `/speech/dictation` (5.0.0 `dictation_routes.py`): a take ends after this long without
+    /// audio (`IDLE_S`, 10 s) ...
+    pub dictation_idle: Duration,
+    /// ... or this long in all (`MAX_S`, 120 s).
+    pub dictation_max: Duration,
+    /// After the take, the wait for the final of a half-said sentence (`FINAL_S`, 10 s).
+    pub dictation_final_wait: Duration,
+    /// After the take with nothing half-said, the wait before 1000 (`SETTLE_S`, 1.5 s).
+    pub dictation_settle: Duration,
+    /// A whole sentence (`transcription`) every this many audio frames; `None` = only the one at
+    /// the end of the take.
+    pub dictation_final_every_frames: Option<u64>,
+    /// At the end of the take the STT closes nothing: a partial already said gets 4901 after
+    /// `dictation_final_wait`, otherwise 1000 after `dictation_settle`.
+    pub dictation_hang_final: bool,
 }
 
 impl Default for MockConfig {
@@ -75,6 +97,13 @@ impl Default for MockConfig {
             ],
             partial_every_frames: None,
             voice: true,
+            missing_scope: false,
+            dictation_idle: Duration::from_secs(10),
+            dictation_max: Duration::from_secs(120),
+            dictation_final_wait: Duration::from_secs(10),
+            dictation_settle: Duration::from_millis(1500),
+            dictation_final_every_frames: None,
+            dictation_hang_final: false,
         }
     }
 }
@@ -276,9 +305,9 @@ impl Conn {
         match cmd {
             Ctl::Close { code, reason } => {
                 // M19 ends the open turn with `closed` before these mid-session closes (spec §13):
-                // revoked, agent withdrawn, conversation taken, unreadable client config.
+                // revoked, agent withdrawn, scope withdrawn (5.0, M22), unreadable client config.
                 if self.cfg.m19
-                    && (matches!(code, 4020 | 4102 | 4200)
+                    && (matches!(code, 4011 | 4020 | 4200)
                         || (code == 1011 && reason == "session setup failed"))
                     && matches!(self.cancel_turn(t, TurnEndReason::Closed).await, Step::Stop)
                 {
@@ -315,16 +344,33 @@ impl Conn {
             self.reject(t, REASON_TOO_LARGE).await;
             return false;
         }
-        let has_type = serde_json::from_str::<serde_json::Value>(&text)
+        let Some(obj) = serde_json::from_str::<serde_json::Value>(&text)
             .ok()
-            .and_then(|v| v.as_object().map(|o| o.contains_key("type")))
-            .unwrap_or(false);
+            .and_then(|v| v.as_object().cloned())
+        else {
+            self.reject(t, REASON_BAD_JSON).await;
+            return false;
+        };
+        let has_type = obj.contains_key("type");
+        // 5.0 doc: 4003 comes before the rest of the handshake and the credential.
+        if self.cfg.m19
+            && obj.get("protocol").and_then(serde_json::Value::as_u64)
+                != Some(u64::from(PROTOCOL_VERSION))
+        {
+            self.reject(t, REASON_PROTOCOL).await;
+            return false;
+        }
+        // A handshake without `token` (a 4.x `client_key` one) does not decode: 4000.
         let Ok(hs) = serde_json::from_str::<Handshake<'_>>(&text) else {
             self.reject(t, REASON_BAD_JSON).await;
             return false;
         };
         if hs.client_key != self.cfg.client_key {
             self.reject(t, REASON_BAD_KEY).await;
+            return false;
+        }
+        if self.cfg.missing_scope {
+            self.reject(t, REASON_SCOPE).await;
             return false;
         }
         self.output_text = hs.output_mode.contains(&OutputMode::Text);
@@ -388,6 +434,7 @@ impl Conn {
             output_mode: hs.output_mode.clone(),
             requested_capabilities: caps,
             live_capabilities: live,
+            protocol: self.cfg.m19.then_some(PROTOCOL_VERSION),
         });
         matches!(self.send(t, &ready).await, Step::Continue)
     }
@@ -408,6 +455,8 @@ impl Conn {
             REASON_NOT_TEXT => (4001, "handshake must be a text frame"),
             REASON_TOO_LARGE => (4002, "handshake too large"),
             REASON_TIMEOUT => (4900, "handshake timeout"),
+            REASON_PROTOCOL => (4003, "protocol version not supported"),
+            REASON_SCOPE => (4011, "missing scope"),
             _ => (4000, "invalid handshake"),
         }
     }
@@ -528,6 +577,7 @@ impl Conn {
             let end = TurnEnd {
                 turn_id: s.turn_id,
                 reason: self.end_reason(why),
+                message_id: None,
             };
             return self.send(t, &ServerMsg::TurnEnd(end)).await;
         }
@@ -614,6 +664,8 @@ impl Conn {
             let end = TurnEnd {
                 turn_id: id,
                 reason: self.end_reason(TurnEndReason::Done),
+                // This mock keeps no history: no id to give.
+                message_id: None,
             };
             if matches!(self.send(t, &ServerMsg::TurnEnd(end)).await, Step::Stop) {
                 return Step::Stop;

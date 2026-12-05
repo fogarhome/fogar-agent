@@ -21,6 +21,11 @@ pub(crate) struct Platform {
     pub(crate) tailnet: fogar_core::NoTailnet,
 }
 
+/// systemd keeps stderr in the journal: no file of its own.
+pub(crate) fn log_dir() -> Option<PathBuf> {
+    None
+}
+
 /// `$XDG_STATE_HOME/fogar-agent` or `$HOME/.local/state/fogar-agent` (absolute values only).
 /// `None` when neither is set: there is NO predictable shared fallback (review sec#1).
 pub(crate) fn default_state_dir() -> Option<PathBuf> {

@@ -5,22 +5,26 @@
 //! Usage:
 //!   fogar-agentd run [--gateway ws://127.0.0.1:8004/ws/stream] [--agent NAME] [--state-dir DIR]
 //!                    [--keepalive-secs N] [--no-ipc]
-//!   fogar-agentd store-key [--state-dir DIR]      (reads the gateway client key from stdin)
+//!   fogar-agentd store-key [--state-dir DIR]      (reads a gateway device token from stdin)
 //!
-//! Pairing normally happens from the app over the IPC (the pairing record lives in the secret
-//! store). `store-key` + `run --gateway` is the slice-0 development path: at start the stored key
-//! becomes a pairing record for that address, unless one exists already.
+//! Signing in normally happens from the app over the IPC (the account lives in the secret
+//! store). `store-key` + `run --gateway` is the slice-0 development path: at start the stored
+//! token becomes the account for that address, unless one exists already.
 #![forbid(unsafe_code)] // OS calls go through adapters or rustix's safe wrappers (review sec#7)
 
 // IPC-4: the uid-only pairing opt-in must never reach an optimized (release) build.
 #[cfg(all(feature = "dev-uid-pairing", not(debug_assertions)))]
 compile_error!("the dev-uid-pairing feature is for development builds only");
+// Signing in over loopback hands the password to whoever listens on 127.0.0.1 (another user).
+#[cfg(all(feature = "dev-login-over-loopback", not(debug_assertions)))]
+compile_error!("the dev-login-over-loopback feature is for development builds only");
 
 mod cli;
 mod crash;
 #[cfg(any(target_os = "macos", test))]
 mod instance;
 mod ledger;
+mod logfile;
 mod state_dir;
 mod status_log;
 
@@ -38,13 +42,14 @@ std::cfg_select! {
     }
 }
 
-use fogar_core::{Agent, AgentPorts, LinkState, PairingRecord, crashloop};
+use fogar_core::{Agent, AgentPorts, LinkState, crashloop};
 use fogar_host::{HttpConfig, HttpGateway, PrngRandom, TokioClock, WsConfig, WsGatewayLink};
 use fogar_ports::{
     gateway::{GatewayAddr, Scheme},
     power::WorkClass,
-    secrets::{ExposeSecret, SecretKey, SecretStore, SecretString},
+    secrets::{SecretKey, SecretString},
 };
+use logfile::log;
 use std::{
     io::Read,
     process::ExitCode,
@@ -62,18 +67,20 @@ const STABLE_AFTER: Duration = Duration::from_secs(600);
 /// At most `STATUS_LOG_BURST` link status lines per `STATUS_LOG_WINDOW` on stderr.
 const STATUS_LOG_WINDOW: Duration = Duration::from_secs(60);
 const STATUS_LOG_BURST: u32 = 20;
+/// At most `FAIL_LOG_BURST` failed-call lines per `STATUS_LOG_WINDOW` (their own budget).
+const FAIL_LOG_BURST: u32 = 5;
 /// The OS-thread watchdog aborts if the runtime heartbeat is older than this.
 const WATCHDOG_STALE: Duration = Duration::from_secs(60);
 
 fn main() -> ExitCode {
     // Before anything holds the client key (review sec#7).
     if let Err(e) = state_dir::disable_core_dumps() {
-        eprintln!("fogar-agentd: could not disable core dumps: {e}");
+        log!("could not disable core dumps: {e}");
     }
     let cmd = match cli::parse(std::env::args().skip(1)) {
         Ok(c) => c,
         Err(msg) => {
-            eprintln!("fogar-agentd: {msg}\n{}", cli::USAGE);
+            log!("{msg}\n{}", cli::USAGE);
             return ExitCode::from(64);
         }
     };
@@ -86,20 +93,48 @@ fn main() -> ExitCode {
     }
 }
 
+/// The code of the newest message of mine that failed in the open conversation, or `-` (a list or
+/// history call failed). Never its text.
+fn failed_code(health: &fogar_core::HealthProbe) -> String {
+    health
+        .conversation()
+        .entries
+        .iter()
+        .rev()
+        .find_map(|e| match e {
+            fogar_ports::ipc::ViewEntry::Message(m)
+                if m.mine && m.state == fogar_ports::ipc::MessageState::Failed =>
+            {
+                Some(m.error_code.clone().unwrap_or_default())
+            }
+            _ => None,
+        })
+        // A gateway code: kept to a short token, so it can never forge a line.
+        .map_or_else(
+            || "-".to_owned(),
+            |c| {
+                c.chars()
+                    .filter(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | '.'))
+                    .take(40)
+                    .collect()
+            },
+        )
+}
+
 /// Resolves and validates the state directory before anything touches it (review sec#1). A bad
 /// state dir is a configuration error (EX_CONFIG), reported before the boot ledger exists, so it
 /// is never counted as a crash.
 fn private_state_dir(explicit: Option<std::path::PathBuf>) -> Result<std::path::PathBuf, ExitCode> {
     let Some(dir) = explicit.or_else(platform::default_state_dir) else {
-        eprintln!(
-            "fogar-agentd: no state directory: HOME (or XDG_STATE_HOME) is unset or relative; \
+        log!(
+            "no state directory: HOME (or XDG_STATE_HOME) is unset or relative; \
              pass --state-dir DIR (there is no shared /tmp fallback)"
         );
         return Err(ExitCode::from(78));
     };
     if let Err(e) = state_dir::ensure_private_dir(&dir) {
-        eprintln!(
-            "fogar-agentd: state directory {} is not a private directory owned by this user: {e}",
+        log!(
+            "state directory {} is not a private directory owned by this user: {e}",
             dir.display()
         );
         return Err(ExitCode::from(78));
@@ -111,13 +146,13 @@ fn store_key(state_dir: &std::path::Path) -> ExitCode {
     // Zeroized on drop (review sec#7, SEC-2); the SecretString below zeroizes its own copy.
     let mut key = zeroize::Zeroizing::new(String::new());
     if std::io::stdin().read_to_string(&mut key).is_err() || key.trim().is_empty() {
-        eprintln!("fogar-agentd: expected the client key on stdin");
+        log!("expected a gateway device token on stdin");
         return ExitCode::from(64);
     }
     let store = match platform::secret_store(state_dir) {
         Ok(s) => s,
         Err(e) => {
-            eprintln!("fogar-agentd: secret store unavailable: {e}");
+            log!("secret store unavailable: {e}");
             return ExitCode::from(74);
         }
     };
@@ -127,31 +162,42 @@ fn store_key(state_dir: &std::path::Path) -> ExitCode {
     ) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("fogar-agentd: could not store the key: {e}");
+            log!("could not store the key: {e}");
             ExitCode::from(74)
         }
     }
 }
 
 fn run(opts: cli::RunOpts) -> ExitCode {
+    // Under launchd stderr goes nowhere: first of all, to the agent's own log file.
+    if let Some(dir) = platform::log_dir()
+        && let Err(e) = logfile::stderr_to(&dir)
+    {
+        log!(
+            "no log file in {} ({e}); stderr stays as launchd gave it",
+            dir.display()
+        );
+    }
     // Validate configuration before the boot ledger records a start: a usage error is not a crash.
     let gateway = match opts.gateway.as_deref().map(GatewayAddr::parse).transpose() {
         Ok(a) => a,
         Err(e) => {
-            eprintln!("fogar-agentd: {e}");
+            log!("{e}");
             return ExitCode::from(64);
         }
     };
     if let Some(gateway) = &gateway {
         if let Err(e) = WsConfig::check(gateway) {
-            eprintln!("fogar-agentd: {e}");
+            log!("{e}");
             return ExitCode::from(64);
         }
-        // Review sec#3: clear text (allowed only to loopback/LAN/tailnet) is never silent.
+        // Review sec#3: clear text is never silent. Option B (NV-1): the link carries the
+        // account token, so plain ws:// connects only to loopback or the tailnet (WireGuard
+        // encrypts it); a LAN address is refused before any byte is sent.
         if gateway.scheme() == Scheme::Plain {
-            eprintln!(
-                "fogar-agentd: WARNING: the gateway link is UNENCRYPTED ws:// (loopback/LAN/tailnet \
-                 only). Anyone on that network path sees the client key in the handshake; use \
+            log!(
+                "WARNING: the gateway link is UNENCRYPTED ws:// (loopback/tailnet \
+                 only; a LAN address is refused because the token would travel in clear). Use \
                  wss:// for TLS (ADR-0006 item 4)."
             );
         }
@@ -178,7 +224,7 @@ fn run(opts: cli::RunOpts) -> ExitCode {
             {
                 Ok(rt) => rt,
                 Err(e) => {
-                    eprintln!("fogar-agentd: runtime: {e}");
+                    log!("runtime: {e}");
                     return None;
                 }
             };
@@ -190,7 +236,7 @@ fn run(opts: cli::RunOpts) -> ExitCode {
                 // the breaker does not count either.
                 let (stop, armed) = StopSignal::install();
                 let boot = rt_ledger.begin_boot(&armed);
-                eprintln!("fogar-agentd: boot mode {}", boot.label());
+                log!("boot mode {}", boot.label());
                 serve(opts, state_dir, gateway, boot, stop).await
             });
             // A stuck blocking task must not hold the exit (fogar-longrun shutdown step 4).
@@ -200,12 +246,12 @@ fn run(opts: cli::RunOpts) -> ExitCode {
     let stopped = match rt_thread {
         Ok(h) => h.join().ok().flatten(),
         Err(e) => {
-            eprintln!("fogar-agentd: cannot start runtime thread: {e}");
+            log!("cannot start runtime thread: {e}");
             None
         }
     };
     if let Some(r) = stopped.as_ref().and_then(|s| s.report).filter(|r| !r.clean) {
-        eprintln!("fogar-agentd: shutdown overran its budget (not a crash): {r:?}");
+        log!("shutdown overran its budget (not a crash): {r:?}");
     }
     if records_clean(stopped.as_ref()) {
         ledger.mark_clean();
@@ -254,9 +300,7 @@ async fn serve(
         recent_crashes,
     } = boot
     {
-        eprintln!(
-            "fogar-agentd: {recent_crashes} recent crashes; safe mode, starting in {delay:?}"
-        );
+        log!("{recent_crashes} recent crashes; safe mode, starting in {delay:?}");
         tokio::select! {
             () = stop.recv() => return stopped,
             () = tokio::time::sleep(delay) => {}
@@ -266,21 +310,25 @@ async fn serve(
         Ok(p) => p,
         Err(e) => {
             // Stay alive degraded rather than exit (launchd would respawn in a loop).
-            eprintln!("fogar-agentd: platform adapters unavailable: {e}; waiting for SIGTERM");
+            log!("platform adapters unavailable: {e}; waiting for SIGTERM");
             stop.recv().await;
             return stopped;
         }
     };
-    if let Some(addr) = gateway {
-        adopt_stored_key(&*p.secrets, addr);
+    if let Some(addr) = gateway
+        && let Err(e) = fogar_core::account::adopt_stored_token(&*p.secrets, addr)
+    {
+        log!("could not adopt the stored token: {e}");
     }
     let clock = TokioClock::new();
     let mut cfg = fogar_core::Config {
         agent: opts.agent.clone(),
-        // IPC-4: pairing from a peer checked by uid only (no code signature: Linux, ad-hoc
+        // IPC-4: signing in from a peer checked by uid only (no code signature: Linux, ad-hoc
         // builds) is a development convenience behind an explicit Cargo feature, fixed at
         // compile time (not tied to debug-assertions, which a release profile could enable).
         pair_from_uid_only_peers: cfg!(feature = "dev-uid-pairing"),
+        // A local gateway (127.0.0.1/localhost) for development, same compile-time rule.
+        login_over_loopback: cfg!(feature = "dev-login-over-loopback"),
         ..fogar_core::Config::default()
     };
     if let Some(k) = opts.keepalive_secs {
@@ -303,7 +351,7 @@ async fn serve(
     let mut health = agent.health();
     let mut last = String::new();
     // The close at the previous state change: `not_paired` names its close only when it is new
-    // (a revocation), never a stale one before an Unpair.
+    // (a revocation), never a stale one before a Logout.
     let mut prev_close = None;
     let mut limiter = status_log::LogLimiter::new(STATUS_LOG_WINDOW, STATUS_LOG_BURST);
     // Round-2 review F3: armed when a line is first suppressed; reports the count one window
@@ -314,6 +362,15 @@ async fn serve(
     let stable = tokio::time::sleep(STABLE_AFTER);
     tokio::pin!(stable);
     let mut stable_done = false;
+    // S4 PR 7: a send that never reached the gateway left no trace. Failed conversation REST
+    // calls are logged with the newest failed message's code (never its text) when the
+    // conversation view next changes, never by a timer: a failure that changes nothing shows up
+    // late, counted. Their own limiter (review #56 #1): they never eat the link lines' burst,
+    // and the ones held back are counted in the next line or at shutdown.
+    let mut calls = agent.health();
+    let mut rest_failures = calls.rest_failures();
+    let mut conversation_live = true;
+    let mut fail_limiter = status_log::LogLimiter::new(STATUS_LOG_WINDOW, FAIL_LOG_BURST);
     loop {
         tokio::select! {
             biased;
@@ -331,22 +388,33 @@ async fn serve(
                         continue;
                     }
                     status_log::Verdict::Print(Some(n)) => {
-                        eprintln!("fogar-agentd: ({n} link status lines suppressed)");
+                        log!("({n} link status lines suppressed)");
                     }
                     status_log::Verdict::Print(None) => {}
                 }
                 match v.last_close {
                     Some((code, action)) if matches!(v.state, LinkState::Backoff { .. } | LinkState::Parked { .. })
                         || (fresh && v.state == LinkState::NotPaired) => {
-                        eprintln!("fogar-agentd: link {last} (last close {code} -> {action:?})");
+                        log!("link {last} (last close {code} -> {action:?})");
                     }
-                    _ => eprintln!("fogar-agentd: link {last}"),
+                    _ => log!("link {last}"),
+                }
+            }
+            live = calls.conversation_changed(), if conversation_live => {
+                conversation_live = live;
+                let now = calls.rest_failures();
+                if now > rest_failures
+                    && fail_limiter.check(std::time::Instant::now(), false)
+                        != status_log::Verdict::Suppress
+                {
+                    let n = now - std::mem::replace(&mut rest_failures, now);
+                    log!("{n} conversation call(s) failed ({})", failed_code(&calls));
                 }
             }
             () = &mut flush, if flush_armed => {
                 flush_armed = false;
                 if let Some(n) = limiter.take_suppressed() {
-                    eprintln!("fogar-agentd: ({n} link status lines suppressed)");
+                    log!("({n} link status lines suppressed)");
                 }
             }
             () = &mut stable, if !stable_done => {
@@ -356,52 +424,20 @@ async fn serve(
         }
     }
     if let Some(n) = limiter.take_suppressed() {
-        eprintln!("fogar-agentd: ({n} link status lines suppressed)");
+        log!("({n} link status lines suppressed)");
     }
-    eprintln!("fogar-agentd: shutting down");
+    if calls.rest_failures() > rest_failures {
+        log!(
+            "{} conversation call(s) failed",
+            calls.rest_failures() - rest_failures
+        );
+    }
+    log!("shutting down");
     let report = agent.shutdown(SHUTDOWN_BUDGET).await;
     watchdog.stop();
-    eprintln!("fogar-agentd: shutdown {report:?}");
+    log!("shutdown {report:?}");
     Stopped {
         report: Some(report),
-    }
-}
-
-/// Dev path: a key stored by `store-key` (slice 0) becomes the pairing record for `addr` when
-/// there is none yet. Gateway name/version are unknown on this path.
-fn adopt_stored_key(secrets: &dyn SecretStore, addr: GatewayAddr) {
-    if !matches!(secrets.get(SecretKey::GatewayPairing), Ok(None)) {
-        return;
-    }
-    let Ok(Some(key)) = secrets.get(SecretKey::GatewayClientKey) else {
-        return;
-    };
-    let record = PairingRecord::new(
-        addr,
-        String::new(),
-        SecretString::from(key.expose_secret().to_owned()),
-        String::new(),
-        String::new(),
-        String::new(),
-    );
-    match secrets.put(SecretKey::GatewayPairing, record.encode()) {
-        // One-time migration: once adopted, the old key must not come back after an Unpair or
-        // a revocation (which delete only the record).
-        // Only once the record reads back intact (as `Pairing::persist` does).
-        Ok(()) => {
-            let stored = secrets
-                .get(SecretKey::GatewayPairing)
-                .ok()
-                .flatten()
-                .and_then(|s| PairingRecord::decode(&s));
-            if stored.is_some_and(|r| {
-                r.address() == record.address()
-                    && r.client_key().expose_secret() == record.client_key().expose_secret()
-            }) {
-                let _ = secrets.delete(SecretKey::GatewayClientKey);
-            }
-        }
-        Err(e) => eprintln!("fogar-agentd: could not store the pairing record: {e}"),
     }
 }
 
@@ -427,7 +463,7 @@ impl StopSignal {
                     streams: Some((t, i)),
                 },
                 (Err(e), _) | (_, Err(e)) => {
-                    eprintln!("fogar-agentd: cannot install signal handlers: {e}");
+                    log!("cannot install signal handlers: {e}");
                     Self { streams: None }
                 }
             }

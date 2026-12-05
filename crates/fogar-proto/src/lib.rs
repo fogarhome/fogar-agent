@@ -18,11 +18,15 @@ extern crate alloc;
 #[cfg(feature = "std")]
 extern crate std;
 
+pub mod account;
 pub mod audio;
 pub mod client;
 pub mod close;
+pub mod conversations;
+pub mod events;
 pub mod pairing;
 pub mod server;
+pub mod sse;
 
 mod codec;
 
@@ -33,7 +37,8 @@ pub use audio::{
 pub use client::{ClientMsg, Handshake, InputMode, OutputMode};
 pub use close::{CloseAction, classify_close};
 pub use codec::{
-    DecodeError, EncodeError, decode_client, decode_server, encode_client, encode_handshake,
+    DecodeError, EncodeError, decode_client, decode_dictation_handshake, decode_server,
+    encode_client, encode_dictation_handshake, encode_handshake,
 };
 pub use server::ServerMsg;
 

@@ -3,35 +3,42 @@
 //! `MAX_FRAME_BYTES`, `"type"`-tagged, `deny_unknown_fields`, closed vocabulary.
 //!
 //! Sans-I/O: framing works on byte buffers; adapters own the socket and peer authentication.
-//! Pairing codes cross this layer once; the frame buffers holding them are wiped. serde_json's
-//! internal scratch for escaped strings is not (codes are 6 digits, never escaped). No key
-//! ever crosses IPC.
+//! Account passwords cross this layer once; in the agent the frame buffers holding them are
+//! wiped (`take_frame`, `Zeroizing` bodies, pre-sized encode and read buffers) and so is the
+//! decoded `WirePassword`. Known limit: serde_json's internal scratch for a string with escapes
+//! is not wiped: a password containing `"`, `\` or a control character leaves one unwiped copy
+//! in freed memory of the agent. The Swift app does not wipe at all: it gets a plain `String`
+//! (and Foundation's buffers), which must never be printed or logged. No key or token ever
+//! crosses IPC.
 
 use fogar_ports::{
     audio::MicPermission,
     ipc::{
-        CaptureGesture, CaptureRefusal, CaptureThen, ConversationView, GatewayCandidate,
-        GatewayInfo, IpcError, IpcRequest, IpcResponse, LinkPhase, MAX_FRAME_BYTES, Notice,
-        PairCode, PairFailure, PeerCheck, ProgressKind, ServiceState, StatusReport, TextRefusal,
-        TurnAudio, TurnOutcome, TurnSource, TurnView, UserActivity, UserText,
+        AccountInfo, ActionRefusal, CaptureGesture, CaptureRefusal, CaptureThen,
+        ConversationSummary, ConversationView, GatewayCandidate, GatewayInfo, IpcError, IpcRequest,
+        IpcResponse, LinkPhase, ListenState, ListenView, LoginFailure, LoginForm, MAX_FRAME_BYTES,
+        MessageState, MessageView, Notice, OlderPage, Password, PeerCheck, ProgressKind,
+        ServiceState, StatusReport, SystemStateError, SystemStateUpdate, TextRefusal, TurnOutcome,
+        TurnSource, TurnView, UserActivity, UserText, ViewEntry,
     },
 };
 use secrecy::zeroize::{Zeroize, Zeroizing};
 use serde::{Deserialize, Serialize};
 
-/// The pairing code on the wire: redacted `Debug`, wiped on drop.
+/// The account password on the wire. In the agent: redacted `Debug`, wiped on drop. In the
+/// Swift app it is a plain `String` that is not wiped: never print or log it.
 #[cfg_attr(typeshare, typeshare)]
 #[derive(Serialize, Deserialize)]
 #[serde(transparent)]
-pub struct WireCode(String);
+pub struct WirePassword(String);
 
-impl std::fmt::Debug for WireCode {
+impl std::fmt::Debug for WirePassword {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("<redacted>")
     }
 }
 
-impl Drop for WireCode {
+impl Drop for WirePassword {
     fn drop(&mut self) {
         self.0.zeroize();
     }
@@ -53,9 +60,10 @@ pub struct WireHello {
 #[cfg_attr(typeshare, typeshare)]
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct WirePair {
+pub struct WireLogin {
     pub address: String,
-    pub code: WireCode,
+    pub username: String,
+    pub password: WirePassword,
 }
 
 #[cfg_attr(typeshare, typeshare)]
@@ -71,16 +79,84 @@ pub enum WireRequest {
     Status,
     Subscribe,
     Discover,
-    Pair(WirePair),
-    Unpair,
+    Login(WireLogin),
+    Logout,
     Reconnect,
     SubscribeConversation,
     SendText(WireSendText),
     CaptureStart(WireCaptureStart),
     CaptureEnd(WireCaptureEnd),
     CancelTurn,
-    TurnVisible(WireTurnVisible),
     RequestMicPermission,
+    ListConversations,
+    OpenConversation(WireOpen),
+    NewConversation(WireNewConversation),
+    Withdraw(WireWithdraw),
+    LoadOlder(WireLoadOlder),
+    SetNotifyDevice(WireSetNotifyDevice),
+    Listen(WireListen),
+    StopListening,
+    WatchSystemState(WireWatchSystemState),
+}
+
+// ---- the home's state for administrators (v9) ----
+
+/// `watch_system_state` (request) and `system_state_watch` (its answer).
+#[cfg_attr(typeshare, typeshare)]
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WireWatchSystemState {
+    pub on: bool,
+}
+
+/// `too_large`: did not fit one frame; `unavailable`: no answer, 5xx or an odd body (both: the
+/// next read tries again); `forbidden`: 401/403 or no longer an administrator, the watch
+/// stopped.
+#[cfg_attr(typeshare, typeshare)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WireSystemStateError {
+    TooLarge,
+    Unavailable,
+    Forbidden,
+}
+
+/// One read of `/system/state`: exactly one of `json` (the gateway's JSON object as text, to
+/// be parsed again by the app) and `error` is set.
+#[cfg_attr(typeshare, typeshare)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WireSystemState {
+    pub json: Option<String>,
+    pub error: Option<WireSystemStateError>,
+}
+
+impl std::fmt::Debug for WireSystemState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let len = self.json.as_ref().map(String::len);
+        write!(f, "WireSystemState({len:?} B, {:?})", self.error)
+    }
+}
+
+/// Who is signed in (v9), from the last `/auth/me`.
+#[cfg_attr(typeshare, typeshare)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WireAccount {
+    pub display_name: String,
+    pub username: String,
+    /// `owner`, `admin`, `member` (may grow).
+    pub role: String,
+    /// The home's name; empty when none.
+    pub home: String,
+    /// May watch `/system/state`.
+    pub admin: bool,
+}
+
+impl std::fmt::Debug for WireAccount {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "WireAccount({}, admin {})", self.role, self.admin)
+    }
 }
 
 // ---- conversation (v4): user content. Redacted `Debug` on everything that holds text. ----
@@ -90,12 +166,83 @@ pub enum WireRequest {
 #[serde(deny_unknown_fields)]
 pub struct WireSendText {
     pub text: String,
+    /// «Enviar ya» (v7); absent = false.
+    #[serde(default)]
+    pub interrupt: bool,
 }
 
 impl std::fmt::Debug for WireSendText {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "WireSendText({} B)", self.text.len())
+        write!(
+            f,
+            "WireSendText({} B, interrupt {})",
+            self.text.len(),
+            self.interrupt
+        )
     }
+}
+
+#[cfg_attr(typeshare, typeshare)]
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WireNewConversation {
+    /// `null` or absent: the gateway's default.
+    pub agent: Option<String>,
+}
+
+#[cfg_attr(typeshare, typeshare)]
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WireWithdraw {
+    pub message_id: String,
+}
+
+#[cfg_attr(typeshare, typeshare)]
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WireSetNotifyDevice {
+    pub on: bool,
+}
+
+#[cfg_attr(typeshare, typeshare)]
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WireLoadOlder {
+    /// A page's `next`; `null` or absent: from the view's `older_from`.
+    pub before: Option<String>,
+}
+
+/// «Escuchar» (v8): the reply named as the view names it (`history_id` wins when both).
+#[cfg_attr(typeshare, typeshare)]
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WireListen {
+    pub conversation: String,
+    pub turn_id: Option<String>,
+    pub history_id: Option<String>,
+}
+
+#[cfg_attr(typeshare, typeshare)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WireListenState {
+    Loading,
+    Playing,
+    Unavailable,
+    NoVoice,
+    Failed,
+}
+
+/// The reply being listened to (v8): its conversation (not necessarily the open one: it plays
+/// on when another is opened) and its entry's ids there.
+#[cfg_attr(typeshare, typeshare)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WireListenView {
+    pub conversation: String,
+    pub turn_id: Option<String>,
+    pub history_id: Option<String>,
+    pub state: WireListenState,
 }
 
 #[cfg_attr(typeshare, typeshare)]
@@ -132,8 +279,8 @@ pub struct WireCaptureEnd {
 #[cfg_attr(typeshare, typeshare)]
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct WireTurnVisible {
-    pub turn_id: String,
+pub struct WireOpen {
+    pub id: String,
 }
 
 #[cfg_attr(typeshare, typeshare)]
@@ -164,6 +311,7 @@ pub enum WireTextRefusal {
     TooLong,
     NotReady,
     Recording,
+    MissingScope,
 }
 
 #[cfg_attr(typeshare, typeshare)]
@@ -171,6 +319,24 @@ pub enum WireTextRefusal {
 #[serde(deny_unknown_fields)]
 pub struct WireTextRefused {
     pub reason: WireTextRefusal,
+}
+
+#[cfg_attr(typeshare, typeshare)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WireActionRefusal {
+    AgentNotAllowed,
+    NotReady,
+    Busy,
+    MissingScope,
+    NoHistoryId,
+}
+
+#[cfg_attr(typeshare, typeshare)]
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WireActionRefused {
+    pub reason: WireActionRefusal,
 }
 
 #[cfg_attr(typeshare, typeshare)]
@@ -191,6 +357,7 @@ pub struct WireMicPermission {
     pub state: WireMic,
 }
 
+/// `reconnecting` (v9): only `WireStatus::orchestrator` uses it.
 #[cfg_attr(typeshare, typeshare)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -199,6 +366,7 @@ pub enum WireService {
     Up,
     Degraded,
     Down,
+    Reconnecting,
 }
 
 #[cfg_attr(typeshare, typeshare)]
@@ -252,38 +420,128 @@ pub enum WireOutcome {
 }
 
 #[cfg_attr(typeshare, typeshare)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum WireAudio {
-    None,
-    Played,
-    Muted,
-}
-
-#[cfg_attr(typeshare, typeshare)]
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WireTurn {
     pub turn_id: String,
-    pub conversation: Option<String>,
     pub source: WireSource,
-    pub mine: String,
+    pub by_name: Option<String>,
+    pub by_self: bool,
     pub reply: String,
     pub progress: Option<WireProgress>,
     pub tool: Option<String>,
     pub outcome: Option<WireOutcome>,
     pub error_code: Option<String>,
-    pub audio: WireAudio,
+    /// From history: its id (v7).
+    pub history_id: Option<String>,
 }
 
 impl std::fmt::Debug for WireTurn {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "WireTurn({}, mine {} B, reply {} B)",
+            "WireTurn({}, reply {} B)",
             self.turn_id,
-            self.mine.len(),
             self.reply.len()
+        )
+    }
+}
+
+#[cfg_attr(typeshare, typeshare)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WireMessageState {
+    Pending,
+    Delivered,
+    Past,
+    Failed,
+}
+
+#[cfg_attr(typeshare, typeshare)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WireMessage {
+    pub id: String,
+    pub text: String,
+    pub mine: bool,
+    pub from_name: Option<String>,
+    pub state: WireMessageState,
+    pub error_code: Option<String>,
+    /// From history: its id (v7).
+    pub history_id: Option<String>,
+}
+
+impl std::fmt::Debug for WireMessage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "WireMessage({:?}, {} B)", self.state, self.text.len())
+    }
+}
+
+#[cfg_attr(typeshare, typeshare)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "type",
+    content = "data",
+    rename_all = "snake_case",
+    deny_unknown_fields
+)]
+pub enum WireEntry {
+    Message(WireMessage),
+    Turn(WireTurn),
+}
+
+#[cfg_attr(typeshare, typeshare)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WireConversation {
+    pub id: Option<String>,
+    pub activity: WireActivity,
+    pub live: String,
+    pub draft: Option<String>,
+    pub entries: Vec<WireEntry>,
+    pub mic: WireMic,
+    pub transcriber: WireService,
+    pub notice: Option<WireNotice>,
+    pub read_only: bool,
+    pub agents: Vec<String>,
+    pub default_agent: Option<String>,
+    pub notify_device: Option<bool>,
+    pub has_older: bool,
+    pub older_from: Option<String>,
+    /// The reply being listened to (v8), in any conversation (not only `id`); `null` = none.
+    pub listen: Option<WireListenView>,
+}
+
+#[cfg_attr(typeshare, typeshare)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WireOlderPage {
+    pub conversation: String,
+    pub entries: Vec<WireEntry>,
+    pub has_more: bool,
+    pub next: Option<String>,
+}
+
+impl std::fmt::Debug for WireOlderPage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "WireOlderPage({}, {} entries, has_more {})",
+            self.conversation,
+            self.entries.len(),
+            self.has_more
+        )
+    }
+}
+
+impl std::fmt::Debug for WireConversation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "WireConversation({:?}, {} entries, live {} B)",
+            self.activity,
+            self.entries.len(),
+            self.live.len()
         )
     }
 }
@@ -291,29 +549,25 @@ impl std::fmt::Debug for WireTurn {
 #[cfg_attr(typeshare, typeshare)]
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct WireConversation {
-    pub activity: WireActivity,
-    pub live: String,
-    pub draft: Option<String>,
-    pub turns: Vec<WireTurn>,
-    pub speaking: bool,
-    pub awaiting_visible: Option<String>,
-    pub mic: WireMic,
-    pub transcriber: WireService,
-    pub tts: WireService,
-    pub notice: Option<WireNotice>,
+pub struct WireSummary {
+    pub id: String,
+    pub title: Option<String>,
+    pub private: bool,
+    pub last_turn_at: Option<String>,
+    pub running: bool,
 }
 
-impl std::fmt::Debug for WireConversation {
+impl std::fmt::Debug for WireSummary {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "WireConversation({:?}, {} turns, live {} B)",
-            self.activity,
-            self.turns.len(),
-            self.live.len()
-        )
+        write!(f, "WireSummary({}, running {})", self.id, self.running)
     }
+}
+
+#[cfg_attr(typeshare, typeshare)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WireConversations {
+    pub conversations: Vec<WireSummary>,
 }
 
 #[cfg_attr(typeshare, typeshare)]
@@ -339,15 +593,18 @@ pub enum WirePeerCheck {
 #[cfg_attr(typeshare, typeshare)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum WirePairFailure {
+pub enum WireLoginFailure {
     BadAddress,
-    BadCode,
+    NeedsSecureAddress,
+    BadCredentialsInput,
     Unreachable,
     NotAGateway,
-    InvalidCode,
+    InvalidCredentials,
+    InsecureTransport,
+    TooManyAttempts,
     GatewayError,
     StorageFailed,
-    AlreadyPaired,
+    AlreadySignedIn,
     Busy,
 }
 
@@ -359,6 +616,7 @@ pub struct WireGateway {
     pub name: String,
     pub version: String,
     pub client_name: String,
+    pub user: String,
 }
 
 #[cfg_attr(typeshare, typeshare)]
@@ -385,6 +643,11 @@ pub struct WireStatus {
     pub peer_check: WirePeerCheck,
     pub transcriber: WireService,
     pub tts: WireService,
+    pub read_only: bool,
+    /// v9: `null` until `/auth/me` answered.
+    pub account: Option<WireAccount>,
+    /// v9: OpenClaw (`up`, `reconnecting`, `down`), `unknown` while nobody watches the state.
+    pub orchestrator: WireService,
 }
 
 #[cfg_attr(typeshare, typeshare)]
@@ -404,8 +667,15 @@ pub struct WireDiscovered {
 #[cfg_attr(typeshare, typeshare)]
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct WirePairFailed {
-    pub reason: WirePairFailure,
+pub struct WireLoginFailed {
+    pub reason: WireLoginFailure,
+}
+
+#[cfg_attr(typeshare, typeshare)]
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WireLoggedOut {
+    pub gateway_reached: bool,
 }
 
 #[cfg_attr(typeshare, typeshare)]
@@ -423,9 +693,9 @@ pub enum WireResponse {
     Subscribed,
     Event(WireStatus),
     Discovered(WireDiscovered),
-    Paired(WireGateway),
-    PairFailed(WirePairFailed),
-    Unpaired,
+    LoggedIn(WireGateway),
+    LoginFailed(WireLoginFailed),
+    LoggedOut(WireLoggedOut),
     Reconnecting,
     ConversationSubscribed,
     Conversation(WireConversation),
@@ -435,15 +705,26 @@ pub enum WireResponse {
     TextAccepted,
     TextRefused(WireTextRefused),
     TurnCancelSent,
-    TurnVisibleNoted,
+    TurnCancelNotReady,
     MicPermission(WireMicPermission),
+    ListSubscribed,
+    Conversations(WireConversations),
+    ConversationOpened,
+    Withdrawn,
+    OlderPage(WireOlderPage),
+    NotifyDeviceSet,
+    ActionRefused(WireActionRefused),
+    ListenStarted,
+    ListenStopped,
+    SystemStateWatch(WireWatchSystemState),
+    SystemState(WireSystemState),
 }
 
 // ---- framing -----------------------------------------------------------------------------
 
 /// Pops one complete frame body from `buf` if present (leaves partial frames in place, so a
 /// reader that keeps `buf` across cancelled reads is cancel-safe).
-/// The returned body and the consumed bytes of `buf` are wiped (a pairing code may be inside).
+/// The returned body and the consumed bytes of `buf` are wiped (a password may be inside).
 pub fn take_frame(buf: &mut Vec<u8>) -> Result<Option<Zeroizing<Vec<u8>>>, IpcError> {
     let Some(hdr) = buf.first_chunk::<4>() else {
         return Ok(None);
@@ -489,15 +770,17 @@ pub fn decode_request(body: &[u8]) -> Result<IpcRequest, IpcError> {
             WireRequest::Status => IpcRequest::Status,
             WireRequest::Subscribe => IpcRequest::Subscribe,
             WireRequest::Discover => IpcRequest::Discover,
-            WireRequest::Pair(p) => IpcRequest::Pair {
-                code: PairCode::parse(&p.code.0),
-                address: p.address,
-            },
-            WireRequest::Unpair => IpcRequest::Unpair,
+            WireRequest::Login(l) => IpcRequest::Login(Box::new(LoginForm {
+                password: Password::parse(&l.password.0),
+                address: l.address,
+                username: l.username,
+            })),
+            WireRequest::Logout => IpcRequest::Logout,
             WireRequest::Reconnect => IpcRequest::Reconnect,
             WireRequest::SubscribeConversation => IpcRequest::SubscribeConversation,
             WireRequest::SendText(t) => IpcRequest::SendText {
                 text: UserText(t.text),
+                interrupt: t.interrupt,
             },
             WireRequest::CaptureStart(c) => IpcRequest::CaptureStart {
                 gesture: match c.gesture {
@@ -513,8 +796,22 @@ pub fn decode_request(body: &[u8]) -> Result<IpcRequest, IpcError> {
                 },
             },
             WireRequest::CancelTurn => IpcRequest::CancelTurn,
-            WireRequest::TurnVisible(v) => IpcRequest::TurnVisible { turn_id: v.turn_id },
             WireRequest::RequestMicPermission => IpcRequest::RequestMicPermission,
+            WireRequest::ListConversations => IpcRequest::ListConversations,
+            WireRequest::OpenConversation(o) => IpcRequest::OpenConversation { id: o.id },
+            WireRequest::NewConversation(n) => IpcRequest::NewConversation { agent: n.agent },
+            WireRequest::Withdraw(w) => IpcRequest::Withdraw {
+                message_id: w.message_id,
+            },
+            WireRequest::LoadOlder(l) => IpcRequest::LoadOlder { before: l.before },
+            WireRequest::SetNotifyDevice(s) => IpcRequest::SetNotifyDevice { on: s.on },
+            WireRequest::Listen(l) => IpcRequest::Listen {
+                conversation: l.conversation,
+                turn_id: l.turn_id,
+                history_id: l.history_id,
+            },
+            WireRequest::StopListening => IpcRequest::StopListening,
+            WireRequest::WatchSystemState(w) => IpcRequest::WatchSystemState { on: w.on },
         },
     )
 }
@@ -526,19 +823,22 @@ pub fn encode_request(r: &IpcRequest) -> Result<Zeroizing<Vec<u8>>, IpcError> {
         IpcRequest::Status => WireRequest::Status,
         IpcRequest::Subscribe => WireRequest::Subscribe,
         IpcRequest::Discover => WireRequest::Discover,
-        IpcRequest::Pair { address, code } => WireRequest::Pair(WirePair {
-            address: address.clone(),
-            code: WireCode(
-                code.as_ref()
-                    .map(|c| c.digits().to_owned())
+        IpcRequest::Login(l) => WireRequest::Login(WireLogin {
+            address: l.address.clone(),
+            username: l.username.clone(),
+            password: WirePassword(
+                l.password
+                    .as_ref()
+                    .map(|p| p.expose().to_owned())
                     .unwrap_or_default(),
             ),
         }),
-        IpcRequest::Unpair => WireRequest::Unpair,
+        IpcRequest::Logout => WireRequest::Logout,
         IpcRequest::Reconnect => WireRequest::Reconnect,
         IpcRequest::SubscribeConversation => WireRequest::SubscribeConversation,
-        IpcRequest::SendText { text } => WireRequest::SendText(WireSendText {
+        IpcRequest::SendText { text, interrupt } => WireRequest::SendText(WireSendText {
             text: text.0.clone(),
+            interrupt: *interrupt,
         }),
         IpcRequest::CaptureStart { gesture } => WireRequest::CaptureStart(WireCaptureStart {
             gesture: match gesture {
@@ -555,15 +855,49 @@ pub fn encode_request(r: &IpcRequest) -> Result<Zeroizing<Vec<u8>>, IpcError> {
             },
         }),
         IpcRequest::CancelTurn => WireRequest::CancelTurn,
-        IpcRequest::TurnVisible { turn_id } => WireRequest::TurnVisible(WireTurnVisible {
-            turn_id: turn_id.clone(),
-        }),
         IpcRequest::RequestMicPermission => WireRequest::RequestMicPermission,
+        IpcRequest::ListConversations => WireRequest::ListConversations,
+        IpcRequest::OpenConversation { id } => {
+            WireRequest::OpenConversation(WireOpen { id: id.clone() })
+        }
+        IpcRequest::NewConversation { agent } => {
+            WireRequest::NewConversation(WireNewConversation {
+                agent: agent.clone(),
+            })
+        }
+        IpcRequest::Withdraw { message_id } => WireRequest::Withdraw(WireWithdraw {
+            message_id: message_id.clone(),
+        }),
+        IpcRequest::LoadOlder { before } => WireRequest::LoadOlder(WireLoadOlder {
+            before: before.clone(),
+        }),
+        IpcRequest::SetNotifyDevice { on } => {
+            WireRequest::SetNotifyDevice(WireSetNotifyDevice { on: *on })
+        }
+        IpcRequest::Listen {
+            conversation,
+            turn_id,
+            history_id,
+        } => WireRequest::Listen(WireListen {
+            conversation: conversation.clone(),
+            turn_id: turn_id.clone(),
+            history_id: history_id.clone(),
+        }),
+        IpcRequest::StopListening => WireRequest::StopListening,
+        IpcRequest::WatchSystemState { on } => {
+            WireRequest::WatchSystemState(WireWatchSystemState { on: *on })
+        }
         _ => return Err(IpcError::Unsupported("request not in the wire vocabulary")),
     };
-    serde_json::to_vec(&w)
-        .map(Zeroizing::new)
-        .map_err(|_| IpcError::Malformed)
+    // Pre-sized for the worst case (every byte escaped as `\uXXXX`): a reallocation would free
+    // an unwiped copy of the password.
+    let cap = match &w {
+        WireRequest::Login(l) => (l.address.len() + l.username.len() + l.password.0.len()) * 6,
+        _ => 0,
+    } + 256;
+    let mut out = Zeroizing::new(Vec::with_capacity(cap));
+    serde_json::to_writer(&mut *out, &w).map_err(|_| IpcError::Malformed)?;
+    Ok(out)
 }
 
 // ---- responses ---------------------------------------------------------------------------
@@ -591,32 +925,38 @@ fn phase_from_wire(p: WirePhase) -> LinkPhase {
     }
 }
 
-fn failure_to_wire(f: PairFailure) -> WirePairFailure {
+fn login_failure_to_wire(f: LoginFailure) -> WireLoginFailure {
     match f {
-        PairFailure::BadAddress => WirePairFailure::BadAddress,
-        PairFailure::BadCode => WirePairFailure::BadCode,
-        PairFailure::Unreachable => WirePairFailure::Unreachable,
-        PairFailure::NotAGateway => WirePairFailure::NotAGateway,
-        PairFailure::InvalidCode => WirePairFailure::InvalidCode,
-        PairFailure::StorageFailed => WirePairFailure::StorageFailed,
-        PairFailure::AlreadyPaired => WirePairFailure::AlreadyPaired,
-        PairFailure::Busy => WirePairFailure::Busy,
+        LoginFailure::BadAddress => WireLoginFailure::BadAddress,
+        LoginFailure::NeedsSecureAddress => WireLoginFailure::NeedsSecureAddress,
+        LoginFailure::BadCredentialsInput => WireLoginFailure::BadCredentialsInput,
+        LoginFailure::Unreachable => WireLoginFailure::Unreachable,
+        LoginFailure::NotAGateway => WireLoginFailure::NotAGateway,
+        LoginFailure::InvalidCredentials => WireLoginFailure::InvalidCredentials,
+        LoginFailure::InsecureTransport => WireLoginFailure::InsecureTransport,
+        LoginFailure::TooManyAttempts => WireLoginFailure::TooManyAttempts,
+        LoginFailure::StorageFailed => WireLoginFailure::StorageFailed,
+        LoginFailure::AlreadySignedIn => WireLoginFailure::AlreadySignedIn,
+        LoginFailure::Busy => WireLoginFailure::Busy,
         // GatewayError and any future failure: "try again".
-        _ => WirePairFailure::GatewayError,
+        _ => WireLoginFailure::GatewayError,
     }
 }
 
-fn failure_from_wire(f: WirePairFailure) -> PairFailure {
+fn login_failure_from_wire(f: WireLoginFailure) -> LoginFailure {
     match f {
-        WirePairFailure::BadAddress => PairFailure::BadAddress,
-        WirePairFailure::BadCode => PairFailure::BadCode,
-        WirePairFailure::Unreachable => PairFailure::Unreachable,
-        WirePairFailure::NotAGateway => PairFailure::NotAGateway,
-        WirePairFailure::InvalidCode => PairFailure::InvalidCode,
-        WirePairFailure::GatewayError => PairFailure::GatewayError,
-        WirePairFailure::StorageFailed => PairFailure::StorageFailed,
-        WirePairFailure::AlreadyPaired => PairFailure::AlreadyPaired,
-        WirePairFailure::Busy => PairFailure::Busy,
+        WireLoginFailure::BadAddress => LoginFailure::BadAddress,
+        WireLoginFailure::NeedsSecureAddress => LoginFailure::NeedsSecureAddress,
+        WireLoginFailure::BadCredentialsInput => LoginFailure::BadCredentialsInput,
+        WireLoginFailure::Unreachable => LoginFailure::Unreachable,
+        WireLoginFailure::NotAGateway => LoginFailure::NotAGateway,
+        WireLoginFailure::InvalidCredentials => LoginFailure::InvalidCredentials,
+        WireLoginFailure::InsecureTransport => LoginFailure::InsecureTransport,
+        WireLoginFailure::TooManyAttempts => LoginFailure::TooManyAttempts,
+        WireLoginFailure::GatewayError => LoginFailure::GatewayError,
+        WireLoginFailure::StorageFailed => LoginFailure::StorageFailed,
+        WireLoginFailure::AlreadySignedIn => LoginFailure::AlreadySignedIn,
+        WireLoginFailure::Busy => LoginFailure::Busy,
     }
 }
 
@@ -626,11 +966,12 @@ fn gateway_to_wire(g: GatewayInfo) -> WireGateway {
         name: g.name,
         version: g.version,
         client_name: g.client_name,
+        user: g.user,
     }
 }
 
 fn gateway_from_wire(g: WireGateway) -> GatewayInfo {
-    GatewayInfo::new(g.address, g.name, g.version, g.client_name)
+    GatewayInfo::new(g.address, g.name, g.version, g.client_name).with_user(g.user)
 }
 
 fn service_to_wire(s: ServiceState) -> WireService {
@@ -638,6 +979,7 @@ fn service_to_wire(s: ServiceState) -> WireService {
         ServiceState::Up => WireService::Up,
         ServiceState::Degraded => WireService::Degraded,
         ServiceState::Down => WireService::Down,
+        ServiceState::Reconnecting => WireService::Reconnecting,
         _ => WireService::Unknown,
     }
 }
@@ -648,7 +990,69 @@ fn service_from_wire(s: WireService) -> ServiceState {
         WireService::Up => ServiceState::Up,
         WireService::Degraded => ServiceState::Degraded,
         WireService::Down => ServiceState::Down,
+        WireService::Reconnecting => ServiceState::Reconnecting,
     }
+}
+
+fn system_state_to_wire(u: SystemStateUpdate) -> WireSystemState {
+    let error = |e| WireSystemState {
+        json: None,
+        error: Some(e),
+    };
+    match u {
+        SystemStateUpdate::State(json) => WireSystemState {
+            json: Some(json),
+            error: None,
+        },
+        SystemStateUpdate::Failed(SystemStateError::TooLarge) => {
+            error(WireSystemStateError::TooLarge)
+        }
+        SystemStateUpdate::Failed(SystemStateError::Forbidden) => {
+            error(WireSystemStateError::Forbidden)
+        }
+        // Unavailable and any future failure: "try again".
+        _ => error(WireSystemStateError::Unavailable),
+    }
+}
+
+fn system_state_from_wire(w: WireSystemState) -> SystemStateUpdate {
+    match (w.json, w.error) {
+        (Some(json), None) => SystemStateUpdate::State(json),
+        (_, Some(WireSystemStateError::TooLarge)) => {
+            SystemStateUpdate::Failed(SystemStateError::TooLarge)
+        }
+        (_, Some(WireSystemStateError::Forbidden)) => {
+            SystemStateUpdate::Failed(SystemStateError::Forbidden)
+        }
+        _ => SystemStateUpdate::Failed(SystemStateError::Unavailable),
+    }
+}
+
+/// A read that does not fit one frame (JSON in a JSON string grows with escaping) goes as
+/// `too_large`: never cut, the app gets either the whole state or nothing.
+fn encode_system_state(u: SystemStateUpdate) -> Result<Vec<u8>, IpcError> {
+    let body = serde_json::to_vec(&WireResponse::SystemState(system_state_to_wire(u)))
+        .map_err(|_| IpcError::Malformed)?;
+    if body.len() <= MAX_FRAME_BYTES {
+        return Ok(body);
+    }
+    let too_large = SystemStateUpdate::Failed(SystemStateError::TooLarge);
+    serde_json::to_vec(&WireResponse::SystemState(system_state_to_wire(too_large)))
+        .map_err(|_| IpcError::Malformed)
+}
+
+fn account_to_wire(a: AccountInfo) -> WireAccount {
+    WireAccount {
+        display_name: a.display_name,
+        username: a.username,
+        role: a.role,
+        home: a.home,
+        admin: a.admin,
+    }
+}
+
+fn account_from_wire(a: WireAccount) -> AccountInfo {
+    AccountInfo::new(a.display_name, a.username, a.role, a.home).with_admin(a.admin)
 }
 
 fn mic_to_wire(m: MicPermission) -> WireMic {
@@ -701,6 +1105,7 @@ fn text_refusal_to_wire(r: TextRefusal) -> WireTextRefusal {
         TextRefusal::Empty => WireTextRefusal::Empty,
         TextRefusal::TooLong => WireTextRefusal::TooLong,
         TextRefusal::Recording => WireTextRefusal::Recording,
+        TextRefusal::MissingScope => WireTextRefusal::MissingScope,
         _ => WireTextRefusal::NotReady,
     }
 }
@@ -711,18 +1116,40 @@ fn text_refusal_from_wire(r: WireTextRefusal) -> TextRefusal {
         WireTextRefusal::TooLong => TextRefusal::TooLong,
         WireTextRefusal::NotReady => TextRefusal::NotReady,
         WireTextRefusal::Recording => TextRefusal::Recording,
+        WireTextRefusal::MissingScope => TextRefusal::MissingScope,
+    }
+}
+
+fn action_refusal_to_wire(r: ActionRefusal) -> WireActionRefusal {
+    match r {
+        ActionRefusal::AgentNotAllowed => WireActionRefusal::AgentNotAllowed,
+        ActionRefusal::Busy => WireActionRefusal::Busy,
+        ActionRefusal::MissingScope => WireActionRefusal::MissingScope,
+        ActionRefusal::NoHistoryId => WireActionRefusal::NoHistoryId,
+        // NotReady and any future reason: "not now".
+        _ => WireActionRefusal::NotReady,
+    }
+}
+
+fn action_refusal_from_wire(r: WireActionRefusal) -> ActionRefusal {
+    match r {
+        WireActionRefusal::AgentNotAllowed => ActionRefusal::AgentNotAllowed,
+        WireActionRefusal::NotReady => ActionRefusal::NotReady,
+        WireActionRefusal::Busy => ActionRefusal::Busy,
+        WireActionRefusal::MissingScope => ActionRefusal::MissingScope,
+        WireActionRefusal::NoHistoryId => ActionRefusal::NoHistoryId,
     }
 }
 
 fn turn_to_wire(t: TurnView) -> WireTurn {
     WireTurn {
         turn_id: t.turn_id,
-        conversation: t.conversation,
         source: match t.source {
             TurnSource::Push => WireSource::Push,
             _ => WireSource::Mine,
         },
-        mine: t.mine,
+        by_name: t.by_name,
+        by_self: t.by_self,
         reply: t.reply,
         progress: t.progress.map(|p| match p {
             ProgressKind::Preparing => WireProgress::Preparing,
@@ -741,23 +1168,19 @@ fn turn_to_wire(t: TurnView) -> WireTurn {
             _ => WireOutcome::Error,
         }),
         error_code: t.error_code,
-        audio: match t.audio {
-            TurnAudio::Played => WireAudio::Played,
-            TurnAudio::Muted => WireAudio::Muted,
-            _ => WireAudio::None,
-        },
+        history_id: t.history_id,
     }
 }
 
 fn turn_from_wire(t: WireTurn) -> TurnView {
     let mut v = TurnView::default();
     v.turn_id = t.turn_id;
-    v.conversation = t.conversation;
     v.source = match t.source {
         WireSource::Mine => TurnSource::Mine,
         WireSource::Push => TurnSource::Push,
     };
-    v.mine = t.mine;
+    v.by_name = t.by_name;
+    v.by_self = t.by_self;
     v.reply = t.reply;
     v.progress = t.progress.map(|p| match p {
         WireProgress::Preparing => ProgressKind::Preparing,
@@ -776,16 +1199,78 @@ fn turn_from_wire(t: WireTurn) -> TurnView {
         WireOutcome::Closed => TurnOutcome::Closed,
     });
     v.error_code = t.error_code;
-    v.audio = match t.audio {
-        WireAudio::None => TurnAudio::None,
-        WireAudio::Played => TurnAudio::Played,
-        WireAudio::Muted => TurnAudio::Muted,
-    };
+    v.history_id = t.history_id;
     v
+}
+
+fn entry_to_wire(e: ViewEntry) -> Option<WireEntry> {
+    Some(match e {
+        ViewEntry::Message(m) => WireEntry::Message(WireMessage {
+            id: m.id,
+            text: m.text,
+            mine: m.mine,
+            from_name: m.from_name,
+            state: match m.state {
+                MessageState::Pending => WireMessageState::Pending,
+                MessageState::Past => WireMessageState::Past,
+                MessageState::Failed => WireMessageState::Failed,
+                // Delivered and any future state: it reached the gateway.
+                _ => WireMessageState::Delivered,
+            },
+            error_code: m.error_code,
+            history_id: m.history_id,
+        }),
+        ViewEntry::Turn(t) => WireEntry::Turn(turn_to_wire(t)),
+        // A future kind of entry this wire version cannot carry.
+        _ => return None,
+    })
+}
+
+fn entry_from_wire(e: WireEntry) -> ViewEntry {
+    match e {
+        WireEntry::Message(m) => {
+            let mut v = MessageView::default();
+            v.id = m.id;
+            v.text = m.text;
+            v.mine = m.mine;
+            v.from_name = m.from_name;
+            v.state = match m.state {
+                WireMessageState::Pending => MessageState::Pending,
+                WireMessageState::Delivered => MessageState::Delivered,
+                WireMessageState::Past => MessageState::Past,
+                WireMessageState::Failed => MessageState::Failed,
+            };
+            v.error_code = m.error_code;
+            v.history_id = m.history_id;
+            ViewEntry::Message(v)
+        }
+        WireEntry::Turn(t) => ViewEntry::Turn(turn_from_wire(t)),
+    }
+}
+
+fn summary_to_wire(c: ConversationSummary) -> WireSummary {
+    WireSummary {
+        id: c.id,
+        title: c.title,
+        private: c.private,
+        last_turn_at: c.last_turn_at,
+        running: c.running,
+    }
+}
+
+fn summary_from_wire(c: WireSummary) -> ConversationSummary {
+    let mut s = ConversationSummary::default();
+    s.id = c.id;
+    s.title = c.title;
+    s.private = c.private;
+    s.last_turn_at = c.last_turn_at;
+    s.running = c.running;
+    s
 }
 
 fn conversation_to_wire(c: ConversationView) -> WireConversation {
     WireConversation {
+        id: c.id,
         activity: match c.activity {
             UserActivity::Idle => WireActivity::Idle,
             UserActivity::Transcribing => WireActivity::Transcribing,
@@ -795,22 +1280,54 @@ fn conversation_to_wire(c: ConversationView) -> WireConversation {
         },
         live: c.live,
         draft: c.draft,
-        turns: c.turns.into_iter().map(turn_to_wire).collect(),
-        speaking: c.speaking,
-        awaiting_visible: c.awaiting_visible,
+        entries: c.entries.into_iter().filter_map(entry_to_wire).collect(),
         mic: mic_to_wire(c.mic),
         transcriber: service_to_wire(c.transcriber),
-        tts: service_to_wire(c.tts),
         notice: c.notice.map(|n| match n {
             Notice::PhraseLost => WireNotice::PhraseLost,
             Notice::SilenceCut => WireNotice::SilenceCut,
             _ => WireNotice::SafetyCut,
         }),
+        read_only: c.read_only,
+        agents: c.agents,
+        default_agent: c.default_agent,
+        notify_device: c.notify_device,
+        has_older: c.has_older,
+        older_from: c.older_from,
+        listen: c.listen.map(listen_to_wire),
     }
+}
+
+fn listen_to_wire(l: ListenView) -> WireListenView {
+    WireListenView {
+        conversation: l.conversation,
+        turn_id: l.turn_id,
+        history_id: l.history_id,
+        state: match l.state {
+            ListenState::Loading => WireListenState::Loading,
+            ListenState::Playing => WireListenState::Playing,
+            ListenState::Unavailable => WireListenState::Unavailable,
+            ListenState::NoVoice => WireListenState::NoVoice,
+            // Failed and any future state: the app offers to try again.
+            _ => WireListenState::Failed,
+        },
+    }
+}
+
+fn listen_from_wire(l: WireListenView) -> ListenView {
+    let state = match l.state {
+        WireListenState::Loading => ListenState::Loading,
+        WireListenState::Playing => ListenState::Playing,
+        WireListenState::Unavailable => ListenState::Unavailable,
+        WireListenState::NoVoice => ListenState::NoVoice,
+        WireListenState::Failed => ListenState::Failed,
+    };
+    ListenView::new(l.conversation, l.turn_id, l.history_id, state)
 }
 
 fn conversation_from_wire(c: WireConversation) -> ConversationView {
     let mut v = ConversationView::default();
+    v.id = c.id;
     v.activity = match c.activity {
         WireActivity::Idle => UserActivity::Idle,
         WireActivity::Recording => UserActivity::Recording,
@@ -819,18 +1336,134 @@ fn conversation_from_wire(c: WireConversation) -> ConversationView {
     };
     v.live = c.live;
     v.draft = c.draft;
-    v.turns = c.turns.into_iter().map(turn_from_wire).collect();
-    v.speaking = c.speaking;
-    v.awaiting_visible = c.awaiting_visible;
+    v.entries = c.entries.into_iter().map(entry_from_wire).collect();
     v.mic = mic_from_wire(c.mic);
     v.transcriber = service_from_wire(c.transcriber);
-    v.tts = service_from_wire(c.tts);
     v.notice = c.notice.map(|n| match n {
         WireNotice::PhraseLost => Notice::PhraseLost,
         WireNotice::SilenceCut => Notice::SilenceCut,
         WireNotice::SafetyCut => Notice::SafetyCut,
     });
+    v.read_only = c.read_only;
+    v.agents = c.agents;
+    v.default_agent = c.default_agent;
+    v.notify_device = c.notify_device;
+    v.has_older = c.has_older;
+    v.older_from = c.older_from;
+    v.listen = c.listen.map(listen_from_wire);
     v
+}
+
+fn older_from_wire(p: WireOlderPage) -> OlderPage {
+    let mut o = OlderPage::default();
+    o.conversation = p.conversation;
+    o.entries = p.entries.into_iter().map(entry_from_wire).collect();
+    o.has_more = p.has_more;
+    o.next = p.next;
+    o
+}
+
+fn history_id(e: &WireEntry) -> Option<&String> {
+    match e {
+        WireEntry::Message(m) => m.history_id.as_ref(),
+        WireEntry::Turn(t) => t.history_id.as_ref(),
+    }
+}
+
+/// History, as the core's `Entry::is_history`: a past message or a turn without a run id.
+fn is_history(e: &WireEntry) -> bool {
+    match e {
+        WireEntry::Message(m) => m.state == WireMessageState::Past,
+        WireEntry::Turn(t) => t.turn_id.is_empty(),
+    }
+}
+
+/// The oldest entries of `entries` were dropped to fit a frame: paging now starts before the
+/// oldest history entry still there, as the core's `older_from` (none left, or it has no id:
+/// unknown), so the app never skips what went nor pages back over what it has.
+fn oldest_history_id(entries: &[WireEntry]) -> Option<String> {
+    entries
+        .iter()
+        .find(|e| is_history(e))
+        .and_then(history_id)
+        .cloned()
+}
+
+/// The longest text of `entries` (a message's text or a turn's reply), if any is non-empty.
+fn longest_text(entries: &mut [WireEntry]) -> Option<&mut String> {
+    entries
+        .iter_mut()
+        .map(|e| match e {
+            WireEntry::Message(m) => &mut m.text,
+            WireEntry::Turn(t) => &mut t.reply,
+        })
+        .max_by_key(|s| s.len())
+        .filter(|s| !s.is_empty())
+}
+
+/// Encodes an older page so the frame ALWAYS fits: the oldest entries go first (then
+/// `has_more`, so the app can still ask for them), then the longest text is halved. Like the
+/// view, lossy only in the extreme: the core bounds a page well below a frame. `next` always
+/// follows the oldest entry sent, so the app goes on from there.
+fn encode_older(mut p: WireOlderPage) -> Result<Vec<u8>, IpcError> {
+    // Each entry is sized once (one comma each) and the oldest are dropped until the sum fits;
+    // the loop below re-checks the whole frame.
+    let sizes = p
+        .entries
+        .iter()
+        .map(|e| serde_json::to_vec(e).map(|b| b.len() + 1))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| IpcError::Malformed)?;
+    let shell = WireOlderPage {
+        conversation: p.conversation.clone(),
+        entries: Vec::new(),
+        has_more: true,
+        next: p.next.clone(),
+    };
+    let mut total = serde_json::to_vec(&WireResponse::OlderPage(shell))
+        .map_err(|_| IpcError::Malformed)?
+        .len()
+        + sizes.iter().sum::<usize>();
+    let mut drop = 0;
+    while p.entries.len() - drop > 1 && total > MAX_FRAME_BYTES {
+        total -= sizes[drop];
+        drop += 1;
+    }
+    if drop > 0 {
+        p.entries.drain(..drop);
+        p.has_more = true;
+        p.next = oldest_history_id(&p.entries);
+    }
+    loop {
+        let body = serde_json::to_vec(&WireResponse::OlderPage(p.clone()))
+            .map_err(|_| IpcError::Malformed)?;
+        if body.len() <= MAX_FRAME_BYTES {
+            return Ok(body);
+        }
+        if p.entries.len() > 1 {
+            p.entries.remove(0);
+            p.has_more = true;
+            p.next = oldest_history_id(&p.entries);
+            continue;
+        }
+        if let Some(longest) = longest_text(&mut p.entries) {
+            halve(longest);
+            continue;
+        }
+        // Only gateway-controlled ids, names and codes left (defence in depth, as the view).
+        if !p.entries.is_empty() {
+            p.entries.clear();
+            p.has_more = true;
+            p.next = None;
+        } else if !p.conversation.is_empty() {
+            p.conversation.clear();
+        } else {
+            return Err(IpcError::TooLarge {
+                len: body.len(),
+                max: MAX_FRAME_BYTES,
+            });
+        }
+    }
 }
 
 /// Halves `s` at a char boundary (never empty -> never loops on an empty string).
@@ -843,7 +1476,7 @@ fn halve(s: &mut String) {
 }
 
 /// Encodes a conversation so the frame ALWAYS fits `MAX_FRAME_BYTES`, whatever the content
-/// (JSON escaping can make text up to 6x larger): drops the oldest turns first, then halves the
+/// (JSON escaping can make text up to 6x larger): drops the oldest entries first, then halves the
 /// longest text field. Lossy only in that extreme; the core keeps its own budget well below.
 fn encode_conversation(mut c: WireConversation) -> Result<Vec<u8>, IpcError> {
     loop {
@@ -852,17 +1485,27 @@ fn encode_conversation(mut c: WireConversation) -> Result<Vec<u8>, IpcError> {
         if body.len() <= MAX_FRAME_BYTES {
             return Ok(body);
         }
-        if c.turns.len() > 1 {
-            c.turns.remove(0);
+        // The newest history entry never goes (texts are halved instead): it is the app's cursor,
+        // and paging from the core's own `older_from` would skip what the frame left out.
+        let last_history =
+            c.entries.first().is_some_and(is_history) && !c.entries.iter().skip(1).any(is_history);
+        if c.entries.len() > 1 && !last_history {
+            if is_history(&c.entries.remove(0)) {
+                // History left the view: it is older history now, and paging starts after it.
+                c.has_older = true;
+                c.older_from = oldest_history_id(&c.entries);
+            }
             continue;
         }
         let mut fields: Vec<&mut String> = vec![&mut c.live];
         if let Some(d) = c.draft.as_mut() {
             fields.push(d);
         }
-        for t in &mut c.turns {
-            fields.push(&mut t.mine);
-            fields.push(&mut t.reply);
+        for e in &mut c.entries {
+            fields.push(match e {
+                WireEntry::Message(m) => &mut m.text,
+                WireEntry::Turn(t) => &mut t.reply,
+            });
         }
         if let Some(longest) = fields
             .into_iter()
@@ -872,14 +1515,34 @@ fn encode_conversation(mut c: WireConversation) -> Result<Vec<u8>, IpcError> {
             halve(longest);
             continue;
         }
-        // Only gateway-controlled ids and codes left (unbounded up to the gateway's 1 MiB frame):
-        // drop them rather than fail the push forever. A turn whose id is dropped stays muted:
-        // the UI cannot confirm it (fails safe).
-        if !c.turns.is_empty() {
-            c.turns.clear();
-        } else if c.awaiting_visible.is_some() {
-            c.awaiting_visible = None;
+        // Only gateway-controlled ids, names and codes left: drop them rather than fail the push
+        // forever (the core bounds them, so this is defence in depth).
+        if !c.entries.is_empty() {
+            c.entries.clear();
+            c.older_from = None;
+        } else if !c.agents.is_empty() || c.default_agent.is_some() {
+            c.agents.clear();
+            c.default_agent = None;
+        } else if c.id.is_some() {
+            c.id = None;
         } else {
+            return Err(IpcError::TooLarge {
+                len: body.len(),
+                max: MAX_FRAME_BYTES,
+            });
+        }
+    }
+}
+
+/// Encodes the list so the frame ALWAYS fits: the last (oldest) conversations go first.
+fn encode_list(mut c: WireConversations) -> Result<Vec<u8>, IpcError> {
+    loop {
+        let body = serde_json::to_vec(&WireResponse::Conversations(c.clone()))
+            .map_err(|_| IpcError::Malformed)?;
+        if body.len() <= MAX_FRAME_BYTES {
+            return Ok(body);
+        }
+        if c.conversations.pop().is_none() {
             return Err(IpcError::TooLarge {
                 len: body.len(),
                 max: MAX_FRAME_BYTES,
@@ -892,7 +1555,7 @@ fn status_to_wire(s: StatusReport) -> WireStatus {
     WireStatus {
         link: s.link,
         phase: phase_to_wire(s.phase),
-        gateway: s.gateway.map(gateway_to_wire),
+        gateway: s.gateway.map(|g| gateway_to_wire(*g)),
         sessions: s.sessions,
         turns_completed: s.turns_completed,
         boot_mode: s.boot_mode,
@@ -902,6 +1565,9 @@ fn status_to_wire(s: StatusReport) -> WireStatus {
         },
         transcriber: service_to_wire(s.transcriber),
         tts: service_to_wire(s.tts),
+        read_only: s.read_only,
+        account: s.account.map(|a| account_to_wire(*a)),
+        orchestrator: service_to_wire(s.orchestrator),
     }
 }
 
@@ -919,6 +1585,9 @@ fn status_from_wire(s: WireStatus) -> StatusReport {
         },
     )
     .with_voice(service_from_wire(s.transcriber), service_from_wire(s.tts))
+    .with_read_only(s.read_only)
+    .with_account(s.account.map(account_from_wire))
+    .with_orchestrator(service_from_wire(s.orchestrator))
 }
 
 /// Server side: port response -> frame body.
@@ -941,11 +1610,13 @@ pub fn encode_response(r: IpcResponse) -> Result<Vec<u8>, IpcError> {
                 })
                 .collect(),
         }),
-        IpcResponse::Paired(g) => WireResponse::Paired(gateway_to_wire(g)),
-        IpcResponse::PairFailed(f) => WireResponse::PairFailed(WirePairFailed {
-            reason: failure_to_wire(f),
+        IpcResponse::LoggedIn(g) => WireResponse::LoggedIn(gateway_to_wire(*g)),
+        IpcResponse::LoginFailed(f) => WireResponse::LoginFailed(WireLoginFailed {
+            reason: login_failure_to_wire(f),
         }),
-        IpcResponse::Unpaired => WireResponse::Unpaired,
+        IpcResponse::LoggedOut { gateway_reached } => {
+            WireResponse::LoggedOut(WireLoggedOut { gateway_reached })
+        }
         IpcResponse::Reconnecting => WireResponse::Reconnecting,
         IpcResponse::ConversationSubscribed => WireResponse::ConversationSubscribed,
         IpcResponse::Conversation(c) => return encode_conversation(conversation_to_wire(c)),
@@ -959,10 +1630,43 @@ pub fn encode_response(r: IpcResponse) -> Result<Vec<u8>, IpcError> {
             reason: text_refusal_to_wire(r),
         }),
         IpcResponse::TurnCancelSent => WireResponse::TurnCancelSent,
-        IpcResponse::TurnVisibleNoted => WireResponse::TurnVisibleNoted,
+        IpcResponse::TurnCancelNotReady => WireResponse::TurnCancelNotReady,
         IpcResponse::MicPermission(m) => WireResponse::MicPermission(WireMicPermission {
             state: mic_to_wire(m),
         }),
+        IpcResponse::ListSubscribed => WireResponse::ListSubscribed,
+        IpcResponse::Conversations(l) => {
+            return encode_list(WireConversations {
+                conversations: l.into_iter().map(summary_to_wire).collect(),
+            });
+        }
+        IpcResponse::ConversationOpened => WireResponse::ConversationOpened,
+        IpcResponse::Withdrawn => WireResponse::Withdrawn,
+        IpcResponse::OlderPage(p) => {
+            let OlderPage {
+                conversation,
+                entries,
+                has_more,
+                next,
+                ..
+            } = *p;
+            return encode_older(WireOlderPage {
+                conversation,
+                entries: entries.into_iter().filter_map(entry_to_wire).collect(),
+                has_more,
+                next,
+            });
+        }
+        IpcResponse::NotifyDeviceSet => WireResponse::NotifyDeviceSet,
+        IpcResponse::ActionRefused(r) => WireResponse::ActionRefused(WireActionRefused {
+            reason: action_refusal_to_wire(r),
+        }),
+        IpcResponse::ListenStarted => WireResponse::ListenStarted,
+        IpcResponse::ListenStopped => WireResponse::ListenStopped,
+        IpcResponse::SystemStateWatch { on } => {
+            WireResponse::SystemStateWatch(WireWatchSystemState { on })
+        }
+        IpcResponse::SystemState(u) => return encode_system_state(u),
         _ => WireResponse::Refused(WireRefused {
             reason: "unsupported response".to_owned(),
         }),
@@ -986,9 +1690,13 @@ pub fn decode_response(body: &[u8]) -> Result<IpcResponse, IpcError> {
                     .map(|c| GatewayCandidate::new(c.address, c.name, c.version))
                     .collect(),
             ),
-            WireResponse::Paired(g) => IpcResponse::Paired(gateway_from_wire(g)),
-            WireResponse::PairFailed(f) => IpcResponse::PairFailed(failure_from_wire(f.reason)),
-            WireResponse::Unpaired => IpcResponse::Unpaired,
+            WireResponse::LoggedIn(g) => IpcResponse::LoggedIn(Box::new(gateway_from_wire(g))),
+            WireResponse::LoginFailed(f) => {
+                IpcResponse::LoginFailed(login_failure_from_wire(f.reason))
+            }
+            WireResponse::LoggedOut(o) => IpcResponse::LoggedOut {
+                gateway_reached: o.gateway_reached,
+            },
             WireResponse::Reconnecting => IpcResponse::Reconnecting,
             WireResponse::ConversationSubscribed => IpcResponse::ConversationSubscribed,
             WireResponse::Conversation(c) => IpcResponse::Conversation(conversation_from_wire(c)),
@@ -1002,8 +1710,23 @@ pub fn decode_response(body: &[u8]) -> Result<IpcResponse, IpcError> {
                 IpcResponse::TextRefused(text_refusal_from_wire(r.reason))
             }
             WireResponse::TurnCancelSent => IpcResponse::TurnCancelSent,
-            WireResponse::TurnVisibleNoted => IpcResponse::TurnVisibleNoted,
+            WireResponse::TurnCancelNotReady => IpcResponse::TurnCancelNotReady,
             WireResponse::MicPermission(m) => IpcResponse::MicPermission(mic_from_wire(m.state)),
+            WireResponse::ListSubscribed => IpcResponse::ListSubscribed,
+            WireResponse::Conversations(l) => IpcResponse::Conversations(
+                l.conversations.into_iter().map(summary_from_wire).collect(),
+            ),
+            WireResponse::ConversationOpened => IpcResponse::ConversationOpened,
+            WireResponse::Withdrawn => IpcResponse::Withdrawn,
+            WireResponse::OlderPage(p) => IpcResponse::OlderPage(Box::new(older_from_wire(p))),
+            WireResponse::NotifyDeviceSet => IpcResponse::NotifyDeviceSet,
+            WireResponse::ActionRefused(r) => {
+                IpcResponse::ActionRefused(action_refusal_from_wire(r.reason))
+            }
+            WireResponse::ListenStarted => IpcResponse::ListenStarted,
+            WireResponse::ListenStopped => IpcResponse::ListenStopped,
+            WireResponse::SystemStateWatch(w) => IpcResponse::SystemStateWatch { on: w.on },
+            WireResponse::SystemState(s) => IpcResponse::SystemState(system_state_from_wire(s)),
         },
     )
 }
@@ -1016,12 +1739,15 @@ mod tests {
         StatusReport::new(
             "ready".into(),
             LinkPhase::Ready,
-            Some(GatewayInfo::new(
-                "http://green-house:8004".into(),
-                "green-house".into(),
-                "1.29.0".into(),
-                "Mac de Sito".into(),
-            )),
+            Some(
+                GatewayInfo::new(
+                    "http://green-house:8004".into(),
+                    "green-house".into(),
+                    "1.29.0".into(),
+                    "Mac de Sito".into(),
+                )
+                .with_user("Sito".into()),
+            ),
             3,
             7,
             "normal".into(),
@@ -1030,11 +1756,37 @@ mod tests {
         .with_voice(ServiceState::Up, ServiceState::Down)
     }
 
+    /// v9: the account and the orchestrator.
+    fn report_v9() -> StatusReport {
+        report()
+            .with_account(Some(
+                AccountInfo::new(
+                    "Sito".into(),
+                    "sito".into(),
+                    "owner".into(),
+                    "green-house".into(),
+                )
+                .with_admin(true),
+            ))
+            .with_orchestrator(ServiceState::Reconnecting)
+    }
+
+    fn v9_requests() -> Vec<IpcRequest> {
+        vec![
+            IpcRequest::WatchSystemState { on: true },
+            IpcRequest::WatchSystemState { on: false },
+        ]
+    }
+
     fn conversation() -> ConversationView {
+        let mut m = MessageView::default();
+        m.id = "r-1".into();
+        m.text = "¿qué tiempo hace?".into();
+        m.from_name = Some("Cocina".into());
+        m.state = MessageState::Pending;
         let mut t = TurnView::default();
         t.turn_id = "t-3".into();
-        t.conversation = Some("0b9d".into());
-        t.mine = "¿qué tiempo hace?".into();
+        t.by_name = Some("Cocina".into());
         t.reply = "Soleado.".into();
         t.progress = Some(ProgressKind::Tool);
         t.tool = Some("ha_call_service".into());
@@ -1044,19 +1796,104 @@ mod tests {
         push.reply = "Recuerda la cita.".into();
         push.outcome = Some(TurnOutcome::Error);
         push.error_code = Some("TURN_ERROR".into());
-        push.audio = TurnAudio::Muted;
+        let mut failed = MessageView::default();
+        failed.text = "otra".into();
+        failed.mine = true;
+        failed.state = MessageState::Failed;
+        failed.error_code = Some("missing_scope".into());
         let mut c = ConversationView::default();
+        c.id = Some("0b9d".into());
         c.activity = UserActivity::Recording;
         c.live = "pon la".into();
         c.draft = Some("borrador".into());
-        c.turns = vec![t, push];
-        c.speaking = true;
-        c.awaiting_visible = Some("t-4".into());
+        c.entries = vec![
+            ViewEntry::Message(m),
+            ViewEntry::Turn(t),
+            ViewEntry::Turn(push),
+            ViewEntry::Message(failed),
+        ];
         c.mic = MicPermission::Granted;
         c.transcriber = ServiceState::Degraded;
-        c.tts = ServiceState::Up;
         c.notice = Some(Notice::SilenceCut);
+        c.read_only = true;
+        c.agents = vec!["main".into(), "cocina".into()];
+        c.default_agent = Some("main".into());
+        c.notify_device = Some(true);
+        c.has_older = true;
+        c.older_from = Some("h-9".into());
+        c.listen = Some(ListenView::new(
+            "0b9d".into(),
+            Some("t-3".into()),
+            None,
+            ListenState::Playing,
+        ));
         c
+    }
+
+    fn v8_requests() -> Vec<IpcRequest> {
+        vec![
+            IpcRequest::Listen {
+                conversation: "0b9d".into(),
+                turn_id: Some("t-3".into()),
+                history_id: None,
+            },
+            IpcRequest::Listen {
+                conversation: "0b9d".into(),
+                turn_id: None,
+                history_id: Some("h-8".into()),
+            },
+            IpcRequest::StopListening,
+        ]
+    }
+
+    fn older() -> OlderPage {
+        let mut m = MessageView::default();
+        m.text = "¿y ayer?".into();
+        m.mine = true;
+        m.state = MessageState::Past;
+        m.history_id = Some("h-7".into());
+        let mut t = TurnView::default();
+        t.reply = "Llovió.".into();
+        t.outcome = Some(TurnOutcome::Done);
+        t.history_id = Some("h-8".into());
+        let mut p = OlderPage::default();
+        p.conversation = "0b9d".into();
+        p.entries = vec![ViewEntry::Message(m), ViewEntry::Turn(t)];
+        p.has_more = true;
+        p.next = Some("h-7".into());
+        p
+    }
+
+    fn v7_requests() -> Vec<IpcRequest> {
+        vec![
+            IpcRequest::SendText {
+                text: UserText("ya".into()),
+                interrupt: true,
+            },
+            IpcRequest::NewConversation {
+                agent: Some("cocina".into()),
+            },
+            IpcRequest::Withdraw {
+                message_id: "run-7".into(),
+            },
+            IpcRequest::LoadOlder {
+                before: Some("h-7".into()),
+            },
+            IpcRequest::SetNotifyDevice { on: true },
+            IpcRequest::SetNotifyDevice { on: false },
+        ]
+    }
+
+    fn list() -> Vec<ConversationSummary> {
+        let mut a = ConversationSummary::default();
+        a.id = "0b9d".into();
+        a.title = Some("La serie".into());
+        a.last_turn_at = Some("2026-11-27T10:00:00Z".into());
+        a.running = true;
+        let mut b = ConversationSummary::default();
+        b.id = "c-2".into();
+        b.private = true;
+        vec![a, b]
     }
 
     fn v4_requests() -> Vec<IpcRequest> {
@@ -1064,6 +1901,7 @@ mod tests {
             IpcRequest::SubscribeConversation,
             IpcRequest::SendText {
                 text: UserText("hola \"Fogar\"\n".into()),
+                interrupt: false,
             },
             IpcRequest::CaptureStart {
                 gesture: CaptureGesture::Hold,
@@ -1081,10 +1919,10 @@ mod tests {
                 then: CaptureThen::Discard,
             },
             IpcRequest::CancelTurn,
-            IpcRequest::TurnVisible {
-                turn_id: "t-4".into(),
-            },
             IpcRequest::RequestMicPermission,
+            IpcRequest::ListConversations,
+            IpcRequest::OpenConversation { id: "0b9d".into() },
+            IpcRequest::NewConversation { agent: None },
         ]
     }
 
@@ -1120,22 +1958,72 @@ mod tests {
             IpcRequest::Status,
             IpcRequest::Subscribe,
             IpcRequest::Discover,
-            IpcRequest::Unpair,
             IpcRequest::Reconnect,
-            IpcRequest::Pair {
-                address: "green-house".into(),
-                code: PairCode::parse("482 913"),
-            },
+            IpcRequest::Login(Box::new(LoginForm {
+                address: "https://casa".into(),
+                username: "sito".into(),
+                password: Password::parse(" con espacios \" y \\ "),
+            })),
+            IpcRequest::Logout,
         ]
         .into_iter()
         .chain(v4_requests())
+        .chain(v7_requests())
+        .chain(v8_requests())
+        .chain(v9_requests())
         {
             assert_eq!(decode_request(&encode_request(&r).unwrap()).unwrap(), r);
+        }
+        // v9: closed too.
+        for bad in [
+            &br#"{"type":"watch_system_state"}"#[..],
+            br#"{"type":"watch_system_state","data":{}}"#,
+            br#"{"type":"watch_system_state","data":{"on":true,"every_ms":10}}"#,
+        ] {
+            assert!(
+                decode_request(bad).is_err(),
+                "{}",
+                String::from_utf8_lossy(bad)
+            );
         }
         assert_eq!(
             decode_request(br#"{"type":"status"}"#).unwrap(),
             IpcRequest::Status
         );
+        // v7: `interrupt` absent is false; `agent` absent or null is the gateway's default.
+        assert_eq!(
+            decode_request(br#"{"type":"send_text","data":{"text":"x"}}"#).unwrap(),
+            IpcRequest::SendText {
+                text: UserText("x".into()),
+                interrupt: false
+            }
+        );
+        for none in [
+            &br#"{"type":"new_conversation","data":{}}"#[..],
+            br#"{"type":"new_conversation","data":{"agent":null}}"#,
+        ] {
+            assert_eq!(
+                decode_request(none).unwrap(),
+                IpcRequest::NewConversation { agent: None }
+            );
+        }
+        // `before` absent (what the Swift app sends for nil) or null: from the view's start.
+        for none in [
+            &br#"{"type":"load_older","data":{}}"#[..],
+            br#"{"type":"load_older","data":{"before":null}}"#,
+        ] {
+            assert_eq!(
+                decode_request(none).unwrap(),
+                IpcRequest::LoadOlder { before: None }
+            );
+        }
+        // T1-L2: a v7 request with a body needs it, even when every field may be absent.
+        for bare in [
+            &br#"{"type":"new_conversation"}"#[..],
+            br#"{"type":"load_older"}"#,
+        ] {
+            assert!(decode_request(bare).is_err());
+        }
         // v4 vocabulary is closed too.
         for bad in [
             &br#"{"type":"send_text","data":{"text":"x","agent":"root"}}"#[..],
@@ -1143,9 +2031,20 @@ mod tests {
             br#"{"type":"capture_start","data":{"gesture":"wake_word"}}"#,
             br#"{"type":"capture_end","data":{"then":"upload"}}"#,
             br#"{"type":"capture_start"}"#,
-            br#"{"type":"turn_visible","data":{}}"#,
             br#"{"type":"cancel_turn","data":{"turn_id":"t-1"}}"#,
             br#"{"type":"open_microphone"}"#,
+            // v6: confirming a turn left the vocabulary; opening needs exactly an id.
+            br#"{"type":"turn_visible","data":{"turn_id":"t-1"}}"#,
+            br#"{"type":"open_conversation"}"#,
+            br#"{"type":"open_conversation","data":{"id":"c","agent":"root"}}"#,
+            // v7: closed too.
+            br#"{"type":"new_conversation","data":{"agent":"main","model":"x"}}"#,
+            br#"{"type":"send_text","data":{"text":"x","interrupt":"yes"}}"#,
+            br#"{"type":"withdraw"}"#,
+            br#"{"type":"withdraw","data":{"message_id":"m","all":true}}"#,
+            br#"{"type":"load_older","data":{"before":"h-1","limit":500}}"#,
+            br#"{"type":"set_notify_device"}"#,
+            br#"{"type":"set_notify_device","data":{"on":true,"client_id":"x"}}"#,
         ] {
             assert!(
                 decode_request(bad).is_err(),
@@ -1155,16 +2054,21 @@ mod tests {
         }
         assert!(decode_request(br#"{"type":"status","exec":"rm -rf"}"#).is_err());
         assert!(decode_request(br#"{"type":"run","data":{"cmd":"x"}}"#).is_err());
-        assert!(decode_request(br#"{"type":"pair","data":{"address":"x"}}"#).is_err());
         assert!(decode_request(br#"{"type":"hello","data":{"version":2,"admin":true}}"#).is_err());
-        // A typo is decoded (so the core can answer BadCode), not dropped as malformed.
-        assert_eq!(
-            decode_request(br#"{"type":"pair","data":{"address":"x","code":"12a456"}}"#).unwrap(),
-            IpcRequest::Pair {
-                address: "x".into(),
-                code: None
-            }
-        );
+        // v5: pairing left the vocabulary (signing in replaced it).
+        for gone in [
+            &br#"{"type":"pair","data":{"address":"x","code":"482913"}}"#[..],
+            br#"{"type":"unpair"}"#,
+        ] {
+            assert!(decode_request(gone).is_err());
+        }
+        for gone in [
+            &br#"{"type":"paired","data":{"address":"a","name":"n","version":"v","client_name":"c","user":"u"}}"#[..],
+            br#"{"type":"pair_failed","data":{"reason":"invalid_code"}}"#,
+            br#"{"type":"unpaired"}"#,
+        ] {
+            assert!(decode_response(gone).is_err());
+        }
     }
 
     #[test]
@@ -1179,9 +2083,13 @@ mod tests {
                 "green-house".into(),
                 "1.29.0".into(),
             )]),
-            IpcResponse::Paired(report().gateway.unwrap()),
-            IpcResponse::PairFailed(PairFailure::InvalidCode),
-            IpcResponse::Unpaired,
+            IpcResponse::LoggedIn(report().gateway.unwrap()),
+            IpcResponse::LoggedOut {
+                gateway_reached: true,
+            },
+            IpcResponse::LoggedOut {
+                gateway_reached: false,
+            },
             IpcResponse::Reconnecting,
             IpcResponse::ConversationSubscribed,
             IpcResponse::Conversation(conversation()),
@@ -1190,9 +2098,37 @@ mod tests {
             IpcResponse::CaptureEnded,
             IpcResponse::TextAccepted,
             IpcResponse::TurnCancelSent,
-            IpcResponse::TurnVisibleNoted,
+            IpcResponse::TurnCancelNotReady,
+            IpcResponse::ListSubscribed,
+            IpcResponse::Conversations(list()),
+            IpcResponse::Conversations(Vec::new()),
+            IpcResponse::ConversationOpened,
+            IpcResponse::Withdrawn,
+            IpcResponse::NotifyDeviceSet,
+            IpcResponse::OlderPage(Box::new(older())),
+            IpcResponse::OlderPage(Box::default()),
+            IpcResponse::ListenStarted,
+            IpcResponse::ListenStopped,
+            IpcResponse::Status(report_v9()),
+            IpcResponse::Event(report_v9().with_orchestrator(ServiceState::Up)),
+            IpcResponse::SystemStateWatch { on: true },
+            IpcResponse::SystemStateWatch { on: false },
+            IpcResponse::SystemState(SystemStateUpdate::State(r#"{"a":"\""}"#.into())),
+            IpcResponse::SystemState(SystemStateUpdate::Failed(SystemStateError::TooLarge)),
+            IpcResponse::SystemState(SystemStateUpdate::Failed(SystemStateError::Unavailable)),
+            IpcResponse::SystemState(SystemStateUpdate::Failed(SystemStateError::Forbidden)),
         ]
         .into_iter()
+        .chain(
+            [
+                ActionRefusal::AgentNotAllowed,
+                ActionRefusal::NotReady,
+                ActionRefusal::Busy,
+                ActionRefusal::MissingScope,
+                ActionRefusal::NoHistoryId,
+            ]
+            .map(IpcResponse::ActionRefused),
+        )
         .chain(
             [
                 CaptureRefusal::NotSubscribed,
@@ -1207,10 +2143,28 @@ mod tests {
         )
         .chain(
             [
+                LoginFailure::BadAddress,
+                LoginFailure::NeedsSecureAddress,
+                LoginFailure::BadCredentialsInput,
+                LoginFailure::Unreachable,
+                LoginFailure::NotAGateway,
+                LoginFailure::InvalidCredentials,
+                LoginFailure::InsecureTransport,
+                LoginFailure::TooManyAttempts,
+                LoginFailure::GatewayError,
+                LoginFailure::StorageFailed,
+                LoginFailure::AlreadySignedIn,
+                LoginFailure::Busy,
+            ]
+            .map(IpcResponse::LoginFailed),
+        )
+        .chain(
+            [
                 TextRefusal::Empty,
                 TextRefusal::TooLong,
                 TextRefusal::NotReady,
                 TextRefusal::Recording,
+                TextRefusal::MissingScope,
             ]
             .map(IpcResponse::TextRefused),
         )
@@ -1231,6 +2185,32 @@ mod tests {
         }
     }
 
+    /// v9: a state that does not fit one frame goes as `too_large`, whole or nothing; one that
+    /// fits only before escaping too.
+    #[test]
+    fn system_state_too_large_for_a_frame() {
+        let fits = format!(r#"{{"s":"{}"}}"#, "a".repeat(MAX_FRAME_BYTES - 200));
+        let body = encode_response(IpcResponse::SystemState(SystemStateUpdate::State(
+            fits.clone(),
+        )))
+        .unwrap();
+        assert!(body.len() <= MAX_FRAME_BYTES);
+        assert_eq!(
+            decode_response(&body).unwrap(),
+            IpcResponse::SystemState(SystemStateUpdate::State(fits))
+        );
+        // Under the frame as text, over it once its quotes are escaped.
+        let escaped = format!(r#"{{"s":"{}"}}"#, "\\\"".repeat(MAX_FRAME_BYTES / 4));
+        assert!(escaped.len() < MAX_FRAME_BYTES);
+        for big in [escaped, "x".repeat(256 * 1024)] {
+            let body = encode_response(IpcResponse::SystemState(SystemStateUpdate::State(big)));
+            assert_eq!(
+                decode_response(&body.unwrap()).unwrap(),
+                IpcResponse::SystemState(SystemStateUpdate::Failed(SystemStateError::TooLarge))
+            );
+        }
+    }
+
     /// Whatever the content, a pushed conversation always fits one frame (an encode error would
     /// make the watch resend the same oversized view on every change and freeze the app).
     #[test]
@@ -1238,22 +2218,20 @@ mod tests {
         let quotes = "\"".repeat(60 * 1024); // 2x when escaped
         let controls = "\u{1}".repeat(60 * 1024); // 6x when escaped
         let wide = "ñ".repeat(30 * 1024);
+        let turn = |reply: &str| {
+            let mut t = TurnView::default();
+            t.reply = reply.to_owned();
+            ViewEntry::Turn(t)
+        };
         for text in [quotes, controls, wide] {
-            // One huge reply (dropping old turns cannot help) ...
+            // One huge reply (dropping old entries cannot help) ...
             let mut c = conversation();
-            c.turns[1].reply = text.clone();
-            // ... and many big turns, plus big live/draft.
+            c.entries[2] = turn(&text);
+            // ... and many big entries, plus big live/draft.
             let mut many = conversation();
             many.live = text.clone();
             many.draft = Some(text.clone());
-            many.turns = (0..20)
-                .map(|i| {
-                    let mut t = TurnView::default();
-                    t.turn_id = format!("t-{i}");
-                    t.reply = text.clone();
-                    t
-                })
-                .collect();
+            many.entries = (0..40).map(|_| turn(&text)).collect();
             for view in [c, many] {
                 let body = encode_response(IpcResponse::Conversation(view)).unwrap();
                 assert!(body.len() <= MAX_FRAME_BYTES, "{} B", body.len());
@@ -1261,26 +2239,47 @@ mod tests {
                 let IpcResponse::Conversation(back) = decode_response(&body).unwrap() else {
                     panic!("not a conversation")
                 };
-                assert!(!back.turns.is_empty(), "the newest turn survives");
+                assert!(!back.entries.is_empty(), "the newest entry survives");
             }
         }
-        // Gateway-controlled ids (a 70 KB turn_id, conversation or error code) never block a
-        // push either.
-        let huge_id = "\u{1}".repeat(70 * 1024);
+        // History entries the frame cannot hold leave the view: they are older history, and
+        // paging starts right before the oldest one still sent.
+        let mut hist = conversation();
+        hist.has_older = false;
+        hist.entries = (0..40)
+            .map(|i| {
+                let mut t = TurnView::default();
+                t.reply = format!("{i}{}", "\u{1}".repeat(1024));
+                t.outcome = Some(TurnOutcome::Done);
+                t.history_id = Some(format!("h{i}"));
+                ViewEntry::Turn(t)
+            })
+            .collect();
+        hist.older_from = Some("h0".into());
+        let body = encode_response(IpcResponse::Conversation(hist)).unwrap();
+        let IpcResponse::Conversation(back) = decode_response(&body).unwrap() else {
+            panic!()
+        };
+        let ViewEntry::Turn(oldest) = &back.entries[0] else {
+            panic!()
+        };
+        assert!(back.entries.len() < 40 && back.has_older);
+        assert_eq!(back.older_from, oldest.history_id);
+        // Gateway-controlled ids, names and codes (70 KB each) never block a push either.
+        let huge = "\u{1}".repeat(70 * 1024);
         let mut ids = conversation();
-        ids.awaiting_visible = Some(huge_id.clone());
-        ids.turns[0].turn_id = huge_id.clone();
-        ids.turns[0].conversation = Some(huge_id.clone());
-        ids.turns[1].error_code = Some(huge_id);
+        ids.id = Some(huge.clone());
+        if let ViewEntry::Message(m) = &mut ids.entries[0] {
+            m.id = huge.clone();
+            m.from_name = Some(huge.clone());
+        }
+        ids.entries.truncate(1);
         let body = encode_response(IpcResponse::Conversation(ids)).unwrap();
         assert!(body.len() <= MAX_FRAME_BYTES);
         let IpcResponse::Conversation(back) = decode_response(&body).unwrap() else {
             panic!()
         };
-        assert_eq!(
-            back.awaiting_visible, None,
-            "an id the UI could not echo is dropped"
-        );
+        assert_eq!((back.id, back.entries.len()), (None, 0));
         // A view that fits is sent untouched.
         let small = conversation();
         let IpcResponse::Conversation(back) =
@@ -1292,21 +2291,189 @@ mod tests {
         assert_eq!(back, small);
     }
 
+    /// An older page always fits one frame too: the oldest entries go first (and `has_more`
+    /// says so), then the longest text is halved; a page that fits is untouched.
+    #[test]
+    fn older_page_always_fits_a_frame() {
+        let controls = "\u{1}".repeat(60 * 1024);
+        let turn = |reply: &str| {
+            let mut t = TurnView::default();
+            t.reply = reply.to_owned();
+            t.history_id = Some(format!("h{}", reply.len() % 1000));
+            ViewEntry::Turn(t)
+        };
+        let mut many = older();
+        many.has_more = false;
+        many.next = None;
+        many.entries = (0..40)
+            .map(|i| {
+                let mut e = turn(&format!("{i}{controls}"));
+                if let ViewEntry::Turn(t) = &mut e {
+                    t.history_id = Some(format!("h{i}"));
+                }
+                e
+            })
+            .collect();
+        let mut one = older();
+        one.has_more = false;
+        one.next = None;
+        one.entries = vec![turn(&controls)];
+        for (page, newest) in [(many, "39"), (one, "")] {
+            let body = encode_response(IpcResponse::OlderPage(Box::new(page))).unwrap();
+            assert!(body.len() <= MAX_FRAME_BYTES, "{} B", body.len());
+            let IpcResponse::OlderPage(back) = decode_response(&body).unwrap() else {
+                panic!("not a page")
+            };
+            assert_eq!(back.conversation, "0b9d");
+            let [.., ViewEntry::Turn(last)] = &back.entries[..] else {
+                panic!("the newest entry survives")
+            };
+            assert!(last.reply.starts_with(newest));
+            if back.entries.len() < 40 && newest == "39" {
+                assert!(back.has_more, "dropped entries are still older history");
+                // The app goes on right before the oldest entry it got: nothing skipped.
+                let ViewEntry::Turn(oldest) = &back.entries[0] else {
+                    panic!()
+                };
+                assert_eq!(back.next, oldest.history_id);
+            }
+        }
+        let small = older();
+        let IpcResponse::OlderPage(back) = decode_response(
+            &encode_response(IpcResponse::OlderPage(Box::new(small.clone()))).unwrap(),
+        )
+        .unwrap() else {
+            panic!()
+        };
+        assert_eq!(*back, small);
+    }
+
+    /// Trimming follows the core's `older_from`: history without an id (OpenClaw's `id: null`)
+    /// still counts as history, and the cursor is the FIRST history entry's id, never a later
+    /// one (that would page back over rows the app already has).
+    #[test]
+    fn trimming_never_skips_history_without_an_id() {
+        let entries: Vec<ViewEntry> = (0..40)
+            .map(|i| {
+                let mut t = TurnView::default();
+                t.reply = format!("{i}{}", "\u{1}".repeat(1024));
+                t.outcome = Some(TurnOutcome::Done);
+                t.history_id = (i == 39).then(|| "h39".to_owned());
+                ViewEntry::Turn(t)
+            })
+            .collect();
+        let mut hist = conversation();
+        hist.has_older = false;
+        hist.older_from = None;
+        hist.entries = entries.clone();
+        let body = encode_response(IpcResponse::Conversation(hist)).unwrap();
+        let IpcResponse::Conversation(back) = decode_response(&body).unwrap() else {
+            panic!()
+        };
+        assert!(back.entries.len() < 40);
+        assert!(
+            back.has_older,
+            "id-less history that left is older history too"
+        );
+        assert_eq!(back.older_from, None, "the first history entry has no id");
+        let mut page = older();
+        page.has_more = false;
+        page.next = None;
+        page.entries = entries;
+        let body = encode_response(IpcResponse::OlderPage(Box::new(page))).unwrap();
+        let IpcResponse::OlderPage(back) = decode_response(&body).unwrap() else {
+            panic!()
+        };
+        assert!(back.entries.len() < 40 && back.has_more);
+        assert_eq!(back.next, None, "never past the id-less rows kept");
+    }
+
+    /// Review M1 (PR 4c): live entries that escape big never push the newest history entry out
+    /// of the frame (texts are halved instead), so the app always has the cursor the core has.
+    #[test]
+    fn the_newest_history_entry_stays_in_the_frame() {
+        let mut c = conversation();
+        let mut h = TurnView::default();
+        h.reply = "antes".into();
+        h.outcome = Some(TurnOutcome::Done);
+        h.history_id = Some("h1".into());
+        let live = |i: usize| {
+            let mut t = TurnView::default();
+            t.turn_id = format!("t-{i}");
+            t.reply = "\"".repeat(8 * 1024); // 2x when escaped
+            t.outcome = Some(TurnOutcome::Done);
+            ViewEntry::Turn(t)
+        };
+        c.has_older = false;
+        c.entries = std::iter::once(ViewEntry::Turn(h))
+            .chain((0..6).map(live))
+            .collect();
+        c.older_from = Some("h1".into());
+        let body = encode_response(IpcResponse::Conversation(c)).unwrap();
+        assert!(body.len() <= MAX_FRAME_BYTES);
+        let IpcResponse::Conversation(back) = decode_response(&body).unwrap() else {
+            panic!()
+        };
+        assert_eq!(back.entries.len(), 7, "nothing dropped: texts halved");
+        assert_eq!(back.older_from, Some("h1".into()));
+    }
+
+    /// The list too: 50 titles that escape 6x would be ~75 KiB; the oldest go until it fits.
+    #[test]
+    fn conversation_list_always_fits_a_frame() {
+        let title = "\u{1}".repeat(256);
+        let big: Vec<ConversationSummary> = (0..50)
+            .map(|i| {
+                let mut c = ConversationSummary::default();
+                c.id = format!("{i:0>128}");
+                c.title = Some(title.clone());
+                c
+            })
+            .collect();
+        let body = encode_response(IpcResponse::Conversations(big.clone())).unwrap();
+        assert!(body.len() <= MAX_FRAME_BYTES, "{} B", body.len());
+        let IpcResponse::Conversations(back) = decode_response(&body).unwrap() else {
+            panic!()
+        };
+        assert!(!back.is_empty() && back.len() < 50);
+        assert_eq!(back[..], big[..back.len()], "the newest kept, untouched");
+    }
+
     #[test]
     fn user_content_never_prints() {
         let secret = "mi cita con el médico";
         let r = IpcRequest::SendText {
             text: UserText(secret.into()),
+            interrupt: true,
         };
         assert!(!format!("{r:?}").contains(secret));
+        let mut p = older();
+        if let ViewEntry::Message(m) = &mut p.entries[0] {
+            m.text = secret.into();
+        }
+        let page = IpcResponse::OlderPage(Box::new(p.clone()));
+        assert!(!format!("{page:?}").contains(secret));
+        let w: WireResponse = serde_json::from_slice(&encode_response(page).unwrap()).unwrap();
+        assert!(!format!("{w:?}").contains(secret));
         let mut c = conversation();
         c.live = secret.into();
         c.draft = Some(secret.into());
-        c.turns[0].mine = secret.into();
-        c.turns[0].reply = secret.into();
+        if let ViewEntry::Message(m) = &mut c.entries[0] {
+            m.text = secret.into();
+            m.from_name = Some(secret.into());
+        }
+        if let ViewEntry::Turn(t) = &mut c.entries[1] {
+            t.reply = secret.into();
+            t.by_name = Some(secret.into());
+        }
         let resp = IpcResponse::Conversation(c.clone());
         assert!(!format!("{resp:?}").contains(secret));
         assert!(!format!("{:?}", conversation_to_wire(c)).contains(secret));
+        let mut l = list();
+        l[0].title = Some(secret.into());
+        assert!(!format!("{:?}", IpcResponse::Conversations(l.clone())).contains(secret));
+        let w: Vec<WireSummary> = l.into_iter().map(summary_to_wire).collect();
+        assert!(!format!("{w:?}").contains(secret));
         let w: WireRequest = serde_json::from_slice(&encode_request(&r).unwrap()).unwrap();
         assert!(!format!("{w:?}").contains(secret));
     }
@@ -1317,14 +2484,14 @@ mod tests {
         let s = String::from_utf8(encode_response(IpcResponse::Event(report())).unwrap()).unwrap();
         assert_eq!(
             s,
-            r#"{"type":"event","data":{"link":"ready","phase":"ready","gateway":{"address":"http://green-house:8004","name":"green-house","version":"1.29.0","client_name":"Mac de Sito"},"sessions":3,"turns_completed":7,"boot_mode":"normal","peer_check":"same_signer","transcriber":"up","tts":"down"}}"#
+            r#"{"type":"event","data":{"link":"ready","phase":"ready","gateway":{"address":"http://green-house:8004","name":"green-house","version":"1.29.0","client_name":"Mac de Sito","user":"Sito"},"sessions":3,"turns_completed":7,"boot_mode":"normal","peer_check":"same_signer","transcriber":"up","tts":"down","read_only":false,"account":null,"orchestrator":"unknown"}}"#
         );
         let s =
             String::from_utf8(encode_response(IpcResponse::Conversation(conversation())).unwrap())
                 .unwrap();
         assert_eq!(
             s,
-            r#"{"type":"conversation","data":{"activity":"recording","live":"pon la","draft":"borrador","turns":[{"turn_id":"t-3","conversation":"0b9d","source":"mine","mine":"¿qué tiempo hace?","reply":"Soleado.","progress":"tool","tool":"ha_call_service","outcome":null,"error_code":null,"audio":"none"},{"turn_id":"t-4","conversation":null,"source":"push","mine":"","reply":"Recuerda la cita.","progress":null,"tool":null,"outcome":"error","error_code":"TURN_ERROR","audio":"muted"}],"speaking":true,"awaiting_visible":"t-4","mic":"granted","transcriber":"degraded","tts":"up","notice":"silence_cut"}}"#
+            r#"{"type":"conversation","data":{"id":"0b9d","activity":"recording","live":"pon la","draft":"borrador","entries":[{"type":"message","data":{"id":"r-1","text":"¿qué tiempo hace?","mine":false,"from_name":"Cocina","state":"pending","error_code":null,"history_id":null}},{"type":"turn","data":{"turn_id":"t-3","source":"mine","by_name":"Cocina","by_self":false,"reply":"Soleado.","progress":"tool","tool":"ha_call_service","outcome":null,"error_code":null,"history_id":null}},{"type":"turn","data":{"turn_id":"t-4","source":"push","by_name":null,"by_self":false,"reply":"Recuerda la cita.","progress":null,"tool":null,"outcome":"error","error_code":"TURN_ERROR","history_id":null}},{"type":"message","data":{"id":"","text":"otra","mine":true,"from_name":null,"state":"failed","error_code":"missing_scope","history_id":null}}],"mic":"granted","transcriber":"degraded","notice":"silence_cut","read_only":true,"agents":["main","cocina"],"default_agent":"main","notify_device":true,"has_older":true,"older_from":"h-9","listen":{"conversation":"0b9d","turn_id":"t-3","history_id":null,"state":"playing"}}}"#
         );
         for (resp, json) in [
             (
@@ -1347,8 +2514,21 @@ mod tests {
                 r#"{"type":"turn_cancel_sent"}"#,
             ),
             (
-                IpcResponse::TurnVisibleNoted,
-                r#"{"type":"turn_visible_noted"}"#,
+                IpcResponse::TurnCancelNotReady,
+                r#"{"type":"turn_cancel_not_ready"}"#,
+            ),
+            (IpcResponse::ListSubscribed, r#"{"type":"list_subscribed"}"#),
+            (
+                IpcResponse::ConversationOpened,
+                r#"{"type":"conversation_opened"}"#,
+            ),
+            (
+                IpcResponse::Conversations(list()),
+                r#"{"type":"conversations","data":{"conversations":[{"id":"0b9d","title":"La serie","private":false,"last_turn_at":"2026-11-27T10:00:00Z","running":true},{"id":"c-2","title":null,"private":true,"last_turn_at":null,"running":false}]}}"#,
+            ),
+            (
+                IpcResponse::TextRefused(TextRefusal::MissingScope),
+                r#"{"type":"text_refused","data":{"reason":"missing_scope"}}"#,
             ),
             (
                 IpcResponse::MicPermission(MicPermission::NotDetermined),
@@ -1362,52 +2542,217 @@ mod tests {
         }
         for (req, json) in v4_requests().iter().zip([
             r#"{"type":"subscribe_conversation"}"#,
-            r#"{"type":"send_text","data":{"text":"hola \"Fogar\"\n"}}"#,
+            r#"{"type":"send_text","data":{"text":"hola \"Fogar\"\n","interrupt":false}}"#,
             r#"{"type":"capture_start","data":{"gesture":"hold"}}"#,
             r#"{"type":"capture_start","data":{"gesture":"toggle"}}"#,
             r#"{"type":"capture_end","data":{"then":"send"}}"#,
             r#"{"type":"capture_end","data":{"then":"review"}}"#,
             r#"{"type":"capture_end","data":{"then":"discard"}}"#,
             r#"{"type":"cancel_turn"}"#,
-            r#"{"type":"turn_visible","data":{"turn_id":"t-4"}}"#,
             r#"{"type":"request_mic_permission"}"#,
+            r#"{"type":"list_conversations"}"#,
+            r#"{"type":"open_conversation","data":{"id":"0b9d"}}"#,
+            r#"{"type":"new_conversation","data":{"agent":null}}"#,
         ]) {
             assert_eq!(
                 std::str::from_utf8(&encode_request(req).unwrap()).unwrap(),
                 json
             );
         }
-        let s = String::from_utf8(
-            encode_response(IpcResponse::PairFailed(PairFailure::InvalidCode)).unwrap(),
-        )
-        .unwrap();
+        // v7: writing for real.
+        for (req, json) in v7_requests().iter().zip([
+            r#"{"type":"send_text","data":{"text":"ya","interrupt":true}}"#,
+            r#"{"type":"new_conversation","data":{"agent":"cocina"}}"#,
+            r#"{"type":"withdraw","data":{"message_id":"run-7"}}"#,
+            r#"{"type":"load_older","data":{"before":"h-7"}}"#,
+            r#"{"type":"set_notify_device","data":{"on":true}}"#,
+            r#"{"type":"set_notify_device","data":{"on":false}}"#,
+        ]) {
+            assert_eq!(
+                std::str::from_utf8(&encode_request(req).unwrap()).unwrap(),
+                json
+            );
+        }
+        // v9: the account, the orchestrator and the home's state.
         assert_eq!(
-            s,
-            r#"{"type":"pair_failed","data":{"reason":"invalid_code"}}"#
+            String::from_utf8(encode_response(IpcResponse::Event(report_v9())).unwrap()).unwrap(),
+            r#"{"type":"event","data":{"link":"ready","phase":"ready","gateway":{"address":"http://green-house:8004","name":"green-house","version":"1.29.0","client_name":"Mac de Sito","user":"Sito"},"sessions":3,"turns_completed":7,"boot_mode":"normal","peer_check":"same_signer","transcriber":"up","tts":"down","read_only":false,"account":{"display_name":"Sito","username":"sito","role":"owner","home":"green-house","admin":true},"orchestrator":"reconnecting"}}"#
         );
+        for (resp, json) in [
+            (
+                IpcResponse::SystemStateWatch { on: true },
+                r#"{"type":"system_state_watch","data":{"on":true}}"#,
+            ),
+            (
+                IpcResponse::SystemState(SystemStateUpdate::State(r#"{"gateway":{}}"#.into())),
+                r#"{"type":"system_state","data":{"json":"{\"gateway\":{}}","error":null}}"#,
+            ),
+            (
+                IpcResponse::SystemState(SystemStateUpdate::Failed(SystemStateError::Forbidden)),
+                r#"{"type":"system_state","data":{"json":null,"error":"forbidden"}}"#,
+            ),
+            (
+                IpcResponse::SystemState(SystemStateUpdate::Failed(SystemStateError::TooLarge)),
+                r#"{"type":"system_state","data":{"json":null,"error":"too_large"}}"#,
+            ),
+        ] {
+            assert_eq!(
+                String::from_utf8(encode_response(resp).unwrap()).unwrap(),
+                json
+            );
+        }
+        for (req, json) in v9_requests().iter().zip([
+            r#"{"type":"watch_system_state","data":{"on":true}}"#,
+            r#"{"type":"watch_system_state","data":{"on":false}}"#,
+        ]) {
+            assert_eq!(
+                std::str::from_utf8(&encode_request(req).unwrap()).unwrap(),
+                json
+            );
+        }
+        // v8: listening on demand.
+        for (req, json) in v8_requests().iter().zip([
+            r#"{"type":"listen","data":{"conversation":"0b9d","turn_id":"t-3","history_id":null}}"#,
+            r#"{"type":"listen","data":{"conversation":"0b9d","turn_id":null,"history_id":"h-8"}}"#,
+            r#"{"type":"stop_listening"}"#,
+        ]) {
+            assert_eq!(
+                std::str::from_utf8(&encode_request(req).unwrap()).unwrap(),
+                json
+            );
+        }
+        // Absent ids are `null`.
+        assert_eq!(
+            decode_request(br#"{"type":"listen","data":{"conversation":"c","history_id":"h"}}"#)
+                .unwrap(),
+            IpcRequest::Listen {
+                conversation: "c".into(),
+                turn_id: None,
+                history_id: Some("h".into()),
+            }
+        );
+        for state in [
+            ListenState::Loading,
+            ListenState::Playing,
+            ListenState::Unavailable,
+            ListenState::NoVoice,
+            ListenState::Failed,
+        ] {
+            let mut c = ConversationView::default();
+            c.listen = Some(ListenView::new("c".into(), None, Some("h-8".into()), state));
+            let back =
+                decode_response(&encode_response(IpcResponse::Conversation(c.clone())).unwrap());
+            assert_eq!(back.unwrap(), IpcResponse::Conversation(c));
+        }
+        // Another conversation than the open one (`id`): the listen is not tied to it.
+        let mut c = ConversationView::default();
+        c.id = Some("c-2".into());
+        c.listen = Some(ListenView::new(
+            "c-1".into(),
+            None,
+            Some("h-8".into()),
+            ListenState::NoVoice,
+        ));
+        let s = String::from_utf8(encode_response(IpcResponse::Conversation(c)).unwrap()).unwrap();
+        assert!(
+            s.ends_with(
+                r#","listen":{"conversation":"c-1","turn_id":null,"history_id":"h-8","state":"no_voice"}}}"#
+            ),
+            "{s}"
+        );
+        for (resp, json) in [
+            (IpcResponse::ListenStarted, r#"{"type":"listen_started"}"#),
+            (IpcResponse::ListenStopped, r#"{"type":"listen_stopped"}"#),
+            (IpcResponse::Withdrawn, r#"{"type":"withdrawn"}"#),
+            (
+                IpcResponse::NotifyDeviceSet,
+                r#"{"type":"notify_device_set"}"#,
+            ),
+            (
+                IpcResponse::OlderPage(Box::new(older())),
+                r#"{"type":"older_page","data":{"conversation":"0b9d","entries":[{"type":"message","data":{"id":"","text":"¿y ayer?","mine":true,"from_name":null,"state":"past","error_code":null,"history_id":"h-7"}},{"type":"turn","data":{"turn_id":"","source":"mine","by_name":null,"by_self":false,"reply":"Llovió.","progress":null,"tool":null,"outcome":"done","error_code":null,"history_id":"h-8"}}],"has_more":true,"next":"h-7"}}"#,
+            ),
+            (
+                IpcResponse::ActionRefused(ActionRefusal::AgentNotAllowed),
+                r#"{"type":"action_refused","data":{"reason":"agent_not_allowed"}}"#,
+            ),
+            (
+                IpcResponse::ActionRefused(ActionRefusal::NoHistoryId),
+                r#"{"type":"action_refused","data":{"reason":"no_history_id"}}"#,
+            ),
+        ] {
+            assert_eq!(
+                String::from_utf8(encode_response(resp).unwrap()).unwrap(),
+                json
+            );
+        }
         let s = String::from_utf8(encode_response(IpcResponse::Subscribed).unwrap()).unwrap();
         assert_eq!(s, r#"{"type":"subscribed"}"#);
+        // v5: the account.
+        let r = encode_request(&IpcRequest::Login(Box::new(LoginForm {
+            address: "https://casa.ts.net".into(),
+            username: "sito".into(),
+            password: Password::parse("p\"w"),
+        })))
+        .unwrap();
+        assert_eq!(
+            std::str::from_utf8(&r).unwrap(),
+            r#"{"type":"login","data":{"address":"https://casa.ts.net","username":"sito","password":"p\"w"}}"#
+        );
+        let r = encode_request(&IpcRequest::Logout).unwrap();
+        assert_eq!(std::str::from_utf8(&r).unwrap(), r#"{"type":"logout"}"#);
+        for (resp, json) in [
+            (
+                IpcResponse::LoggedIn(report().gateway.unwrap()),
+                r#"{"type":"logged_in","data":{"address":"http://green-house:8004","name":"green-house","version":"1.29.0","client_name":"Mac de Sito","user":"Sito"}}"#,
+            ),
+            (
+                IpcResponse::LoginFailed(LoginFailure::NeedsSecureAddress),
+                r#"{"type":"login_failed","data":{"reason":"needs_secure_address"}}"#,
+            ),
+            (
+                IpcResponse::LoggedOut {
+                    gateway_reached: false,
+                },
+                r#"{"type":"logged_out","data":{"gateway_reached":false}}"#,
+            ),
+        ] {
+            assert_eq!(
+                String::from_utf8(encode_response(resp).unwrap()).unwrap(),
+                json
+            );
+        }
         let s = String::from_utf8(encode_response(IpcResponse::Reconnecting).unwrap()).unwrap();
         assert_eq!(s, r#"{"type":"reconnecting"}"#);
         let r = encode_request(&IpcRequest::Reconnect).unwrap();
         assert_eq!(std::str::from_utf8(&r).unwrap(), r#"{"type":"reconnect"}"#);
-        let r = encode_request(&IpcRequest::Pair {
-            address: "green-house".into(),
-            code: PairCode::parse("482913"),
-        })
-        .unwrap();
-        assert_eq!(
-            std::str::from_utf8(&r).unwrap(),
-            r#"{"type":"pair","data":{"address":"green-house","code":"482913"}}"#
-        );
     }
 
     #[test]
-    fn pair_code_never_prints() {
-        let r = IpcRequest::Pair {
-            address: "x".into(),
-            code: PairCode::parse("482913"),
-        };
-        assert!(!format!("{r:?}").contains("482913"));
+    fn wire_password_is_redacted_and_wiped() {
+        let r = IpcRequest::Login(Box::new(LoginForm {
+            address: "https://casa".into(),
+            username: "sito".into(),
+            password: Password::parse("hunter2 \"x\""),
+        }));
+        let body = encode_request(&r).unwrap();
+        let w: WireRequest = serde_json::from_slice(&body).unwrap();
+        assert!(!format!("{w:?}").contains("hunter2"));
+        let p = WirePassword("hunter2".into());
+        assert_eq!(format!("{p:?}"), "<redacted>");
+        // Drop wipes it (observing freed memory would need `unsafe`).
+        assert!(std::mem::needs_drop::<WirePassword>());
+        // Empty or over-long passwords decode to `None`: the core answers BadCredentialsInput
+        // without calling the gateway.
+        let long = "a".repeat(fogar_ports::ipc::PASSWORD_MAX_BYTES + 1);
+        for bad in ["", long.as_str()] {
+            let json = format!(
+                r#"{{"type":"login","data":{{"address":"x","username":"u","password":"{bad}"}}}}"#
+            );
+            assert!(matches!(
+                decode_request(json.as_bytes()).unwrap(),
+                IpcRequest::Login(l) if l.password.is_none()
+            ));
+        }
     }
 }

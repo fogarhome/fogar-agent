@@ -1,0 +1,16 @@
+# Copied into each repo as .github/workflows/fogar-skills-sync.yml by the first install.
+name: fogar-skills sync
+
+on:
+  schedule:
+    - cron: "17 5 * * 1"   # Mondays 05:17 UTC
+  workflow_dispatch:
+  repository_dispatch:
+    types: [fogar-skills-updated]
+
+jobs:
+  sync:
+    permissions:
+      contents: write
+      pull-requests: write
+    uses: fogarhome/fogar-skills/.github/workflows/sync.yml@main

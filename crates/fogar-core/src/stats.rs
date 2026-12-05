@@ -21,10 +21,11 @@ pub enum LinkState {
         attempt: u32,
         last_close: Option<CloseAction>,
     },
-    /// No pairing record: the agent is not paired. Waits (no timer) for a pairing change.
+    /// No account: the agent is signed out (the name predates accounts; on the wire
+    /// `not_paired`). Waits (no timer) for an account change.
     NotPaired,
-    /// Parked: retrying would loop (key revoked/invalid, agent refused, client bug, conversation
-    /// taken). Stays alive and reports health; leaves this state on restart, re-pairing, or an
+    /// Parked: retrying would loop (token invalid, agent refused, client bug, missing
+    /// scope). Stays alive and reports health; leaves this state on restart, a new sign-in, or an
     /// IPC `Reconnect` when [`LinkState::user_may_reconnect`].
     Parked {
         reason: CloseAction,
@@ -35,13 +36,16 @@ pub enum LinkState {
 
 impl LinkState {
     /// Parked for a reason only the person can settle, so their `Reconnect` gets one new attempt:
-    /// 4102 (spec §13: "reconecta solo si lo pide el usuario") and 4020/4021 (the admin may have
-    /// allowed the agent meanwhile). Not `Repair`/`FixClient`: the same request fails the same way.
+    /// 4011 (the admin may have granted the scope meanwhile) 4020/4021 (the admin may have
+    /// allowed the agent meanwhile) and 4003 (the person may have updated the gateway; one
+    /// attempt, and a second 4003 parks again). Not `Repair`/`FixClient`: the same request fails the same way.
     pub fn user_may_reconnect(&self) -> bool {
         matches!(
             self,
             LinkState::Parked {
-                reason: CloseAction::ConversationTaken | CloseAction::AgentRefused
+                reason: CloseAction::MissingScope
+                    | CloseAction::AgentRefused
+                    | CloseAction::UpgradeClient
             }
         )
     }
@@ -73,8 +77,11 @@ impl LinkState {
                 reason: CloseAction::AgentRefused,
             } => "parked_agent_refused",
             LinkState::Parked {
-                reason: CloseAction::ConversationTaken,
-            } => "parked_conversation_taken",
+                reason: CloseAction::MissingScope,
+            } => "parked_missing_scope",
+            LinkState::Parked {
+                reason: CloseAction::UpgradeClient,
+            } => "parked_upgrade_client",
             LinkState::Parked { .. } => "parked_client_error",
             LinkState::ShuttingDown => "shutting_down",
             LinkState::Stopped => "stopped",
@@ -111,30 +118,42 @@ counters! {
     uplink_audio_shed: "utterance audio chunks shed because the uplink queue was full",
     uplink_control_dropped: "control messages that missed their enqueue deadline",
     inbound_audio_shed: "TTS frames shed because the engine queue was full",
-    inbound_invalid: "inbound text frames that failed to decode",
+    inbound_invalid: "inbound text frames or `/events` events that failed to decode",
+    events_received: "`/events` events the engine accepted (not `ready`, `resync`, audio or unknown)",
+    events_resync: "re-fetches asked of the engine (`resync` events and oversize events)",
+    events_oversize: "`/events` events over the reader's cap, skipped",
+    events_audio_dropped: "push `audio` events dropped by the link (nothing plays in 4a)",
+    stream_rotations: "`/events` streams replaced within the grace, invisible above the link",
+    stream_audio_switches: "`/events` streams reopened with or without `?audio=1` (notification device switched)",
+    rest_calls: "conversation REST calls made by the engine (list, open, history, older pages, agents, send, create, cancel, withdraw, GET/PATCH /auth/me)",
+    rest_failures: "engine REST calls that failed: transport, deadline, non-2xx or undecodable body",
+    rest_busy: "sends, creates or cancels refused because `REST_IN_FLIGHT` writes were in flight",
+    rest_stale_writes: "write results that arrived after a sign-out or a fresh link (dropped, not shown)",
+    writes_missing_scope: "writes answered `403 missing_scope` (later sends are refused without a call)",
+    open_overflows: "open/create buffers that overflowed (the conversation is opened again)",
+    list_refreshes: "`GET /conversations` asked for (fresh link, resync, unknown conversation)",
     mic_chunks: "capture chunks processed",
     utterances: "utterances detected by the VAD while online",
-    turns_started: "turn_start received",
-    turns_completed: "our turns that reached turn_end",
+    turns_started: "turn_start received (any conversation, any device)",
+    turns_completed: "turn_end received (any conversation, any device)",
     barge_ins: "turns or playback tails cut by a new text or the cancel button",
     user_waits_timed_out: "turn_start waits abandoned",
-    texts_sent: "typed texts handed to the uplink (`send`)",
-    cancels_sent: "cancel-button presses that sent `cancel`",
+    texts_sent: "typed texts posted (`POST …/messages` or `POST /conversations`)",
+    cancels_sent: "cancel-button presses posted (`POST …/cancel`)",
     engine_commands_busy: "IPC commands refused because the engine queue was full or slow",
     tts_frames_played: "TTS frames a live output accepted (at least one sample)",
     tts_frames_stale: "TTS frames dropped by turn_seq gating",
     tts_frames_invalid: "binary frames that failed to parse",
     tts_samples_dropped: "TTS samples of a confirmed turn not played: full or dead output, device not ready in time",
-    tts_turns_seen: "turns the app confirmed visible in time (`TurnVisible`): their audio may play",
+    tts_turns_seen: "turns confirmed visible in time: their audio may play (idle until PR 5)",
     tts_turns_muted: "turns whose audio was discarded: not confirmed visible within 2 s, or 3 s waited",
     tts_samples_muted: "TTS samples discarded because their turn was never confirmed visible",
     tts_turns_unplayed: "confirmed turns whose audio was lost before anything played (failed open, no output)",
-    turn_visible_refused: "TurnVisible refused: the id names more than one entry of the view",
     playback_opens: "output device opens that succeeded",
     playback_open_failures: "output device opens that failed, timed out or gave a wrong format",
     playback_dead: "open outputs found dead (`is_alive` false) and released (issue #25)",
     playback_idle_closes: "outputs released after draining with no turn open (energy)",
-    playback_audio_jobs: "blocking speaker open/release jobs run off the runtime",
+    playback_audio_jobs: "speaker open/close jobs (gate tasks)",
     captures_opened: "takes opened by the consent gate (microphone on)",
     captures_refused_unsubscribed: "capture_start from a connection not subscribed to the conversation",
     captures_refused_permission: "takes refused: microphone permission not granted",
@@ -144,10 +163,19 @@ counters! {
     captures_silence_cut: "takes cut because nothing new was heard (Review)",
     captures_safety_cut: "takes cut at the safety limit (Review)",
     captures_discarded: "takes ended with Discard (by the person, too short, or their connection left)",
-    capture_audio_jobs: "blocking microphone open/release jobs run off the runtime",
-    transcriptions_timed_out: "final transcripts that never came after `end`",
+    capture_audio_jobs: "microphone open/close jobs (gate tasks)",
+    transcriptions_timed_out: "dictations that did not close within `dictation_end_wait` after `end`",
+    dictations_started: "`/speech/dictation` connections started (one per take)",
+    dictation_audio_cuts: "takes cut to Review because the dictation's audio queue was full",
+    dictation_partials_shed: "partials dropped because the engine's partial queue was full",
+    dictations_unavailable: "dictations closed 4901 (no transcriber, or a sentence left without its final)",
+    dictation_failures: "dictations that failed: connect, handshake, transport, or a close other than 1000/4901",
+    listens_started: "replies listened to on demand (`/speech` opened or looked up, S4 PR 6)",
+    listens_failed: "listens that ended without their voice: no such reply, no TTS, no answer, cut or stalled",
     mic_permission_requests: "explicit permission requests passed to the OS",
+
     ipc_connections: "IPC connections served",
+    legacy_secret_delete_failures: "old pairing items (S1 record, slice-0 key) the store failed to delete at login/logout",
     out_queue_hwm: "high-water mark of the uplink queue",
     in_queue_hwm: "high-water mark of the inbound queue",
 }
@@ -171,7 +199,6 @@ pub struct Health {
     pub last_close: Option<(u16, CloseAction)>,
     pub stats: StatsSnapshot,
     pub boot_mode: &'static str,
-    /// Current depth of the uplink / inbound queues (should be ~0 at idle).
-    pub out_queue_len: usize,
+    /// Current depth of the inbound queue (should be ~0 at idle).
     pub in_queue_len: usize,
 }

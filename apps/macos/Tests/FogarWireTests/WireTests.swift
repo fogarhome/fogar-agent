@@ -7,46 +7,89 @@ import Testing
 /// app must parse and produce. If Rust changes it, IPC_VERSION bumps and these fail.
 @Suite struct GoldenJSON {
     @Test func eventDecodes() throws {
-        let json = #"{"type":"event","data":{"link":"ready","phase":"ready","gateway":{"address":"http://green-house:8004","name":"green-house","version":"1.29.0","client_name":"Mac de Sito"},"sessions":3,"turns_completed":7,"boot_mode":"normal","peer_check":"same_signer","transcriber":"up","tts":"down"}}"#
+        let json = #"{"type":"event","data":{"link":"ready","phase":"ready","gateway":{"address":"http://green-house:8004","name":"green-house","version":"1.29.0","client_name":"Mac de Sito","user":"Sito"},"sessions":3,"turns_completed":7,"boot_mode":"normal","peer_check":"same_signer","transcriber":"up","tts":"down","read_only":false,"account":null,"orchestrator":"unknown"}}"#
         guard case .event(let s) = try WireCodec.decodeResponse(Data(json.utf8)) else {
             Issue.record("not an event"); return
         }
+        #expect(!s.read_only)
         #expect(s.phase == .ready)
         #expect(s.gateway?.name == "green-house")
         #expect(s.gateway?.client_name == "Mac de Sito")
+        #expect(s.gateway?.user == "Sito")
         #expect(s.sessions == 3 && s.turns_completed == 7)
         #expect(s.peer_check == .sameSigner)
     }
 
-    @Test func pairFailedAndDatalessDecode() throws {
-        guard case .pairFailed(let f) = try WireCodec.decodeResponse(
-            Data(#"{"type":"pair_failed","data":{"reason":"invalid_code"}}"#.utf8)) else {
-            Issue.record("not pair_failed"); return
+    /// IPC v5: the account answers.
+    @Test func accountAnswersDecode() throws {
+        guard case .loggedIn(let g) = try WireCodec.decodeResponse(
+            Data(#"{"type":"logged_in","data":{"address":"http://green-house:8004","name":"green-house","version":"1.29.0","client_name":"Mac de Sito","user":"Sito"}}"#.utf8)) else {
+            Issue.record("not logged_in"); return
         }
-        #expect(f.reason == .invalidCode)
+        #expect(g.name == "green-house" && g.user == "Sito")
+        guard case .loginFailed(let f) = try WireCodec.decodeResponse(
+            Data(#"{"type":"login_failed","data":{"reason":"needs_secure_address"}}"#.utf8)) else {
+            Issue.record("not login_failed"); return
+        }
+        #expect(f.reason == .needsSecureAddress)
+        guard case .loggedOut(let o) = try WireCodec.decodeResponse(
+            Data(#"{"type":"logged_out","data":{"gateway_reached":false}}"#.utf8)) else {
+            Issue.record("not logged_out"); return
+        }
+        #expect(!o.gateway_reached)
+    }
+
+    /// Pairing left the vocabulary in v5: an agent still sending it is not understood.
+    @Test func pairingIsGone() {
+        for json in [#"{"type":"pair_failed","data":{"reason":"invalid_code"}}"#, #"{"type":"unpaired"}"#] {
+            #expect(throws: (any Error).self) { try WireCodec.decodeResponse(Data(json.utf8)) }
+        }
+    }
+
+    @Test func datalessDecodes() throws {
         guard case .subscribed = try WireCodec.decodeResponse(Data(#"{"type":"subscribed"}"#.utf8)) else {
             Issue.record("not subscribed"); return
         }
     }
 
     @Test func notPairedStatusHasNullGateway() throws {
-        let json = #"{"type":"status","data":{"link":"not_paired","phase":"not_paired","gateway":null,"sessions":0,"turns_completed":0,"boot_mode":"safe","peer_check":"uid_only","transcriber":"unknown","tts":"unknown"}}"#
+        let json = #"{"type":"status","data":{"link":"not_paired","phase":"not_paired","gateway":null,"sessions":0,"turns_completed":0,"boot_mode":"safe","peer_check":"uid_only","transcriber":"unknown","tts":"unknown","read_only":true,"account":null,"orchestrator":"unknown"}}"#
         guard case .status(let s) = try WireCodec.decodeResponse(Data(json.utf8)) else {
             Issue.record("not a status"); return
         }
         #expect(s.gateway == nil && s.peer_check == .uidOnly && s.boot_mode == "safe")
     }
 
-    /// IPC v4: the conversation view and the v4 answers.
+    /// IPC v6: the conversation view (messages and turns as entries) and the answers.
     @Test func conversationDecodes() throws {
-        let json = #"{"type":"conversation","data":{"activity":"recording","live":"pon la","draft":"borrador","turns":[{"turn_id":"t-3","conversation":"0b9d","source":"mine","mine":"¿qué tiempo hace?","reply":"Soleado.","progress":"tool","tool":"ha_call_service","outcome":null,"error_code":null,"audio":"none"},{"turn_id":"t-4","conversation":null,"source":"push","mine":"","reply":"Recuerda la cita.","progress":null,"tool":null,"outcome":"error","error_code":"TURN_ERROR","audio":"muted"}],"speaking":true,"awaiting_visible":"t-4","mic":"granted","transcriber":"degraded","tts":"up","notice":"silence_cut"}}"#
+        let json = #"{"type":"conversation","data":{"id":"0b9d","activity":"recording","live":"pon la","draft":"borrador","entries":[{"type":"message","data":{"id":"r-1","text":"¿qué tiempo hace?","mine":false,"from_name":"Cocina","state":"pending","error_code":null,"history_id":null}},{"type":"turn","data":{"turn_id":"t-3","source":"mine","by_name":"Cocina","by_self":false,"reply":"Soleado.","progress":"tool","tool":"ha_call_service","outcome":null,"error_code":null,"history_id":null}},{"type":"turn","data":{"turn_id":"t-4","source":"push","by_name":null,"by_self":false,"reply":"Recuerda la cita.","progress":null,"tool":null,"outcome":"error","error_code":"TURN_ERROR","history_id":null}},{"type":"message","data":{"id":"","text":"otra","mine":true,"from_name":null,"state":"failed","error_code":"missing_scope","history_id":null}}],"mic":"granted","transcriber":"degraded","notice":"silence_cut","read_only":true,"agents":["main","cocina"],"default_agent":"main","notify_device":true,"has_older":true,"older_from":"h-9"}}"#
         guard case .conversation(let c) = try WireCodec.decodeResponse(Data(json.utf8)) else {
             Issue.record("not a conversation"); return
         }
-        #expect(c.activity == .recording && c.live == "pon la" && c.draft == "borrador")
-        #expect(c.turns.count == 2 && c.turns[0].tool == "ha_call_service" && c.turns[0].progress == .tool)
-        #expect(c.turns[1].source == .push && c.turns[1].outcome == .error && c.turns[1].audio == .muted)
-        #expect(c.awaiting_visible == "t-4" && c.mic == .granted && c.notice == .silenceCut)
+        #expect(c.id == "0b9d" && c.activity == .recording && c.live == "pon la" && c.draft == "borrador")
+        #expect(c.agents == ["main", "cocina"] && c.default_agent == "main" && c.notify_device == true && c.has_older)
+        #expect(c.older_from == "h-9")
+        #expect(c.entries.count == 4 && c.read_only && c.mic == .granted && c.notice == .silenceCut)
+        guard case .message(let m) = c.entries[0], case .turn(let t) = c.entries[1], case .turn(let p) = c.entries[2],
+              case .message(let f) = c.entries[3] else {
+            Issue.record("entries"); return
+        }
+        #expect(m.state == .pending && m.from_name == "Cocina" && !m.mine)
+        #expect(t.tool == "ha_call_service" && t.progress == .tool && t.by_name == "Cocina")
+        #expect(p.source == .push && p.outcome == .error)
+        #expect(f.state == .failed && f.error_code == "missing_scope" && f.mine)
+        guard case .conversations(let l) = try WireCodec.decodeResponse(Data(#"{"type":"conversations","data":{"conversations":[{"id":"0b9d","title":"La serie","private":false,"last_turn_at":"2026-11-27T10:00:00Z","running":true},{"id":"c-2","title":null,"private":true,"last_turn_at":null,"running":false}]}}"#.utf8)) else {
+            Issue.record("not conversations"); return
+        }
+        #expect(l.conversations.count == 2 && l.conversations[0].running && l.conversations[1].private)
+        for (json, ok) in [(#"{"type":"list_subscribed"}"#, WireResponse.listSubscribed),
+                           (#"{"type":"conversation_opened"}"#, .conversationOpened),
+                           (#"{"type":"text_refused","data":{"reason":"missing_scope"}}"#,
+                            .textRefused(WireTextRefused(reason: .missingScope)))] {
+            #expect(try WireCodec.decodeResponse(Data(json.utf8)) == ok)
+        }
+        // v6: the turn confirmation left the vocabulary.
+        #expect(throws: (any Error).self) { try WireCodec.decodeResponse(Data(#"{"type":"turn_visible_noted"}"#.utf8)) }
         guard case .captureRefused(let r) = try WireCodec.decodeResponse(
             Data(#"{"type":"capture_refused","data":{"reason":"permission_not_determined"}}"#.utf8)) else {
             Issue.record("not capture_refused"); return
@@ -59,26 +102,72 @@ import Testing
         #expect(m.state == .notDetermined)
     }
 
+    /// IPC v7: the answers to writing for real (the Rust golden JSON).
+    @Test func v7AnswersDecode() throws {
+        for (json, ok) in [(#"{"type":"withdrawn"}"#, WireResponse.withdrawn),
+                           (#"{"type":"notify_device_set"}"#, .notifyDeviceSet),
+                           (#"{"type":"action_refused","data":{"reason":"agent_not_allowed"}}"#,
+                            .actionRefused(WireActionRefused(reason: .agentNotAllowed))),
+                           (#"{"type":"action_refused","data":{"reason":"no_history_id"}}"#,
+                            .actionRefused(WireActionRefused(reason: .noHistoryId)))] {
+            #expect(try WireCodec.decodeResponse(Data(json.utf8)) == ok)
+        }
+        let json = #"{"type":"older_page","data":{"conversation":"0b9d","entries":[{"type":"message","data":{"id":"","text":"¿y ayer?","mine":true,"from_name":null,"state":"past","error_code":null,"history_id":"h-7"}},{"type":"turn","data":{"turn_id":"","source":"mine","by_name":null,"by_self":false,"reply":"Llovió.","progress":null,"tool":null,"outcome":"done","error_code":null,"history_id":"h-8"}}],"has_more":true,"next":"h-7"}}"#
+        guard case .olderPage(let p) = try WireCodec.decodeResponse(Data(json.utf8)) else {
+            Issue.record("not older_page"); return
+        }
+        #expect(p.conversation == "0b9d" && p.entries.count == 2 && p.has_more && p.next == "h-7")
+        guard case .turn(let t) = p.entries[1] else { Issue.record("not a turn"); return }
+        #expect(t.history_id == "h-8")
+        // A v6 view (no v7 fields) still decodes in the tolerant path: unknown.
+        let v6 = #"{"id":null,"activity":"idle","live":"","draft":null,"entries":[],"mic":"granted","transcriber":"up","notice":null,"read_only":false}"#
+        let c = try JSONDecoder().decode(ConversacionTolerante.self, from: Data(v6.utf8)).wire
+        #expect(c.agents.isEmpty && c.default_agent == nil && c.notify_device == nil && !c.has_older)
+    }
+
     /// Requests are compared as JSON objects: JSONEncoder's key order is not stable.
     @Test(arguments: [
-        (WireRequest.pair(WirePair(address: "green-house", code: "482913")),
-         #"{"type":"pair","data":{"address":"green-house","code":"482913"}}"#),
+        // Fixed test credentials only: a failing expectation prints both sides.
+        (WireRequest.login(WireLogin(address: "https://casa.ts.net", username: "sito", password: "p\"w")),
+         #"{"type":"login","data":{"address":"https://casa.ts.net","username":"sito","password":"p\"w"}}"#),
+        (.logout, #"{"type":"logout"}"#),
         (.hello(WireHello(version: 2)), #"{"type":"hello","data":{"version":2}}"#),
         (.subscribe, #"{"type":"subscribe"}"#),
         (.discover, #"{"type":"discover"}"#),
-        (.unpair, #"{"type":"unpair"}"#),
         (.subscribeConversation, #"{"type":"subscribe_conversation"}"#),
-        (.sendText(WireSendText(text: "hola \"Fogar\"\n")), #"{"type":"send_text","data":{"text":"hola \"Fogar\"\n"}}"#),
+        (.sendText(WireSendText(text: "hola \"Fogar\"\n", interrupt: false)),
+         #"{"type":"send_text","data":{"text":"hola \"Fogar\"\n","interrupt":false}}"#),
+        // `nil` is left out (Rust reads it as false).
+        (.sendText(WireSendText(text: "x", interrupt: nil)), #"{"type":"send_text","data":{"text":"x"}}"#),
         (.captureStart(WireCaptureStart(gesture: .hold)), #"{"type":"capture_start","data":{"gesture":"hold"}}"#),
         (.captureEnd(WireCaptureEnd(then: .review)), #"{"type":"capture_end","data":{"then":"review"}}"#),
         (.cancelTurn, #"{"type":"cancel_turn"}"#),
-        (.turnVisible(WireTurnVisible(turn_id: "t-4")), #"{"type":"turn_visible","data":{"turn_id":"t-4"}}"#),
         (.requestMicPermission, #"{"type":"request_mic_permission"}"#),
+        (.listConversations, #"{"type":"list_conversations"}"#),
+        (.openConversation(WireOpen(id: "0b9d")), #"{"type":"open_conversation","data":{"id":"0b9d"}}"#),
+        // Swift leaves a nil agent out (`{}`); Rust writes `null`: both decode as the default.
+        (.newConversation(WireNewConversation(agent: nil)), #"{"type":"new_conversation","data":{}}"#),
+        // v7, as the Rust golden JSON.
+        (.sendText(WireSendText(text: "ya", interrupt: true)), #"{"type":"send_text","data":{"text":"ya","interrupt":true}}"#),
+        (.newConversation(WireNewConversation(agent: "cocina")), #"{"type":"new_conversation","data":{"agent":"cocina"}}"#),
+        (.withdraw(WireWithdraw(message_id: "run-7")), #"{"type":"withdraw","data":{"message_id":"run-7"}}"#),
+        (.loadOlder(WireLoadOlder(before: "h-7")), #"{"type":"load_older","data":{"before":"h-7"}}"#),
+        // Swift leaves a nil `before` out (`{}`): Rust reads it as the view's start.
+        (.loadOlder(WireLoadOlder(before: nil)), #"{"type":"load_older","data":{}}"#),
+        (.setNotifyDevice(WireSetNotifyDevice(on: true)), #"{"type":"set_notify_device","data":{"on":true}}"#),
     ])
     func requestsMatchRust(request: WireRequest, golden: String) throws {
         let ours = try JSONSerialization.jsonObject(with: WireCodec.encode(request)) as? NSDictionary
         let theirs = try JSONSerialization.jsonObject(with: Data(golden.utf8)) as? NSDictionary
         #expect(ours == theirs)
+    }
+
+    @Test func loginNeverPrintsThePassword() {
+        let req = WireRequest.login(WireLogin(address: "https://casa.ts.net", username: "sito", password: "hunter2"))
+        for s in [String(describing: req), String(reflecting: req), "\(req)"] {
+            #expect(!s.contains("hunter2"), "\(s)")
+            #expect(s.contains("<redacted>"), "\(s)")
+        }
     }
 
     @Test func unknownResponseTypeIsAnError() {
@@ -108,15 +197,6 @@ import Testing
         #expect(throws: FrameError.tooLarge(maxFrameBytes + 1)) { try b.next() }
         #expect(try frame(Data(count: maxFrameBytes)).count == maxFrameBytes + 4)
     }
-}
-
-@Suite struct PairCodeParsing {
-    @Test(arguments: [("482913", "482913"), ("482 913", "482913"), ("482-913", "482913"),
-                      ("482\u{00A0}913", "482913"), (" 482913\n", "482913")])
-    func accepts(typed: String, digits: String) { #expect(parsePairCode(typed) == digits) }
-
-    @Test(arguments: ["48291", "4829134", "48291a", "٤٨٢٩١٣", "", "482_913"])
-    func rejects(typed: String) { #expect(parsePairCode(typed) == nil) }
 }
 
 /// End to end over a real Unix socket against an in-test listener: framing + connection.
@@ -204,7 +284,7 @@ private func socketEn(_ path: String) -> Int32 {
         defer { try? FileManager.default.removeItem(atPath: dir) }
         let path = dir + "/a.sock"
         let uno = try frame(Data(#"{"type":"subscribed"}"#.utf8))
-        let dos = try frame(Data(#"{"type":"unpaired"}"#.utf8))
+        let dos = try frame(Data(#"{"type":"reconnecting"}"#.utf8))
         let params = NWParameters.tcp
         params.requiredLocalEndpoint = .unix(path: path)
         let l = try NWListener(using: params)
@@ -223,7 +303,7 @@ private func socketEn(_ path: String) -> Int32 {
         let c = try await FramedConnection.connect(path: path, verificacion: .rutaYUsuario)
         defer { c.cancel() }
         #expect(try WireCodec.decodeResponse(await c.receive()) == .subscribed)
-        #expect(try WireCodec.decodeResponse(await c.receive()) == .unpaired)
-        #expect(try WireCodec.decodeResponse(await c.receive()) == .unpaired)
+        #expect(try WireCodec.decodeResponse(await c.receive()) == .reconnecting)
+        #expect(try WireCodec.decodeResponse(await c.receive()) == .reconnecting)
     }
 }

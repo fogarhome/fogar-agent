@@ -25,7 +25,8 @@ struct MenuBarView: View {
                 Text(t.sub).font(Tipo.texto(13)).suave()
                     .fixedSize(horizontal: false, vertical: true)
                 if let g = link.state.status?.gateway, link.state.status?.phase != .notPaired {
-                    Text("\(g.address.replacingOccurrences(of: "http://", with: "")) · versión \(g.version)").meta()
+                    Text("\(Textos.cuenta(g)) · versión \(g.version)").meta()
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
 
@@ -35,7 +36,12 @@ struct MenuBarView: View {
                     Text(modo == "grabando" ? "Fogar te está escuchando" : "Fogar está hablando")
                         .font(Tipo.texto(14, peso: 550)).foregroundStyle(Color.hueso)
                     Spacer(minLength: 0)
-                    if conversacion.cancelable {
+                    if modo == "hablando" {
+                        // The reply the person asked to hear: it plays to the end unless stopped here.
+                        Button { conversacion.pararEscuchaAhora() } label: { Text("Parar") }
+                            .buttonStyle(Pildora(pequena: true))
+                            .accessibilityLabel("Parar la voz de la respuesta")
+                    } else if conversacion.cancelable {
                         Button { conversacion.cancelarAhora() } label: { Text("Cancelar") }
                             .buttonStyle(Pildora(pequena: true))
                     } else if conversacion.grabando {
@@ -53,7 +59,7 @@ struct MenuBarView: View {
                     .buttonStyle(Pildora(pequena: true, ancho: true))
                 switch link.state {
                 case .live(let s) where s.phase == .notPaired:
-                    Button { abrir(.emparejar) } label: { Text("Emparejar este Mac…") }
+                    Button { abrir(.iniciarSesion) } label: { Text("Iniciar sesión…") }
                         .buttonStyle(Pildora(pequena: true, ancho: true))
                 case .notRunning, .refused, .noLiveStatus, .unintelligible, .noVerificado:
                     Button { link.retryNow() } label: { Text("Volver a llamar al agente") }
@@ -93,8 +99,9 @@ enum IconoModo: Equatable {
     case reposo, desconectado, grabando, hablando
 
     init(_ state: AgentState, _ c: Conversacion) {
+        // `hablando`: a reply the person asked to hear (notices' own voice is not wired yet).
         if c.grabando { self = .grabando }
-        else if c.vivo, c.vista?.speaking == true { self = .hablando }
+        else if c.sonando { self = .hablando }
         else { self = state.status?.phase == .ready ? .reposo : .desconectado }
     }
 

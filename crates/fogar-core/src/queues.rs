@@ -1,31 +1,40 @@
 //! Every queue in the agent, its capacity and its full-policy (fogar-longrun-reliability rule 2).
-//! Changing a capacity or a policy is a reviewed change: update this table and the tests in
-//! `tests/backpressure.rs`.
+//! Changing a capacity or a policy is a reviewed change: update this table and the tests that
+//! prove it (`queues::tests`, `link::tests`, `tests/events_link.rs`, `tests/soak.rs`).
 //!
 //! | Queue | Producer -> consumer | Capacity | When full |
 //! |---|---|---|---|
 //! | mic chunks (`EventStream<AudioChunk>`) | audio adapter -> capture gate | `MIC_CHUNKS` (~1 s of 20 ms chunks) | adapter drops NEWEST, counts (`EventStream::dropped`); never blocks the audio thread. Only open while a take is open (`capture.rs`, the consent gate) |
-//! | capture device jobs (blocking `AudioSource::open` / drop of `ActiveCapture`, issue #24) | capture gate -> tokio blocking pool, one owned `JoinSet` | `CAPTURE_JOBS` opens in flight, plus the releases | admission control: a `CaptureStart` while an open runs (also a late one past its deadline) is refused `Busy` at once; a release is never refused (one per take); a start arriving while the previous take's release runs waits for it (still under `capture::OPEN_DEADLINE` from the request) so the device is never opened while closing; each job is bounded by the adapter (`OPEN_BLOCK_MAX` / `DROP_BLOCK_MAX`) and an open also by `capture::OPEN_DEADLINE` on the core side (late result released); on stop the gate waits `capture::RELEASE_WAIT_ON_STOP`, then detaches |
+//! | capture device jobs (async `AudioSource::open` / `ActiveCapture::close`, issues #24, #31) | capture gate -> its own tasks, one owned `JoinSet` | `CAPTURE_JOBS` opens in flight, plus the closes | admission control: a `CaptureStart` while an open runs (also a late one past its deadline) is refused `Busy` at once, and so is one whose open meets the adapter's `DeviceBusy` (an abandoned open still stopping; no backoff); a close is never refused (one per take); a start arriving while the previous take's close runs waits for it (still under `capture::OPEN_DEADLINE` from the request) so the device is never opened while closing; each job is bounded by the adapter (`OPEN_MAX` / `CLOSE_MAX`) and on the core side by `capture::OPEN_DEADLINE` / `capture::CLOSE_DEADLINE` (past it the task is aborted: the adapter abandons the open, the dropped handle stops by itself; a late open result is released); on stop the gate waits `capture::RELEASE_WAIT_ON_STOP`, then aborts what is left |
 //! | permission request waiters | IPC `RequestMicPermission` -> capture gate | `IPC_MAX_CONNS` on one pending prompt | an extra waiter is answered at once with the current status; each waiter's IPC side gives up after `Config::mic_permission_wait` and gets the current status |
-//! | uplink audio (`out` channel, `Frame::Binary`) | engine -> link session | shares `OUTBOUND` | shed NEWEST, count `uplink_audio_shed` (`try_send`); the gateway would close a slow client anyway. Produced only while a take records |
-//! | uplink control (`out` channel, `Frame::Text`) | engine -> link session | shares `OUTBOUND` | must-deliver while connected: `reserve()` with `write_timeout`; on deadline count `uplink_control_dropped` and return the turn machine to Idle (the session itself is kept) |
-//! | inbound JSON events | link session -> engine | `INBOUND` messages AND `INBOUND_BYTES` bytes | must-deliver: byte charge + `reserve()` with `inbound_deadline` (< gateway `CLIENT_SEND_TIMEOUT_S` = 10 s); on deadline the session ends as `EngineStalled` and reconnects |
-//! | inbound TTS audio | link session -> engine | shares `INBOUND` and `INBOUND_BYTES` | shed NEWEST, count `inbound_audio_shed` (`try_send` / `try_charge`); the session never waits on audio |
-//! | unseen TTS buffer (one turn's audio waiting for `TurnVisible`, or for the output to open) | engine -> playback gate (`playback.rs`) | `playback::UNSEEN_MAX_SAMPLES` (3 s at 24 kHz, ~144 KB) | unconfirmed: the turn is MUTED, its audio discarded and counted (`tts_turns_muted`, `tts_samples_muted`); also when `playback::VISIBLE_DEADLINE` (2 s from `turn_start`) passes. Confirmed but the device is not ready: drop NEWEST, count `tts_samples_dropped`; a failed or late open drops what waited (counted) |
-//! | playback device jobs (blocking `AudioSink::open` / drop of `ActivePlayback`, issues #24/#25) | playback gate -> tokio blocking pool, one owned `JoinSet` (through `capture::spawn_device_job`, issue #31) | one open in flight, plus the releases | no second open while one runs (also a late one past `playback::OPEN_DEADLINE`, whose result is released) or while a release runs; opens only for confirmed audio and after the backoff (500 ms doubling to 8 s) of a failed open or a dead output; a release is never refused (one per opened output); on stop the gate waits 500 ms, then detaches |
+//! | dictation audio (S4 PR 5b) | engine (each capture chunk, f32le) -> the take's `/speech/dictation` task | `DICTATION_AUDIO` (3 s of 20 ms chunks) | the engine `try_send`s; FULL cuts the take to Review (counted `dictation_audio_cuts`), never a silent drop; after `end` the task sends what is queued, each write under `write_timeout` and all of it (with the wait for the close) within `dictation_end_wait` |
+//! | dictation partials | dictation task -> engine (the live line) | `DICTATION_PARTIALS` | shed NEWEST and count (`dictation_partials_shed`): the next partial replaces it anyway. Finals never go through a queue: the task joins them (capped at `SEND_TEXT_MAX_BYTES`) and returns them when it ends |
+//! | dictation tasks | engine -> one owned `JoinSet` drained in its `select!` | `DICTATIONS` (one at a time) | admission control: a `CaptureStart` while a dictation is still open (recording, waiting for its final, or closing after a discard) is refused `Busy`, so a new connect never closes the old one with 4901; each task is bounded by its deadlines (`connect_timeout`, `write_timeout`, `dictation_end_wait`, `close_timeout`); never reconnects; the engine's handle holds a cancel guard, so a discard, the link down, a sign-out or the agent stopping make the task close its socket (under `close_timeout`) and end in any phase, `end` sent or not; on stop it gets `dictation::CLOSE_ON_STOP`, then it is aborted |
+//! | listened reply audio (S4 PR 6, «Escuchar») | the listen's `/speech` task -> engine -> playback gate | `LISTEN_AUDIO` pieces (a live reply's history id once found, then chunks, each ≤ `MAX_CHUNK_BYTES`, ~0.33 s), tagged with the listen's sequence | backpressure, never a drop: the task awaits room (`send`), and the engine reads the queue only while the gate holds less than `listen::AHEAD` of audio (polling every `listen::POLL` while it holds more), so the HTTP stream is read at the speaker's pace; chunks of a replaced listen are dropped on arrival; the task's every `chunk()` is under `listen::IDLE` |
+//! | listen tasks | engine -> one owned `JoinSet` drained in its `select!` | `LISTENS` (one at a time) | a new `Listen` aborts the running one (its connection closes); `StopListening`, an accepted take, a sign-out (or revoked credential), a fresh link of another account, the asking connection going away and the agent stopping end it too (opening or leaving the conversation, `CancelTurn`, the link down and a fresh link of the same account do not); each step under `http_timeout`, the body under `listen::IDLE` per chunk |
+//! | `/events` reader (`SseReader`) | stream body -> link | `fogar_proto::sse::MAX_EVENT_BYTES` (128 KiB, GUESSED) per event, one chunk (`MAX_CHUNK_BYTES`) of parsed items at a time | an oversize event is skipped without buffering, counted (`events_oversize`) and turned into a must-deliver `Inbound::Resync` (re-fetch) |
+//! | inbound events (`Inbound`) | link -> engine | `INBOUND` messages AND `INBOUND_BYTES` bytes (each `Event` charged by its data length) | must-deliver: byte charge + `reserve()`, each under `inbound_deadline`; the resume id (`Last-Event-ID`) advances only after the engine accepted the event. On deadline the stream is dropped and resumed after a backoff from the last accepted id (the gateway replays, nothing is lost) |
+//! | push `audio` events | link | none | dropped in the link and counted (`events_audio_dropped`), also on the `?audio=1` stream of the notification device: nothing plays until S4b, and no path feeds the playback gate |
+//! | push audio choice (`/events?audio=1`, the notification device's `client_id`) | engine -> link | `watch` (1) | coalesce: the latest choice wins; only the named device's stream asks for audio; a change reopens the stream once as a planned reconnect (`Last-Event-ID`, no `Down`), counted `stream_audio_switches`; the link keeps a sender so the branch never sees a closed channel |
+//! | unseen TTS buffer (one turn's audio waiting to be confirmed visible, or for the output to open; idle in 4a: nothing feeds the gate and IPC v6 has no `TurnVisible`, PR 5 decides how a turn is confirmed) | engine -> playback gate (`playback.rs`) | `playback::UNSEEN_MAX_SAMPLES` (3 s at 24 kHz, ~144 KB) | unconfirmed: the turn is MUTED, its audio discarded and counted (`tts_turns_muted`, `tts_samples_muted`); also when `playback::VISIBLE_DEADLINE` (2 s from `turn_start`) passes. Confirmed but the device is not ready: drop NEWEST, count `tts_samples_dropped`; a failed or late open drops what waited (counted) |
+//! | playback device jobs (async `AudioSink::open` / `ActivePlayback::close`, issues #24/#25/#31) | playback gate -> its own tasks, one owned `JoinSet` | one open in flight, plus the closes | no second open while one runs (also a late one past `playback::OPEN_DEADLINE`, aborted; a result that already arrived is released) or while a close runs (each aborted past `capture::CLOSE_DEADLINE`); opens only for confirmed audio and after the backoff (500 ms doubling to 8 s) of a failed open or a dead output (a `DeviceBusy` open backs off too, keeping the confirmed audio that waits); a close is never refused (one per opened output); on stop the gate waits 500 ms, then aborts what is left |
 //! | playback buffer | playback gate -> audio sink adapter | adapter-owned, bounded | `ActivePlayback::write` accepts what fits; the gate counts the rest in `tts_samples_dropped`; a dead output (`is_alive` false) gets nothing and is released |
-//! | engine commands (typed text, cancel, capture start/end, permission request, turn visible) | IPC connections -> engine | `ENGINE_COMMANDS` | the IPC answers "busy" at once (`try_send`, never waits) and counts `engine_commands_busy`; each command carries a `oneshot` the IPC awaits under `write_timeout`, and a command whose reply was abandoned is skipped, not executed late |
+//! | engine commands (typed text, cancel, open, new, withdraw, older page, notification device, capture start/end, permission request) | IPC connections -> engine | `ENGINE_COMMANDS` | the IPC answers "busy" at once (`try_send`, never waits) and counts `engine_commands_busy`; each command carries a `oneshot` the IPC awaits under `write_timeout` (`write_timeout + http_timeout` for withdraw, older page and notification device, answered after their gateway call), and a command whose reply was abandoned is skipped, not executed late |
 //! | conversation view | engine -> each conversation-subscribed connection | `watch` (1) | coalesce: latest view wins, never a backlog; each push runs under `write_timeout` and a miss closes the connection; the view itself is bounded (`CONVERSATION_MAX_TURNS`, `CONVERSATION_MAX_TEXT_BYTES`) |
 //! | link state / health | many -> readers | `watch` (1) | coalesce: latest value wins |
 //! | IPC connections | IPC adapter -> service | `IPC_MAX_CONNS` concurrent (subscribers included) | further accepts wait (the accept branch is disabled while full); a connection idle for `Config::ipc_idle_timeout` (30 s) is closed, so silent clients cannot hold the slots; a SUBSCRIBED connection is exempt from the idle close but each push runs under `write_timeout` and a miss closes it |
 //! | status subscription | link view -> each subscribed connection | `watch` (1) | coalesce: latest value wins, a push is skipped when the status did not change; never a backlog |
-//! | pairing generation | IPC pair/unpair -> link | `watch` (1) | coalesce: the link only needs "the record changed", then re-reads it |
+//! | engine REST calls (S4 PR 4a) | engine -> gateway over `GatewayHttp`, one owned `JoinSet` drained in the engine's `select!` | writes (send, create, cancel, withdraw, `PATCH /auth/me`): `REST_IN_FLIGHT`; reads: at most one list, one `/auth/me`, one agents list and one open step (state or history) at a time (a newer open aborts the older step), and one older page | admission control: a write beyond `REST_IN_FLIGHT` is refused at once (the IPC answers busy, counted `rest_busy`; a withdraw is answered `ActionRefused(Busy)`); a list, `/auth/me` or agents refresh asked while one runs is folded into one more after it; a failed `/auth/me` or agents list gets ONE delayed retry (`FETCH_RETRY_AFTER`, 5 s) per fresh link, reset by a fresh link or a sign-out, folded like any refresh; one older page in flight: a `LoadOlder` for that same `(conversation, before)` waits for it (at most `IPC_MAX_CONNS` waiters), any other is refused `ActionRefused(Busy)` at once, and the page itself is cut to `conversation::OLDER_PAGE_BYTES` (stateless: the agent keeps no pages and no cursor, the app sends `before`); one `PATCH /auth/me` at a time: the same choice asked meanwhile waits for it (≤ `IPC_MAX_CONNS`), the opposite one is refused `Busy` at once; every call runs under `Config::http_timeout` and its body is capped by the port (`HttpCall::max_body`); signing out aborts the set |
+//! | open-conversation buffer | link events of the conversation being opened (or of conversations not listed when a create started, while it is in flight) -> store | `conversation::BUFFER_EVENTS` (256) and `BUFFER_BYTES` (64 KiB, each event charged its SSE data length) | overflow: everything buffered is dropped (memory freed), counted `open_overflows`, and the conversation is opened again (state + history) |
+//! | conversation list | engine -> each list-subscribed connection (`ListConversations`) | `watch` (1) | coalesce: latest list wins, published only when it changed (compared before it is built), never a backlog; ≤ `conversation::LIST_MAX` items; each push under `write_timeout`, a miss closes the connection |
+//! | conversation store (`Chat`) | engine -> tests | `watch` (1) | coalesce: latest value wins; bounded inside (`LIST_MAX` items, `MAX_ENTRIES` and `CONVERSATION_MAX_TEXT_BYTES` for the open one) |
+//! | account generation | IPC login/logout -> link | `watch` (1) | coalesce: the link only needs "the account changed", then re-reads it |
 //! | reconnect request | IPC reconnect -> parked link | `watch` (1) | coalesce: many clicks are one new attempt; a request seen before the link parked is discarded |
-//! | discovery probes | IPC `Discover` -> gateway `/.well-known` | one `JoinSet` per request, at most `MAX_TAILNET_PEERS + 2` probes (saved, local, tailnet peers) | no queue: every probe runs at once under `probe_timeout`, after the tailnet query under `tailnet_timeout`; a cancelled request drops the set and aborts them |
-//! | pairing operations | IPC connections -> gateway `/pair` | `PAIRING` in flight | admission control: a second `Pair` gets `PairFailure::Busy` at once (`try_acquire`); `Unpair` waits for the running one, which is bounded by its HTTP deadlines |
-//!
-//! Stale uplink frames left in the `out` channel when a session dies are discarded (and counted)
-//! before the next session starts: they belonged to a turn that no longer exists.
+//! | discovery probes | IPC `Discover` -> gateway `/.well-known` | one `JoinSet` per request, at most `MAX_TAILNET_PEERS + 2` probe tasks (saved, local, tailnet peers), each with at most 2 HTTP calls at once (a peer's name over `https`, its IP over `http`) | no queue: every probe runs at once under `probe_timeout`, after the tailnet query under `tailnet_timeout`; a cancelled request drops the set and aborts them |
+//! | home's state watchers (IPC v9, `WatchSystemState`) | IPC connections -> engine | one owner per connection, so at most `IPC_MAX_CONNS` | no queue: the engine keeps the owners and drops the closed ones before each read; with none left the reads stop. Accepted only for an administrator |
+//! | home's state reads (`GET /system/state`) | engine -> gateway, in the REST `JoinSet` | ONE at a time, shared by every watcher | never overlapping: the next read is due `SYSTEM_STATE_EVERY` (2.5 s) after the previous one ended; each under `Config::http_timeout`, body ≤ `SYSTEM_STATE_MAX_BODY_BYTES` (what fits one IPC frame once escaped: (`MAX_FRAME_BYTES` − 1 KiB) / 2 = 31 KiB), a larger one is pushed `Failed(TooLarge)` and the next read waits `SYSTEM_STATE_TOO_LARGE_EVERY` (30 s); 401/403, a sign-out, another account or losing admin stop them (pushed `Failed(Forbidden)`); offline the read waits for the link |
+//! | home's state and account/orchestrator status | engine -> each watching / subscribed connection | `watch` (1) each | coalesce: latest value wins, never a backlog; each read is pushed once (a sequence number marks it new); each push under `write_timeout`, a miss closes the connection; a read that does not fit one frame goes as `too_large` |
+//! | account operations | IPC connections -> gateway `/auth/login`, `/auth/logout` | `ACCOUNT` in flight | admission control: a second `Login` gets `LoginFailure::Busy` at once (`try_acquire`); `Logout` waits for the running one, which is bounded by its deadlines (tailnet check, probe, `account_timeout`) |
 
 use std::{num::NonZeroUsize, sync::Arc};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
@@ -41,17 +50,27 @@ const fn nz(n: usize) -> NonZeroUsize {
 pub const MIC_CHUNKS: NonZeroUsize = nz(50);
 /// Blocking capture opens in flight at once (`capture.rs`); releases are never refused.
 pub const CAPTURE_JOBS: usize = 1;
-/// Engine -> link session.
-pub const OUTBOUND: usize = 64;
-/// Link session -> engine.
+/// Link -> engine.
 pub const INBOUND: usize = 128;
 /// IPC -> engine commands. With `IPC_MAX_CONNS` connections answering one request at a time it
 /// fills only while the engine is stalled (abandoned commands wait to be skipped).
 pub const ENGINE_COMMANDS: usize = 8;
 /// Concurrent local UI connections.
 pub const IPC_MAX_CONNS: usize = 4;
-/// Pairing operations in flight (one: the gateway's code is one-use).
-pub const PAIRING: usize = 1;
+/// Conversation writes (send, create, cancel) in flight at once; more are refused busy.
+pub const REST_IN_FLIGHT: usize = 4;
+/// Engine -> dictation audio: 150 x 20 ms = 3 s (a slow connect fits). GUESSED.
+pub const DICTATION_AUDIO: usize = 150;
+/// Dictation -> engine partials (the live line).
+pub const DICTATION_PARTIALS: usize = 8;
+/// Dictation tasks at once (recording, waiting for the final, or closing).
+pub const DICTATIONS: usize = 1;
+/// Listened-reply audio chunks queued task -> engine (backpressure, `listen.rs`).
+pub const LISTEN_AUDIO: usize = 8;
+/// Listens at once.
+pub const LISTENS: usize = 1;
+/// Account operations (sign-in / sign-out) in flight: one, so two sign-ins cannot race to store.
+pub const ACCOUNT: usize = 1;
 /// Bytes of inbound frames (JSON text length / binary length) queued link -> engine at once
 /// (review sec#4): with 1 MiB frames, `INBOUND` messages alone would allow 128 MiB.
 pub const INBOUND_BYTES: usize = 4 << 20;
@@ -85,7 +104,8 @@ impl ByteBudget {
             .clamp(1, self.total.max(1))
     }
 
-    /// Non-blocking (audio: shed when over budget).
+    /// Tests: non-blocking charge (PR 5's voice link may shed audio with it again).
+    #[cfg(test)]
     pub(crate) fn try_charge(&self, bytes: usize) -> Option<Charge> {
         self.sem
             .clone()

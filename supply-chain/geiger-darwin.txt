@@ -34,12 +34,12 @@ unsafe objc2-core-audio-types 40
 unsafe objc2-core-foundation 3612
 unsafe objc2-foundation 199
 unsafe once_cell 89
-unsafe pin-project-lite 13
+unsafe pin-project-lite 15
 unsafe proc-macro2 17
 unsafe rand 35
 unsafe ring 389
 unsafe rtrb 206
-unsafe rustix 1734
+unsafe rustix 1761
 unsafe rustls-pki-types 2
 unsafe rustls-platform-verifier 1
 unsafe security-framework 2114

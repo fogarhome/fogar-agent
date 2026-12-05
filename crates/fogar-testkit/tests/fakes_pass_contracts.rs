@@ -9,15 +9,20 @@ mod healthy {
     fogar_testkit::power_policy_contract!(FakePowerPolicy::healthy());
     fogar_testkit::random_contract!(SeededRandom::new(42));
     fogar_testkit::clock_contract!(TestClock::new());
-    fogar_testkit::tailnet_contract!(FakeTailnet::with_peers(&[
-        "100.64.0.10",
-        "fd7a:115c:a1e0::1"
+    fogar_testkit::tailnet_contract!(FakeTailnet::with_named_peers(&[
+        ("100.64.0.10", Some("green-house.tail1234.ts.net.")),
+        ("100.64.0.11", Some("printer.lan")),
+        ("fd7a:115c:a1e0::1", None)
     ]));
     fogar_testkit::gateway_link_contract!({
         let link = FakeGatewayLink::new(MockConfig::default());
         (link.clone(), link)
     });
     fogar_testkit::gateway_http_contract!({
+        let h = FakeGatewayHttp::new(HttpRoutes::new());
+        (h.clone(), h)
+    });
+    fogar_testkit::gateway_stream_contract!({
         let h = FakeGatewayHttp::new(HttpRoutes::new());
         (h.clone(), h)
     });
@@ -47,10 +52,60 @@ mod not_determined {
     fogar_testkit::audio_source_contract!(FakeMic::not_determined());
 }
 
+/// Issue #31: device calls that take time, so the abandon clauses drop a PENDING open.
+mod slow_device {
+    use fogar_testkit::*;
+    use std::time::Duration;
+    const D: Duration = Duration::from_millis(50);
+    fogar_testkit::audio_source_contract!(
+        FakeMic::healthy().with_open_delay(D).with_close_delay(D)
+    );
+    fogar_testkit::audio_sink_contract!(
+        FakeSpeaker::healthy()
+            .with_open_delay(D)
+            .with_close_delay(D)
+    );
+}
+
+/// Issue #31: the fake's own cancel-safety, which the generic clauses can only see indirectly.
+mod fake_device_cancel_safety {
+    use fogar_ports::audio::{AudioFormat, AudioSink, AudioSource};
+    use fogar_testkit::{FakeMic, FakeSpeaker};
+    use std::{num::NonZeroUsize, time::Duration};
+
+    const D: Duration = Duration::from_secs(1);
+
+    #[tokio::test(start_paused = true)]
+    async fn an_abandoned_open_never_switches_the_device_on() {
+        let mic = FakeMic::healthy().with_open_delay(D);
+        let spk = FakeSpeaker::healthy().with_open_delay(D);
+        let m = mic.open(NonZeroUsize::MIN);
+        let s = spk.open(AudioFormat::mono(24_000));
+        tokio::time::sleep(D / 2).await;
+        drop((m, s));
+        tokio::time::sleep(D * 2).await;
+        assert_eq!((mic.open_calls(), mic.opens()), (1, 0));
+        assert!(!mic.is_open());
+        let snap = spk.snapshot();
+        assert_eq!((snap.open_calls, snap.opens, snap.open_now), (1, 0, 0));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn close_takes_its_delay_and_then_the_device_is_off() {
+        let mic = FakeMic::healthy().with_close_delay(D);
+        let (cap, _stream) = mic.open(NonZeroUsize::MIN).await.unwrap();
+        let t0 = tokio::time::Instant::now();
+        cap.close().await;
+        assert_eq!(t0.elapsed(), D);
+        assert!(!mic.is_open());
+        assert_eq!(mic.closes(), 1);
+    }
+}
+
 /// The prompt path the generic contract cannot exercise on a real Mac.
 mod fake_mic_prompt {
     use fogar_ports::audio::{AudioError, AudioSource, MicPermission};
-    use fogar_testkit::FakeMic;
+    use fogar_testkit::{FakeMic, block_on_ready};
     use std::num::NonZeroUsize;
 
     fn ask(mic: &FakeMic) -> Option<MicPermission> {
@@ -62,7 +117,7 @@ mod fake_mic_prompt {
         for answer in [MicPermission::Granted, MicPermission::Denied] {
             let mic = FakeMic::not_determined().answering(answer);
             assert!(matches!(
-                mic.open(NonZeroUsize::MIN),
+                block_on_ready(mic.open(NonZeroUsize::MIN)),
                 Err(AudioError::PermissionDenied)
             ));
             assert_eq!(mic.opens(), 0);
@@ -71,7 +126,7 @@ mod fake_mic_prompt {
             assert_eq!(ask(&mic), Some(answer), "asking again does not prompt");
             assert_eq!((mic.permission_requests(), mic.prompts()), (2, 1));
             assert_eq!(
-                mic.open(NonZeroUsize::MIN).is_ok(),
+                block_on_ready(mic.open(NonZeroUsize::MIN)).is_ok(),
                 answer == MicPermission::Granted
             );
         }
@@ -99,25 +154,35 @@ mod mock_http_server_matches_the_fake {
     #[derive(Debug)]
     struct MiniClient;
     impl fogar_ports::gateway_http::GatewayHttp for MiniClient {
-        async fn get(
+        async fn request(
             &self,
             addr: &fogar_ports::gateway::GatewayAddr,
-            call: fogar_ports::gateway_http::HttpCall,
+            call: &fogar_ports::gateway_http::HttpCall,
+            token: Option<&secrecy::SecretString>,
+            body: Option<secrecy::zeroize::Zeroizing<Vec<u8>>>,
         ) -> Result<fogar_ports::gateway_http::HttpReply, fogar_ports::gateway_http::HttpError>
         {
-            if matches!(call, fogar_ports::gateway_http::HttpCall::Pair) {
+            if !fogar_ports::gateway_http::request_allowed(call, token) {
                 return Err(fogar_ports::gateway_http::HttpError::Refused);
             }
-            mini(addr, "GET", call.path(), &[]).await
+            mini(addr, call, token, body.as_deref().map(Vec::as_slice)).await
         }
-        async fn post_json(
+
+        // Streams are not part of this self-test.
+        type Body = std::convert::Infallible;
+
+        async fn open_stream(
             &self,
-            addr: &fogar_ports::gateway::GatewayAddr,
-            call: fogar_ports::gateway_http::HttpCall,
-            body: secrecy::zeroize::Zeroizing<Vec<u8>>,
-        ) -> Result<fogar_ports::gateway_http::HttpReply, fogar_ports::gateway_http::HttpError>
-        {
-            mini(addr, "POST", call.path(), &body).await
+            _addr: &fogar_ports::gateway::GatewayAddr,
+            _call: &fogar_ports::gateway_http::HttpCall,
+            _token: &secrecy::SecretString,
+            _last_event_id: Option<&str>,
+            _body: Option<secrecy::zeroize::Zeroizing<Vec<u8>>>,
+        ) -> Result<
+            fogar_ports::gateway_http::StreamReply<Self::Body>,
+            fogar_ports::gateway_http::HttpError,
+        > {
+            Err(fogar_ports::gateway_http::HttpError::Unreachable)
         }
     }
 
@@ -125,35 +190,51 @@ mod mock_http_server_matches_the_fake {
     #[allow(clippy::unwrap_used)]
     async fn mini(
         addr: &fogar_ports::gateway::GatewayAddr,
-        method: &str,
-        path: &str,
-        body: &[u8],
+        call: &fogar_ports::gateway_http::HttpCall,
+        token: Option<&secrecy::SecretString>,
+        body: Option<&[u8]>,
     ) -> Result<fogar_ports::gateway_http::HttpReply, fogar_ports::gateway_http::HttpError> {
-        use fogar_ports::gateway::cleartext_allowed;
-        use fogar_ports::gateway_http::{HttpError, HttpReply, MAX_BODY_BYTES};
+        use fogar_ports::gateway::{cleartext_allowed, secret_cleartext_allowed};
+        use fogar_ports::gateway_http::{HttpCall, HttpError, HttpReply};
+        use secrecy::ExposeSecret;
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let secret = !matches!(call, HttpCall::WellKnown | HttpCall::WellKnownLegacy);
         if let Ok(ip) = addr.host().parse::<std::net::IpAddr>()
-            && !cleartext_allowed(ip)
+            && !(if secret {
+                secret_cleartext_allowed(ip)
+            } else {
+                cleartext_allowed(ip)
+            })
         {
             return Err(HttpError::Refused);
         }
+        let max = call.max_body();
         let mut s = tokio::net::TcpStream::connect(addr.authority())
             .await
             .map_err(|_| HttpError::Unreachable)?;
-        let req = format!(
-            "{method} {path} HTTP/1.1\r\nHost: {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        let mut req = format!(
+            "{} {} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n",
+            call.method(),
+            call.path(),
             addr.authority(),
-            body.len()
         );
+        if let Some(t) = token {
+            req += &format!("Authorization: Bearer {}\r\n", t.expose_secret());
+        }
+        if let Some(b) = body {
+            req += &format!(
+                "Content-Type: application/json\r\nContent-Length: {}\r\n",
+                b.len()
+            );
+        }
+        req += "\r\n";
         s.write_all(req.as_bytes()).await.unwrap();
-        s.write_all(body).await.unwrap();
+        s.write_all(body.unwrap_or_default()).await.unwrap();
         // Bounded WHILE reading (an endless body must not be buffered first).
         let mut out = Vec::new();
         loop {
-            if out.len() > MAX_BODY_BYTES + 1024 {
-                return Err(HttpError::TooLarge {
-                    max: MAX_BODY_BYTES,
-                });
+            if out.len() > max + 1024 {
+                return Err(HttpError::TooLarge { max });
             }
             if s.read_buf(&mut out).await.unwrap() == 0 {
                 break;
@@ -161,11 +242,28 @@ mod mock_http_server_matches_the_fake {
         }
         let i = out.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
         let status: u16 = String::from_utf8_lossy(&out[9..12]).parse().unwrap();
-        let body = out[i + 4..].to_vec();
-        if body.len() > MAX_BODY_BYTES {
-            return Err(HttpError::TooLarge {
-                max: MAX_BODY_BYTES,
-            });
+        let chunked = String::from_utf8_lossy(&out[..i])
+            .to_ascii_lowercase()
+            .contains("transfer-encoding: chunked");
+        let mut rest = &out[i + 4..];
+        let body = if chunked {
+            let mut dec = Vec::new();
+            loop {
+                let eol = rest.windows(2).position(|w| w == b"\r\n").unwrap();
+                let n =
+                    usize::from_str_radix(std::str::from_utf8(&rest[..eol]).unwrap(), 16).unwrap();
+                if n == 0 {
+                    break;
+                }
+                dec.extend_from_slice(&rest[eol + 2..eol + 2 + n]);
+                rest = &rest[eol + 2 + n + 2..];
+            }
+            dec
+        } else {
+            rest.to_vec()
+        };
+        if body.len() > max {
+            return Err(HttpError::TooLarge { max });
         }
         Ok(HttpReply::new(status, body))
     }
@@ -262,8 +360,9 @@ mod contract_catches_lossy_recv {
         async fn connect(
             &self,
             addr: &fogar_ports::gateway::GatewayAddr,
+            route: fogar_ports::gateway::WsRoute,
         ) -> Result<LossySess, LinkError> {
-            Ok(LossySess(self.0.connect(addr).await?))
+            Ok(LossySess(self.0.connect(addr, route).await?))
         }
     }
 
@@ -282,18 +381,18 @@ mod contract_catches_lossy_recv {
 /// Issue #25: the dead-output path the generic contract cannot trigger on a real device.
 mod fake_speaker_dead_output {
     use fogar_ports::audio::{AudioFormat, AudioSink};
-    use fogar_testkit::{FakeSpeaker, contract::audio_sink as c};
+    use fogar_testkit::{FakeSpeaker, block_on_ready, contract::audio_sink as c};
 
     const F: AudioFormat = AudioFormat::mono(24_000);
 
     #[test]
     fn killed_playback_is_inert_and_a_reopen_is_alive() {
         let spk = FakeSpeaker::healthy();
-        let mut pb = spk.open(F).unwrap();
+        let mut pb = block_on_ready(spk.open(F)).unwrap();
         assert!(pb.write(&[1i16; 480]) > 0);
         spk.kill();
         c::dead_playback_is_inert(pb.as_mut());
-        let mut fresh = spk.open(F).unwrap();
+        let mut fresh = block_on_ready(spk.open(F)).unwrap();
         assert!(fresh.is_alive());
         assert_eq!(fresh.write(&[1i16; 480]), 480);
         assert!(!pb.is_alive(), "the old handle stays dead after a reopen");
@@ -304,9 +403,9 @@ mod fake_speaker_dead_output {
     #[test]
     fn an_old_handle_never_touches_the_new_queue() {
         let spk = FakeSpeaker::healthy();
-        let mut old = spk.open(F).unwrap();
+        let mut old = block_on_ready(spk.open(F)).unwrap();
         spk.kill();
-        let mut new = spk.open(F).unwrap();
+        let mut new = block_on_ready(spk.open(F)).unwrap();
         assert_eq!(new.write(&[1i16; 480]), 480);
         old.stop();
         assert_eq!(old.write(&[1i16; 480]), 0);
@@ -319,11 +418,79 @@ mod fake_speaker_dead_output {
     fn a_device_that_stays_broken_opens_dead_until_repaired() {
         let spk = FakeSpeaker::healthy();
         spk.set_open_dead(true);
-        let mut pb = spk.open(F).unwrap();
+        let mut pb = block_on_ready(spk.open(F)).unwrap();
         c::dead_playback_is_inert(pb.as_mut());
         drop(pb);
         spk.set_open_dead(false);
-        assert!(spk.open(F).unwrap().is_alive());
+        assert!(block_on_ready(spk.open(F)).unwrap().is_alive());
         assert_eq!(spk.snapshot().opens, 2);
+    }
+}
+
+/// The stream cancel-safety clause must catch a body whose `chunk` takes bytes and then yields
+/// before returning them (dropped there, the bytes are lost).
+mod contract_catches_lossy_chunk {
+    use fogar_ports::gateway::GatewayAddr;
+    use fogar_ports::gateway_http::{
+        GatewayHttp, HttpCall, HttpError, HttpReply, ResponseBody, StreamReply,
+    };
+    use fogar_testkit::{FakeGatewayHttp, FakeStreamBody, HttpRoutes};
+    use secrecy::{SecretString, zeroize::Zeroizing};
+
+    struct Lossy(FakeGatewayHttp);
+    struct LossyBody(FakeStreamBody);
+
+    impl ResponseBody for LossyBody {
+        async fn chunk(&mut self) -> Result<Option<Vec<u8>>, HttpError> {
+            let c = self.0.chunk().await;
+            // NOT cancel-safe: dropping the future here loses `c`.
+            tokio::task::yield_now().await;
+            c
+        }
+    }
+
+    impl GatewayHttp for Lossy {
+        async fn request(
+            &self,
+            addr: &GatewayAddr,
+            call: &HttpCall,
+            token: Option<&SecretString>,
+            body: Option<Zeroizing<Vec<u8>>>,
+        ) -> Result<HttpReply, HttpError> {
+            self.0.request(addr, call, token, body).await
+        }
+        type Body = LossyBody;
+        async fn open_stream(
+            &self,
+            addr: &GatewayAddr,
+            call: &HttpCall,
+            token: &SecretString,
+            last_event_id: Option<&str>,
+            body: Option<Zeroizing<Vec<u8>>>,
+        ) -> Result<StreamReply<LossyBody>, HttpError> {
+            let r = self
+                .0
+                .open_stream(addr, call, token, last_event_id, body)
+                .await?;
+            Ok(StreamReply {
+                status: r.status,
+                body: LossyBody(r.body),
+            })
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "cancel-safety")]
+    fn lossy_chunk_fails_the_contract() {
+        fogar_testkit::run_async(async {
+            let inner = FakeGatewayHttp::new(HttpRoutes::new());
+            let (addr, routes) = (inner.addr(), inner.routes());
+            fogar_testkit::contract::gateway_stream::chunk_is_cancel_safe(
+                &Lossy(inner),
+                &addr,
+                &routes,
+            )
+            .await
+        })
     }
 }

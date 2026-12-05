@@ -5,10 +5,22 @@ OpenClaw and no STT/TTS. Run from the gateway checkout (its `tests.fakes` must i
 
 Line protocol. stdout: `ready <port>` once the gateway answers, then one line per command.
 stdin commands:
-  code     -> `code <6 digits>` (opens a pairing code over the admin API)
-  revoke   -> `revoked <n>` (deletes every client: live sessions close with 4200)
+  user     -> `user <username> <password>` (creates a member account over the admin API, once)
+  devices  -> `devices <n>` (devices not retired: personal ones are what a login creates)
+  revoke   -> `revoked <n>` (retires every device: live sessions close with 4200)
   restart  -> `restarted` (SIGTERM, i.e. close 1012, then the same port again)
+  queue on|off -> `queue on|off` (the fake OpenClaw's `queue` mode: one run at a time per
+              conversation, the others wait in its queue, so a message sent during a turn stays
+              `pending`; a text starting with `hold` keeps its run open until aborted)
 EOF on stdin stops everything.
+
+Gateway facts (290efa0): `POST /home/users` and `/home/devices` accept the machine's
+`X-Admin-Token` (`require_admin` / `require_scope`); `POST /auth/login` over plain HTTP is allowed
+from a loopback peer (`login_transport_ok`); `DELETE /home/devices/{id}` retires the device and
+closes its sessions with 4200 (`close_client_sessions`). `UserCreate.password` needs 8+ chars.
+History ids are OpenClaw's (`history_messages`: `__openclaw.id`), and `GET …/messages?before=`
+pages by them; the fake records history without ids, so here each recorded row gets one, as the
+real OpenClaw gives it (otherwise no older page could be asked for).
 """
 
 import asyncio
@@ -25,6 +37,17 @@ import httpx
 from tests.fakes.openclaw import FakeOpenClawServer
 
 ADMIN = secrets.token_hex(16)
+
+_fake_record = FakeOpenClawServer._record
+
+
+def _record_with_id(self, sk, role, text):
+    """The fake's `_record`, plus the `__openclaw.id` real OpenClaw gives every history row."""
+    _fake_record(self, sk, role, text)
+    self.add_session(sk)["messages"][-1]["__openclaw"] = {"id": f"oc-{secrets.token_hex(8)}"}
+
+
+FakeOpenClawServer._record = _record_with_id
 
 
 def free_port() -> int:
@@ -90,20 +113,32 @@ async def main() -> None:
                 async with httpx.AsyncClient(base_url=base, headers=hdr) as c:
                     while line := await loop.run_in_executor(None, sys.stdin.readline):
                         cmd = line.strip()
-                        if cmd == "code":
-                            r = await c.post("/admin/pairing", json={"client_type": "app"})
+                        if cmd == "user":
+                            password = secrets.token_hex(16)
+                            r = await c.post("/home/users", json={
+                                "username": "sito", "display_name": "Sito",
+                                "password": password, "role": "member"})
                             r.raise_for_status()
-                            print(f"code {r.json()['code']}", flush=True)
+                            print(f"user sito {password}", flush=True)
+                        elif cmd == "devices":
+                            devices = await c.get("/home/devices")
+                            devices.raise_for_status()
+                            print(f"devices {len(devices.json())}", flush=True)
                         elif cmd == "revoke":
-                            ids = [x["id"] for x in (await c.get("/admin/clients")).json()]
+                            devices = await c.get("/home/devices")
+                            devices.raise_for_status()
+                            ids = [x["id"] for x in devices.json()]
                             for i in ids:
-                                (await c.delete(f"/admin/clients/{i}")).raise_for_status()
+                                (await c.delete(f"/home/devices/{i}")).raise_for_status()
                             print(f"revoked {len(ids)}", flush=True)
                         elif cmd == "restart":
                             # Off the loop: the fake OpenClaw keeps answering while uvicorn drains.
                             await loop.run_in_executor(None, stop, gw)
                             gw = await start(env, port)
                             print("restarted", flush=True)
+                        elif cmd in ("queue on", "queue off"):
+                            oc.queue = cmd == "queue on"
+                            print(cmd, flush=True)
                         else:
                             print(f"error unknown command {cmd!r}", flush=True)
             finally:

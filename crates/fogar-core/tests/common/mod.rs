@@ -3,8 +3,8 @@
 #![allow(dead_code)]
 
 use fogar_core::{
-    Agent, AgentPorts, Config, HealthProbe, LinkState, LinkView, NoHttp, NoIpc, NoTailnet,
-    PairingRecord, crashloop::BootMode,
+    AccountRecord, Agent, AgentPorts, Config, HealthProbe, LinkState, LinkView, NoIpc, NoTailnet,
+    crashloop::BootMode,
 };
 use fogar_ports::{
     gateway::{GatewayAddr, GatewayLink},
@@ -13,8 +13,8 @@ use fogar_ports::{
     secrets::{SecretKey, SecretStore},
 };
 use fogar_testkit::{
-    FakeGatewayHttp, FakeGatewayLink, FakeIpc, FakeMic, FakeSpeaker, FakeSystemProbe, FakeTailnet,
-    HttpRoutes, MemorySecretStore, MockConfig, SeededRandom, TestClock,
+    EventsHub, FakeGatewayHttp, FakeGatewayLink, FakeIpc, FakeMic, FakeSpeaker, FakeSystemProbe,
+    FakeTailnet, HttpRoutes, MemorySecretStore, MockConfig, SeededRandom, TestClock,
 };
 use std::{sync::Arc, time::Duration};
 
@@ -28,34 +28,37 @@ pub(crate) struct Rig<L: GatewayLink = FakeGatewayLink> {
     pub(crate) secrets: Arc<MemorySecretStore>,
     pub(crate) ipc: Option<FakeIpc>,
     pub(crate) routes: HttpRoutes,
+    /// The chat gateway (`/events` and the conversations) served from `routes`.
+    pub(crate) hub: EventsHub,
     /// The app with its conversation on screen (`RigBuilder::app_on_screen`).
     pub(crate) app: tokio::task::JoinSet<()>,
 }
 
-/// Address of the paired test gateway (the in-memory link ignores it; `FakeGatewayHttp`
+/// Address of the signed-in test gateway (the in-memory link ignores it; `FakeGatewayHttp`
 /// answers on it).
 pub(crate) const GW_ADDR: &str = "127.0.0.1:8004";
 
+/// Signing in over loopback is on: the fakes answer on `GW_ADDR` (127.0.0.1).
 pub(crate) fn test_config() -> Config {
-    Config::default()
+    Config {
+        login_over_loopback: true,
+        ..Config::default()
+    }
 }
 
-/// A pairing record for `GW_ADDR` with `key`.
-pub(crate) fn record(key: &str) -> PairingRecord {
-    PairingRecord::new(
+/// An account at `GW_ADDR` with token `key`.
+pub(crate) fn record(key: &str) -> AccountRecord {
+    AccountRecord::new(
         GatewayAddr::parse(GW_ADDR).unwrap(),
         "client-1".into(),
         key.to_owned().into(),
-        "green-house".into(),
-        "1.29.0".into(),
-        "Mac".into(),
     )
 }
 
-/// A store holding a pairing record with `key`.
+/// A store signed in with token `key`.
 pub(crate) fn paired_store(key: &str) -> MemorySecretStore {
     let s = MemorySecretStore::default();
-    s.put(SecretKey::GatewayPairing, record(key).encode())
+    s.put(SecretKey::GatewayAccount, record(key).encode())
         .unwrap();
     s
 }
@@ -74,16 +77,21 @@ pub(crate) struct RigBuilder<L: GatewayLink> {
     /// it nothing sounds.
     pub(crate) app_on_screen: bool,
     pub(crate) routes: HttpRoutes,
+    /// Installed into `routes` by `start` (a test that swaps `routes` keeps the hub).
+    pub(crate) hub: EventsHub,
     /// Addresses where a gateway answers `routes` (all share them).
     pub(crate) http_addrs: Vec<&'static str>,
     pub(crate) tailnet: FakeTailnet,
+    /// Host names resolve to a LAN IP: like the host adapter, every call carrying a secret to a
+    /// name is `Refused` (discovery still answers).
+    pub(crate) names_resolve_to_lan: bool,
 }
 
 /// Several `FakeGatewayHttp`s, one per address (discovery may find more than one gateway).
 /// An unknown address goes to the first one: it applies the cleartext policy, then answers
-/// `Unreachable`. `http_addrs` must not be empty.
+/// `Unreachable`. `http_addrs` must not be empty. The flag: `names_resolve_to_lan`.
 #[derive(Debug)]
-pub(crate) struct MultiHttp(Vec<FakeGatewayHttp>);
+pub(crate) struct MultiHttp(Vec<FakeGatewayHttp>, bool);
 
 impl MultiHttp {
     fn pick(&self, addr: &GatewayAddr) -> &FakeGatewayHttp {
@@ -95,16 +103,35 @@ impl MultiHttp {
 }
 
 impl GatewayHttp for MultiHttp {
-    async fn get(&self, addr: &GatewayAddr, call: HttpCall) -> Result<HttpReply, HttpError> {
-        self.pick(addr).get(addr, call).await
-    }
-    async fn post_json(
+    async fn request(
         &self,
         addr: &GatewayAddr,
-        call: HttpCall,
-        body: secrecy::zeroize::Zeroizing<Vec<u8>>,
+        call: &HttpCall,
+        token: Option<&secrecy::SecretString>,
+        body: Option<secrecy::zeroize::Zeroizing<Vec<u8>>>,
     ) -> Result<HttpReply, HttpError> {
-        self.pick(addr).post_json(addr, call, body).await
+        if self.1
+            && addr.host().parse::<std::net::IpAddr>().is_err()
+            && !matches!(call, HttpCall::WellKnown | HttpCall::WellKnownLegacy)
+        {
+            return Err(HttpError::Refused);
+        }
+        self.pick(addr).request(addr, call, token, body).await
+    }
+
+    type Body = <FakeGatewayHttp as GatewayHttp>::Body;
+
+    async fn open_stream(
+        &self,
+        addr: &GatewayAddr,
+        call: &HttpCall,
+        token: &secrecy::SecretString,
+        last_event_id: Option<&str>,
+        body: Option<secrecy::zeroize::Zeroizing<Vec<u8>>>,
+    ) -> Result<fogar_ports::gateway_http::StreamReply<Self::Body>, HttpError> {
+        self.pick(addr)
+            .open_stream(addr, call, token, last_event_id, body)
+            .await
     }
 }
 
@@ -126,13 +153,16 @@ impl<L: GatewayLink + Clone> RigBuilder<L> {
             with_ipc: false,
             signed_peer: true,
             app_on_screen: false,
-            routes: HttpRoutes::fogar("green-house"),
+            routes: HttpRoutes::fogar(),
+            hub: EventsHub::new(),
             http_addrs: vec![GW_ADDR],
             tailnet: FakeTailnet::unsupported(),
+            names_resolve_to_lan: false,
         }
     }
 
     pub(crate) fn start(self) -> Rig<L> {
+        self.hub.install(&self.routes);
         let clock = TestClock::new();
         let signed = self.signed_peer;
         let ipc = self.with_ipc.then(|| {
@@ -153,6 +183,7 @@ impl<L: GatewayLink + Clone> RigBuilder<L> {
                         FakeGatewayHttp::at(self.routes.clone(), GatewayAddr::parse(a).unwrap())
                     })
                     .collect(),
+                self.names_resolve_to_lan,
             ),
             tailnet: self.tailnet,
             secrets: self.secrets.clone(),
@@ -178,6 +209,7 @@ impl<L: GatewayLink + Clone> RigBuilder<L> {
             secrets: self.secrets,
             ipc,
             routes: self.routes,
+            hub: self.hub,
             app,
         }
     }
@@ -192,42 +224,26 @@ impl<L: GatewayLink> RigBuilder<L> {
     }
 }
 
-/// What the real app does with its conversation on screen: subscribe, and confirm each turn
-/// the agent says waits for it (`awaiting_visible`). Ends when the agent closes the connection.
+/// What the real app does with its conversation on screen: subscribe and read every push (IPC
+/// v6 has no turn confirmation). Ends when the agent closes the connection.
 async fn app_confirming_turns(mut c: fogar_testkit::FakeIpcClient) {
-    async fn send(c: &mut fogar_testkit::FakeIpcClient, r: IpcRequest) {
-        c.send_half(&r, true).await;
-        c.send_half(&r, false).await;
-    }
-    send(&mut c, IpcRequest::SubscribeConversation).await;
-    let mut confirmed = String::new();
-    while let Some(m) = c.next().await {
-        if let IpcResponse::Conversation(v) = m
-            && let Some(id) = v.awaiting_visible
-            && id != confirmed
-        {
-            send(
-                &mut c,
-                IpcRequest::TurnVisible {
-                    turn_id: id.clone(),
-                },
-            )
-            .await;
-            confirmed = id;
-        }
-    }
+    let r = IpcRequest::SubscribeConversation;
+    c.send_half(&r, true).await;
+    c.send_half(&r, false).await;
+    while c.next().await.is_some() {}
 }
 
 /// `start_no_ipc` exists so tests without IPC do not need a FakeIpc type parameter.
 pub(crate) fn start_no_ipc<L: GatewayLink + Clone>(
     b: RigBuilder<L>,
 ) -> (Agent<TestClock>, HealthProbe) {
+    b.hub.install(&b.routes);
     let clock = TestClock::new();
-    let ports: AgentPorts<TestClock, L, NoIpc, NoHttp> = AgentPorts {
+    let ports: AgentPorts<TestClock, L, NoIpc, FakeGatewayHttp> = AgentPorts {
         clock: Arc::new(clock),
         link: b.link.clone(),
         ipc: None,
-        http: NoHttp,
+        http: FakeGatewayHttp::at(b.routes.clone(), GatewayAddr::parse(GW_ADDR).unwrap()),
         tailnet: NoTailnet,
         secrets: b.secrets.clone(),
         random: Arc::new(SeededRandom::new(7)),
@@ -284,9 +300,24 @@ pub(crate) async fn say<L: GatewayLink>(rig: &Rig<L>, text: &str) {
     let r = c
         .request(IpcRequest::SendText {
             text: UserText(text.to_owned()),
+            interrupt: false,
         })
         .await;
     assert_eq!(r, Some(IpcResponse::TextAccepted));
+}
+
+/// Every request but what a signed-in agent makes on its own: the `/events` stream and the
+/// chat reads of a fresh link (`GET /auth/me`, `GET /conversations…`).
+pub(crate) fn rest(routes: &HttpRoutes) -> Vec<fogar_testkit::gateway::SeenRequest> {
+    routes
+        .seen()
+        .into_iter()
+        .filter(|r| {
+            !(r.path.starts_with("/events")
+                || (r.method == "GET"
+                    && (r.path == "/auth/me" || r.path.starts_with("/conversations"))))
+        })
+        .collect()
 }
 
 pub(crate) fn alive_tasks() -> usize {

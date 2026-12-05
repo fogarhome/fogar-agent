@@ -67,22 +67,25 @@ nonisolated final class FakeAgent: @unchecked Sendable {
 }
 
 nonisolated let ready = WireStatus(link: "ready", phase: .ready,
-                       gateway: WireGateway(address: "http://green-house:8004", name: "green-house", version: "1.29.0", client_name: "Mac"),
-                       sessions: 1, turns_completed: 2, boot_mode: "normal", peer_check: .sameSigner, transcriber: .unknown, tts: .unknown)
+                       gateway: WireGateway(address: "http://green-house:8004", name: "green-house", version: "1.29.0", client_name: "Mac", user: ""),
+                       sessions: 1, turns_completed: 2, boot_mode: "normal", peer_check: .sameSigner, transcriber: .unknown, tts: .unknown, read_only: false, account: nil, orchestrator: .unknown)
 
-func answers(version: UInt32 = ipcVersion, pair: WireResponse = .unpaired) -> @Sendable (WireRequest) -> [WireResponse] {
+func answers(version: UInt32 = ipcVersion, login: WireResponse = .loggedIn(ready.gateway!),
+             logout: WireResponse = .loggedOut(WireLoggedOut(gateway_reached: true))) -> @Sendable (WireRequest) -> [WireResponse] {
     { req in
         switch req {
         case .hello: [.hello(WireHello(version: version))]
         case .subscribe: [.subscribed, .event(ready)]
         case .discover: [.event(ready), .discovered(WireDiscovered(gateways: []))] // a stray event must not be the answer
-        case .pair: [pair]
-        case .unpair: [.unpaired]
+        case .login: [.event(ready), login]
+        case .logout: [logout]
         case .reconnect: [.event(ready), .reconnecting]
         case .status: [.status(ready)]
         case .subscribeConversation, .sendText, .captureStart, .captureEnd, .cancelTurn,
-             .turnVisible, .requestMicPermission:
+             .requestMicPermission, .listConversations, .openConversation, .newConversation,
+             .withdraw, .loadOlder, .setNotifyDevice, .listen, .stopListening, .watchSystemState:
             [.refused(WireRefused(reason: "not in these tests"))]
+
         }
     }
 }
@@ -124,20 +127,47 @@ func waitFor(_ link: AgentLink, _ ok: (AgentState) -> Bool) async -> Bool {
     }
 
     @Test func commandsSkipEventsAndMapFailures() async throws {
-        let agent = try FakeAgent(answers(pair: .pairFailed(WirePairFailed(reason: .invalidCode))))
+        let agent = try FakeAgent(answers(login: .loginFailed(WireLoginFailed(reason: .invalidCredentials))))
         try await Task.sleep(for: .milliseconds(200))
         let link = AgentLink(socketPath: agent.path, verificacion: .rutaYUsuario)
         #expect(try await link.discover().isEmpty)
-        #expect(try await link.pair(address: "green-house", code: "111111") == .failed(.invalidCode))
-        try await link.unpair()
+        #expect(try await link.login(address: "https://casa.ts.net", username: "sito", password: "mala") == .failed(.invalidCredentials))
+        #expect(try await link.logout())
         try await link.reconnect()
     }
 
-    @Test func refusedPairIsTheSignerSentence() async throws {
-        let agent = try FakeAgent(answers(pair: .refused(WireRefused(reason: "peer not allowed"))))
+    @Test func loginReturnsTheSignedInGateway() async throws {
+        let agent = try FakeAgent(answers())
         try await Task.sleep(for: .milliseconds(200))
         let link = AgentLink(socketPath: agent.path, verificacion: .rutaYUsuario)
-        await #expect(throws: CommandError.refused) { _ = try await link.pair(address: "x", code: "482913") }
+        #expect(try await link.login(address: "https://casa.ts.net", username: "sito", password: "fogar") == .loggedIn(ready.gateway!))
+    }
+
+    /// The account is gone from this Mac either way; the person learns the gateway did not hear.
+    @Test func logoutWithTheGatewayDownSaysSo() async throws {
+        let agent = try FakeAgent(answers(logout: .loggedOut(WireLoggedOut(gateway_reached: false))))
+        try await Task.sleep(for: .milliseconds(200))
+        let link = AgentLink(socketPath: agent.path, verificacion: .rutaYUsuario)
+        let alcanzado = try await link.logout()
+        #expect(!alcanzado)
+        #expect(Textos.sesionCerrada(gatewayAlcanzado: alcanzado)
+                == "Sesión cerrada en este Mac. El gateway no contestó: retira este aparato desde la web si hace falta.")
+    }
+
+    /// The signed agent could not delete the Keychain item: say that, not the signer sentence.
+    @Test func logoutKeychainFailureIsSaid() async throws {
+        let agent = try FakeAgent(answers(logout: .refused(WireRefused(reason: "could not delete the account"))))
+        try await Task.sleep(for: .milliseconds(200))
+        let link = AgentLink(socketPath: agent.path, verificacion: .rutaYUsuario)
+        await #expect(throws: CommandError.sessionNotDeleted) { _ = try await link.logout() }
+        #expect(Textos.fallo(CommandError.sessionNotDeleted) == "No se pudo borrar la sesión del Llavero. Vuelve a intentarlo.")
+    }
+
+    @Test func refusedLoginIsTheSignerSentence() async throws {
+        let agent = try FakeAgent(answers(login: .refused(WireRefused(reason: "peer not allowed"))))
+        try await Task.sleep(for: .milliseconds(200))
+        let link = AgentLink(socketPath: agent.path, verificacion: .rutaYUsuario)
+        await #expect(throws: CommandError.refused) { _ = try await link.login(address: "x", username: "sito", password: "fogar") }
     }
 }
 
@@ -187,28 +217,58 @@ extension AgentLinkOverASocket {
 }
 
 @Suite struct Copy {
-    @Test func everyPairFailureHasItsOwnSentence() {
-        let all: [WirePairFailure] = [.badAddress, .badCode, .unreachable, .notAGateway, .invalidCode,
-                                      .gatewayError, .storageFailed, .alreadyPaired, .busy]
+    @Test func everyLoginFailureHasItsOwnSentence() {
+        let all: [WireLoginFailure] = [.badAddress, .needsSecureAddress, .badCredentialsInput, .unreachable,
+                                       .notAGateway, .invalidCredentials, .insecureTransport, .tooManyAttempts,
+                                       .gatewayError, .storageFailed, .alreadySignedIn, .busy]
         let sentences = Set(all.map(Textos.fallo))
         #expect(sentences.count == all.count)
-        #expect(Textos.fallo(.invalidCode) == "Ese código no vale. Si estás seguro, pide uno nuevo.")
+        #expect(Textos.fallo(.needsSecureAddress) == "Esa dirección es de tu red de casa: la contraseña viajaría sin cifrar. Usa la dirección https:// del gateway o la de Tailscale (termina en .ts.net).")
+        #expect(Textos.fallo(.invalidCredentials) == "Usuario o contraseña incorrectos.")
+        #expect(Textos.fallo(.insecureTransport) == "El gateway no acepta la contraseña por esta vía. Usa su dirección https:// o la de Tailscale.")
+        #expect(Textos.fallo(.tooManyAttempts) == "Demasiados intentos. Espera un poco y vuelve a probar.")
+        #expect(Textos.fallo(.badCredentialsInput) == "Escribe tu usuario y tu contraseña.")
+        #expect(Textos.fallo(.storageFailed) == "No se pudo guardar la sesión en el Llavero.")
+    }
+
+    /// The status names the person and the home; never «como » with an unknown person.
+    @Test func readyNamesThePersonAndTheHome() {
+        let conPersona = WireGateway(address: "https://casa.ts.net", name: "green-house", version: "5.0.0", client_name: "Mac", user: "Sito")
+        let s = WireStatus(link: "ready", phase: .ready, gateway: conPersona, sessions: 1, turns_completed: 0,
+                           boot_mode: "normal", peer_check: .sameSigner, transcriber: .up, tts: .up, read_only: false, account: nil, orchestrator: .unknown)
+        let t = Textos.titular(.live(s))
+        #expect(t.titulo == "Conectado a green-house")
+        #expect(t.sub.contains("Sito"))
+        #expect(!Textos.titular(.live(ready)).sub.contains("como"))
     }
 
     @Test func everyPhaseHasAHeadline() {
         for phase: WirePhase in [.notPaired, .connecting, .ready, .reconnecting, .parked, .stopping] {
             let s = WireStatus(link: phase.rawValue, phase: phase, gateway: ready.gateway, sessions: 0,
-                               turns_completed: 0, boot_mode: "normal", peer_check: .uidOnly, transcriber: .unknown, tts: .unknown)
+                               turns_completed: 0, boot_mode: "normal", peer_check: .uidOnly, transcriber: .unknown, tts: .unknown, read_only: false, account: nil, orchestrator: .unknown)
             #expect(!Textos.titular(.live(s)).titulo.isEmpty)
         }
         #expect(Textos.titular(.versionMismatch(agent: 1)).titulo == "Actualiza el agente de Fogar")
     }
 
-    /// The two pauses the person can lift say how, and no longer send them to restart the agent.
+    @Test func upgradeParkSaysToUpdate() {
+        let s = WireStatus(link: "parked_upgrade_client", phase: .parked, gateway: ready.gateway, sessions: 0,
+                           turns_completed: 0, boot_mode: "normal", peer_check: .sameSigner, transcriber: .unknown, tts: .unknown, read_only: false, account: nil, orchestrator: .unknown)
+        #expect(Textos.titular(.live(s)).sub == "El gateway habla una versión nueva. Actualiza Fogar Desktop; si ya lo hiciste, pulsa Reconectar.")
+    }
+
+    /// Gateway 5.0 close 4011: the key still works; the admin grants the scope, then Reconectar.
+    @Test func missingScopeParkSaysToAskForPermission() {
+        let s = WireStatus(link: "parked_missing_scope", phase: .parked, gateway: ready.gateway, sessions: 0,
+                           turns_completed: 0, boot_mode: "normal", peer_check: .sameSigner, transcriber: .unknown, tts: .unknown, read_only: false, account: nil, orchestrator: .unknown)
+        #expect(Textos.titular(.live(s)).sub == "Este Mac no tiene permiso para conversar con Fogar. Pide a quien administra Fogar que se lo dé y pulsa Reconectar.")
+    }
+
+    /// The pauses the person can lift say how, and no longer send them to restart the agent.
     @Test func pausesWithReconnectSayReconectar() {
-        for link in ["parked_conversation_taken", "parked_agent_refused"] {
+        for link in ["parked_missing_scope", "parked_agent_refused", "parked_upgrade_client"] {
             let s = WireStatus(link: link, phase: .parked, gateway: ready.gateway, sessions: 0,
-                               turns_completed: 0, boot_mode: "normal", peer_check: .sameSigner, transcriber: .unknown, tts: .unknown)
+                               turns_completed: 0, boot_mode: "normal", peer_check: .sameSigner, transcriber: .unknown, tts: .unknown, read_only: false, account: nil, orchestrator: .unknown)
             let sub = Textos.titular(.live(s)).sub
             #expect(sub.contains("Reconectar"))
             #expect(!sub.contains("einicia"))
@@ -217,36 +277,70 @@ extension AgentLinkOverASocket {
 }
 
 nonisolated let notPaired = WireStatus(link: "not_paired", phase: .notPaired, gateway: nil, sessions: 1,
-                                       turns_completed: 2, boot_mode: "normal", peer_check: .sameSigner, transcriber: .unknown, tts: .unknown)
+                                       turns_completed: 2, boot_mode: "normal", peer_check: .sameSigner, transcriber: .unknown, tts: .unknown, read_only: false, account: nil, orchestrator: .unknown)
 
-/// Revocation (gateway 4200/4010): the agent goes from paired to `not_paired` by itself.
+/// Revocation (gateway 4200/4010): the agent goes from signed in to `not_paired` by itself.
 @Suite struct AccesoRetirado {
-    @Test func pairedToNotPairedWithoutAskingIsARevocation() {
-        #expect(AgentLink.retirado(antes: .live(ready), despues: .live(notPaired), desemparejando: false, yaRetirado: false))
+    @Test func signedInToNotPairedWithoutAskingIsARevocation() {
+        #expect(AgentLink.retirado(antes: .live(ready), despues: .live(notPaired), cerrandoSesion: false, yaRetirado: false))
     }
 
-    @Test func unpairingFromThisAppIsNot() {
-        #expect(!AgentLink.retirado(antes: .live(ready), despues: .live(notPaired), desemparejando: true, yaRetirado: false))
+    @Test func signingOutFromThisAppIsNot() {
+        #expect(!AgentLink.retirado(antes: .live(ready), despues: .live(notPaired), cerrandoSesion: true, yaRetirado: false))
     }
 
-    @Test func neverPairedIsNot() {
-        #expect(!AgentLink.retirado(antes: .looking, despues: .live(notPaired), desemparejando: false, yaRetirado: false))
-        #expect(!AgentLink.retirado(antes: .notRunning, despues: .live(notPaired), desemparejando: false, yaRetirado: false))
+    @Test func neverSignedInIsNot() {
+        #expect(!AgentLink.retirado(antes: .looking, despues: .live(notPaired), cerrandoSesion: false, yaRetirado: false))
+        #expect(!AgentLink.retirado(antes: .notRunning, despues: .live(notPaired), cerrandoSesion: false, yaRetirado: false))
         // Keychain error at boot: `reconnecting` with no gateway, then `not_paired`.
         let sinClave = WireStatus(link: "backoff", phase: .reconnecting, gateway: nil, sessions: 0,
-                                  turns_completed: 0, boot_mode: "normal", peer_check: .sameSigner, transcriber: .unknown, tts: .unknown)
-        #expect(!AgentLink.retirado(antes: .live(sinClave), despues: .live(notPaired), desemparejando: false, yaRetirado: false))
+                                  turns_completed: 0, boot_mode: "normal", peer_check: .sameSigner, transcriber: .unknown, tts: .unknown, read_only: false, account: nil, orchestrator: .unknown)
+        #expect(!AgentLink.retirado(antes: .live(sinClave), despues: .live(notPaired), cerrandoSesion: false, yaRetirado: false))
     }
 
-    @Test func survivesAnAgentRestartAndEndsWhenPairedAgain() {
-        #expect(AgentLink.retirado(antes: .live(notPaired), despues: .notRunning, desemparejando: false, yaRetirado: true))
-        #expect(AgentLink.retirado(antes: .notRunning, despues: .live(notPaired), desemparejando: false, yaRetirado: true))
-        #expect(!AgentLink.retirado(antes: .live(notPaired), despues: .live(ready), desemparejando: false, yaRetirado: true))
+    @Test func survivesAnAgentRestartAndEndsWhenSignedInAgain() {
+        #expect(AgentLink.retirado(antes: .live(notPaired), despues: .notRunning, cerrandoSesion: false, yaRetirado: true))
+        #expect(AgentLink.retirado(antes: .notRunning, despues: .live(notPaired), cerrandoSesion: false, yaRetirado: true))
+        #expect(!AgentLink.retirado(antes: .live(notPaired), despues: .live(ready), cerrandoSesion: false, yaRetirado: true))
+    }
+
+    /// This Mac is never a sign-in candidate (another local user could listen there).
+    @Test func thisMacIsNotASignInCandidate() {
+        for a in ["http://127.0.0.1:8004", "127.0.0.1", "127.0.0.2:8004", "localhost:8004", "http://LOCALHOST",
+                  "http://[::1]:8004", "[::1]", "http://[::ffff:127.0.0.1]:8004"] {
+            #expect(esDeEsteMac(a), "\(a)")
+        }
+        for a in ["http://100.64.0.20:8004", "casa.tail1.ts.net", "https://fogar.example.com", "192.168.1.50:8004",
+                  "http://[fd7a:115c:a1e0::1]:8004", "localhost.example.com"] {
+            #expect(!esDeEsteMac(a), "\(a)")
+        }
+    }
+
+    /// A revocation jumps to «Iniciar sesión» even from Ajustes; this app's own logout from
+    /// Ajustes stays there (its notice stays on screen).
+    @Test func revocationJumpsToSignInFromAnywhere() {
+        #expect(Navegacion.irAIniciarSesion(antes: .ready, despues: .notPaired, en: .ajustes, retirado: true))
+        #expect(Navegacion.irAIniciarSesion(antes: .ready, despues: .notPaired, en: .estado, retirado: false))
+        #expect(!Navegacion.irAIniciarSesion(antes: .ready, despues: .notPaired, en: .ajustes, retirado: false))
+        #expect(!Navegacion.irAIniciarSesion(antes: nil, despues: .notPaired, en: .estado, retirado: true))
+        #expect(!Navegacion.irAIniciarSesion(antes: .notPaired, despues: .notPaired, en: .estado, retirado: true))
+        #expect(!Navegacion.irAIniciarSesion(antes: .notPaired, despues: .ready, en: .estado, retirado: false))
+    }
+
+    /// The sign-in screen with a session already there (restored, just opened) goes to Estado;
+    /// without a session, or without the agent's status, it stays.
+    @Test func signInScreenLeavesWhenThereIsASession() {
+        #expect(Navegacion.salidaDeIniciarSesion(en: .iniciarSesion, fase: .ready) == .estado)
+        #expect(Navegacion.salidaDeIniciarSesion(en: .iniciarSesion, fase: .connecting) == .estado)
+        #expect(Navegacion.salidaDeIniciarSesion(en: .iniciarSesion, fase: .notPaired) == nil)
+        #expect(Navegacion.salidaDeIniciarSesion(en: .iniciarSesion, fase: nil) == nil)
+        #expect(Navegacion.salidaDeIniciarSesion(en: .ajustes, fase: .ready) == nil)
     }
 
     @Test func theHeadlineSaysAccessWasWithdrawn() {
         #expect(Textos.titular(.live(notPaired), retirado: true).titulo == "Se retiró el acceso a este Mac")
-        #expect(Textos.titular(.live(notPaired)).titulo == "Este Mac aún no está emparejado")
+        #expect(Textos.titular(.live(notPaired)).titulo == "Aún no has iniciado sesión en este Mac")
+        #expect(Textos.titular(.live(notPaired), retirado: true).sub.contains("inicia sesión"))
     }
 }
 

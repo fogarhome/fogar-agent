@@ -31,14 +31,51 @@ extension Textos {
         }
     }
 
+    /// `CancelTurn` while the agent has no link: nothing could be asked to stop.
+    static let cancelarSinConexion = "Fogar no está conectado: no se pudo parar."
+
     static func rechazoTexto(_ r: WireTextRefusal) -> String {
         switch r {
         case .empty: "Escribe algo antes de enviarlo."
         case .tooLong: "Es demasiado largo para un mensaje. Pártelo en dos."
         case .notReady: "Fogar no está conectado al gateway ahora. Tu texto sigue en la caja."
         case .recording: "Termina de grabar antes de enviar texto."
+        case .missingScope: soloLectura
         }
     }
+
+    static let agenteNoDisponible = "Ese agente no está disponible para este Mac."
+
+    /// A v7 action (send now aside) that the agent did not do.
+    static func rechazoAccion(_ r: WireActionRefusal) -> String {
+        switch r {
+        case .agentNotAllowed: agenteNoDisponible
+        case .notReady: "Fogar no está conectado al gateway ahora. Prueba cuando vuelva."
+        case .busy: rechazo("engine busy")
+        case .missingScope: soloLectura
+        case .noHistoryId: "No se pueden cargar mensajes más antiguos de esta conversación."
+        }
+    }
+
+    /// The quiet note under a reply whose voice could not play (`nil`: nothing to say).
+    static func escucha(_ e: WireListenState) -> String? {
+        switch e {
+        case .loading, .playing: nil
+        case .unavailable: "No se puede escuchar esta respuesta"
+        case .noVoice: "La voz no está disponible ahora"
+        case .failed: "No se ha podido reproducir"
+        }
+    }
+
+    /// The start of a reply, to say which one a button is about (VoiceOver).
+    static func inicio(_ s: String) -> String {
+        let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
+        return t.count > 60 ? String(t.prefix(60)) + "…" : t
+    }
+
+    static let avisosEnEsteMac = "Recibir avisos en este Mac"
+    static let avisosVozDespues = "Cuando Fogar te escriba por su cuenta, lo verás en la conversación. La voz de los avisos llegará más adelante."
+    static let avisosSinSaber = "Sin conexión con Fogar no se sabe si este Mac recibe los avisos."
 
     static func rechazoToma(_ r: WireCaptureRefusal) -> String {
         switch r {
@@ -58,7 +95,7 @@ extension Textos {
         case .listo: "Pulsa para hablar: verás el texto mientras hablas."
         case .sinConexion: "Sin conexión con Fogar: ahora no se puede grabar."
         case .soloAppFirmada: "La conversación solo funciona con la app de Fogar firmada como el agente."
-        case .sinTranscriptor: "El gateway no tiene transcriptor ahora. Puedes escribir."
+        case .sinTranscriptor: "El gateway no puede transcribir ahora. Escribe, o prueba a dictar en un rato."
         case .pedirPermiso: "Fogar necesita tu permiso para usar el micrófono."
         case .denegado: microDenegado
         case .desconocido: "Fogar aún no sabe si puede usar el micrófono de este Mac. Puedes escribir."
@@ -95,7 +132,20 @@ extension Textos {
         case .replaced?: "Fogar pasó a tu siguiente mensaje."
         case .timeout?: "Fogar tardó demasiado y lo dejó."
         case .closed?: "Se cerró la conexión con el gateway."
-        case .error?: t.error_code.flatMap(nombreSeguro).map { "Algo falló en el gateway (\($0))." } ?? "Algo falló en el gateway."
+        case .error?: t.error_code.flatMap(fraseOrquestador)
+            ?? t.error_code.flatMap(nombreSeguro).map { "Algo falló en el gateway (\($0))." } ?? "Algo falló en el gateway."
+        }
+    }
+
+    /// Gateway 5.0 orchestrator errors, each with its own phrase; any other code keeps the generic one.
+    static func fraseOrquestador(_ code: String) -> String? {
+        switch code {
+        case "orchestrator_auth_failed": "El modelo de Fogar no tiene acceso ahora: lo tiene que arreglar quien administra Fogar."
+        case "orchestrator_model_unavailable": "El modelo de Fogar no está disponible ahora."
+        case "orchestrator_rate_limited": "El modelo está saturado o sin saldo. Prueba más tarde."
+        case "orchestrator_timeout": "Fogar tardó demasiado en responder."
+        case "orchestrator_agent_unavailable": "Este agente ya no está disponible para este Mac."
+        default: nil
         }
     }
 
@@ -111,6 +161,103 @@ extension Textos {
     }
 
     static let pushEtiqueta = "Fogar te escribió"
-    static let pushSinSonido = "Sin sonido: no tenías la conversación delante."
-    static let otroDia = "Otro día"
+
+    /// A conversation's name in the list. OpenClaw titles it from the first message, but one
+    /// started elsewhere (the web) may have no title yet: then its first message when the app has
+    /// it (`Conversacion.primerMensaje`, the open one only), else the day of its last turn. The
+    /// gateway's list carries nothing else (no preview, no first message).
+    static func tituloConversacion(_ c: WireSummary, primerMensaje: String? = nil, zona: TimeZone = .current) -> String {
+        let t = c.title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !t.isEmpty { return t }
+        if let p = primerMensaje.map({ recorte($0) }), !p.isEmpty { return p }
+        if let d = c.last_turn_at.flatMap(fecha) { return "Conversación del \(dia(d, zona: zona))" }
+        return "Conversación nueva"
+    }
+
+    /// One line of at most `max` characters (spaces and line breaks collapsed), without control,
+    /// bidi or invisible characters: a message's text named as the app's own (a title).
+    static func recorte(_ s: String, max: Int = 40) -> String {
+        let unaLinea = s.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+        let t = String(String.UnicodeScalarView(unaLinea.unicodeScalars.filter { !enganoso($0) }))
+            .split(separator: " ").joined(separator: " ")
+        return t.count > max ? String(t.prefix(max)).trimmingCharacters(in: .whitespaces) + "…" : t
+    }
+
+    /// A control, bidi or invisible format character (UI spoofing): the core's
+    /// `discovery::spoofing`, which cleans the gateway's names and titles.
+    static func enganoso(_ c: Unicode.Scalar) -> Bool {
+        switch c.value {
+        case 0x061C, 0x200B...0x200F, 0x202A...0x202E, 0x2060...0x2069, 0xFEFF: true
+        default: c.properties.generalCategory == .control
+        }
+    }
+
+    /// The gateway's `last_turn_at` (RFC 3339; its fraction may have nanoseconds, more than
+    /// `ISO8601DateFormatter` reads, so it goes: only the day is shown).
+    static func fecha(_ s: String) -> Date? {
+        var t = s
+        if let punto = t.firstIndex(of: "."),
+           let fin = t[punto...].dropFirst().firstIndex(where: { !$0.isNumber }) {
+            t.removeSubrange(punto..<fin)
+        }
+        return lectorFecha.date(from: t)
+    }
+
+    private static let lectorFecha = ISO8601DateFormatter()
+
+    /// «27 de noviembre».
+    static func dia(_ d: Date, zona: TimeZone) -> String {
+        if formatoDia.timeZone != zona { formatoDia.timeZone = zona }
+        return formatoDia.string(from: d)
+    }
+
+    /// Main actor only (the module's default isolation): its zone changes per call.
+    private static let formatoDia: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "es_ES")
+        f.dateFormat = "d 'de' MMMM"
+        return f
+    }()
+
+    /// Over the pending messages, above the box.
+    static let pendientesCabecera = "En cola: van cuando Fogar termine"
+
+    /// «Enviar ya» on a pending message, and another conversation opened meanwhile.
+    static let reenvioEnLaCaja = "Tu mensaje pendiente ha vuelto a la caja. Mira que no siga en la otra conversación antes de enviarlo."
+
+    /// «Enviar ya» on a pending message, and then a cancel, a dropped connection or the
+    /// conversation read again: whether it went is not known.
+    static let reenvioEnLaCajaSinSaber = "Tu mensaje pendiente ha vuelto a la caja. Mira si ya aparece en la conversación antes de enviarlo."
+
+    /// Who wrote a message, for VoiceOver.
+    static func autorMensaje(_ m: WireMessage) -> String {
+        if m.mine { return "Tú" }
+        return m.from_name.flatMap(nombreDispositivo) ?? "Alguien de casa"
+    }
+
+    /// The line under a message, when there is something to say.
+    static func notaMensaje(_ m: WireMessage) -> String? {
+        switch m.state {
+        case .pending: return "Pendiente: va cuando Fogar termine."
+        case .failed:
+            switch m.error_code {
+            case "missing_scope": return "No se envió: tu cuenta no puede escribir."
+            case "agent_not_permitted", "agent_not_available": return agenteNoDisponible
+            // Our deadline passed with no answer: the gateway may have it.
+            case "unknown": return "Puede que se enviara: Fogar tardó en contestar. Mira si aparece antes de volver a escribirlo."
+            default: return "No se envió. Escríbelo otra vez cuando Fogar vuelva."
+            }
+        case .delivered, .past:
+            guard !m.mine, let nombre = m.from_name.flatMap(nombreDispositivo) else { return nil }
+            return "Enviado desde \(nombre)"
+        }
+    }
+
+    /// A device name is the person's own text (they named the device): shown as it is, cut to
+    /// 40 characters, never empty.
+    static func nombreDispositivo(_ s: String) -> String? {
+        let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
+        return t.isEmpty ? nil : String(t.prefix(40))
+    }
+    static let soloLectura = "Tu cuenta puede leer las conversaciones, pero no escribir. Pídeselo a quien administra Fogar."
 }

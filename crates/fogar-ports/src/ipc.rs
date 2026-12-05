@@ -71,40 +71,46 @@ impl PeerIdentity {
     }
 }
 
-/// A 6-digit pairing code as typed by the person (spaces allowed, client-protocol §0). One-use
-/// and short-lived, but still a credential while open: redacted `Debug`, wiped on drop.
-#[derive(Clone, PartialEq, Eq)]
-pub struct PairCode(secrecy::zeroize::Zeroizing<String>);
+/// Largest password accepted (UTF-8 bytes; the gateway caps it at 1024).
+pub const PASSWORD_MAX_BYTES: usize = 1024;
 
-impl PairCode {
-    /// Keeps the code only if it is exactly 6 ASCII digits once whitespace (any kind, e.g. a
-    /// pasted no-break space) and `-` are removed, so a typo never spends one of the gateway's
-    /// 5 attempts.
+/// The person's account password, exactly as typed (never trimmed). It crosses the IPC once,
+/// for `Login`: redacted `Debug`, wiped on drop, never stored.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Password(secrecy::zeroize::Zeroizing<String>);
+
+impl Password {
+    /// Keeps the password only if it is 1..=`PASSWORD_MAX_BYTES` bytes.
     pub fn parse(typed: &str) -> Option<Self> {
-        let digits: String = typed
-            .chars()
-            .filter(|c| !c.is_whitespace() && *c != '-')
-            .collect();
-        (digits.len() == 6 && digits.bytes().all(|b| b.is_ascii_digit()))
-            .then(|| Self(secrecy::zeroize::Zeroizing::new(digits)))
+        (!typed.is_empty() && typed.len() <= PASSWORD_MAX_BYTES)
+            .then(|| Self(secrecy::zeroize::Zeroizing::new(typed.to_owned())))
     }
-    pub fn digits(&self) -> &str {
+    pub fn expose(&self) -> &str {
         &self.0
     }
 }
 
-impl std::fmt::Debug for PairCode {
+impl std::fmt::Debug for Password {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("PairCode(<redacted>)")
+        f.write_str("Password(<redacted>)")
     }
 }
 
-/// Requests a UI may send. Closed set (no generic "exec"). The address in `Pair` is the person's
+/// What the person typed to sign in. `password` is `None` when it is empty or over
+/// `PASSWORD_MAX_BYTES`: the core answers `BadCredentialsInput` without calling the gateway.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoginForm {
+    pub address: String,
+    pub username: String,
+    pub password: Option<Password>,
+}
+
+/// Requests a UI may send. Closed set (no generic "exec"). The address in `Login` is the person's
 /// raw input; the core validates it (`GatewayAddr::parse`).
 ///
-/// Authorization (IPC-4): `Pair` and `Unpair` change where the agent sends the user's voice, and
-/// `Reconnect` makes the agent spend the stored key to take the conversation back from another
-/// session of the user, so the core answers the three only for a `PeerCheck::SameSigner` peer; a
+/// Authorization (IPC-4): `Login` and `Logout` change where the agent sends the user's voice and
+/// under whose account, and `Reconnect` makes the agent spend the stored key to take the conversation back from another
+/// session of the user, so the core answers them only for a `PeerCheck::SameSigner` peer; a
 /// `UidOnly` peer gets `Refused` unless the composition root explicitly opts in for development
 /// builds. Everything else is read-only and open to any authenticated peer.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -122,29 +128,29 @@ pub enum IpcRequest {
     Subscribe,
     /// Look for gateways (saved address, this Mac, the tailnet peers). Answered with `Discovered`.
     Discover,
-    /// Redeem a pairing code at a gateway. Answered with `Paired` or `PairFailed`. `code` is
-    /// `None` when what was typed is not 6 digits: the core answers `BadCode` without calling
-    /// the gateway.
-    Pair {
-        address: String,
-        code: Option<PairCode>,
-    },
-    /// Forget the pairing (delete the record) and stop the link. Answered with `Unpaired`.
-    Unpair,
+    /// Sign in to a gateway with the person's account (v5). Answered with `LoggedIn` or
+    /// `LoginFailed`. Boxed so the enum (and every queue slot carrying it) stays its v4 size.
+    Login(Box<LoginForm>),
+    /// Sign out: tell the gateway (best effort), delete the account from the secret store and
+    /// stop the link. Answered with `LoggedOut`.
+    Logout,
     /// The person asks to connect again after the link parked for a reason only they can settle
-    /// (gateway close 4102 "conversation opened elsewhere", 4020/4021 agent refused once the
-    /// admin fixed it). Answered with `Reconnecting` (one new attempt; progress arrives as status
+    /// (gateway close 4011 "missing scope" or 4020/4021 agent refused once the admin fixed it,
+    /// 4003 once the gateway was updated). Answered with `Reconnecting` (one new attempt; progress arrives as status
     /// `Event`s), or `Refused` when the link is not parked for such a reason.
     Reconnect,
     // ---- conversation (v4). Strictly `PeerCheck::SameSigner`: they carry or reveal user
     // content and can open the microphone. NOT `may_pair()`: the development uid-only opt-in
-    // for pairing never extends to these. ----
+    // for signing in never extends to these. ----
     /// From now on the agent pushes `IpcResponse::Conversation` (latest view only). Answered
     /// with `ConversationSubscribed` + one `Conversation`. Only a subscribed connection may
     /// start a take or confirm a turn as visible.
     SubscribeConversation,
-    /// Typed (or reviewed) text. Answered with `TextAccepted` or `TextRefused`.
-    SendText { text: UserText },
+    /// Typed (or reviewed) text. Answered with `TextAccepted` or `TextRefused`. `interrupt`
+    /// («Enviar ya», v7): the running turn of the open conversation ends `interrupted` and this
+    /// message goes next (gateway `POST …/messages {interrupt: true}`); ignored when it creates
+    /// a conversation.
+    SendText { text: UserText, interrupt: bool },
     /// The person pressed the microphone button. The core's single consent point decides.
     /// Answered with `CaptureStarted` or `CaptureRefused`. The take belongs to the connection
     /// that opened it: if that connection closes or stops being subscribed (including being
@@ -162,41 +168,177 @@ pub enum IpcRequest {
     CaptureEnd { then: CaptureThen },
     /// Cancel button. Answered with `TurnCancelSent`.
     CancelTurn,
-    /// The UI is showing this turn: its audio may play. Answered with `TurnVisibleNoted`.
-    TurnVisible { turn_id: String },
+    // ---- the conversations (v6). Same-signer only, like the conversation above. ----
+    /// From now on the agent pushes `IpcResponse::Conversations` (latest list only). Answered
+    /// with `ListSubscribed` + one `Conversations`.
+    ListConversations,
+    /// Show this conversation (an id from the list). Answered with `ConversationOpened`; what it
+    /// holds arrives in the next `Conversation` pushes.
+    OpenConversation { id: String },
+    /// Nothing open: the next `SendText` starts a new conversation, with `agent` (v7: one of
+    /// `ConversationView::agents`; `None` = the gateway's default). Answered with
+    /// `ConversationOpened`, or `ActionRefused(AgentNotAllowed)` for an agent not in the list.
+    NewConversation { agent: Option<String> },
     /// The person asked to allow the microphone (may show the system prompt). Answered with
     /// `MicPermission` once decided.
     RequestMicPermission,
+    // ---- writing for real (v7). Same-signer only, like the conversation above. ----
+    /// «Quitar» a pending message of the open conversation (this device's or another's).
+    /// Answered with `Withdrawn`, also when it already started (nothing changes: the gateway's
+    /// `404 not_pending` is quiet), or `ActionRefused`.
+    Withdraw { message_id: String },
+    /// «Ver más antiguos»: the page of history of the open conversation before the history id
+    /// `before` (a page's `next`), or before the view's `older_from` when `None`. Answered with
+    /// `OlderPage` or `ActionRefused`. Stateless: the agent keeps no pages and no cursor, so the
+    /// app holds where it is (a relaunch starts again from the view's `older_from`). With no
+    /// `before` while the view has older history but none of its own (its bounds pushed it all
+    /// out), the agent reads the conversation again and answers an empty page with `has_more`:
+    /// the view read again carries the `older_from` to go on from.
+    LoadOlder { before: Option<String> },
+    /// «Recibir avisos en este Mac»: make this device the person's notification device (`on`)
+    /// or clear it. Answered with `NotifyDeviceSet` (the view's `notify_device` follows) or
+    /// `ActionRefused`.
+    SetNotifyDevice { on: bool },
+    // ---- listening on demand (v8). Same-signer and conversation-subscribed only: it spends
+    // paid TTS and makes sound. ----
+    /// «Escuchar»: play the voice of a finished reply of the open conversation `conversation`.
+    /// The turn is named as the view names it: `history_id` for a reply from history, else its
+    /// live `turn_id` (when both are given `history_id` wins). Answered with `ListenStarted`
+    /// (what happens shows in `ConversationView::listen`) or `ActionRefused`. One at a time: a
+    /// new `Listen` replaces the one playing. Once started it plays to the end, also when
+    /// another conversation is opened, a turn is cancelled or the link drops; only
+    /// `StopListening`, a take, a sign-out or the asking connection closing stop it.
+    Listen {
+        conversation: String,
+        turn_id: Option<String>,
+        history_id: Option<String>,
+    },
+    /// Stop the reply being listened to (idempotent). Answered with `ListenStopped`.
+    StopListening,
+    // ---- the home's state for administrators (v9). Same-signer only. ----
+    /// «Estado» opened (`on`) or closed. While on, and while the account is an administrator
+    /// (`AccountInfo::admin`), the agent reads the gateway's `GET /system/state` every
+    /// `SYSTEM_STATE_EVERY` (one call at a time, shared by every connection that asked) and
+    /// pushes `IpcResponse::SystemState` to this connection. Answered with `SystemStateWatch`,
+    /// or `ActionRefused(MissingScope)` for an account that is not an administrator and
+    /// `ActionRefused(NotReady)` while that is not known yet. It stops with `on: false`, when
+    /// this connection closes, when the agent stops, and at a `Failed(Forbidden)`.
+    WatchSystemState { on: bool },
+}
+
+/// How often the agent reads `/system/state` while someone watches it.
+pub const SYSTEM_STATE_EVERY: std::time::Duration = std::time::Duration::from_millis(2500);
+
+/// How long the agent waits after a read whose body was over the cap
+/// (`gateway_http::SYSTEM_STATE_MAX_BODY_BYTES`): it would not fit next time either.
+pub const SYSTEM_STATE_TOO_LARGE_EVERY: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Why a `/system/state` read gave nothing to show.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SystemStateError {
+    /// The state does not fit one IPC frame (the read is cut at
+    /// `gateway_http::SYSTEM_STATE_MAX_BODY_BYTES`); the next read tries again, spaced by
+    /// `SYSTEM_STATE_TOO_LARGE_EVERY`.
+    TooLarge,
+    /// No answer, a missed deadline, a 5xx or a body that is not a JSON object; the next read
+    /// tries again.
+    Unavailable,
+    /// `401`/`403`, or the account stopped being an administrator: the watch STOPPED (a new
+    /// `WatchSystemState { on: true }` starts it again).
+    Forbidden,
+}
+
+/// One read of `/system/state`, pushed to the connections that watch it.
+#[derive(Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SystemStateUpdate {
+    /// The gateway's JSON object exactly as it came (compact text). It is the home's live
+    /// state: sessions, services, devices; no secrets by the gateway's contract.
+    State(String),
+    Failed(SystemStateError),
+}
+
+/// Size only: the state names people's devices.
+impl std::fmt::Debug for SystemStateUpdate {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            SystemStateUpdate::State(s) => write!(f, "State({} B)", s.len()),
+            SystemStateUpdate::Failed(e) => write!(f, "Failed({e:?})"),
+        }
+    }
+}
+
+/// Who is signed in, as the last `/auth/me` said (v9). Never carries the token.
+#[derive(Clone, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub struct AccountInfo {
+    pub display_name: String,
+    pub username: String,
+    /// As the gateway says it (`owner`, `admin`, `member`; may grow).
+    pub role: String,
+    /// The home's name; empty when the account has no home.
+    pub home: String,
+    /// `role` is `owner` or `admin` AND this device's effective scopes hold `home:admin`.
+    pub admin: bool,
+}
+
+impl AccountInfo {
+    pub fn new(display_name: String, username: String, role: String, home: String) -> Self {
+        Self {
+            display_name,
+            username,
+            role,
+            home,
+            admin: false,
+        }
+    }
+    pub fn with_admin(mut self, admin: bool) -> Self {
+        self.admin = admin;
+        self
+    }
+}
+
+/// Personal data stays out of logs: role and admin only.
+impl std::fmt::Debug for AccountInfo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AccountInfo")
+            .field("role", &self.role)
+            .field("admin", &self.admin)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Link state as the UI shows it. Mirrors fogar-core's link states without their internals.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum LinkPhase {
-    /// No pairing record: the UI shows the pairing screen.
+    /// No account (wire value kept from S1): the UI shows the sign-in screen.
     NotPaired,
     Connecting,
     Ready,
     /// Waiting before the next attempt.
     Reconnecting,
     /// The gateway refused us in a way retrying on our own will not fix (bad config, client bug,
-    /// conversation taken by another session). Some reasons accept a `Reconnect`.
+    /// missing scope). Some reasons accept a `Reconnect`.
     Parked,
     Stopping,
 }
 
-/// The gateway the agent is paired with. Never carries the key.
+/// The gateway the agent is signed in to. Never carries the token.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct GatewayInfo {
     /// `http(s)://host:port` form of the address.
     pub address: String,
-    /// The gateway's `name` (e.g. "green-house").
+    /// The home's name (the gateway's `name`, e.g. "green-house").
     pub name: String,
     /// Gateway version from the last `/.well-known` or `ready`; empty when unknown.
     pub version: String,
     /// The name this client was registered with (the admin may have overridden ours).
     pub client_name: String,
+    /// The signed-in person's display name; empty when unknown.
+    pub user: String,
 }
 
 impl GatewayInfo {
@@ -206,7 +348,12 @@ impl GatewayInfo {
             name,
             version,
             client_name,
+            user: String::new(),
         }
+    }
+    pub fn with_user(mut self, user: String) -> Self {
+        self.user = user;
+        self
     }
 }
 
@@ -227,8 +374,8 @@ pub struct StatusReport {
     /// Human-readable link label (as in slice 0), for logs and the CLI.
     pub link: String,
     pub phase: LinkPhase,
-    /// `None` when not paired.
-    pub gateway: Option<GatewayInfo>,
+    /// `None` when not signed in. Boxed so pushed status events stay small in every queue.
+    pub gateway: Option<Box<GatewayInfo>>,
     pub sessions: u64,
     pub turns_completed: u64,
     pub boot_mode: String,
@@ -236,12 +383,32 @@ pub struct StatusReport {
     /// The gateway's transcriber and TTS as last heard (`Unknown` until a session is ready).
     pub transcriber: ServiceState,
     pub tts: ServiceState,
+    /// The account lacks `conversations:write` (`/auth/me`, or a `403 missing_scope`).
+    pub read_only: bool,
+    /// Who is signed in, from the last `/auth/me`; `None` until it answered (and signed out).
+    /// Boxed so pushed status events stay small in every queue.
+    pub account: Option<Box<AccountInfo>>,
+    /// The gateway's orchestrator (OpenClaw), from the last `/system/state` read: `Up`,
+    /// `Reconnecting` or `Down`; `Unknown` whenever nobody watches the state (v9).
+    pub orchestrator: ServiceState,
 }
 
 impl StatusReport {
+    pub fn with_account(mut self, account: Option<AccountInfo>) -> Self {
+        self.account = account.map(Box::new);
+        self
+    }
+    pub fn with_orchestrator(mut self, orchestrator: ServiceState) -> Self {
+        self.orchestrator = orchestrator;
+        self
+    }
     pub fn with_voice(mut self, transcriber: ServiceState, tts: ServiceState) -> Self {
         self.transcriber = transcriber;
         self.tts = tts;
+        self
+    }
+    pub fn with_read_only(mut self, read_only: bool) -> Self {
+        self.read_only = read_only;
         self
     }
     pub fn new(
@@ -256,13 +423,16 @@ impl StatusReport {
         Self {
             link,
             phase,
-            gateway,
+            gateway: gateway.map(Box::new),
             sessions,
             turns_completed,
             boot_mode,
             peer_check,
             transcriber: ServiceState::Unknown,
             tts: ServiceState::Unknown,
+            read_only: false,
+            account: None,
+            orchestrator: ServiceState::Unknown,
         }
     }
 }
@@ -271,7 +441,7 @@ impl StatusReport {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct GatewayCandidate {
-    /// `http(s)://host:port`, ready to send back in `Pair`.
+    /// `http(s)://host:port`, ready to send back in `Login`.
     pub address: String,
     pub name: String,
     pub version: String,
@@ -287,27 +457,34 @@ impl GatewayCandidate {
     }
 }
 
-/// Why pairing did not happen. Each maps to one sentence in the UI.
+/// Why signing in did not happen. Each maps to one sentence in the UI.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
-pub enum PairFailure {
+pub enum LoginFailure {
     /// The address does not parse.
     BadAddress,
-    /// The code is not 6 digits (never sent to the gateway).
-    BadCode,
+    /// The password would travel in clear text over the home network: use `https://`, a
+    /// `.ts.net` name or a tailnet address (option B). Nothing was sent.
+    NeedsSecureAddress,
+    /// Username or password empty or too long (never sent to the gateway).
+    BadCredentialsInput,
     /// Nothing answered at that address.
     Unreachable,
     /// Something answered, but it is not a Fogar gateway.
     NotAGateway,
-    /// 400: unknown, expired, used or mistyped code. "Pide otro código si estás seguro."
-    InvalidCode,
-    /// 5xx / no answer after sending: the code may still be open; retry with the same code.
+    /// 401: wrong username or password.
+    InvalidCredentials,
+    /// 403 `insecure_transport`: the gateway refuses passwords over this path.
+    InsecureTransport,
+    /// 429: too many attempts; wait and retry.
+    TooManyAttempts,
+    /// 5xx, an unexpected answer or none after sending.
     GatewayError,
-    /// The key arrived but could not be stored: it is lost, ask for a new code.
+    /// Signed in, but the account could not be stored.
     StorageFailed,
-    /// Already paired: unpair first.
-    AlreadyPaired,
-    /// Another pairing is in progress.
+    /// Already signed in: sign out first.
+    AlreadySignedIn,
+    /// Another sign-in is in progress.
     Busy,
 }
 
@@ -326,9 +503,13 @@ pub enum IpcResponse {
     /// Pushed WITHOUT a request after `Subscribe`: the latest status.
     Event(StatusReport),
     Discovered(Vec<GatewayCandidate>),
-    Paired(GatewayInfo),
-    PairFailed(PairFailure),
-    Unpaired,
+    LoggedIn(Box<GatewayInfo>),
+    LoginFailed(LoginFailure),
+    /// The account is gone from this machine (always, even when the gateway did not answer).
+    /// `gateway_reached` = the gateway answered the logout.
+    LoggedOut {
+        gateway_reached: bool,
+    },
     /// `Reconnect` accepted: the parked link makes one new attempt.
     Reconnecting,
     /// `SubscribeConversation` accepted; one `Conversation` follows, then one per change.
@@ -343,22 +524,134 @@ pub enum IpcResponse {
     CaptureEnded,
     TextAccepted,
     TextRefused(TextRefusal),
-    /// `CancelTurn` handled: `cancel` sent if a turn or a wait was open, audio stopped.
+    /// `CancelTurn` handled: `cancel` sent if a turn of the open conversation may run.
     TurnCancelSent,
-    /// `TurnVisible` recorded.
-    TurnVisibleNoted,
+    /// `CancelTurn` with a conversation open but no link to the gateway: nothing was sent.
+    TurnCancelNotReady,
+    /// `ListConversations` accepted; one `Conversations` follows, then one per change.
+    ListSubscribed,
+    /// Pushed WITHOUT a request after `ListConversations`: the latest list (watch, no backlog).
+    Conversations(Vec<ConversationSummary>),
+    /// `OpenConversation` / `NewConversation` handled.
+    ConversationOpened,
     /// Answer to `RequestMicPermission` (after the system prompt, if one was shown).
     MicPermission(crate::audio::MicPermission),
+    /// `Withdraw` handled: the message goes (its `withdrawn` event removes it from the view) or
+    /// it had already started (nothing changes).
+    Withdrawn,
+    /// Answer to `LoadOlder`. Boxed: it can be large and the enum stays small.
+    OlderPage(Box<OlderPage>),
+    /// `SetNotifyDevice` accepted by the gateway.
+    NotifyDeviceSet,
+    /// A v7 action (`Withdraw`, `LoadOlder`, `SetNotifyDevice`, `NewConversation` with an
+    /// agent) was not done.
+    ActionRefused(ActionRefusal),
+    /// `Listen` accepted: `ConversationView::listen` follows it.
+    ListenStarted,
+    /// `StopListening` handled.
+    ListenStopped,
+    /// `WatchSystemState` accepted: `on` is what the connection asked.
+    SystemStateWatch {
+        on: bool,
+    },
+    /// Pushed WITHOUT a request while this connection watches the state (v9): each read.
+    SystemState(SystemStateUpdate),
 }
 
 /// IPC protocol version spoken by this build. 2 = S1 (subscribe, discover, pair, unpair);
-/// 3 = reconnect; 4 = conversation (S2).
-pub const IPC_VERSION: u32 = 4;
+/// 3 = reconnect; 4 = conversation (S2); 5 = account (login/logout, `GatewayInfo::user`;
+/// pair/unpair removed); 6 = the conversations over `/events` (list, open, new; messages and
+/// turns as separate entries; `TurnVisible`, `speaking`, `awaiting_visible` and the view's
+/// `tts` removed); 7 = writing for real («Enviar ya», «Quitar», the agent of a new
+/// conversation, older pages, this Mac as the notification device); 8 = listening to a reply on
+/// demand (`Listen`, `StopListening`, `ConversationView::listen`); 9 = the account in the
+/// status (`StatusReport::account`), the orchestrator (`StatusReport::orchestrator`,
+/// `ServiceState::Reconnecting`) and the home's state for administrators (`WatchSystemState`,
+/// `SystemStateWatch`, `SystemState`).
+pub const IPC_VERSION: u32 = 9;
+
+/// Why a v7 action was not done. One sentence each in the UI.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ActionRefusal {
+    /// The agent is not one of `ConversationView::agents` (or the gateway said
+    /// `agent_not_permitted` / `agent_not_available`).
+    AgentNotAllowed,
+    /// No link, nothing open, or the gateway did not answer.
+    NotReady,
+    /// The agent is busy with other calls: try again.
+    Busy,
+    /// The account may read but not write conversations (v9: or, for `WatchSystemState`, is
+    /// not an administrator).
+    MissingScope,
+    /// The oldest entry shown has no history id to page from (live-only or `id: null`).
+    NoHistoryId,
+}
+
+/// Where the reply being listened to is (`ConversationView::listen`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ListenState {
+    /// Finding the reply or waiting for its first sound.
+    Loading,
+    Playing,
+    /// The gateway has no such reply (not an agent's reply, or out of its history window).
+    Unavailable,
+    /// The gateway has no voice now (TTS off or down).
+    NoVoice,
+    /// Could not be played (no link, no answer, cut before any sound): try again.
+    Failed,
+}
+
+/// The reply being listened to: its conversation and the ids of its entry there (both when
+/// known). Not tied to the open conversation: it keeps playing (and showing here) when the
+/// person opens another one, so the app can offer «Parar» from anywhere. `None` in the view =
+/// nothing is being listened to (also once it finished playing).
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ListenView {
+    pub conversation: String,
+    pub turn_id: Option<String>,
+    pub history_id: Option<String>,
+    pub state: ListenState,
+}
+
+impl ListenView {
+    pub fn new(
+        conversation: String,
+        turn_id: Option<String>,
+        history_id: Option<String>,
+        state: ListenState,
+    ) -> Self {
+        Self {
+            conversation,
+            turn_id,
+            history_id,
+            state,
+        }
+    }
+}
+
+/// One page of older history of a conversation, oldest first (`ViewEntry::Message` in state
+/// `Past` and finished `ViewEntry::Turn`s). The wire layer trims it to fit one frame (the
+/// oldest go first, and then `has_more` is set and `next` follows the oldest entry kept).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub struct OlderPage {
+    /// The conversation it belongs to (the app drops a page for another one).
+    pub conversation: String,
+    pub entries: Vec<ViewEntry>,
+    /// There is older history still.
+    pub has_more: bool,
+    /// The `before` of the page after this one (the history id of its oldest entry); `None`
+    /// when there is no more or it is unknown.
+    pub next: Option<String>,
+}
 
 // ---- conversation (IPC v4, spec S2) ------------------------------------------------------
 //
 // Everything below carries the user's content. The core answers these requests only for a
-// `PeerCheck::SameSigner` peer (like Pair), never logs the text, and every type here prints
+// `PeerCheck::SameSigner` peer (like Login), never logs the text, and every type here prints
 // sizes, not content, in `Debug`.
 
 /// Largest text a UI may send in one `SendText` (UTF-8 bytes; the core validates).
@@ -431,6 +724,9 @@ pub enum TextRefusal {
     NotReady,
     /// A take is open: end it first.
     Recording,
+    /// The account may read but not write conversations (`conversations:write` missing): the
+    /// administrator has to grant it. Never retried on its own.
+    MissingScope,
 }
 
 /// A gateway service as the agent last heard about it (`ready.live_capabilities` + `status`).
@@ -442,6 +738,8 @@ pub enum ServiceState {
     Up,
     Degraded,
     Down,
+    /// The gateway is retrying it right now (v9; only the orchestrator shows it).
+    Reconnecting,
 }
 
 /// What the person is doing, as the core sees it.
@@ -504,29 +802,18 @@ pub enum TurnOutcome {
     Closed,
 }
 
-/// Whether the reply was heard.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-#[non_exhaustive]
-pub enum TurnAudio {
-    /// No audio (yet, or the turn had none).
-    #[default]
-    None,
-    Played,
-    /// Audio arrived but was not played (nobody confirmed the turn was on screen): text only.
-    Muted,
-}
-
-/// One turn of the conversation. Built by the core; fields are public so it can fill a
-/// `default()` value (the struct is `non_exhaustive`).
+/// One turn of the agent (v6: the person's message is its own [`MessageView`]). Built by the
+/// core; fields are public so it can fill a `default()` value (the struct is `non_exhaustive`).
 #[derive(Clone, PartialEq, Eq, Default)]
 #[non_exhaustive]
 pub struct TurnView {
+    /// Empty for a turn from history.
     pub turn_id: String,
-    /// The gateway conversation this turn ran in (a change = a new day); `None` when unknown.
-    pub conversation: Option<String>,
     pub source: TurnSource,
-    /// What I typed or said (empty for a push).
-    pub mine: String,
+    /// The device that started it (a person's turn), as the gateway names it.
+    pub by_name: Option<String>,
+    /// Started from this device.
+    pub by_self: bool,
     /// Fogar's reply so far.
     pub reply: String,
     /// Current progress while no text is arriving; `None` once tokens flow or the turn ended.
@@ -536,7 +823,8 @@ pub struct TurnView {
     pub outcome: Option<TurnOutcome>,
     /// The gateway's stable code when `outcome` is `Error`.
     pub error_code: Option<String>,
-    pub audio: TurnAudio,
+    /// The history id of a turn that came from history (the app matches entries by it).
+    pub history_id: Option<String>,
 }
 
 impl std::fmt::Debug for TurnView {
@@ -544,11 +832,90 @@ impl std::fmt::Debug for TurnView {
         f.debug_struct("TurnView")
             .field("turn_id", &self.turn_id)
             .field("source", &self.source)
-            .field("mine_bytes", &self.mine.len())
+            .field("by_name_bytes", &self.by_name.as_ref().map(String::len))
+            .field("by_self", &self.by_self)
             .field("reply_bytes", &self.reply.len())
             .field("progress", &self.progress)
             .field("outcome", &self.outcome)
-            .field("audio", &self.audio)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Where a person's message is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum MessageState {
+    /// Waiting behind a running turn.
+    Pending,
+    /// Reached the agent.
+    #[default]
+    Delivered,
+    /// From history.
+    Past,
+    /// Our send failed (`MessageView::error_code` says why). Code `unknown`: no answer in
+    /// time, it may have reached the gateway; any other code: it did not.
+    Failed,
+}
+
+/// A person's message (this device's or another's).
+#[derive(Clone, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub struct MessageView {
+    /// The gateway's id of a live message; empty for history and failures.
+    pub id: String,
+    pub text: String,
+    /// Sent from this device.
+    pub mine: bool,
+    /// The sending device's name when another device sent it.
+    pub from_name: Option<String>,
+    pub state: MessageState,
+    pub error_code: Option<String>,
+    /// The history id of a message that came from history (the app matches entries by it).
+    pub history_id: Option<String>,
+}
+
+impl std::fmt::Debug for MessageView {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MessageView")
+            .field("id", &self.id)
+            .field("text_bytes", &self.text.len())
+            .field("mine", &self.mine)
+            .field("from_name_bytes", &self.from_name.as_ref().map(String::len))
+            .field("state", &self.state)
+            .field("error_code", &self.error_code)
+            .finish()
+    }
+}
+
+/// One line of the conversation, oldest first.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ViewEntry {
+    Message(MessageView),
+    Turn(TurnView),
+}
+
+/// One conversation of the list. `Debug` hides the title (derived from user text).
+#[derive(Clone, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub struct ConversationSummary {
+    pub id: String,
+    pub title: Option<String>,
+    /// Private to one person, else the home's.
+    pub private: bool,
+    /// As the gateway gave it (ISO 8601); `None` when it never had a turn.
+    pub last_turn_at: Option<String>,
+    /// A turn runs in it now (any device): «en marcha».
+    pub running: bool,
+}
+
+impl std::fmt::Debug for ConversationSummary {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ConversationSummary")
+            .field("id", &self.id)
+            .field("title_bytes", &self.title.as_ref().map(String::len))
+            .field("private", &self.private)
+            .field("running", &self.running)
             .finish_non_exhaustive()
     }
 }
@@ -558,37 +925,56 @@ impl std::fmt::Debug for TurnView {
 #[derive(Clone, PartialEq, Eq, Default)]
 #[non_exhaustive]
 pub struct ConversationView {
+    /// The open conversation; `None` = nothing open (the next text starts one).
+    pub id: Option<String>,
     pub activity: UserActivity,
     /// The live `transcription_partial` while recording.
     pub live: String,
     /// The transcript waiting for review in the text box.
     pub draft: Option<String>,
-    /// Oldest first, at most `CONVERSATION_MAX_TURNS`.
-    pub turns: Vec<TurnView>,
-    /// Audio is playing now.
-    pub speaking: bool,
-    /// A turn whose audio waits for `TurnVisible` before it may play.
-    pub awaiting_visible: Option<String>,
+    /// Oldest first, bounded by `CONVERSATION_MAX_TURNS` exchanges and
+    /// `CONVERSATION_MAX_TEXT_BYTES` of text.
+    pub entries: Vec<ViewEntry>,
     pub mic: crate::audio::MicPermission,
     pub transcriber: ServiceState,
-    pub tts: ServiceState,
     pub notice: Option<Notice>,
+    /// The account lacks `conversations:write`: it can read, not send.
+    pub read_only: bool,
+    /// The agents a new conversation may use (`GET /conversations/agents`); empty = unknown.
+    pub agents: Vec<String>,
+    /// The one used when none is chosen; `None` = unknown, or the gateway's default is not
+    /// allowed for this device (one must be chosen).
+    pub default_agent: Option<String>,
+    /// This Mac is (`Some(true)`) or is not the person's notification device; `None` = unknown
+    /// (not signed in, offline, `/auth/me` not read yet).
+    pub notify_device: Option<bool>,
+    /// The open conversation has older history to load (`LoadOlder`).
+    pub has_older: bool,
+    /// The history id of the oldest history entry in `entries` (opaque to the app): where
+    /// paging starts. `None` = none has one (`LoadOlder` is refused `NoHistoryId`).
+    pub older_from: Option<String>,
+    /// The reply being listened to (v8), in any conversation (not only `id`); `None` = none.
+    pub listen: Option<ListenView>,
 }
 
 impl std::fmt::Debug for ConversationView {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ConversationView")
+            .field("id", &self.id)
             .field("activity", &self.activity)
             .field("live_bytes", &self.live.len())
             .field("draft_bytes", &self.draft.as_ref().map(String::len))
-            .field("turns", &self.turns)
-            .field("speaking", &self.speaking)
-            .field("awaiting_visible", &self.awaiting_visible)
+            .field("entries", &self.entries)
             .field("mic", &self.mic)
             .field("transcriber", &self.transcriber)
-            .field("tts", &self.tts)
             .field("notice", &self.notice)
-            .finish()
+            .field("read_only", &self.read_only)
+            .field("agents", &self.agents.len())
+            .field("notify_device", &self.notify_device)
+            .field("has_older", &self.has_older)
+            .field("older_from", &self.older_from)
+            .field("listen", &self.listen)
+            .finish_non_exhaustive()
     }
 }
 
@@ -627,19 +1013,27 @@ mod tests {
     use super::*;
 
     #[test]
-    fn pair_code_accepts_what_people_paste() {
-        for ok in ["482913", "482 913", "482-913", "482\u{a0}913", " 482913\t"] {
-            assert_eq!(
-                PairCode::parse(ok)
-                    .map(|c| c.digits().to_owned())
-                    .as_deref(),
-                Some("482913"),
-                "{ok:?}"
-            );
+    fn password_parse_bounds_and_redacts() {
+        assert!(Password::parse("").is_none());
+        assert!(Password::parse(&"a".repeat(PASSWORD_MAX_BYTES + 1)).is_none());
+        // Bytes, not characters: 513 two-byte chars are over the cap.
+        assert!(Password::parse(&"ñ".repeat(513)).is_none());
+        for ok in [
+            " ",
+            " espacios \"y\" \\ ",
+            "x",
+            &"a".repeat(PASSWORD_MAX_BYTES),
+        ] {
+            let p = Password::parse(ok).unwrap_or_else(|| panic!("{ok:?}"));
+            assert_eq!(p.expose(), ok, "never trimmed or altered");
         }
-        for bad in ["48291", "4829134", "48a913", "", "４８２９１３"] {
-            assert!(PairCode::parse(bad).is_none(), "{bad:?}");
-        }
-        assert!(!format!("{:?}", PairCode::parse("482913")).contains("482913"));
+        let p = Password::parse("hunter2-secreta").unwrap();
+        assert_eq!(format!("{p:?}"), "Password(<redacted>)");
+        let r = IpcRequest::Login(Box::new(LoginForm {
+            address: "https://casa".into(),
+            username: "sito".into(),
+            password: Some(p),
+        }));
+        assert!(!format!("{r:?}").contains("hunter2"));
     }
 }

@@ -5,23 +5,25 @@
 //! |---|---|---|
 //! | `data` | engine | `ingress` |
 //! | `edge` | IPC service (+ its per-connection JoinSet) | `ingress` |
-//! | `io` | link supervisor | `egress` |
+//! | `io` | link supervisor (`/events`) | `egress` |
 //! | `ops` | liveness heartbeat | `ops` |
 //!
 //! Shutdown: (1) cancel `ingress` -> engine stops playback, IPC stops; wait `data`+`edge`
-//! (budget/4). (2) cancel `egress` -> the session sends a close frame (bounded by
-//! `close_timeout`) and the supervisor stops; wait `io` (the rest minus budget/4, so >= budget/2).
+//! (budget/4). (2) cancel `egress` -> the supervisor drops its stream (the connection closes, no
+//! handshake) and stops; wait `io` (the rest minus budget/4, so >= budget/2).
 //! (3) cancel `ops`; wait (budget/4). Each wait has its own deadline; the report says what overran.
-//! Invariant: `Config::close_timeout` < budget/2 (1 s vs 2 s for the daemon's 4 s budget).
+//! Invariant: `Config::close_timeout` < budget/2 (1 s vs 2 s for the daemon's 4 s budget), kept
+//! for the voice link of PR 5.
 
 use crate::{
+    account::Account,
     capture::CaptureGate,
     config::Config,
+    conversation::Chat,
     crashloop::BootMode,
     engine::Engine,
     heartbeat::Heartbeat,
     link::{Inbound, LinkCtx, LinkView},
-    pairing::Pairing,
     playback::PlaybackGate,
     queues,
     stats::{Health, LinkState, Stats},
@@ -30,7 +32,7 @@ use crate::{
 use fogar_ports::{
     audio::{AudioSink, AudioSource},
     clock::Clock,
-    gateway::{Frame, GatewayAddr, GatewayLink},
+    gateway::{GatewayAddr, GatewayLink},
     gateway_http::{GatewayHttp, HttpCall, HttpError, HttpReply},
     ipc::{
         ConversationView, IpcCaps, IpcConn, IpcError, IpcRequest, IpcResponse, IpcServer,
@@ -49,10 +51,13 @@ use tokio_util::{sync::CancellationToken, task::TaskTracker};
 #[allow(missing_debug_implementations)] // holds trait objects without Debug
 pub struct AgentPorts<C, L, I, H = NoHttp, T = NoTailnet> {
     pub clock: Arc<C>,
+    /// The voice WebSocket: one `/speech/dictation` per take (S4 PR 5b; the chat goes over
+    /// `http`).
     pub link: L,
     /// `None` = no local UI socket on this platform/build.
     pub ipc: Option<I>,
-    /// Discovery and pairing (`/.well-known`, `POST /pair`); used by the IPC service only.
+    /// The gateway over HTTP: discovery and the account (IPC service), and the chat link
+    /// (`GET /events`).
     pub http: H,
     /// Tailnet peers for discovery; `NoTailnet` where there is no adapter.
     pub tailnet: T,
@@ -71,8 +76,15 @@ pub struct HealthProbe {
     pub(crate) boot_mode: &'static str,
     /// The conversation view the engine publishes (also the voice state for `StatusReport`).
     pub(crate) conversation: watch::Receiver<ConversationView>,
+    /// The conversation list as the UI draws it (IPC v6 `Conversations`).
+    pub(crate) list: watch::Receiver<Vec<fogar_ports::ipc::ConversationSummary>>,
+    /// The account and OpenClaw for the status report (IPC v9).
+    pub(crate) status: watch::Receiver<crate::engine::EngineStatus>,
+    /// The home's state reads, for the connections that watch them (IPC v9).
+    pub(crate) system: watch::Receiver<crate::engine::SystemStateFeed>,
+    /// The conversation store: the list and the open conversation (for tests).
+    chat: watch::Receiver<Chat>,
     probe_caps: Option<ProbeCaps>,
-    out_tx: mpsc::WeakSender<Frame>,
     in_tx: mpsc::WeakSender<Inbound>,
 }
 
@@ -84,7 +96,6 @@ impl HealthProbe {
             last_close: v.last_close,
             stats: self.stats.snapshot(),
             boot_mode: self.boot_mode,
-            out_queue_len: queue_len(&self.out_tx),
             in_queue_len: queue_len(&self.in_tx),
         }
     }
@@ -94,8 +105,26 @@ impl HealthProbe {
         self.conversation.borrow().clone()
     }
 
+    /// Latest conversation store (the list, the open conversation).
+    pub fn chat(&self) -> Chat {
+        self.chat.borrow().clone()
+    }
+
     pub fn probe_caps(&self) -> Option<ProbeCaps> {
         self.probe_caps
+    }
+
+    /// Failed conversation REST calls so far (`Stats::rest_failures`), without a whole snapshot.
+    pub fn rest_failures(&self) -> u64 {
+        self.stats
+            .rest_failures
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Resolves when the conversation view changes; `false` once the engine is gone (cancel-safe;
+    /// for the composition root's log of failed calls).
+    pub async fn conversation_changed(&mut self) -> bool {
+        self.conversation.changed().await.is_ok()
     }
 
     /// Resolves when the link state satisfies `pred` (cancel-safe; for the composition root's
@@ -144,6 +173,9 @@ pub struct Agent<C> {
     health: HealthProbe,
     heartbeat: Arc<Heartbeat>,
     view_tx: watch::Sender<LinkView>,
+    /// In-crate tests drive engine commands directly.
+    #[cfg(test)]
+    pub(crate) cmds: mpsc::Sender<crate::engine::Command>,
 }
 
 impl<C: Clock> Agent<C> {
@@ -162,21 +194,35 @@ impl<C: Clock> Agent<C> {
             last_close: None,
             gateway: None,
         });
-        // Pairing generation (`queues`: watch, coalescing): IPC pair/unpair -> link.
-        let (pairing_tx, pairing_rx) = watch::channel(());
+        // Account generation (`queues`: watch, coalescing): IPC login/logout -> link.
+        let (account_tx, account_rx) = watch::channel(());
         // IPC reconnect -> parked link (`queues`: watch, coalescing).
         let (reconnect_tx, reconnect_rx) = watch::channel(());
-        let (out_tx, out_rx) = mpsc::channel::<Frame>(queues::OUTBOUND);
+        // This Mac is the notification device -> `/events?audio=1` (`queues`: watch, coalescing).
+        let (audio_tx, audio_rx) = watch::channel(None);
         let (in_tx, in_rx) = mpsc::channel::<Inbound>(queues::INBOUND);
         let (cmd_tx, cmd_rx) = mpsc::channel(queues::ENGINE_COMMANDS);
+        #[cfg(test)]
+        let cmds = cmd_tx.clone();
         let (conv_tx, conv_rx) = watch::channel(ConversationView::default());
+        // The conversation store (`queues`: watch, coalescing).
+        let (chat_tx, chat_rx) = watch::channel(Chat::default());
+        // The list as the UI draws it (`queues`: watch, coalescing).
+        let (list_tx, list_rx) = watch::channel(Vec::new());
+        // The account and OpenClaw (`queues`: watch, coalescing).
+        let (status_tx, status_rx) = watch::channel(crate::engine::EngineStatus::default());
+        // The home's state reads (`queues`: watch, coalescing, numbered).
+        let (system_tx, system_rx) = watch::channel((0, None));
         let health = HealthProbe {
             stats: stats.clone(),
             view: view_rx,
             boot_mode: boot.label(),
             conversation: conv_rx,
+            list: list_rx,
+            status: status_rx,
+            system: system_rx,
+            chat: chat_rx,
             probe_caps: ports.probe.as_ref().map(|p| p.capabilities()),
-            out_tx: out_tx.downgrade(),
             in_tx: in_tx.downgrade(),
         };
         let root = CancellationToken::new();
@@ -191,14 +237,21 @@ impl<C: Clock> Agent<C> {
         );
         let heartbeat = Arc::new(Heartbeat::new(ms(&*ports.clock)));
 
+        let http = Arc::new(ports.http);
         let engine = Engine {
             clock: ports.clock.clone(),
             cfg: cfg.clone(),
             stats: stats.clone(),
-            out_tx,
+            http: http.clone(),
+            link: Arc::new(ports.link),
             in_rx,
             cmd_rx,
             conv: conv_tx,
+            chat: chat_tx,
+            list: list_tx,
+            audio: audio_tx.clone(),
+            status: status_tx,
+            system: system_tx,
         };
         // The microphone goes straight to the consent gate: the engine never holds it.
         let capture = CaptureGate::new(ports.audio_in, &cfg, stats.clone());
@@ -208,30 +261,33 @@ impl<C: Clock> Agent<C> {
 
         let link = LinkCtx {
             clock: ports.clock.clone(),
-            link: ports.link,
+            http: http.clone(),
             secrets: ports.secrets.clone(),
             random: ports.random,
             cfg: cfg.clone(),
             stats: stats.clone(),
             view: view_tx.clone(),
             budget: queues::ByteBudget::new(queues::INBOUND_BYTES),
-            pairing: pairing_rx,
-            _pairing_keep: pairing_tx.clone(),
+            account: account_rx,
+            _account_keep: account_tx.clone(),
             reconnect: reconnect_rx,
             _reconnect_keep: reconnect_tx.clone(),
+            audio: audio_rx,
+            _audio_keep: audio_tx,
         };
-        io.spawn(link.run(out_rx, in_tx, egress.clone()));
+        io.spawn(link.run(in_tx, egress.clone()));
 
         if let Some(server) = ports.ipc {
-            let pairing = Pairing {
+            let account = Account {
                 clock: ports.clock.clone(),
-                http: Arc::new(ports.http),
+                http,
                 tailnet: Arc::new(ports.tailnet),
                 secrets: ports.secrets,
                 cfg: cfg.clone(),
-                changed: pairing_tx,
+                stats: stats.clone(),
+                changed: account_tx,
                 reconnect: reconnect_tx,
-                lock: Arc::new(Semaphore::new(queues::PAIRING)),
+                lock: Arc::new(Semaphore::new(queues::ACCOUNT)),
             };
             edge.spawn(crate::ipc::run(
                 server,
@@ -242,8 +298,9 @@ impl<C: Clock> Agent<C> {
                     idle_timeout: cfg.ipc_idle_timeout,
                     pair_from_uid_only_peers: cfg.pair_from_uid_only_peers,
                     permission_wait: cfg.mic_permission_wait,
+                    rest_wait: cfg.write_timeout + cfg.http_timeout,
                 },
-                pairing,
+                account,
                 cmd_tx,
                 ingress.clone(),
             ));
@@ -271,6 +328,8 @@ impl<C: Clock> Agent<C> {
             health,
             heartbeat,
             view_tx,
+            #[cfg(test)]
+            cmds,
         }
     }
 
@@ -293,7 +352,7 @@ impl<C: Clock> Agent<C> {
         self.view_tx
             .send_modify(|v| v.state = LinkState::ShuttingDown);
         // Phase split (review code#2): ingress and ops get a quarter each; egress gets the
-        // rest (>= half), because it contains the WebSocket close handshake, bounded by
+        // rest (>= half), room for PR 5's WebSocket close handshake, bounded by
         // `Config::close_timeout` (1 s default) so a hung peer still fits the budget.
         let started = self.clock.now();
         let quarter = budget / 4;
@@ -345,6 +404,34 @@ async fn beat<C: Clock>(
     }
 }
 
+/// In-crate tests: the agent over in-memory fakes (the ports are handed over here only, archtest
+/// R11/R12).
+#[cfg(test)]
+pub(crate) fn start_for_test(
+    http: fogar_testkit::FakeGatewayHttp,
+    secrets: Arc<dyn SecretStore>,
+    mic: fogar_testkit::FakeMic,
+    speaker: fogar_testkit::FakeSpeaker,
+) -> Agent<fogar_testkit::TestClock> {
+    let ports: AgentPorts<_, _, NoIpc, _, NoTailnet> = AgentPorts {
+        clock: Arc::new(fogar_testkit::TestClock::new()),
+        // The dictation's key is the account's (`"k"` in the engine tests).
+        link: fogar_testkit::FakeGatewayLink::new(fogar_testkit::MockConfig {
+            client_key: "k".into(),
+            ..fogar_testkit::MockConfig::default()
+        }),
+        ipc: None,
+        http,
+        tailnet: NoTailnet,
+        secrets,
+        random: Arc::new(fogar_testkit::SeededRandom::new(7)),
+        audio_in: Arc::new(mic),
+        audio_out: Arc::new(speaker),
+        probe: None,
+    };
+    Agent::start(ports, Config::default(), BootMode::Normal)
+}
+
 /// For builds without a local UI socket: `accept` never resolves.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct NoIpc;
@@ -380,26 +467,37 @@ impl TailnetPeers for NoTailnet {
     fn capabilities(&self) -> fogar_ports::Support {
         fogar_ports::Support::Unsupported
     }
-    async fn peers(&self) -> Result<Vec<std::net::IpAddr>, TailnetError> {
+    async fn peers(&self) -> Result<Vec<fogar_ports::tailnet::TailnetPeer>, TailnetError> {
         Err(TailnetError::Unavailable)
     }
 }
 
 /// For builds without the HTTP adapter yet: nothing ever answers (discovery finds nothing,
-/// pairing fails with `Unreachable`).
+/// sign-in fails with `Unreachable`).
 #[derive(Debug, Clone, Copy, Default)]
 pub struct NoHttp;
 
 impl GatewayHttp for NoHttp {
-    async fn get(&self, _addr: &GatewayAddr, _call: HttpCall) -> Result<HttpReply, HttpError> {
-        Err(HttpError::Unreachable)
-    }
-    async fn post_json(
+    async fn request(
         &self,
         _addr: &GatewayAddr,
-        _call: HttpCall,
-        _body: secrecy::zeroize::Zeroizing<Vec<u8>>,
+        _call: &HttpCall,
+        _token: Option<&secrecy::SecretString>,
+        _body: Option<secrecy::zeroize::Zeroizing<Vec<u8>>>,
     ) -> Result<HttpReply, HttpError> {
+        Err(HttpError::Unreachable)
+    }
+
+    type Body = std::convert::Infallible;
+
+    async fn open_stream(
+        &self,
+        _addr: &GatewayAddr,
+        _call: &HttpCall,
+        _token: &secrecy::SecretString,
+        _last_event_id: Option<&str>,
+        _body: Option<secrecy::zeroize::Zeroizing<Vec<u8>>>,
+    ) -> Result<fogar_ports::gateway_http::StreamReply<Self::Body>, HttpError> {
         Err(HttpError::Unreachable)
     }
 }

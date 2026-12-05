@@ -1,10 +1,10 @@
 //! Local UI service over the IpcServer port (ADR-0002): version handshake, status, status
-//! subscription, discovery and pairing. Connections live in a JoinSet drained in the same loop
-//! and aborted on shutdown.
+//! subscription, discovery and the account (login/logout). Connections live in a JoinSet drained
+//! in the same loop and aborted on shutdown.
 //!
-//! Authorization (IPC-4): `Pair`/`Unpair` change where the user's voice goes and `Reconnect`
-//! makes the agent spend the stored key to take the conversation back from another session (any
-//! same-user process could otherwise drive the 4102 ping-pong spec §13 forbids), so they are
+//! Authorization (IPC-4): `Login`/`Logout` change where (and as whom) the user's voice goes and
+//! `Reconnect` makes the agent spend the stored token on a new attempt after a park (any same-user process
+//! could otherwise drive the reconnect loop spec §13 forbids), so they are
 //! answered only for a `PeerCheck::SameSigner` peer, unless the composition root opted in to
 //! `UidOnly` peers at compile time (`Config::pair_from_uid_only_peers`).
 //!
@@ -21,12 +21,12 @@
 //! the moment the connection closes or stops being subscribed.
 
 use crate::{
+    account::Account,
     agent::HealthProbe,
     capture::{OPEN_DEADLINE, Start},
     conversation::ID_MAX_BYTES,
     engine::Command,
     link::LinkView,
-    pairing::Pairing,
     queues::IPC_MAX_CONNS,
     stats::Stats,
     time::deadline,
@@ -35,8 +35,9 @@ use fogar_ports::{
     clock::Clock,
     gateway_http::GatewayHttp,
     ipc::{
-        CaptureGesture, CaptureRefusal, IPC_VERSION, IpcConn, IpcError, IpcRequest, IpcResponse,
-        IpcServer, PeerCheck, SEND_TEXT_MAX_BYTES, StatusReport, TextRefusal,
+        ActionRefusal, CaptureGesture, CaptureRefusal, IPC_VERSION, IpcConn, IpcError, IpcRequest,
+        IpcResponse, IpcServer, LoginForm, PeerCheck, SEND_TEXT_MAX_BYTES, ServiceState,
+        StatusReport, SystemStateError, SystemStateUpdate, TextRefusal,
     },
     tailnet::TailnetPeers,
 };
@@ -79,6 +80,9 @@ pub(crate) struct Limits {
     pub(crate) pair_from_uid_only_peers: bool,
     /// How long `RequestMicPermission` waits for the person's answer to the system prompt.
     pub(crate) permission_wait: Duration,
+    /// How long an action answered after a gateway call (withdraw, older page, notification
+    /// device) is waited for: the engine's own `http_timeout` plus room to queue.
+    pub(crate) rest_wait: Duration,
 }
 
 pub(crate) async fn run<C: Clock, S: IpcServer, H: GatewayHttp, T: TailnetPeers>(
@@ -86,7 +90,7 @@ pub(crate) async fn run<C: Clock, S: IpcServer, H: GatewayHttp, T: TailnetPeers>
     clock: Arc<C>,
     health: HealthProbe,
     limits: Limits,
-    pairing: Pairing<C, H, T>,
+    account: Account<C, H, T>,
     cmds: mpsc::Sender<Command>,
     ingress: CancellationToken,
 ) {
@@ -100,7 +104,7 @@ pub(crate) async fn run<C: Clock, S: IpcServer, H: GatewayHttp, T: TailnetPeers>
             Some(_) = conns.join_next(), if !conns.is_empty() => {}
             r = server.accept(), if conns.len() < IPC_MAX_CONNS => match r {
                 Ok((peer, conn)) => {
-                    // Per connection, as verified by the adapter (gates Pair/Unpair, IPC-4).
+                    // Per connection, as verified by the adapter (gates Login/Logout, IPC-4).
                     let peer_check = peer.check();
                     fail_delay = Duration::from_millis(250);
                     Stats::inc(&health.stats.ipc_connections);
@@ -109,7 +113,7 @@ pub(crate) async fn run<C: Clock, S: IpcServer, H: GatewayHttp, T: TailnetPeers>
                         clock: clock.clone(),
                         health: health.clone(),
                         limits,
-                        pairing: pairing.clone(),
+                        account: account.clone(),
                         cmds: cmds.clone(),
                         peer_check,
                         cancel: ingress.child_token(),
@@ -134,7 +138,7 @@ struct Conn<K, C, H, T> {
     clock: Arc<C>,
     health: HealthProbe,
     limits: Limits,
-    pairing: Pairing<C, H, T>,
+    account: Account<C, H, T>,
     cmds: mpsc::Sender<Command>,
     peer_check: PeerCheck,
     cancel: CancellationToken,
@@ -142,9 +146,13 @@ struct Conn<K, C, H, T> {
 
 fn report(health: &HealthProbe, v: &LinkView, peer_check: PeerCheck) -> StatusReport {
     let s = health.stats.snapshot();
-    let (transcriber, tts) = {
+    let (transcriber, read_only) = {
         let c = health.conversation.borrow();
-        (c.transcriber, c.tts)
+        (c.transcriber, c.read_only)
+    };
+    let (account, orchestrator) = {
+        let e = health.status.borrow();
+        (e.account.clone(), e.orchestrator)
     };
     StatusReport::new(
         v.state.label().to_owned(),
@@ -155,7 +163,12 @@ fn report(health: &HealthProbe, v: &LinkView, peer_check: PeerCheck) -> StatusRe
         health.boot_mode.to_owned(),
         peer_check,
     )
-    .with_voice(transcriber, tts)
+    // No TTS is heard of over `/events` (PR 5 brings the voice back).
+    .with_voice(transcriber, ServiceState::Unknown)
+    .with_read_only(read_only)
+    // Who is signed in is for the signed app only, like the conversation (IPC-4).
+    .with_account(account.filter(|_| peer_check == PeerCheck::SameSigner))
+    .with_orchestrator(orchestrator)
 }
 
 impl<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers> Conn<K, C, H, T> {
@@ -212,6 +225,23 @@ async fn ask<C: Clock, R>(
     answer
 }
 
+/// What to push for the latest read of the home's state (a watch: only the last value is
+/// seen). The engine drops the owner of every watcher BEFORE it publishes `Forbidden`, so a
+/// closed owner means this watch was stopped, whatever a later read says (another account's
+/// state must never reach this connection): it is told `Forbidden` and the owner is released.
+fn system_push(
+    owner: &mut Option<oneshot::Sender<Infallible>>,
+    latest: Option<SystemStateUpdate>,
+) -> Option<SystemStateUpdate> {
+    let forbidden = SystemStateUpdate::Failed(SystemStateError::Forbidden);
+    let latest = latest?;
+    if latest == forbidden || owner.as_ref().is_some_and(oneshot::Sender::is_closed) {
+        *owner = None;
+        return Some(forbidden);
+    }
+    Some(latest)
+}
+
 /// The engine could not take the command now (full queue or no answer in time).
 const BUSY: IpcResponse = IpcResponse::Refused {
     reason: "engine busy",
@@ -253,14 +283,24 @@ async fn recv_within<C: Clock, K: IpcConn>(
 async fn serve<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers>(mut c: Conn<K, C, H, T>) {
     let mut view = c.health.view.clone();
     let mut conv = c.health.conversation.clone();
+    let mut list = c.health.list.clone();
+    let mut engine_status = c.health.status.clone();
+    let mut system = c.health.system.clone();
+    // Sending half of this connection's watch of the home's state (v9): dropping it (off, the
+    // connection closes, a `Forbidden` read) takes this connection out of the reads.
+    let mut system_owner: Option<oneshot::Sender<Infallible>> = None;
     let mut subscribed = false;
     let mut conv_subscribed = false;
+    let mut list_subscribed = false;
     // A peer that said another version is told ours, then refused (it must not guess).
     let mut version_ok = true;
     let mut last_pushed: Option<StatusReport> = None;
     // Sending half of the owner channel of the take this connection opened: dropping it (the
     // connection closes, or stops being subscribed) ends that take with `Discard`.
     let mut take_owner: Option<oneshot::Sender<Infallible>> = None;
+    // The listen this connection asked for stops when the connection goes (or asks again).
+    // Held only for its drop (`_`: never read).
+    let mut _listen_owner: Option<oneshot::Sender<Infallible>> = None;
     // A request read while this connection waited for its `CaptureStart` answer (review F1:
     // that wait also watches for the peer leaving); served next.
     let mut pipelined: Option<IpcRequest> = None;
@@ -273,7 +313,7 @@ async fn serve<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers>(mut c: Con
                 () = c.cancel.cancelled() => return,
                 // Requests BEFORE pushes (review M2): a dense token stream must never starve a
                 // CancelTurn/SendText on a subscribed connection.
-                r = recv_within(&*c.clock, &mut c.conn, (!subscribed && !conv_subscribed).then_some(c.limits.idle_timeout)) => match r {
+                r = recv_within(&*c.clock, &mut c.conn, (!subscribed && !conv_subscribed && !list_subscribed).then_some(c.limits.idle_timeout)) => match r {
                     Some(Ok(Some(req))) => req,
                     // Idle, peer gone or a bad frame: close the connection (dropping it).
                     None | Some(Ok(None) | Err(_)) => return,
@@ -300,15 +340,15 @@ async fn serve<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers>(mut c: Con
                     let (latest, voice) = {
                         let v = conv.borrow_and_update();
                         // Status only: mark seen, no copy of the view.
-                        (conv_subscribed.then(|| v.clone()), (v.transcriber, v.tts))
+                        (conv_subscribed.then(|| v.clone()), (v.transcriber, v.read_only))
                     };
                     if let Some(latest) = latest
                         && !c.send(IpcResponse::Conversation(latest)).await
                     {
                         return;
                     }
-                    // Only a voice change rebuilds the status report (tokens alone never do).
-                    let pushed_voice = last_pushed.as_ref().map(|r| (r.transcriber, r.tts));
+                    // Only a change of what the status shows rebuilds it (tokens never do).
+                    let pushed_voice = last_pushed.as_ref().map(|r| (r.transcriber, r.read_only));
                     if subscribed && pushed_voice != Some(voice) {
                         let rep = report(&c.health, &view.borrow(), c.peer_check);
                         if last_pushed.as_ref() != Some(&rep) {
@@ -320,6 +360,44 @@ async fn serve<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers>(mut c: Con
                     }
                     continue;
                 }
+                // The account and OpenClaw inside the status report (v9).
+                r = engine_status.changed(), if subscribed => {
+                    if r.is_err() {
+                        return;
+                    }
+                    engine_status.borrow_and_update();
+                    let rep = report(&c.health, &view.borrow(), c.peer_check);
+                    if last_pushed.as_ref() != Some(&rep) {
+                        if !c.send(IpcResponse::Event(rep.clone())).await {
+                            return;
+                        }
+                        last_pushed = Some(rep);
+                    }
+                    continue;
+                }
+                // Each read of the home's state, while this connection watches it.
+                r = system.changed(), if system_owner.is_some() => {
+                    if r.is_err() {
+                        return;
+                    }
+                    let latest = system.borrow_and_update().1.clone();
+                    let Some(update) = system_push(&mut system_owner, latest) else { continue };
+                    if !c.send(IpcResponse::SystemState(update)).await {
+                        return;
+                    }
+                    continue;
+                }
+                // The list (its own watch: tokens never wake this branch).
+                r = list.changed(), if list_subscribed => {
+                    if r.is_err() {
+                        return;
+                    }
+                    let latest = list.borrow_and_update().clone();
+                    if !c.send(IpcResponse::Conversations(latest)).await {
+                        return;
+                    }
+                    continue;
+                }
             }
         };
         let resp = match req {
@@ -328,8 +406,13 @@ async fn serve<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers>(mut c: Con
                 // A peer speaking another version gets no more pushes either.
                 subscribed &= version_ok;
                 conv_subscribed &= version_ok;
+                list_subscribed &= version_ok;
                 if !conv_subscribed {
                     take_owner = None;
+                    _listen_owner = None;
+                }
+                if !version_ok {
+                    system_owner = None;
                 }
                 IpcResponse::Hello {
                     version: IPC_VERSION,
@@ -355,8 +438,16 @@ async fn serve<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers>(mut c: Con
             | IpcRequest::CancelTurn
             | IpcRequest::CaptureStart { .. }
             | IpcRequest::CaptureEnd { .. }
-            | IpcRequest::TurnVisible { .. }
             | IpcRequest::RequestMicPermission
+            | IpcRequest::ListConversations
+            | IpcRequest::OpenConversation { .. }
+            | IpcRequest::NewConversation { .. }
+            | IpcRequest::Withdraw { .. }
+            | IpcRequest::LoadOlder { .. }
+            | IpcRequest::SetNotifyDevice { .. }
+            | IpcRequest::Listen { .. }
+            | IpcRequest::StopListening
+            | IpcRequest::WatchSystemState { .. }
                 if c.peer_check != PeerCheck::SameSigner =>
             {
                 IpcResponse::Refused {
@@ -373,47 +464,168 @@ async fn serve<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers>(mut c: Con
             // `TextAccepted` / `TurnCancelSent` mean "accepted by the agent", NOT "delivered to
             // the gateway": the conversation view carries the real outcome (an uplink failure
             // ends the turn there as `Error` / `Interrupted`).
-            IpcRequest::SendText { text } => match check_text(&text.0) {
+            IpcRequest::SetNotifyDevice { on } => {
+                let within = c.limits.rest_wait;
+                match c.ask_within(within, |tx| Command::SetNotify(on, tx)).await {
+                    Some(Ok(())) => IpcResponse::NotifyDeviceSet,
+                    Some(Err(r)) => IpcResponse::ActionRefused(r),
+                    None => BUSY,
+                }
+            }
+            IpcRequest::LoadOlder { before } => {
+                let within = c.limits.rest_wait;
+                match c
+                    .ask_within(within, |tx| Command::LoadOlder(before, tx))
+                    .await
+                {
+                    Some(Ok(page)) => IpcResponse::OlderPage(page),
+                    Some(Err(r)) => IpcResponse::ActionRefused(r),
+                    None => BUSY,
+                }
+            }
+            // Sound only for the app that shows the conversation.
+            IpcRequest::Listen { .. } if !conv_subscribed => {
+                IpcResponse::ActionRefused(ActionRefusal::NotReady)
+            }
+            IpcRequest::Listen {
+                conversation,
+                turn_id,
+                history_id,
+            } => {
+                let (owner_tx, owner) = oneshot::channel::<Infallible>();
+                // Swapped only once accepted: a refused Listen leaves the one playing alone.
+                match c
+                    .ask(|reply| Command::Listen {
+                        conversation,
+                        turn_id,
+                        history_id,
+                        owner,
+                        reply,
+                    })
+                    .await
+                {
+                    Some(Ok(())) => {
+                        _listen_owner = Some(owner_tx);
+                        IpcResponse::ListenStarted
+                    }
+                    Some(Err(r)) => IpcResponse::ActionRefused(r),
+                    None => BUSY,
+                }
+            }
+            IpcRequest::StopListening => match c.ask(Command::StopListening).await {
+                Some(()) => IpcResponse::ListenStopped,
+                None => BUSY,
+            },
+            IpcRequest::WatchSystemState { on: false } => {
+                system_owner = None;
+                IpcResponse::SystemStateWatch { on: false }
+            }
+            // Already watching: nothing to ask.
+            IpcRequest::WatchSystemState { on: true }
+                if system_owner.as_ref().is_some_and(|o| !o.is_closed()) =>
+            {
+                IpcResponse::SystemStateWatch { on: true }
+            }
+            IpcRequest::WatchSystemState { on: true } => {
+                let (owner_tx, owner) = oneshot::channel::<Infallible>();
+                // Only reads from now on (a `Forbidden` of before must not stop this watch);
+                // marked before asking, so the first read is never missed.
+                system.borrow_and_update();
+                match c
+                    .ask(|reply| Command::WatchSystemState { owner, reply })
+                    .await
+                {
+                    Some(Ok(())) => {
+                        system_owner = Some(owner_tx);
+                        IpcResponse::SystemStateWatch { on: true }
+                    }
+                    Some(Err(r)) => IpcResponse::ActionRefused(r),
+                    None => BUSY,
+                }
+            }
+            IpcRequest::Withdraw { message_id } => {
+                let within = c.limits.rest_wait;
+                match c
+                    .ask_within(within, |tx| Command::Withdraw(message_id, tx))
+                    .await
+                {
+                    Some(Ok(())) => IpcResponse::Withdrawn,
+                    Some(Err(r)) => IpcResponse::ActionRefused(r),
+                    None => BUSY,
+                }
+            }
+            IpcRequest::SendText { text, interrupt } => match check_text(&text.0) {
                 Err(r) => IpcResponse::TextRefused(r),
-                Ok(()) => match c.ask(|tx| Command::SendText(text.0, tx)).await {
+                Ok(()) => match c.ask(|tx| Command::SendText(text.0, interrupt, tx)).await {
                     Some(Ok(())) => IpcResponse::TextAccepted,
                     Some(Err(r)) => IpcResponse::TextRefused(r),
                     None => BUSY,
                 },
             },
             IpcRequest::CancelTurn => match c.ask(Command::Cancel).await {
-                Some(()) => IpcResponse::TurnCancelSent,
+                Some(true) => IpcResponse::TurnCancelSent,
+                Some(false) => IpcResponse::TurnCancelNotReady,
                 None => BUSY,
             },
-            IpcRequest::Discover => match op(&c.cancel, c.pairing.discover(c.may_pair())).await {
+            IpcRequest::ListConversations => {
+                if !c.send(IpcResponse::ListSubscribed).await {
+                    return;
+                }
+                list_subscribed = true;
+                IpcResponse::Conversations(list.borrow_and_update().clone())
+            }
+            // Never an id the list could hold (the engine checks the path shape too).
+            IpcRequest::OpenConversation { id } if id.is_empty() || id.len() > ID_MAX_BYTES => {
+                IpcResponse::Refused {
+                    reason: "unknown conversation",
+                }
+            }
+            IpcRequest::OpenConversation { id } => {
+                match c.ask(|reply| Command::Open(id, reply)).await {
+                    Some(()) => IpcResponse::ConversationOpened,
+                    None => BUSY,
+                }
+            }
+            IpcRequest::NewConversation { agent } => {
+                match c.ask(|reply| Command::New(agent, reply)).await {
+                    Some(Ok(())) => IpcResponse::ConversationOpened,
+                    Some(Err(r)) => IpcResponse::ActionRefused(r),
+                    None => BUSY,
+                }
+            }
+            IpcRequest::Discover => match op(&c.cancel, c.account.discover(c.may_pair())).await {
                 Some(found) => IpcResponse::Discovered(found),
                 None => return,
             },
-            IpcRequest::Pair { .. } | IpcRequest::Unpair | IpcRequest::Reconnect
-                if !c.may_pair() =>
-            {
+            IpcRequest::Login(_) | IpcRequest::Logout | IpcRequest::Reconnect if !c.may_pair() => {
                 IpcResponse::Refused {
                     reason: "needs the signed Fogar app",
                 }
             }
-            IpcRequest::Pair { address, code } => {
-                match op(&c.cancel, c.pairing.pair(&address, code.as_ref())).await {
-                    Some(Ok(info)) => IpcResponse::Paired(info),
-                    Some(Err(f)) => IpcResponse::PairFailed(f),
+            IpcRequest::Login(form) => {
+                let LoginForm {
+                    address,
+                    username,
+                    password,
+                } = *form;
+                let login = c.account.login(&address, &username, password.as_ref());
+                match op(&c.cancel, login).await {
+                    Some(Ok(info)) => IpcResponse::LoggedIn(Box::new(info)),
+                    Some(Err(f)) => IpcResponse::LoginFailed(f),
                     None => return,
                 }
             }
-            IpcRequest::Unpair => match op(&c.cancel, c.pairing.unpair()).await {
-                Some(Ok(())) => IpcResponse::Unpaired,
+            IpcRequest::Logout => match op(&c.cancel, c.account.logout()).await {
+                Some(Ok(gateway_reached)) => IpcResponse::LoggedOut { gateway_reached },
                 Some(Err(_)) => IpcResponse::Refused {
-                    reason: "could not delete the pairing",
+                    reason: "could not delete the account",
                 },
                 None => return,
             },
             // Checked against the published state: the link only listens while parked for such a
             // reason, and discards a request it saw before parking.
             IpcRequest::Reconnect if view.borrow().state.user_may_reconnect() => {
-                c.pairing.reconnect.send_replace(());
+                c.account.reconnect.send_replace(());
                 IpcResponse::Reconnecting
             }
             IpcRequest::Reconnect => IpcResponse::Refused {
@@ -434,7 +646,7 @@ async fn serve<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers>(mut c: Con
                 let (owner_tx, owner) = oneshot::channel::<Infallible>();
                 take_owner = Some(owner_tx);
                 let start = Start::UserAct(UserAct { gesture });
-                // The engine answers after the device opened (off the runtime, bounded).
+                // The engine answers after the device opened (async in the adapter, bounded).
                 let within = c.limits.write_timeout + OPEN_DEADLINE;
                 let answer = ask(&*c.clock, &c.cmds, within, &c.health.stats, |reply| {
                     Command::CaptureStart {
@@ -487,24 +699,6 @@ async fn serve<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers>(mut c: Con
                     None => IpcResponse::MicPermission(conv.borrow().mic),
                 }
             }
-            // Spec S2 «Punto único de salida»: only a connection that shows the conversation can
-            // say a turn is on screen.
-            IpcRequest::TurnVisible { .. } if !conv_subscribed => IpcResponse::Refused {
-                reason: "not subscribed to the conversation",
-            },
-            // An id longer than the view ever shows matches no turn: noted, nothing to do.
-            IpcRequest::TurnVisible { turn_id } if turn_id.len() > ID_MAX_BYTES => {
-                IpcResponse::TurnVisibleNoted
-            }
-            IpcRequest::TurnVisible { turn_id } => {
-                match c.ask(|reply| Command::TurnVisible(turn_id, reply)).await {
-                    Some(true) => IpcResponse::TurnVisibleNoted,
-                    Some(false) => IpcResponse::Refused {
-                        reason: "ambiguous turn",
-                    },
-                    None => BUSY,
-                }
-            }
             _ => IpcResponse::Refused {
                 reason: "unsupported request",
             },
@@ -529,7 +723,7 @@ mod tests {
         let (clock, stats) = (TestClock::new(), Stats::default());
         let mut parked = Vec::new();
         for _ in 0..ENGINE_COMMANDS {
-            let (r, keep) = oneshot::channel::<()>();
+            let (r, keep) = oneshot::channel::<bool>();
             tx.try_send(Command::Cancel(r)).unwrap();
             parked.push(keep);
         }
@@ -548,6 +742,23 @@ mod tests {
             last = Some(c);
         }
         assert!(matches!(last, Some(Command::Cancel(r)) if r.is_closed()));
+    }
+
+    /// A `Forbidden` and a newer read that arrive while the connection is busy coalesce into the
+    /// newer one: the stopped watch (its owner dropped by the engine) still gets `Forbidden`,
+    /// never the other account's state, and sends nothing more.
+    #[test]
+    fn a_stopped_system_watch_is_told_forbidden_not_the_next_state() {
+        let state = || Some(SystemStateUpdate::State("{}".into()));
+        let forbidden = Some(SystemStateUpdate::Failed(SystemStateError::Forbidden));
+        let (tx, rx) = oneshot::channel::<Infallible>();
+        let mut owner = Some(tx);
+        assert_eq!(system_push(&mut owner, state()), state(), "watching");
+        assert!(owner.is_some());
+        drop(rx); // the engine stopped the watch...
+        assert_eq!(system_push(&mut owner, state()), forbidden); // ...and a new read came
+        assert!(owner.is_none(), "released");
+        assert_eq!(system_push(&mut owner, None), None);
     }
 
     #[test]

@@ -165,6 +165,8 @@ ws:// LAN + wss:// rustls, macOS UDS IPC with peer check, SwiftUI menu-bar app i
   Repair/FixClient parks are not retried. Old app vs new agent (or reverse) = version mismatch.
 - Tests: fogar-core tests/reconnect.rs (paused time, mock gateway), wire golden, IPC contract.
   UNVERIFIED: the park-side `user_may_reconnect` guard (the IPC refuses first), button by eye.
+- [2026-11-26, S4 PR 2b] 4102 is retired in gateway 5.0 (now FixClient, no reconnect); the
+  reconnectable parks are 4011 (missing scope, key kept) and 4020/4021. See the S4 PR 2b entry.
 
 ## S1 — fuzz targets (2026-11-16)
 - fuzz/ (cargo-fuzz, libfuzzer-sys =0.4.13), its own [workspace] + Cargo.lock, outside the main
@@ -381,3 +383,159 @@ ws:// LAN + wss:// rustls, macOS UDS IPC with peer check, SwiftUI menu-bar app i
   a test model of the app on screen subscribes (waits for ConversationSubscribed before any
   `say`), confirms each awaiting entry keyed by id + number of entries with that id (the view has
   no seq), retries "engine busy". The two E2E tests pass again; `test --workspace` green.
+
+## S4 — PR 2b: the account protocol of the 5.0 (2026-11-26, core-async)
+- Wire (fogar-proto): the handshake and `POST /pair` carry the single `token` credential (no
+  `client_key` alias: 4.x dropped on this branch); scopes (unknown read as Other, never
+  written); 4011 missing scope; 4102 retired (falls into 4000-4899 = FixClient); typed bodies
+  for login, /auth/me, conversations, agents, history and ApiError. Secrets and user text
+  redacted in Debug; ApiError's Debug shows only the string code (no raw server body in logs).
+- Ports: HttpCall::GetMessages carries `limit`; the 5.0 routes are CERTAIN at gateway 290efa0.
+- Core: 4011 parks without retry and keeps the key; the person can Reconnect (replaces 4102).
+- Mock gateway pinned to gateway 290efa0: 4003 checked before the credential (a 4.x handshake
+  gets 4003, not 4000), 4011 without scope. No default `/pair` route: each rig sets its own.
+- Tests: wire.rs, gateway_http unit tests, mock_protocol.rs, reconnect.rs (paused time). The
+  real-gateway E2E (s1_pairing_e2e.rs via launch.py) passed locally against 290efa0.
+- NOT here: login screen, HTTP calls from core, Keychain change (PR 3); chat over /events,
+  dictation, «Escuchar» (PR 4+). Nothing verified on the M2.
+
+## S4 — PR 3: the account (login, Keychain, logout; secrets only over an encrypted channel) (2026-11-26)
+- Contract (IPC v5): Login/Logout same-signer only; pairing gone from the contract. One Keychain
+  item (address + token), read back before LoggedIn; legacy pairing items deleted at login;
+  logout always clears; 4010/4200 delete the account only if it is still the same token.
+- Option B: the password/token never go in clear text to the home LAN. Core check before any
+  request; adapter check of every resolved IP (`secret_cleartext_allowed`: loopback or tailnet).
+- Review fix wave (2026-11-26): signing in over loopback/localhost is refused unless
+  `Config::login_over_loopback` (Sito: another local user can listen on 127.0.0.1:8004); only
+  fogar-agentd's `dev-login-over-loopback` feature sets it (compile_error! in release, checked).
+  Core tests and the agentd E2E set it in their test config (CI command unchanged). The adapter
+  backstop still allows loopback (the core is the decision point; the dev WS link needs it).
+  Testkit fakes and the gateway_http/gateway_link contract suites now enforce the secret rule
+  (Login / WS connect to plain 192.168.1.50 refused at once; fakes and host adapter pass). A
+  201 that cannot be kept is logged out at once (no orphan device). IPC read buffers pre-sized
+  8 KiB (Linux also wiped); client encoder pre-sized. App: this Mac is never a sign-in
+  candidate; a revocation jumps to sign-in even from Ajustes; a Keychain delete failure on
+  logout is said as such; WireLogin prints redacted. Less code: AccountRecord.username dropped
+  (old records still decode), one `unmap_ipv4`, no `impl Zeroize for WirePassword`.
+- Verified (macOS, local): fmt, clippy -D warnings, `cargo test --workspace --exclude
+  fogar-agent-macos` green; fogar-agent-macos ipc:: and gateway contract green (3 audio
+  hardware contract tests fail here with «audio backend failure», unrelated); gen-wire --check
+  up to date; swift build + swift test (110) green; real-gateway E2E against 290efa0 passed.
+- NOT verified: Keychain on the real Mac with the signed app, the app by eye, anything on the M2.
+
+## S4 — PR 4a: the chat over /events (list, open, send, stop; IPC v6) (2026-11-28)
+- Link: one GET /events stream (SSE reader; 128 KiB per event GUESSED), 25 s rotation
+  invisible, resume by Last-Event-ID, resync re-fetches. Engine: list / open / send / create /
+  stop over REST, bounded (writes <= 4, one list, one /auth/me, one open step). IPC v6.
+  Dictation off until PR 5 (takes refused NoTranscriber); nothing plays.
+- Review fix wave: one /auth/me at a time (resync flood); `unknown` sends not doubled and
+  shown «Puede que se enviara…»; a failed create never lands in another conversation; a text
+  during a create is busy; stop with no link says so (TurnCancelNotReady); names/titles
+  cleaned of control/bidi characters; a missed SignedOut is sent before the next Up; SSE
+  strict UTF-8, ids <= 20 bytes, only a too-big data line drops its event, the dropped
+  event's id becomes the resume point; tokens re-mark a running turn after a resync; the mock
+  E2E now really rotates (stable_stream 1 s < stream_for 2 s, session stays 1).
+- features.json: the S0 rows whose evidence named deleted WS tests (slice0_e2e WS tests,
+  slice0_turns.rs) now say so; WS-only features (turn over WS, barge-in, push playback,
+  WS closes, keepalive) are passes=false until PR 5.
+- Verified (macOS, local): fmt, clippy -D warnings, `cargo test --workspace --exclude
+  fogar-agent-macos` green (soak bounds unchanged); fuzz check; gen-wire --check; swift build
+  + swift test (108) green; real-gateway E2E against the gw290 snapshot passed.
+- NOT verified: Linux CI, the app by eye, idle cost (energy), anything on the M2.
+
+## S4 — PR 4b: writing for real (send now, withdraw, agents, older pages, notices; IPC v7) (2026-11-29)
+- «Enviar ya» (interrupt), «Quitar» (any device's pending; 404 not_pending quiet), the agent
+  of «Nueva» (only from /conversations/agents), «Ver más antiguos», this Mac as the
+  notification device (PATCH /auth/me; /events?audio=1; push text shown, push audio dropped
+  until S4b). IPC v7 changed in place during the PR (never released).
+- Fix wave after the final review: paging is stateless. LoadOlder{before} / OlderPage{next};
+  the view carries older_from and every history entry its history_id; the agent keeps no
+  pages and no cursor (a relaunch, a page answered after the IPC gave up or a resync re-read
+  can no longer leave a gap or repeat pages); the wire's own trim moves next / older_from with
+  what it drops and sizes each entry once. has_older also when the view's bounds push history
+  out. The app holds the cursor (view's older_from, then each page's next; frozen where the
+  view started when entries leave before any page; reset on a re-read), matches entries by
+  history_id, and sends side requests one at a time. Lows: the audio switch waits for a
+  stable stream and counts once; NotifyDeviceSet only when the PATCH reply matches; a 422
+  agent_not_* drops the choice and a choice the new list lacks is refused without a call;
+  dev-key sessions show notify_device unknown; a failed /auth/me or agents list on a fresh
+  link is retried once after 5 s; the hub reads `interrupt` as pydantic's lax bool; quiet
+  withdraws are compared after the pushes settle; the real-gateway E2E pages through more than
+  one 50-row page and checks every sent text once.
+- Verified (macOS, local): fmt, clippy -D warnings, `cargo test --workspace --exclude
+  fogar-agent-macos` green (soak bounds unchanged); `cargo test -p fogar-agent-macos --lib
+  ipc::` (5) green; fuzz check; gen-wire --check; swift build + swift test (121) green;
+  real-gateway E2E against the gw290 snapshot passed.
+- NOT verified: Linux CI, the app by eye, idle cost (energy), anything on the M2.
+
+## 2026-11-30 · S4 PR 4c (#42, merged) and PR 5a (dictation contract)
+- 4c: Withdraw only for live messages of the open conversation; wire trim = core older_from and
+  keeps the newest history entry; cursorless LoadOlder re-reads once until history returns;
+  push audio keyed on the notification device's client_id; app infinite scroll (no button).
+  CI green on the PR (macOS, Linux, supply-chain, miri, real-gateway E2E).
+- 5a: proto DictationHandshake + 4901; mock /speech/dictation after gateway 5.0.0's code
+  (dictation.rs), both transports by route. Engine untouched (5b).
+- NOT verified: the scroll by eye, anything on the M2; 5a only against the mock.
+
+## 2026-11-30 · S4 PR 5b (dictation over /speech/dictation)
+- Engine owns one dictation task per take (connect, handshake with Zeroizing token, bounded
+  audio queue, end + wait under one deadline, cancel guard so it always stops; never
+  reconnects). Transcriber Up/Unknown/Down (30 s GUESSED cooldown after an early 4901).
+  Send only on a clean 1000 after our end; everything else at most Review. 4011 -> read-only.
+  capture_safety_cut 115 s (gateway cuts at 120 s; fogar-gateway#455).
+- Verified locally: core lib + capture tests, agentd E2E vs mock and vs real gateway 290efa0
+  (no STT: 4901), swift test 123.
+- NOT verified: a real STT (green-house), the app by eye, the M2.
+
+## 2026-12-01 · S4 PR 6 «Escuchar» (Rust side + IPC v8; app pending)
+- IPC v8: Listen {conversation, turn_id, history_id} / StopListening; view `listen`
+  {turn_id, history_id, state}. Wire.swift regenerated, app speaks v8 (stand-in refuses listen).
+- Core listen.rs: one /speech task at a time, live reply found via history (GUESSED text match),
+  35 s idle per chunk, odd bytes carried, backpressure (< 2 s queued in the gate), Listen is the
+  visibility confirmation. 404/503/403 mapped; stops on every leave/stop path.
+- Verified locally: core listen tests (8) + full core/archtest incl. soak, testkit mock_speech (4),
+  agentd E2E vs mock and vs real gateway 3f88571 without TTS (503 tts_unavailable), swift test.
+- NOT verified: a real TTS, the app's Listen button (not built), real speaker, the M2.
+
+## 2026-12-01 · S4 PR 6 «Escuchar» (app side)
+- App: «Escuchar» under every finished reply with text (history by history_id, live by turn_id),
+  spinner while loading, «Parar» while loading or playing, one quiet note per error state
+  (unavailable / no_voice / failed); hidden on running replies, empty failed/cancelled turns and
+  read-only accounts. listen / stop_listening go on the subscribed connection; refusals
+  (not_ready/busy/missing_scope) in the box line. VoiceOver labels; the note is announced.
+- Stand-in simulates listen: loading 0.7 s -> playing ~2 s -> idle (no sound).
+- Review fixes: the voice stops when the conversation is hidden or leaves; no Escuchar on older pages; listen matched by turn_id OR history_id; rows get plain values; VoiceOver hint names the reply.
+- Hidden-voice rule enforced on every view (and after a listen answer): one stop at a time, never swallowed by a listen in flight.
+- Verified locally: swift build, swift test 132, gen-wire.sh --check.
+- NOT verified: a real TTS, real sound, the button by eye or with VoiceOver, the M2.
+
+## 2026-12-01 · S4 PR 6 «Escuchar» rework (Rust + wire)
+- Sito's rule: an asked-for reply plays to the end. Only StopListening, a take, a new Listen,
+  sign-out/revoke, the asking connection leaving and agent stop end it; open/new conversation,
+  CancelTurn, link down/fresh link and a gone conversation no longer do (a link drop keeps the
+  output while it plays). ConversationView.listen gains `conversation` (v8 changed in place).
+- Gateway 5.1.2 turn_end.message_id parsed (proto) and kept as the live turn's history id;
+  Listen uses it directly, history text search only as fallback. Mock sends it (switchable).
+- Verified: cargo test --workspace, clippy, swift build, swift test 132, gen-wire --check.
+- NOT verified: real gateway 5.1.2, real TTS/sound, the app's global «Parar» (not built yet).
+
+## 2026-12-01 · S4 PR 6 «Escuchar» rework (app)
+- Removed the hide/switch stop: an asked-for reply plays to the end. Row state only when
+  listen.conversation is the shown one (then turn_id OR history_id). Global «Parar»: toolbar
+  «Sonando la respuesta · Parar» in the main window (any section) and Parar in the menu bar
+  extra (icon `hablando`). Stand-in: listen survives open/new conversation; a take stops it.
+- Verified: swift build, swift test 130, gen-wire.sh --check.
+- NOT verified: real TTS/sound, the toolbar/menu bar control by eye or VoiceOver, the M2.
+## 2026-11-30 · S4 PR 5c (gateway 5.1.1 on the tailnet), all but the macOS adapter and the app
+- Contract: TailnetPeers::peers -> Vec<TailnetPeer{ip, dns_name}>; names only through
+  TailnetPeer::new / tailnet_dns_name (.ts.net, trailing dot stripped, lower-case, hostname
+  labels, <= 253). Fake + contract clause. macOS adapter still returns dns_name None
+  (`// shortcut:`; parsing DNSName is the next PR's).
+- Discovery: a named peer is probed by name, https and http at once, https wins; else IP/http.
+- Cancel sends {"turn_id"} of the running turn when known (1..=64 chars), else no body.
+- Mock: cancel turn_id semantics; "" text -> FastAPI 422 list, spaces -> empty_message.
+  Pins: SPEC 3f88571 (blob 8a0b30e), GATEWAY_REF 3f88571, GATEWAY_LATEST main.
+- Verified / NOT verified: see features.json s4-pr5c-gateway-51.
+- macOS adapter: MacTailnet parses each peer's DNSName and builds TailnetPeer::new(ip, name);
+  shortcut removed. Unit tests cover .ts.net (trailing dot, case), non-.ts.net, "" and missing.
+  NOT verified: real Tailscale CLI on this Mac, green-house over the real tailnet/HTTPS, the M2.

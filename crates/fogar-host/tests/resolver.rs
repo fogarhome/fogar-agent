@@ -5,7 +5,7 @@
 
 use fogar_host::{HttpConfig, HttpGateway, Resolver, WsConfig, WsGatewayLink};
 use fogar_ports::{
-    gateway::{GatewayAddr, GatewayLink, LinkError},
+    gateway::{GatewayAddr, GatewayLink, LinkError, WsRoute},
     gateway_http::{GatewayHttp, HttpCall, HttpError},
 };
 use fogar_testkit::{HttpRoutes, MockConfig, MockGateway, MockHttpServer, run_async};
@@ -48,7 +48,7 @@ impl Resolver for Fixed {
 
 const HOSTILE: [&[&str]; 3] = [
     &["203.0.113.7"],
-    &["192.168.1.19", "203.0.113.7"],
+    &["192.168.1.50", "203.0.113.7"],
     &["::ffff:8.8.8.8"],
 ];
 
@@ -64,9 +64,24 @@ fn http_refuses_a_lan_name_that_resolves_public() {
         let addr = GatewayAddr::parse("green-house:8004").unwrap();
         for ips in HOSTILE {
             let h = HttpGateway::with_resolver(HttpConfig::default(), Fixed::new(ips));
-            let r = bounded(h.get(&addr, HttpCall::WellKnown)).await;
+            let r = bounded(h.request(&addr, &HttpCall::WellKnown, None, None)).await;
             assert!(matches!(r, Err(HttpError::Refused)), "{ips:?}");
-            let r = bounded(h.post_json(&addr, HttpCall::Pair, b"{}".to_vec().into())).await;
+            let r = bounded(h.request(&addr, &HttpCall::Login, None, Some(b"{}".to_vec().into())))
+                .await;
+            assert!(matches!(r, Err(HttpError::Refused)), "{ips:?}");
+        }
+    })
+}
+
+#[test]
+fn stream_refuses_a_lan_name_that_resolves_public() {
+    run_async(async {
+        let addr = GatewayAddr::parse("green-house:8004").unwrap();
+        let tok = secrecy::SecretString::from("t");
+        for ips in HOSTILE {
+            let h = HttpGateway::with_resolver(HttpConfig::default(), Fixed::new(ips));
+            let call = HttpCall::Events { audio: false };
+            let r = bounded(h.open_stream(&addr, &call, &tok, None, None)).await;
             assert!(matches!(r, Err(HttpError::Refused)), "{ips:?}");
         }
     })
@@ -78,8 +93,13 @@ fn ws_refuses_a_lan_name_that_resolves_public() {
         let addr = GatewayAddr::parse("green-house:8004").unwrap();
         for ips in HOSTILE {
             let link = WsGatewayLink::with_resolver(WsConfig::default(), Fixed::new(ips));
-            let r = bounded(link.connect(&addr)).await;
+            let r = bounded(link.connect(&addr, WsRoute::Stream)).await;
             assert!(matches!(r, Err(LinkError::NotConfigured)), "{ips:?}");
+            let r = bounded(link.connect(&addr, WsRoute::Dictation)).await;
+            assert!(
+                matches!(r, Err(LinkError::NotConfigured)),
+                "dictation {ips:?}"
+            );
         }
     })
 }
@@ -87,13 +107,14 @@ fn ws_refuses_a_lan_name_that_resolves_public() {
 #[test]
 fn http_connects_to_the_resolved_private_address() {
     run_async(async {
-        let s = MockHttpServer::start(HttpRoutes::fogar("green-house"))
-            .await
-            .unwrap();
+        let s = MockHttpServer::start(HttpRoutes::fogar()).await.unwrap();
         let addr = GatewayAddr::parse(&format!("green-house:{}", s.addr().port())).unwrap();
         let res = Fixed::new(&["127.0.0.1"]);
         let h = HttpGateway::with_resolver(HttpConfig::default(), res.clone());
-        let r = h.get(&addr, HttpCall::WellKnown).await.unwrap();
+        let r = h
+            .request(&addr, &HttpCall::WellKnown, None, None)
+            .await
+            .unwrap();
         assert_eq!(r.status, 200);
         assert_eq!(res.lookups.load(Ordering::SeqCst), 1);
         let seen = s.routes().seen();
@@ -101,7 +122,7 @@ fn http_connects_to_the_resolved_private_address() {
         // Unresolvable name: Unreachable, not a panic or a hang.
         let none = HttpGateway::with_resolver(HttpConfig::default(), Fixed::new(&[]));
         assert!(matches!(
-            none.get(&addr, HttpCall::WellKnown).await,
+            none.request(&addr, &HttpCall::WellKnown, None, None).await,
             Err(HttpError::Unreachable)
         ));
     })
@@ -114,11 +135,65 @@ fn ws_connects_to_the_resolved_private_address() {
         let addr = GatewayAddr::parse(&format!("green-house:{}", gw.addr().port())).unwrap();
         let res = Fixed::new(&["127.0.0.1"]);
         let link = WsGatewayLink::with_resolver(WsConfig::default(), res.clone());
-        let mut s = link.connect(&addr).await.unwrap();
+        let mut s = link.connect(&addr, WsRoute::Stream).await.unwrap();
         assert_eq!(res.lookups.load(Ordering::SeqCst), 1);
         fogar_ports::gateway::LinkSession::close(&mut s, 1000, "bye")
             .await
             .unwrap();
+    })
+}
+
+/// Option B (NV-1): a call carrying a secret never goes in clear text to a LAN address, even
+/// when the first resolved address is loopback. The mock on 127.0.0.1 would answer, so "no
+/// request seen" proves no byte left.
+#[test]
+fn secret_dial_refuses_lan() {
+    run_async(async {
+        let s = MockHttpServer::start(HttpRoutes::fogar()).await.unwrap();
+        let addr = GatewayAddr::parse(&format!("green-house:{}", s.addr().port())).unwrap();
+        for ips in [&["192.168.1.50"][..], &["127.0.0.1", "192.168.1.50"]] {
+            let h = HttpGateway::with_resolver(HttpConfig::default(), Fixed::new(ips));
+            let body = Some(br#"{"username":"u","password":"p"}"#.to_vec().into());
+            let r = bounded(h.request(&addr, &HttpCall::Login, None, body)).await;
+            assert!(matches!(r, Err(HttpError::Refused)), "{ips:?}");
+            let tok = secrecy::SecretString::from("t");
+            let r = bounded(h.request(&addr, &HttpCall::Logout, Some(&tok), None)).await;
+            assert!(matches!(r, Err(HttpError::Refused)), "{ips:?}");
+            let call = HttpCall::Events { audio: false };
+            let r = bounded(h.open_stream(&addr, &call, &tok, None, None)).await;
+            assert!(matches!(r, Err(HttpError::Refused)), "{ips:?}");
+        }
+        assert!(
+            s.routes().seen().is_empty(),
+            "no request reached the gateway"
+        );
+        let gw = MockGateway::start(MockConfig::default()).await.unwrap();
+        let addr = GatewayAddr::parse(&format!("green-house:{}", gw.addr().port())).unwrap();
+        let link = WsGatewayLink::with_resolver(
+            WsConfig::default(),
+            Fixed::new(&["127.0.0.1", "192.168.1.50"]),
+        );
+        let r = bounded(link.connect(&addr, WsRoute::Stream)).await;
+        assert!(matches!(r, Err(LinkError::NotConfigured)));
+    })
+}
+
+/// Discovery carries no secret: a LAN gateway is still found (the loopback address answers
+/// first, so the test never dials the LAN one).
+#[test]
+fn well_known_still_allowed_on_lan() {
+    run_async(async {
+        let s = MockHttpServer::start(HttpRoutes::fogar()).await.unwrap();
+        let addr = GatewayAddr::parse(&format!("green-house:{}", s.addr().port())).unwrap();
+        let h = HttpGateway::with_resolver(
+            HttpConfig::default(),
+            Fixed::new(&["127.0.0.1", "192.168.1.50"]),
+        );
+        for call in [HttpCall::WellKnown, HttpCall::WellKnownLegacy] {
+            let r = bounded(h.request(&addr, &call, None, None)).await;
+            assert!(!matches!(r, Err(HttpError::Refused)), "{call:?}");
+        }
+        assert_eq!(s.routes().seen().len(), 2);
     })
 }
 
@@ -127,17 +202,18 @@ fn ws_connects_to_the_resolved_private_address() {
 #[test]
 fn http_falls_back_to_the_next_resolved_address() {
     run_async(async {
-        let s = MockHttpServer::start(HttpRoutes::fogar("green-house"))
-            .await
-            .unwrap();
+        let s = MockHttpServer::start(HttpRoutes::fogar()).await.unwrap();
         let addr = GatewayAddr::parse(&format!("green-house:{}", s.addr().port())).unwrap();
         // The mock listens on 127.0.0.1 only: ::1 refuses, then 127.0.0.1 answers.
         let h =
             HttpGateway::with_resolver(HttpConfig::default(), Fixed::new(&["::1", "127.0.0.1"]));
-        let r = tokio::time::timeout(Duration::from_secs(2), h.get(&addr, HttpCall::WellKnown))
-            .await
-            .expect("fallback within the probe deadline")
-            .unwrap();
+        let r = tokio::time::timeout(
+            Duration::from_secs(2),
+            h.request(&addr, &HttpCall::WellKnown, None, None),
+        )
+        .await
+        .expect("fallback within the probe deadline")
+        .unwrap();
         assert_eq!(r.status, 200);
     })
 }

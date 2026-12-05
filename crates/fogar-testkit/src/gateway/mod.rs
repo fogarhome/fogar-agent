@@ -1,19 +1,29 @@
-//! Protocol-v1 mock gateway. One connection driver (`driver.rs`) implements the server side of
-//! the protocol as PROTOCOL-SPEC.md describes it; two transports run it:
+//! Mock gateway for protocol v1, at gateway 5.0. One connection driver (`driver.rs`) implements
+//! the server side of the protocol as PROTOCOL-SPEC.md describes it; two transports run it:
 //! - [`MockGateway`]: a real local WebSocket server (tokio-tungstenite) for end-to-end tests;
 //! - [`FakeGatewayLink`]: an in-memory `GatewayLink` for paused-time tests (reconnect/backoff,
 //!   72 h soak), where real sockets would race the auto-advancing clock.
 //!
 //! Server behaviour modelled (spec section in brackets): handshake without `type`, 5 s timeout,
-//! 4096-char limit, key check with the exact 1008 reasons [§4, §11]; optional `status` before
+//! 4096-char limit, `protocol: 5` (close 4003, checked before the key; `ready` repeats it, 5.0
+//! #417), credential in `token` (a handshake without it, e.g. the 4.x `client_key`, is 4000),
+//! key check (4010; the exact 1008 reasons with `m19 = false`) then 4011 `missing scope` when
+//! `MockConfig::missing_scope` [§1, §13]; `POST /auth/login` is scripted per test; optional `status` before
 //! `ready` [§5]; `end` -> `transcription_partial` + `transcription` [§7]; `send` replaces the
 //! active turn [§9]; `turn_start`/`token`/paced `0xA1` audio/`turn_end` [§7, §12]; `cancel` ->
 //! `turn_end` [§6]; idle close 1000 after client silence [§13]; malformed JSON ->
 //! `INVALID_MESSAGE` (non-fatal) [§6]; scripted closes with any code/reason and abrupt drops.
-//! The REST surface (`/.well-known/fogar-gateway`, `POST /pair`) is served on the same port as
+//! The REST surface (`/.well-known/fogar-gateway`, `/auth/*`) is served on the same port as
 //! scripted [`HttpRoutes`] (`MockGateway::routes`).
 //! A push waits behind the user's streaming turn; a push arriving while another push is open is
 //! dropped (3.0.1 §10: another conversation's push; the same conversation's would fold in).
+//! The chat over HTTP (5.0, §16) is [`EventsHub`]: a stateful `GET /events` + conversations
+//! gateway installed into the same `HttpRoutes` (`EventsHub::install`), so `FakeGatewayHttp`
+//! and `MockHttpServer` serve it alike.
+//! `/speech/dictation` (5.0, §16) is its own server (`dictation.rs`, after gateway 5.0.0's
+//! `dictation_routes.py`): handshake `{protocol, token}` without `ready`, partials and finals,
+//! 1000 after `end`, 4901 with the STT off or a sentence left without its final, the 10 s / 120 s
+//! ends of a take and one dictation per device; both transports pick it by route.
 //! NOT modelled: STT/barge-in from audio partials, conversations, tool calls, pipeline events,
 //! `phrase_interrupted`.
 //!
@@ -21,21 +31,31 @@
 //! (`FOGAR_GATEWAY_DIR`) has a different `docs/client-protocol.md`: review the diff, update the
 //! mock, then bump both constants.
 
-/// fogar-gateway commit (main, release 3.0.1) whose `docs/client-protocol.md` this mock was last
-/// checked against.
-pub const SPEC_GATEWAY_COMMIT: &str = "d09ce82b9350eb42f6d14c087b00ec0c0104bc6b";
+/// fogar-gateway commit (tag `v5.4.0`) whose `docs/client-protocol.md` this mock
+/// was last checked against.
+pub const SPEC_GATEWAY_COMMIT: &str = "f812fc2991afedab4b6c82709d6eda6bc0ece4af";
 /// `git hash-object docs/client-protocol.md` at [`SPEC_GATEWAY_COMMIT`].
-pub const SPEC_BLOB: &str = "2477564d47201206057e139a5b4aece5e3401b94";
+pub const SPEC_BLOB: &str = "cf2944f0ccc83a555aed94af16e6b4bf7884b70c";
 
+mod dictation;
 mod driver;
+mod events;
 mod http;
 mod memory;
 mod ws;
 
 pub use driver::{
-    Ctl, GatewayLog, MockConfig, REASON_BAD_JSON, REASON_BAD_KEY, REASON_NOT_TEXT, REASON_TIMEOUT,
-    REASON_TOO_LARGE,
+    Ctl, GatewayLog, MockConfig, REASON_BAD_JSON, REASON_BAD_KEY, REASON_NOT_TEXT, REASON_PROTOCOL,
+    REASON_TIMEOUT, REASON_TOO_LARGE,
 };
-pub use http::{FakeGatewayHttp, HttpRoutes, MockHttpServer, SeenRequest};
+pub use events::{EventsHub, HubConfig, QUEUE_MAX, RING_MAX, Scope};
+pub use http::{
+    FakeGatewayHttp, FakeStreamBody, HttpRoutes, MockHttpServer, SeenRequest, StreamStep,
+};
 pub use memory::{FAKE_MAX_FRAME, FakeGatewayLink, FakeSession};
 pub use ws::MockGateway;
+
+/// Which `WsRoute` each accepted connection used, oldest first.
+pub trait RouteLog {
+    fn routes_used(&self) -> Vec<fogar_ports::gateway::WsRoute>;
+}
