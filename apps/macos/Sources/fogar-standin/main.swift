@@ -27,7 +27,8 @@
 // and is answered next; «Cancelar» withdraws it, `withdraw` withdraws one, «Enviar ya» cuts the
 // turn. Agents `main` (default) and `cocina`; older pages in «Lista de la compra»; the
 // notification device switch. Text with «error» ends in an error, «lento» in a
-// timeout, «largo» in a slow reply (write meanwhile: the queue over the box). Dictation works like the agent's (the transcriber is `up`): a scripted take gives
+// timeout, «markdown» in a reply with Markdown, «largo» in the same reply, slow (write meanwhile:
+// the queue over the box). Dictation works like the agent's (the transcriber is `up`): a scripted take gives
 // partials of a phrase, then 5 s later the agent cuts it to review (silence_cut);
 // `--transcriber down` shows the microphone without a transcriber. `--mic-deny` answers the
 // permission prompt with «no».
@@ -505,6 +506,7 @@ actor StandIn {
             if minusculas.contains("error") { await terminar(id, en: conv, .error, codigo: "upstream_unavailable"); return }
             if minusculas.contains("lento") { await terminar(id, en: conv, .timeout); return }
             let respuesta = push ? "Te recuerdo que a las 19:00 tienes que sacar la ropa de la lavadora."
+                : minusculas.contains("markdown") || minusculas.contains("largo") ? Self.respuestaMarkdown
                 : minusculas.contains("luz") ? "Hecho: he encendido la luz del salón al 60 %. ¿Quieres que la baje más tarde?"
                 : "Aquí tienes una respuesta de prueba del agente sustituto. Llega por trozos, como la del gateway, para ver cómo se va escribiendo en la conversación."
             // «largo»: a slow reply, to write meanwhile and see the queue over the box.
@@ -519,6 +521,19 @@ actor StandIn {
             await terminar(id, en: conv, .done)
         }
     }
+
+    /// A reply with the Markdown a model writes (bold, italic, code, a heading, lists, a web link
+    /// and one that is not web). Single spaces only: the reply is streamed word by word.
+    static let respuestaMarkdown = """
+        Hecho. Te resumo lo de **esta noche**:
+        ## Luces
+        - Salón al *60 %*
+        - Pasillo **apagado**
+        ## Para mañana
+        1. Sacar la ropa de la lavadora a las `19:00`
+        2. Mirar el tiempo en [la previsión](https://example.com/tiempo)
+        Este [enlace](ftp://example.com/x) no es web: sale como texto. Si quieres que cambie algo, dímelo.
+        """
 
     /// `turn_end`; a text that waited behind it is delivered and answered.
     private func terminar(_ id: String, en conv: String, _ o: WireOutcome, codigo: String? = nil) async {

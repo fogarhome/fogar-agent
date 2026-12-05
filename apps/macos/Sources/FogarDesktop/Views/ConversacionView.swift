@@ -51,7 +51,7 @@ struct ConversacionView: View {
             if let a { AccessibilityNotification.Announcement(a).post() }
         }
         .onChange(of: ultimaRespuesta) { _, r in
-            if let r, !r.isEmpty { AccessibilityNotification.Announcement("Fogar: \(r)").post() }
+            if let r, !r.isEmpty { AccessibilityNotification.Announcement("Fogar: \(RespuestaMarkdown.plano(r))").post() }
         }
     }
 
@@ -363,13 +363,15 @@ private struct TurnoVista: View {
             }
             VStack(alignment: .leading, spacing: 10) {
                 if !turno.reply.isEmpty {
-                    Text(turno.reply)
+                    // Markdown read, never trusted: plain text when it does not parse, web links only.
+                    let md = RespuestaMarkdown.texto(turno.reply)
+                    Text(md)
                         .font(Tipo.texto(16))
                         .foregroundStyle(Color.hueso)
                         .lineSpacing(4)
                         .textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .accessibilityLabel("Fogar: \(turno.reply)")
+                        .accessibilityLabel("Fogar: \(String(md.characters))")
                 }
                 if escuchar {
                     BotonEscuchar(turno: turno, estado: escucha)
@@ -429,7 +431,7 @@ private struct BotonEscuchar: View {
             .onHover { hover = $0 }
             .help(sonando ? "Parar la voz" : "Escuchar esta respuesta")
             .accessibilityLabel(estado == .loading ? "Preparando la voz. Parar" : sonando ? "Parar la voz" : "Escuchar esta respuesta")
-            .accessibilityHint("Respuesta: \(Textos.inicio(turno.reply))")
+            .accessibilityHint("Respuesta: \(Textos.inicio(RespuestaMarkdown.plano(turno.reply)))")
             if let nota = estado.flatMap(Textos.escucha) {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     EstadoIcono(tono: .off, tam: 11)

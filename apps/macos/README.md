@@ -114,8 +114,10 @@ and goes to the top meanwhile. A text sent while a reply runs waits and is answe
 waiting texts stay over the box («En cola», like a chat's queue), each with «Quitar» and, for your
 own, «Enviar ya» (withdrawn and sent again cutting the reply; never twice if it had started); once
 delivered it takes its place in the thread. «Enviar ya» next to the box cuts the reply (`interrupted`)
-for the text in the box; «Cancelar» withdraws what waits (it disappears). Text with «largo» gets a
-slow reply (time to queue texts); `pendientes` on stdin starts one and queues a text of yours and
+for the text in the box; «Cancelar» withdraws what waits (it disappears). Replies read Markdown
+(bold, italic, code, web links; headings in bold, list items with «•», fenced code in monospace;
+what does not parse stays plain text): text with «markdown» gets such a reply, and «largo» the same,
+slow (time to queue texts); `pendientes` on stdin starts one and queues a text of yours and
 one of «Cocina» behind it. «Lista de la compra» has older history that loads when you scroll to the top (pages of 20),
 and Ajustes → Avisos switches this Mac as the notification device. Text with «error» or «lento» ends in an error or a
 timeout. Nothing plays. Dictation works like the agent's: a scripted take gives partials of a
