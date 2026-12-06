@@ -259,7 +259,7 @@ checksum = "1c66915cc5391097de7a2b0b972e8505aa33c0df401fd3a6811dbdb32881ba48"
 
 [[package]]
 name = "fogar-agent-linux"
-version = "0.0.1"
+version = "1.0.0"
 dependencies = [
  "fogar-host",
  "fogar-ports",
@@ -270,7 +270,7 @@ dependencies = [
 
 [[package]]
 name = "fogar-agent-macos"
-version = "0.0.1"
+version = "1.0.0"
 dependencies = [
  "block2",
  "core-foundation",
@@ -291,7 +291,7 @@ dependencies = [
 
 [[package]]
 name = "fogar-agentd"
-version = "0.0.1"
+version = "1.0.0"
 dependencies = [
  "fogar-agent-linux",
  "fogar-agent-macos",
@@ -307,14 +307,14 @@ dependencies = [
 
 [[package]]
 name = "fogar-archtest"
-version = "0.0.1"
+version = "1.0.0"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "fogar-bench"
-version = "0.0.1"
+version = "1.0.0"
 dependencies = [
  "fogar-core",
  "fogar-proto",
@@ -322,7 +322,7 @@ dependencies = [
 
 [[package]]
 name = "fogar-core"
-version = "0.0.1"
+version = "1.0.0"
 dependencies = [
  "fogar-ports",
  "fogar-proto",
@@ -339,7 +339,7 @@ dependencies = [
 
 [[package]]
 name = "fogar-host"
-version = "0.0.1"
+version = "1.0.0"
 dependencies = [
  "fogar-ports",
  "fogar-proto",
@@ -357,7 +357,7 @@ dependencies = [
 
 [[package]]
 name = "fogar-ports"
-version = "0.0.1"
+version = "1.0.0"
 dependencies = [
  "secrecy",
  "thiserror 2.0.21",
@@ -366,7 +366,7 @@ dependencies = [
 
 [[package]]
 name = "fogar-proto"
-version = "0.0.1"
+version = "1.0.0"
 dependencies = [
  "fogar-testalloc",
  "proptest",
@@ -376,11 +376,11 @@ dependencies = [
 
 [[package]]
 name = "fogar-testalloc"
-version = "0.0.1"
+version = "1.0.0"
 
 [[package]]
 name = "fogar-testkit"
-version = "0.0.1"
+version = "1.0.0"
 dependencies = [
  "fogar-ports",
  "fogar-proto",
