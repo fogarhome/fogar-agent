@@ -32,7 +32,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Gateway ref (pinned commit, or the latest line on schedule/manual runs)
@@ -45,7 +45,7 @@ jobs:
               ;;
           esac
           echo "GATEWAY_CHECKOUT_REF=$ref" >> "$GITHUB_ENV"
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: fogarhome/fogar-gateway
           ref: ${{ env.GATEWAY_CHECKOUT_REF }}
@@ -58,7 +58,7 @@ jobs:
           git merge-base --is-ancestor HEAD origin/main ||
             git merge-base --is-ancestor HEAD "origin/$GATEWAY_LATEST" ||
             { echo "::error::$(git rev-parse HEAD) is on neither main nor $GATEWAY_LATEST"; exit 1; }
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: "0.13.7"
           enable-cache: false
