@@ -1,0 +1,37 @@
+# Shared fogarhome release (fogarhome/.github): version, CHANGELOG, tag and GitHub Release with the Linux
+# agent (fogar-agentd-<version>-x86_64-linux.tar.gz), SHA256SUMS and a provenance attestation.
+# The macOS app (Fogar Desktop.app) needs a signing identity: not released yet.
+name: release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  release:
+    uses: fogarhome/.github/.github/workflows/release.yml@main
+    # The release environment secrets (bot key) only reach a workflow from another repo this way.
+    secrets: inherit
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    with:
+      # The version lives in [workspace.package] and in Cargo.lock (workspace members: the entries
+      # without a `source` line). Plain sed/awk: this runs next to the bot token, so no cargo, no network.
+      version-cmd: >-
+        sed -i -E '/^\[workspace\.package\]/,/^\[/ s/^version = "[^"]*"/version = "'"$VERSION"'"/' Cargo.toml &&
+        grep -qxF "version = \"$VERSION\"" Cargo.toml &&
+        awk -v v="$VERSION" 'held != "" { print ($0 ~ /^source = /) ? held : "version = \"" v "\""; held = "" }
+        ws && /^version = / { held = $0; ws = 0; next } { print; ws = ($0 ~ /^name = /) }
+        END { if (held != "") print "version = \"" v "\"" }' Cargo.lock > Cargo.lock.tmp &&
+        mv Cargo.lock.tmp Cargo.lock
+      # Toolchain from rust-toolchain.toml (rustup installs it on first use).
+      build: >-
+        cargo build --release --locked -p fogar-agentd &&
+        mkdir -p dist &&
+        tar -czf "dist/fogar-agentd-$VERSION-x86_64-linux.tar.gz" -C target/release fogar-agentd
+      commit-assets: CHANGELOG.md Cargo.toml Cargo.lock
