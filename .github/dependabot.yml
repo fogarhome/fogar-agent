@@ -1,0 +1,30 @@
+version: 2
+updates:
+  # One PR per ecosystem and week, grouped. New crates still go through review (CLAUDE.md, cargo vet).
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 3 # skip versions published less than 3 days ago
+    groups:
+      cargo:
+        patterns: ["*"]
+  - package-ecosystem: swift
+    directory: /apps/macos
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 3
+    groups:
+      swift:
+        patterns: ["*"]
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 3
+    groups:
+      actions:
+        patterns: ["*"]

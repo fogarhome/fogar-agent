@@ -1,6 +1,6 @@
 # ADR-0007: Agent-team configuration integrity
 
-Status: **SUPERSEDED** by ADR-0008 (2026-12-03) for skills and agents; its `agent-config` CI job stays.
+Status: **SUPERSEDED** by ADR-0008 (2026-12-03) for skills and agents and by ADR-0009 (2026-12-06) for its `agent-config` CI job.
 
 ## Context
 No human reviews code: the agent definitions (`agent-team/agents/*.md`) and vendored skills

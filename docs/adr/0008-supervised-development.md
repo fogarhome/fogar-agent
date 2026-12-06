@@ -1,6 +1,6 @@
 # ADR-0008: Supervised development and shared agent skills
 
-Status: **ACCEPTED** (2026-12-03, Sito). Supersedes the hash lists, `ROOT_HASH` and frontmatter
+Status: **ACCEPTED** (2026-12-03, Sito); its `agent-config` job is superseded by ADR-0009. Supersedes the hash lists, `ROOT_HASH` and frontmatter
 rules of ADR-0007.
 
 ## Context
