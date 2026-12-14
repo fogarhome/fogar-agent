@@ -1348,7 +1348,11 @@ fn history(c: &Conv, query: &str) -> HookReply {
         .iter()
         .map(|m| {
             // 5.10.1: an assistant reply carries its `steps` (none here), a user's `null`.
-            let steps = if m.role == "assistant" { json!([]) } else { Value::Null };
+            let steps = if m.role == "assistant" {
+                json!([])
+            } else {
+                Value::Null
+            };
             json!({"id": m.id, "role": m.role, "text": m.text, "timestamp": null, "steps": steps})
         })
         .collect();
