@@ -2800,3 +2800,26 @@ async fn a_state_too_large_is_read_again_only_later() {
     assert_eq!(state_reads(&r), 2, "and again after the long wait");
     r.stop().await;
 }
+
+/// Review of #71: the very turn that makes the state too large overflows the opening's event
+/// buffer; that overflow must not bring the next read forward.
+#[tokio::test(start_paused = true)]
+async fn an_overflow_while_waiting_does_not_read_the_state_early() {
+    let mut r = rig_with(|hub, routes| {
+        hub.seed_conversation("c-1", "Serie");
+        routes.set("GET", "/conversations/c-1", 200, too_big());
+    });
+    r.ready().await;
+    r.cmd(|tx| Command::Open("c-1".into(), tx)).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(state_reads(&r), 1);
+    let long = "x".repeat(20_000);
+    for _ in 0..4 {
+        r.hub.push("c-1", &long, false);
+    }
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    assert_eq!(state_reads(&r), 1, "the overflow waits for the timer");
+    tokio::time::sleep(REOPEN_TOO_LARGE_AFTER).await;
+    assert_eq!(state_reads(&r), 2);
+    r.stop().await;
+}

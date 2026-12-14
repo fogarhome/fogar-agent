@@ -1152,7 +1152,11 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
         }
         if fx.reopen {
             Stats::inc(&self.stats.open_overflows);
-            self.reopen(st);
+            // A reopen is already due (a failed or too-large open, #71): its timer opens again
+            // with a fresh buffer; reopening now would read a state that is still too large.
+            if st.reopen_at.is_none() {
+                self.reopen(st);
+            }
         }
     }
 
