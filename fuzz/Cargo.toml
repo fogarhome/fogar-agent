@@ -18,7 +18,7 @@ members = ["."]
 # Verified on crates.io 2026-11-16 (cargo info): libfuzzer-sys 0.4.13. Not in the root
 # [workspace.dependencies] because this crate is its own workspace; dev-only, never linked into
 # the daemon. Shared crates in fuzz/Cargo.lock are pinned to the root Cargo.lock versions.
-libfuzzer-sys = "=0.4.13"
+libfuzzer-sys = "0.4.13"
 fogar-proto = { path = "../crates/fogar-proto" }
 fogar-ports = { path = "../crates/fogar-ports" }
 fogar-host = { path = "../crates/fogar-host" }
