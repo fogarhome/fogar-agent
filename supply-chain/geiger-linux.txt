@@ -42,5 +42,6 @@ unsafe zeroize 28
 unsafe zmij 629
 unscanned build:serde/out/private.rs
 unscanned build:serde_core/out/private.rs
+unscanned build:serde_json/out/private.rs
 unscanned build:thiserror/out/private.rs
 unscanned signal-hook-registry/src/lib.rs
