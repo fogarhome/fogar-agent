@@ -1,3 +1,11 @@
+# Changelog
+
+## [1.0.1](https://github.com/fogarhome/fogar-agent/compare/v1.0.0...v1.0.1) (2026-12-14)
+
+### Bug Fixes
+
+* **deps:** serde_json 1.0.157 y serde 1.0.230 (RUSTSEC-2026-0649, -0650, -0659; serde 1.0.229 retirado) ([b997b1e](https://github.com/fogarhome/fogar-agent/commit/b997b1e6dbfddff11a9fce082b7cd71b4fe43079)), references [#69](https://github.com/fogarhome/fogar-agent/issues/69)
+
 ## 1.0.0 (2026-12-06)
 
 ### ⚠ BREAKING CHANGES
