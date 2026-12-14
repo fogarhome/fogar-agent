@@ -104,6 +104,10 @@ const LIST_DEBOUNCE: Duration = Duration::from_secs(1);
 const UNKNOWN_REFRESH_EVERY: Duration = Duration::from_secs(30);
 /// A failed open step is tried again after this (the conversation stays on screen as it was).
 const REOPEN_AFTER: Duration = Duration::from_secs(5);
+/// ... but one whose state did not fit the read cap (#71: a running turn with long tool steps)
+/// is read again only after this: the same body would be cut again until the turn ends.
+/// shortcut: spaced retry, not on the turn's `turn_end`; upgrade if opening mid-turn matters.
+const REOPEN_TOO_LARGE_AFTER: Duration = Duration::from_secs(60);
 /// A fresh link's failed `/auth/me` or agents list is asked once more after this.
 const FETCH_RETRY_AFTER: Duration = Duration::from_secs(5);
 
@@ -292,9 +296,11 @@ enum Job {
         id: String,
         seq: u64,
     },
+    /// `limit`: messages asked (smaller after a reply that did not fit, #71).
     History {
         id: String,
         seq: u64,
+        limit: u16,
     },
     /// `conv`: where it was posted (a failure shows only there).
     /// `seen`: its own arrived copies already shown when it started ([`Chat::own_sent`]).
@@ -1066,6 +1072,27 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
             seq: st.open_seq,
         };
         if !self.call(st, job, HttpCall::GetConversation { id: path }, None) {
+            self.retry_open(st);
+        }
+    }
+
+    /// The opening's history step: the last `limit` messages of `id`.
+    fn ask_history(&self, st: &mut State, id: String, seq: u64, limit: u16) {
+        let path = PathId::new(&id);
+        let next = Job::History { id, seq, limit };
+        let started = path.is_some_and(|id| {
+            self.call(
+                st,
+                next,
+                HttpCall::GetMessages {
+                    id,
+                    before: None,
+                    limit,
+                },
+                None,
+            )
+        });
+        if !started {
             self.retry_open(st);
         }
     }
@@ -1925,29 +1952,41 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
                         }) {
                             return;
                         }
-                        let path = PathId::new(&id);
-                        let next = Job::History { id, seq };
-                        let started = path.is_some_and(|id| {
-                            self.call(
-                                st,
-                                next,
-                                HttpCall::GetMessages {
-                                    id,
-                                    before: None,
-                                    limit: HISTORY_LIMIT,
-                                },
-                                None,
-                            )
-                        });
-                        if !started {
-                            self.retry_open(st);
+                        self.ask_history(st, id, seq, HISTORY_LIMIT);
+                    }
+                    None if too_large => {
+                        // The same body would be cut again: not every `REOPEN_AFTER`.
+                        if st.online {
+                            st.reopen_at =
+                                Some(self.clock.now().saturating_add(REOPEN_TOO_LARGE_AFTER));
                         }
                     }
                     None => self.open_failed(st, class),
                 }
             }
-            Job::History { id, seq } if seq == st.open_seq => {
+            Job::History { id, seq, limit } if seq == st.open_seq => {
                 st.open_step = None;
+                if reply.is_none() && too_large {
+                    match conversation::smaller_history_limit(limit) {
+                        Some(fewer) => self.ask_history(st, id, seq, fewer),
+                        // Not even one message fits: shown without history, older pages
+                        // still say there is more.
+                        None => {
+                            self.store(|c| {
+                                let changed = c.on_history(
+                                    &id,
+                                    History {
+                                        conversation_id: id.clone(),
+                                        messages: Vec::new(),
+                                        has_more: true,
+                                    },
+                                );
+                                (changed, changed)
+                            });
+                        }
+                    }
+                    return;
+                }
                 match reply.as_ref().and_then(decode::<History>) {
                     Some(h) => {
                         self.store(|c| {

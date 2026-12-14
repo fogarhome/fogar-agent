@@ -2706,3 +2706,97 @@ fn admin_is_what_the_gateway_levels_say() {
     assert!(!is_admin(&me(MEMBER_ME)));
     assert!(!is_admin(&me(ADMIN_NO_SCOPE_ME)));
 }
+
+/// #71: a body over the read cap (5.10.1 `steps`), as many times as the route is set.
+fn too_big() -> Vec<u8> {
+    vec![b' '; fogar_ports::gateway_http::MAX_LIST_BODY_BYTES + 1]
+}
+
+fn state_reads(r: &Rig) -> usize {
+    r.calls("GET", "/conversations/c-1")
+        .iter()
+        .filter(|c| c.path == "/conversations/c-1")
+        .count()
+}
+
+fn history_paths(r: &Rig) -> Vec<String> {
+    r.calls("GET", "/conversations/c-1/messages")
+        .into_iter()
+        .map(|c| c.path)
+        .collect()
+}
+
+/// #71: a history page too large for the cap is asked again with fewer messages, never
+/// re-opened every `REOPEN_AFTER`.
+#[tokio::test(start_paused = true)]
+async fn a_history_too_large_is_asked_again_with_fewer_messages() {
+    let mut r = rig_with(|hub, routes| {
+        hub.seed_conversation("c-1", "Serie");
+        routes.set(
+            "GET",
+            "/conversations/c-1/messages?limit=50",
+            200,
+            too_big(),
+        );
+        routes.set(
+            "GET",
+            "/conversations/c-1/messages?limit=10",
+            200,
+            r#"{"conversation_id":"c-1","messages":[{"id":"m-1","role":"user","text":"pon la serie","timestamp":null,"steps":null},{"id":"m-2","role":"assistant","text":"puesta","timestamp":null,"steps":[]}],"has_more":true}"#,
+        );
+    });
+    r.ready().await;
+    r.open("c-1").await;
+    assert_eq!(r.shown(), [pair("pon la serie", "puesta")]);
+    assert_eq!(
+        history_paths(&r),
+        [
+            "/conversations/c-1/messages?limit=50",
+            "/conversations/c-1/messages?limit=10"
+        ]
+    );
+    tokio::time::sleep(Duration::from_secs(120)).await;
+    assert_eq!(state_reads(&r), 1, "not re-opened");
+    assert_eq!(history_paths(&r).len(), 2);
+    r.stop().await;
+}
+
+/// #71: when not even one message fits, the conversation opens without history (older pages
+/// say there is more) instead of retrying forever.
+#[tokio::test(start_paused = true)]
+async fn a_history_that_never_fits_opens_without_history() {
+    let mut r = rig_with(|hub, routes| {
+        hub.seed_conversation("c-1", "Serie");
+        for limit in [50, 10, 1] {
+            let path = format!("/conversations/c-1/messages?limit={limit}");
+            routes.set("GET", &path, 200, too_big());
+        }
+    });
+    r.ready().await;
+    r.open("c-1").await;
+    assert!(r.shown().is_empty());
+    assert_eq!(r.health.chat().older(), Some((None, true)));
+    tokio::time::sleep(Duration::from_secs(120)).await;
+    assert_eq!(history_paths(&r).len(), 3, "50, 10, 1 and no more");
+    assert_eq!(state_reads(&r), 1, "not re-opened");
+    r.stop().await;
+}
+
+/// #71: a state too large for the cap is read again only after `REOPEN_TOO_LARGE_AFTER`, not
+/// every `REOPEN_AFTER`.
+#[tokio::test(start_paused = true)]
+async fn a_state_too_large_is_read_again_only_later() {
+    let mut r = rig_with(|hub, routes| {
+        hub.seed_conversation("c-1", "Serie");
+        routes.set("GET", "/conversations/c-1", 200, too_big());
+    });
+    r.ready().await;
+    r.cmd(|tx| Command::Open("c-1".into(), tx)).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(state_reads(&r), 1);
+    tokio::time::sleep(REOPEN_TOO_LARGE_AFTER - Duration::from_secs(5)).await;
+    assert_eq!(state_reads(&r), 1, "spaced: not every REOPEN_AFTER");
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    assert_eq!(state_reads(&r), 2, "and again after the long wait");
+    r.stop().await;
+}
