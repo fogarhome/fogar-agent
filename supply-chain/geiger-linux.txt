@@ -38,9 +38,10 @@ unsafe tokio 2459
 unsafe tokio-util 38
 unsafe tungstenite 8
 unsafe unicode-ident 4
-unsafe zeroize 28
+unsafe zeroize 41
 unsafe zmij 629
 unscanned build:serde/out/private.rs
 unscanned build:serde_core/out/private.rs
+unscanned build:serde_json/out/private.rs
 unscanned build:thiserror/out/private.rs
 unscanned signal-hook-registry/src/lib.rs
