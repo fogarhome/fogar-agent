@@ -1,6 +1,6 @@
 {
   "source": "https://github.com/fogarhome/fogar-skills",
-  "commit": "5c9040116784c5c39abbb5caa03cb5219aa04d57",
+  "commit": "c663edd8bb4f60b1a4cc8bf361ca2798ba7ec4b8",
   "sets": [
     "ponytail",
     "review",
@@ -23,6 +23,7 @@
     "cargo-fuzz",
     "choreograph",
     "code-review",
+    "design-flow",
     "differential-review",
     "emil-design-eng",
     "entry-point-analyzer",
