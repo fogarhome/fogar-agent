@@ -403,7 +403,7 @@ version = "1.1.10"
 criteria = "safe-to-run"
 
 [[exemptions.tokio]]
-version = "1.54.1"
+version = "1.54.2"
 criteria = "safe-to-deploy"
 
 [[exemptions.tokio-macros]]
