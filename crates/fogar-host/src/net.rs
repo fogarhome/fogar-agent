@@ -44,7 +44,13 @@ impl Resolver for SystemResolver {
 /// verifier cannot be built: `https`/`wss` are then refused, never downgraded.
 pub(crate) fn platform_tls() -> Option<Arc<ClientConfig>> {
     use rustls_platform_verifier::BuilderVerifierExt;
-    ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+    // shortcut: rustls 0.23.48 deprecates the ring provider (no post-quantum key exchange) and
+    // its `Ring` type is private, so there is no non-deprecated way to keep ring. Staying on it
+    // is the S1 decision (no aws-lc: C toolchain, OpenSSL license, 5-target builds); upgrade by
+    // switching the `ring` features to `aws_lc_rs` once the owner approves that stack.
+    #[allow(deprecated)]
+    let provider = rustls::crypto::ring::default_provider();
+    ClientConfig::builder_with_provider(Arc::new(provider))
         .with_safe_default_protocol_versions()
         .ok()?
         .with_platform_verifier()
