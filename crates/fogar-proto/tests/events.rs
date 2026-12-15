@@ -432,3 +432,31 @@ fn cancel_turn_shape() {
     assert!(CancelTurn::new(&"ñ".repeat(CANCEL_TURN_ID_MAX)).is_some());
     assert!(CancelTurn::new(&"a".repeat(CANCEL_TURN_ID_MAX + 1)).is_none());
 }
+
+#[test]
+fn gateway_5_9_to_5_13_events_are_ignored() {
+    // 5.9/5.10 `turn_step` and 5.11+ approvals (§20), shaped after the gateway spec at v5.13.1
+    // (§5 example and §12 table, plus `/events`' `conversation`). Regression guard:
+    // this client neither shows nor answers them yet, and they must not break the stream.
+    for data in [
+        r#"{ "type": "turn_step", "turn_id": "t-1", "step": 1, "name": "web_search", "state": "running", "ms": null, "detail": "tiempo en Madrid", "input": "{\n  \"query\": \"tiempo en Madrid\"\n}", "output": null, "conversation": "c1" }"#,
+        r#"{"type":"approval_requested","id":"a1","conversation":"c1","kind":"exec","title":"ls","summary":"ls -la","risk":"high","expires_at":"2026-12-14T12:00:00Z"}"#,
+        r#"{"type":"approval_resolved","id":"a1","conversation":"c1","decision":"approved","by":null}"#,
+    ] {
+        assert_eq!(decode_event(data), Event::Unknown, "{data}");
+    }
+}
+
+#[test]
+fn conversation_state_with_steps_decodes() {
+    // 5.9: `turn.steps` carries the turn's `turn_step`s as they are; read past, never kept.
+    let s: ConversationState = serde_json::from_str(
+        r#"{"id":"c1","agent":"main","created_at":"x",
+            "turn":{"type":"turn_start","turn_id":"9f3c…","conversation":"c1","origin":"push","by":null,"text":"Lo que lleva","steps":[{"type":"turn_step","turn_id":"9f3c…","step":1,"name":"web_search","state":"done","ms":1800}]},
+            "pending":[],"as_of":7}"#,
+    )
+    .unwrap();
+    let t = s.turn.unwrap();
+    assert_eq!(t.text.as_deref(), Some("Lo que lleva"));
+    assert_eq!(s.as_of, 7);
+}

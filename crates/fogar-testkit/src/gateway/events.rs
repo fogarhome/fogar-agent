@@ -1154,6 +1154,8 @@ impl RouteHook for Hook {
                     v["turn"] = c.turn.as_ref().map_or(Value::Null, |t| {
                         let mut j = st.turn_json(t, id);
                         j["text"] = json!(t.text);
+                        // 5.9: the turn's `turn_step`s so far; the mock runs no tools.
+                        j["steps"] = json!([]);
                         j
                     });
                     v["pending"] = Value::Array(
@@ -1344,7 +1346,15 @@ fn history(c: &Conv, query: &str) -> HookReply {
     let start = end.saturating_sub(limit);
     let msgs: Vec<Value> = all[start..end]
         .iter()
-        .map(|m| json!({"id": m.id, "role": m.role, "text": m.text, "timestamp": null}))
+        .map(|m| {
+            // 5.10.1: an assistant reply carries its `steps` (none here), a user's `null`.
+            let steps = if m.role == "assistant" {
+                json!([])
+            } else {
+                Value::Null
+            };
+            json!({"id": m.id, "role": m.role, "text": m.text, "timestamp": null, "steps": steps})
+        })
         .collect();
     ok(
         200,
