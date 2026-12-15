@@ -25,17 +25,18 @@
 //! 1000 after `end`, 4901 with the STT off or a sentence left without its final, the 10 s / 120 s
 //! ends of a take and one dictation per device; both transports pick it by route.
 //! NOT modelled: STT/barge-in from audio partials, conversations, tool calls, pipeline events,
-//! `phrase_interrupted`.
+//! `phrase_interrupted`, `turn_step` (5.9; the turn's and the history's `steps` are always
+//! empty: the mock runs no tools) and approvals (§20, 5.11+).
 //!
 //! The spec this mock follows is pinned below; `tests/spec_pin.rs` fails when a gateway checkout
 //! (`FOGAR_GATEWAY_DIR`) has a different `docs/client-protocol.md`: review the diff, update the
 //! mock, then bump both constants.
 
-/// fogar-gateway commit (tag `v5.4.0`) whose `docs/client-protocol.md` this mock
+/// fogar-gateway commit (tag `v5.13.1`) whose `docs/client-protocol.md` this mock
 /// was last checked against.
-pub const SPEC_GATEWAY_COMMIT: &str = "f812fc2991afedab4b6c82709d6eda6bc0ece4af";
+pub const SPEC_GATEWAY_COMMIT: &str = "b94cc10466f13e701c64f1e2c5193c9cc2483683";
 /// `git hash-object docs/client-protocol.md` at [`SPEC_GATEWAY_COMMIT`].
-pub const SPEC_BLOB: &str = "cf2944f0ccc83a555aed94af16e6b4bf7884b70c";
+pub const SPEC_BLOB: &str = "1cfd26b0f6381f565b4a1d53e942d2e6f3b16b28";
 
 mod dictation;
 mod driver;
