@@ -17,7 +17,7 @@ members = [
 ]
 
 [workspace.package]
-version = "1.0.0"
+version = "1.0.2"
 edition = "2024"
 rust-version = "1.95" # cfg_select! is stable since 1.95; the toolchain is pinned in rust-toolchain.toml
 license = "MIT OR Apache-2.0"
@@ -35,8 +35,8 @@ fogar-host = { path = "crates/fogar-host" }
 fogar-agent-linux = { path = "crates/fogar-agent-linux" }
 fogar-agent-macos = { path = "crates/fogar-agent-macos" }
 
-serde = { version = "1.0.229", default-features = false }
-serde_json = { version = "1.0.154", default-features = false }
+serde = { version = "1.0.230", default-features = false }
+serde_json = { version = "1.0.157", default-features = false }
 thiserror = { version = "2.0.21", default-features = false }
 secrecy = { version = "0.10.3", default-features = false }
 zeroize = { version = "1.9.1", default-features = false }

@@ -32,6 +32,8 @@ const OTHER_CA: &[u8] = include_bytes!("tls/other-ca.pem");
 const LEAF: &[u8] = include_bytes!("tls/leaf.pem");
 const LEAF_KEY: &[u8] = include_bytes!("tls/leaf.key");
 
+// Same provider as production (`net::platform_tls`); see the shortcut note there.
+#[allow(deprecated)]
 fn provider() -> Arc<rustls::crypto::CryptoProvider> {
     Arc::new(rustls::crypto::ring::default_provider())
 }
