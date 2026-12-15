@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.0.4](https://github.com/fogarhome/fogar-agent/compare/v1.0.3...v1.0.4) (2026-12-15)
+
+### Bug Fixes
+
+* **core:** un desbordamiento del buffer no adelanta la relectura pendiente ([#71](https://github.com/fogarhome/fogar-agent/issues/71), revisión) ([f414132](https://github.com/fogarhome/fogar-agent/commit/f414132fe564032e5f96d52073be4cff2f643f6d))
+* **core:** una apertura que no cabe en el tope ya no se reintenta cada 5 s ([#71](https://github.com/fogarhome/fogar-agent/issues/71)) ([75b6bb0](https://github.com/fogarhome/fogar-agent/commit/75b6bb05b7a110af35f9ebdffe8bd1ad82ff1c81))
+
 ## [1.0.3](https://github.com/fogarhome/fogar-agent/compare/v1.0.2...v1.0.3) (2026-12-15)
 
 ### Bug Fixes
