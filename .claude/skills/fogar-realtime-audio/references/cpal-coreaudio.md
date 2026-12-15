@@ -8,7 +8,7 @@ Source read: `RustAudio/cpal` tag `v0.18.2` (released 2026-08-16) and `master` a
 - Latest release `0.18.2`. `master` is `0.19.0` (unreleased, edition 2024, MSRV 1.85) with breaking
   changes: `StreamTrait::play` → `start` (play deprecated), `InputCallbackInfo`/`OutputCallbackInfo`
   merged into `CallbackInfo`, `CallbackInfo::xrun()` added, `ErrorKind::Xrun` **removed**,
-  `DeviceTrait`/`StreamTrait: Send + Sync`, duplex streams. → Pin `cpal = "=0.18.2"` and keep all cpal
+  `DeviceTrait`/`StreamTrait: Send + Sync`, duplex streams. → Use `cpal = "0.18.2"` (the lockfile fixes the version) and keep all cpal
   calls inside the adapter crate so the 0.19 migration touches one file.
 - 0.18.0 changes that matter: unified `cpal::Error` with `.kind()` → `ErrorKind::{DeviceBusy,
   DeviceChanged, DeviceNotAvailable, HostUnavailable, InvalidInput, PermissionDenied, RealtimeDenied,
