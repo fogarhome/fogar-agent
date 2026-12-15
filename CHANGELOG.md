@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.0.2](https://github.com/fogarhome/fogar-agent/compare/v1.0.1...v1.0.2) (2026-12-15)
+
+### Bug Fixes
+
+* **host:** allow the deprecated rustls ring provider explicitly ([82c77b8](https://github.com/fogarhome/fogar-agent/commit/82c77b84d28cabfff930153e817cf58df6b8c49f))
+
 ## [1.0.1](https://github.com/fogarhome/fogar-agent/compare/v1.0.0...v1.0.1) (2026-12-14)
 
 ### Bug Fixes
