@@ -295,7 +295,7 @@ version = "1.1.6"
 criteria = "safe-to-deploy"
 
 [[exemptions.rustls]]
-version = "0.23.46"
+version = "0.23.49"
 criteria = "safe-to-deploy"
 
 [[exemptions.rustls-native-certs]]
@@ -600,6 +600,10 @@ criteria = "safe-to-deploy"
 
 [[exemptions.winnow]]
 version = "1.0.5"
+criteria = "safe-to-deploy"
+
+[[exemptions.zeroize]]
+version = "1.9.2"
 criteria = "safe-to-deploy"
 
 [[exemptions.zmij]]
