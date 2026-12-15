@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.0.3](https://github.com/fogarhome/fogar-agent/compare/v1.0.2...v1.0.3) (2026-12-15)
+
+### Bug Fixes
+
+* **ports:** el estado de una conversación lee hasta el tope de lista ([#71](https://github.com/fogarhome/fogar-agent/issues/71)) ([0d7cfbb](https://github.com/fogarhome/fogar-agent/commit/0d7cfbb552a3287bdbf941f13741133fcb9f8575))
+
 ## [1.0.2](https://github.com/fogarhome/fogar-agent/compare/v1.0.1...v1.0.2) (2026-12-15)
 
 ### Bug Fixes
