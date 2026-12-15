@@ -66,6 +66,16 @@ pub const BUFFER_EVENTS: usize = 256;
 pub const BUFFER_BYTES: usize = 64 * 1024;
 /// History asked for when opening (PR 3 carry-over), and per older page.
 pub const HISTORY_LIMIT: u16 = 50;
+
+/// The next, smaller `limit` for an opening history that did not fit the read cap (#71: since
+/// gateway 5.10.1 each reply carries its tool `steps`): 50 -> 10 -> 1 -> none (open without it).
+pub fn smaller_history_limit(limit: u16) -> Option<u16> {
+    match limit {
+        11.. => Some(10),
+        2..=10 => Some(1),
+        _ => None,
+    }
+}
 /// An older page's budget: each entry's text as escaped JSON plus [`OLDER_ENTRY_OVERHEAD`].
 /// Well inside `MAX_FRAME_BYTES` (64 KiB), so the wire's own trim (which moves `next` along
 /// with it) is only for the extreme.
