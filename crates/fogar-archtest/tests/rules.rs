@@ -945,7 +945,7 @@ fn selftest_r10_sees_the_time_feature() {
             &dir.join("Cargo.toml"),
             &format!(
                 "[package]\nname = \"fogar-core\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n\
-                 [dependencies]\ntokio = {{ version = \"=1.54.1\", default-features = false, \
+                 [dependencies]\ntokio = {{ version = \"1\", default-features = false, \
                  features = [{features}] }}\n"
             ),
         );
@@ -992,7 +992,7 @@ fn selftest_r7_core_clippy_toml_rejects_ambient_time() {
     write(
         &dir.join("Cargo.toml"),
         "[package]\nname = \"fixture\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n\
-         [dependencies]\ntokio = { version = \"=1.54.1\", default-features = false, features = [\"sync\"] }\n",
+         [dependencies]\ntokio = { version = \"1\", default-features = false, features = [\"sync\"] }\n",
     );
     let target = root().join("target/archtest-fixture");
     for (i, body) in [
