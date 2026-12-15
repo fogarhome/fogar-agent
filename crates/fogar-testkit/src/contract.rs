@@ -2003,6 +2003,31 @@ pub mod gateway_http {
             bounded(h.request(addr, &list, Some(&tok), None)).await,
             Err(HttpError::TooLarge { .. })
         ));
+        // A conversation's state carries its running turn's steps (5.9, #71): the list cap.
+        let state = HttpCall::GetConversation {
+            id: PathId::new("c-1").expect("id"),
+        };
+        routes.set(
+            "GET",
+            "/conversations/c-1",
+            200,
+            vec![b' '; MAX_LIST_BODY_BYTES],
+        );
+        assert!(
+            bounded(h.request(addr, &state, Some(&tok), None))
+                .await
+                .is_ok()
+        );
+        routes.set(
+            "GET",
+            "/conversations/c-1",
+            200,
+            vec![b' '; MAX_LIST_BODY_BYTES + 1],
+        );
+        assert!(matches!(
+            bounded(h.request(addr, &state, Some(&tok), None)).await,
+            Err(HttpError::TooLarge { .. })
+        ));
         routes.set("GET", "/auth/me", 200, vec![b' '; MAX_BODY_BYTES + 1]);
         assert!(matches!(
             bounded(h.request(addr, &HttpCall::Me, Some(&tok), None)).await,

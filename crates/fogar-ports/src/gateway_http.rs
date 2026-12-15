@@ -33,7 +33,7 @@
 //! - One request per connection (`Connection: close`), no pooling: a cancelled call can never
 //!   hand a half-read connection to the next one.
 //! - Per-call body cap (`HttpCall::max_body`: `MAX_BODY_BYTES`, `MAX_LIST_BODY_BYTES` for
-//!   list replies, `SYSTEM_STATE_MAX_BODY_BYTES` for `/system/state`) enforced WHILE reading: a larger or endless body (lying `Content-Length`,
+//!   list replies and a conversation's state, `SYSTEM_STATE_MAX_BODY_BYTES` for `/system/state`) enforced WHILE reading: a larger or endless body (lying `Content-Length`,
 //!   `chunked`) is `TooLarge` as soon as the limit is crossed, never buffered first. `chunked`
 //!   replies are decoded; the cap counts decoded bytes. It never follows redirects (a redirect
 //!   could move the key exchange to another host).
@@ -57,7 +57,9 @@ pub const MAX_CHUNK_BYTES: usize = 16 * 1024;
 /// Longest `Last-Event-ID` accepted by `open_stream`.
 pub const MAX_LAST_EVENT_ID: usize = 128;
 
-/// Largest response body for list-shaped replies (conversations, messages, agents).
+/// Largest response body for list-shaped replies (conversations, messages, agents) and for a
+/// conversation's state: since gateway 5.9 its running `turn` carries every `turn_step` as is
+/// (up to ~12 000 characters each), which a `MAX_BODY_BYTES` cap cut after one or two (#71).
 pub const MAX_LIST_BODY_BYTES: usize = 256 * 1024;
 
 /// Room kept in an IPC frame for the JSON envelope around a `/system/state` text.
@@ -208,7 +210,9 @@ impl HttpCall {
     pub fn max_body(&self) -> usize {
         use HttpCall::*;
         match self {
-            ListConversations | ListAgents | GetMessages { .. } => MAX_LIST_BODY_BYTES,
+            ListConversations | ListAgents | GetConversation { .. } | GetMessages { .. } => {
+                MAX_LIST_BODY_BYTES
+            }
             SystemState => SYSTEM_STATE_MAX_BODY_BYTES,
             _ => MAX_BODY_BYTES,
         }
@@ -581,6 +585,7 @@ mod tests {
             let max = match call {
                 HttpCall::ListConversations
                 | HttpCall::ListAgents
+                | HttpCall::GetConversation { .. }
                 | HttpCall::GetMessages { .. } => MAX_LIST_BODY_BYTES,
                 HttpCall::SystemState => SYSTEM_STATE_MAX_BODY_BYTES,
                 _ => MAX_BODY_BYTES,

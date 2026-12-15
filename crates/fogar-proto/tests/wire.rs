@@ -902,3 +902,18 @@ fn speech_unavailable_is_4901_and_retries_later() {
     assert_eq!(CLOSE_SPEECH_UNAVAILABLE, 4901);
     assert_eq!(classify_close(4901, ""), CloseAction::RetryBackoff);
 }
+
+#[test]
+fn history_with_steps_decodes() {
+    // 5.10.1: an assistant reply carries its `steps`, a user message `steps: null`.
+    let h: History = serde_json::from_str(
+        r#"{"conversation_id":"cv-1","messages":[
+            {"id":"m-1","role":"user","text":"¿qué tiempo hace?","timestamp":null,"steps":null},
+            {"id":"m-2","role":"assistant","text":"12 °C","timestamp":null,"steps":[{"name":"web_search","state":"done","detail":"tiempo en Madrid","input":"{}","output":"Madrid: 12 °C","at":0}]}
+        ],"has_more":false}"#,
+    )
+    .unwrap();
+    assert_eq!(h.messages.len(), 2);
+    assert_eq!(h.messages[1].role, Role::Assistant);
+    assert_eq!(h.messages[1].text, "12 °C");
+}

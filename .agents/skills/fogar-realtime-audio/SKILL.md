@@ -88,7 +88,7 @@ Full code, cpal glue (stream owned and dropped on one `audio-ctl` thread), super
 
 | Need | Choose | Notes |
 |---|---|---|
-| Capture | `cpal = "=0.18.2"` | Call `play()` (no auto-start since 0.18). Unreleased 0.19: `play`→`start`, `CallbackInfo`, `ErrorKind::Xrun` removed [primary] |
+| Capture | `cpal = "0.18.2"` (caret; lockfile fixes the version) | Call `play()` (no auto-start since 0.18). Unreleased 0.19: `play`→`start`, `CallbackInfo`, `ErrorKind::Xrun` removed [primary] |
 | Ring | `rtrb 0.4.1` | wait-free, exact capacity; no blocking wait. `ringbuf 0.6.0` OK; never `async-ringbuf` on the RT side (wakes a Waker) [primary] |
 | Resample | `rubato 5.0.1` `Fft::<f32>::new(48000,16000,960,1,FixedSync::Input)` + `process_into_buffer` | 0 allocs, ~0.05 % core [exp]; 4 major versions in 2026 — re-check API |
 | VAD | `earshot 1.2.2` (256 samples @16 kHz) | pure Rust, 0 allocs, ~0.06 % core [exp]; accuracy claims vendor-only |

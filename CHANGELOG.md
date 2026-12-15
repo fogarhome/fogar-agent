@@ -1,3 +1,30 @@
+# Changelog
+
+## [1.0.4](https://github.com/fogarhome/fogar-agent/compare/v1.0.3...v1.0.4) (2026-12-15)
+
+### Bug Fixes
+
+* **core:** un desbordamiento del buffer no adelanta la relectura pendiente ([#71](https://github.com/fogarhome/fogar-agent/issues/71), revisión) ([f414132](https://github.com/fogarhome/fogar-agent/commit/f414132fe564032e5f96d52073be4cff2f643f6d))
+* **core:** una apertura que no cabe en el tope ya no se reintenta cada 5 s ([#71](https://github.com/fogarhome/fogar-agent/issues/71)) ([75b6bb0](https://github.com/fogarhome/fogar-agent/commit/75b6bb05b7a110af35f9ebdffe8bd1ad82ff1c81))
+
+## [1.0.3](https://github.com/fogarhome/fogar-agent/compare/v1.0.2...v1.0.3) (2026-12-15)
+
+### Bug Fixes
+
+* **ports:** el estado de una conversación lee hasta el tope de lista ([#71](https://github.com/fogarhome/fogar-agent/issues/71)) ([0d7cfbb](https://github.com/fogarhome/fogar-agent/commit/0d7cfbb552a3287bdbf941f13741133fcb9f8575))
+
+## [1.0.2](https://github.com/fogarhome/fogar-agent/compare/v1.0.1...v1.0.2) (2026-12-15)
+
+### Bug Fixes
+
+* **host:** allow the deprecated rustls ring provider explicitly ([82c77b8](https://github.com/fogarhome/fogar-agent/commit/82c77b84d28cabfff930153e817cf58df6b8c49f))
+
+## [1.0.1](https://github.com/fogarhome/fogar-agent/compare/v1.0.0...v1.0.1) (2026-12-14)
+
+### Bug Fixes
+
+* **deps:** serde_json 1.0.157 y serde 1.0.230 (RUSTSEC-2026-0649, -0650, -0659; serde 1.0.229 retirado) ([b997b1e](https://github.com/fogarhome/fogar-agent/commit/b997b1e6dbfddff11a9fce082b7cd71b4fe43079)), references [#69](https://github.com/fogarhome/fogar-agent/issues/69)
+
 ## 1.0.0 (2026-12-06)
 
 ### ⚠ BREAKING CHANGES
