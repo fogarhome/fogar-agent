@@ -19,11 +19,12 @@ use fogar_core::LinkState;
 use fogar_ports::{
     ipc::{
         CaptureGesture, CaptureRefusal, CaptureThen, IpcRequest, IpcResponse, LinkPhase,
-        ListenState, MessageState, ServiceState, TurnOutcome, UserText, ViewEntry,
+        ListenState, MessageState, ServiceState, TurnOutcome, UserText, ViewEntry, VocabularyEntry,
+        VocabularyFailure, VocabularyKind,
     },
-    secrets::SecretKey,
+    secrets::{ExposeSecret as _, SecretKey, SecretStore as _},
 };
-use fogar_testkit::{EventsHub, FakeMic, FakeSpeaker, MockConfig, MockGateway, tone_chunks};
+use fogar_testkit::{EventsHub, FakeMic, FakeSpeaker, Learn, MockConfig, MockGateway, tone_chunks};
 use std::{sync::atomic::Ordering, time::Duration};
 
 /// signed out -> login -> ready -> stream lost -> ready again -> revoked (401) -> account deleted
@@ -215,6 +216,152 @@ async fn dictation_against_the_mock_gateway() {
         "{targets:?}"
     );
     assert!(gw.log().audio_frames > 0, "the take streamed audio");
+    drop(chat);
+    drop(app);
+    assert!(agent.shutdown(Duration::from_secs(5)).await.clean);
+    gw.shutdown().await;
+}
+
+/// Vocabulary learning (A1, C7) end to end on the real adapters against the mock: a take ended
+/// with Send posts its text WITH the `dictation_id` the dictation's final carried (over the real
+/// WebSocket and HTTP), what the gateway then learns arrives in the view through `/events`, and
+/// the person's list is read, added to and deleted from over HTTP (`/me/vocabulary*`); a gateway
+/// without the routes (404) says so. Nothing of it is kept in the account store.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn vocabulary_against_the_mock_gateway() {
+    let cfg = MockConfig {
+        client_key: "key-1".into(),
+        dictation_id: Some("d-E2E-SENTINEL-1".into()),
+        ..MockConfig::default()
+    };
+    let gw = MockGateway::start(cfg).await.unwrap();
+    let hub = EventsHub::new();
+    hub.install(&gw.routes());
+    hub.seed_conversation("c-1", "Casa");
+    gw.routes()
+        .set("POST", "/auth/login", 201, login_ok("key-1"));
+    let mic = FakeMic::healthy();
+    let (agent, secrets, ipc) = start_agent_dictating(mic.clone());
+    let mut h = agent.health();
+    let mut app = ipc.client().await;
+    login(&mut app, &gw.addr().to_string(), "sito", "contraseña-1").await;
+    ready(&mut h, 1).await;
+    let mut chat = App::open(&ipc).await;
+    chat.until("the transcriber", Duration::from_secs(10), |a| {
+        a.view.transcriber == ServiceState::Up
+    })
+    .await;
+    assert_eq!(
+        chat.ask(IpcRequest::OpenConversation { id: "c-1".into() })
+            .await,
+        IpcResponse::ConversationOpened
+    );
+    chat.until("c-1 open", Duration::from_secs(10), |a| {
+        a.view.id.as_deref() == Some("c-1")
+    })
+    .await;
+
+    // A take sent as it was: the message carries the id of its dictation.
+    assert_eq!(
+        chat.ask(IpcRequest::CaptureStart {
+            gesture: CaptureGesture::Toggle
+        })
+        .await,
+        IpcResponse::CaptureStarted
+    );
+    within(Duration::from_secs(5), async {
+        while !mic.is_open() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await;
+    mic.push_all(tone_chunks(25, 0.3));
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    assert_eq!(
+        chat.ask(IpcRequest::CaptureEnd {
+            then: CaptureThen::Send
+        })
+        .await,
+        IpcResponse::CaptureEnded
+    );
+    within(Duration::from_secs(30), async {
+        while hub.posted_dictation_ids().is_empty() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    assert_eq!(
+        hub.posted_dictation_ids(),
+        [Some("d-E2E-SENTINEL-1".to_owned())]
+    );
+
+    // What the gateway learns reaches the view, with the ids a «Deshacer» needs.
+    let ids = hub.learn(&[Learn::Term("main"), Learn::Rule("mina", "main")], &[]);
+    chat.until("the learned notice", Duration::from_secs(10), |a| {
+        a.view.learned.is_some()
+    })
+    .await;
+    let l = chat.view.learned.clone().unwrap();
+    assert_eq!(l.entries.len(), 2);
+    assert!(
+        matches!(&l.entries[0], VocabularyEntry::Term { id, term, learned: true } if *id == ids[0] && term == "main")
+    );
+    assert!(
+        matches!(&l.entries[1], VocabularyEntry::Rule { id, from, to, learned: true } if *id == ids[1] && from == "mina" && to == "main")
+    );
+
+    // The list over HTTP: the learned word, one added by hand, then both deleted.
+    let IpcResponse::VocabularyList(list) = chat
+        .ask(IpcRequest::ListVocabulary {
+            kind: VocabularyKind::Term,
+        })
+        .await
+    else {
+        panic!("not a list")
+    };
+    assert_eq!(list.entries, [l.entries[0].clone()]);
+    let IpcResponse::VocabularyAdded(added) = chat
+        .ask(IpcRequest::AddVocabularyTerm {
+            term: UserText("fogar".into()),
+        })
+        .await
+    else {
+        panic!("not added")
+    };
+    assert!(
+        matches!(&*added, VocabularyEntry::Term { term, learned: false, .. } if term == "fogar")
+    );
+    for (kind, id) in [
+        (VocabularyKind::Term, ids[0]),
+        (VocabularyKind::Rule, ids[1]),
+        (VocabularyKind::Term, added.id()),
+    ] {
+        assert_eq!(
+            chat.ask(IpcRequest::DeleteVocabulary { kind, id }).await,
+            IpcResponse::VocabularyDeleted
+        );
+    }
+    assert!(hub.vocabulary_ids(false).is_empty() && hub.vocabulary_ids(true).is_empty());
+    // A gateway before G1 has no such path.
+    hub.set_config(|c| c.vocabulary = false);
+    assert_eq!(
+        chat.ask(IpcRequest::ListVocabulary {
+            kind: VocabularyKind::Rule
+        })
+        .await,
+        IpcResponse::VocabularyRefused(VocabularyFailure::Unsupported)
+    );
+
+    // Nothing of the take or the vocabulary is kept: the account store holds the account only.
+    let account = secrets
+        .inner
+        .get(SecretKey::GatewayAccount)
+        .unwrap()
+        .unwrap();
+    let kept = account.expose_secret().to_owned();
+    for word in ["SENTINEL", "main", "mina", "fogar", "pon la serie"] {
+        assert!(!kept.contains(word), "{word} in the stored account");
+    }
     drop(chat);
     drop(app);
     assert!(agent.shutdown(Duration::from_secs(5)).await.clean);
