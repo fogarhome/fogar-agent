@@ -1426,6 +1426,8 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
                 }
                 // The choice of «Nueva» was for a new one.
                 st.new_agent = None;
+                // The draft of a take belongs to the conversation it was dictated in.
+                st.dictation_id = None;
                 self.open(st, &id);
                 let _ = reply.send(());
             }
@@ -1451,6 +1453,8 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
                     return;
                 }
                 st.new_agent = agent;
+                // The draft of a take belongs to the conversation it was dictated in.
+                st.dictation_id = None;
                 // A late state, history or reopen of the old one must not bring it back.
                 st.open_seq += 1;
                 st.reopen_at = None;

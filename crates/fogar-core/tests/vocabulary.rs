@@ -262,6 +262,34 @@ async fn a_new_take_drops_the_old_id() {
     assert!(rig.agent.shutdown(Duration::from_secs(5)).await.clean);
 }
 
+/// The draft of a take belongs to the conversation it was dictated in: switching to another
+/// conversation (or starting a new one) and sending there carries no id, even coming back.
+#[tokio::test(start_paused = true)]
+async fn switching_conversation_drops_the_id() {
+    for new_one in [false, true] {
+        let b = rig_with(with_id());
+        b.hub.seed_conversation("c2", "Cocina");
+        let mut rig = b.start();
+        wait_ready(&mut rig.health).await;
+        let mut app = app_with_c1(&rig).await;
+        take(&rig, &mut app, CaptureThen::Review).await;
+        let away = if new_one {
+            IpcRequest::NewConversation { agent: None }
+        } else {
+            IpcRequest::OpenConversation { id: "c2".into() }
+        };
+        assert_eq!(ask(&mut app, away).await, IpcResponse::ConversationOpened);
+        assert_eq!(
+            ask(&mut app, IpcRequest::OpenConversation { id: "c1".into() }).await,
+            IpcResponse::ConversationOpened
+        );
+        until(&mut app, |v| v.id.as_deref() == Some("c1")).await;
+        assert_eq!(ask(&mut app, send("hola")).await, IpcResponse::TextAccepted);
+        assert_eq!(posted_ids(&rig, 1).await, [None], "new_one={new_one}");
+        assert!(rig.agent.shutdown(Duration::from_secs(5)).await.clean);
+    }
+}
+
 /// A draft left for more than the gateway's 10 minutes pairs nothing: not sent.
 #[tokio::test(start_paused = true)]
 async fn an_old_id_is_not_sent() {
