@@ -47,6 +47,14 @@
 //!   The `/events` stream carries no service `status` (only `/ws/stream` does), so outside these
 //!   reads the orchestrator is `Unknown`.
 //!
+//! - IPC v10, the person's vocabulary (gateway G1/G2): the `dictation_id` of a take's finals waits
+//!   in memory with its text (a `Review` draft, or a `Send` that could not start) and goes in the
+//!   `POST …/messages` that posts it, once; a new take, a sign-out, another account or 10 minutes
+//!   drop it, and `POST /conversations` never carries it. `vocabulary_learned` events (not a
+//!   conversation's: the store never sees them) reach the app in `ConversationView::learned`;
+//!   `ListVocabulary`/`Add…`/`DeleteVocabulary` are one REST call each (`vocabulary.rs`), answered
+//!   when the gateway did. Counters only: no text and no id is ever printed or stored.
+//!
 //! S2 Decision 1: the microphone is never opened at start. The engine does not hold the
 //! microphone at all: it owns the consent gate (`capture.rs`), the single point that can open a
 //! take, and only on a `Command::CaptureStart` carrying the person's `UserAct`. Gateway events
@@ -66,6 +74,7 @@ use crate::{
     queues,
     stats::Stats,
     time::{deadline, sleep_until_opt},
+    vocabulary,
 };
 use fogar_ports::{
     audio::MicPermission,
@@ -110,6 +119,14 @@ const REOPEN_AFTER: Duration = Duration::from_secs(5);
 const REOPEN_TOO_LARGE_AFTER: Duration = Duration::from_secs(60);
 /// A fresh link's failed `/auth/me` or agents list is asked once more after this.
 const FETCH_RETRY_AFTER: Duration = Duration::from_secs(5);
+/// How long a take's `dictation_id` is worth sending back: the gateway forgets a pending
+/// dictation after 10 minutes (`pending_dictations.py`), so a later send would pair nothing.
+/// The window runs on the monotonic clock, which may stop while the Mac sleeps: after a sleep an
+/// id can outlive the gateway's 10 minutes, and then the gateway finds nothing to pair.
+const DICTATION_ID_TTL: Duration = Duration::from_secs(10 * 60);
+/// How long a `vocabulary_learned` stays in the view (the app shows it when it arrives; one that
+/// connects later within this still sees it, an old one never comes back).
+const LEARNED_SHOWN_FOR: Duration = Duration::from_secs(30);
 
 /// What the status report shows from the engine (IPC v9).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -219,6 +236,8 @@ pub(crate) enum Command {
         owner: oneshot::Receiver<Infallible>,
         reply: oneshot::Sender<Result<(), ActionRefusal>>,
     },
+    /// The person's vocabulary (list, add, delete); answered after the gateway did.
+    Vocabulary(vocabulary::Request, oneshot::Sender<vocabulary::Answer>),
 }
 
 /// Redacting `Debug`: the text is the user's.
@@ -254,6 +273,7 @@ impl std::fmt::Debug for Command {
             }
             Command::StopListening(_) => f.write_str("StopListening"),
             Command::WatchSystemState { .. } => f.write_str("WatchSystemState"),
+            Command::Vocabulary(r, _) => write!(f, "Vocabulary({r:?})"),
         }
     }
 }
@@ -319,6 +339,13 @@ enum Job {
     },
     /// `PATCH /auth/me {notify_client_id}`; the waiting replies are in `State`.
     UpdateMe,
+    /// `GET/POST/DELETE /me/vocabulary[/replacements]` for the app; answered when the gateway
+    /// did. Its writes count with the other writes (`REST_IN_FLIGHT`); its reads are not writes
+    /// (one at a time, `State::vocab_read`).
+    Vocab {
+        shape: vocabulary::Shape,
+        reply: oneshot::Sender<vocabulary::Answer>,
+    },
     /// `GET /system/state`, for the watchers in `State`.
     SystemState,
 }
@@ -332,7 +359,7 @@ impl Job {
                 | Job::Cancel
                 | Job::Withdraw { .. }
                 | Job::UpdateMe
-        )
+        ) || matches!(self, Job::Vocab { shape, .. } if shape.is_write())
     }
 }
 
@@ -463,6 +490,17 @@ struct State {
     /// One `/system/state` read at a time; the next is due at `sys_at`.
     sys_in_flight: bool,
     sys_at: Option<Mono>,
+    /// The `dictation_id` of the take whose text is waiting to be sent (the draft in the app's
+    /// box, or a send that could not start) and when it stops being worth sending. In memory
+    /// only; cleared when used, by a new take, a sign-out or another account. Never printed.
+    dictation_id: Option<(String, Mono)>,
+    /// `vocabulary_learned` events shown so far (numbers each one in the view), and when the
+    /// last one leaves the view.
+    learned_seq: u64,
+    learned_until: Option<Mono>,
+    /// A vocabulary list read is in flight: reads are not writes (outside `REST_IN_FLIGHT`), but
+    /// only one runs at a time.
+    vocab_read: bool,
 }
 
 fn decode<T: serde::de::DeserializeOwned>(r: &HttpReply) -> Option<T> {
@@ -564,6 +602,10 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
             sys_watchers: Vec::new(),
             sys_in_flight: false,
             sys_at: None,
+            dictation_id: None,
+            learned_seq: 0,
+            learned_until: None,
+            vocab_read: false,
         };
         self.refresh_mic(&st);
         // No IPC (or it stopped): the closed channel must not turn the branch into a hot loop.
@@ -575,7 +617,10 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
                     min_opt(st.list_at, st.reopen_at),
                     min_opt(retry_at, st.sys_at),
                 ),
-                min_opt(st.stt_down_until, self.listen_poll(&st)),
+                min_opt(
+                    min_opt(st.stt_down_until, st.learned_until),
+                    self.listen_poll(&st),
+                ),
             );
             let room = st.playback.queued_samples() < listen::AHEAD;
             tokio::select! {
@@ -757,6 +802,10 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
 
     /// Forgets the account shown (sign-out, another account): it is unknown until `/auth/me`.
     fn forget_account(&self, st: &mut State) {
+        // What belongs to the person: a take's id waiting for its message, and what was learned.
+        st.dictation_id = None;
+        st.learned_until = None;
+        self.conv.send_if_modified(conversation::clear_learned);
         st.admin = None;
         self.stop_system_state(st);
         self.status.send_if_modified(|s| s.account.take().is_some());
@@ -1132,6 +1181,10 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
         if st.sys_at.is_some_and(|t| t.0 <= now.0) {
             self.read_system_state(st);
         }
+        if st.learned_until.is_some_and(|t| t.0 <= now.0) {
+            st.learned_until = None;
+            self.conv.send_if_modified(conversation::clear_learned);
+        }
     }
 
     fn effect(&self, st: &mut State, fx: Effect) {
@@ -1160,6 +1213,20 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
         }
     }
 
+    /// The `dictation_id` waiting for its message, if it is still worth sending.
+    fn dictation_id_to_send(&self, st: &mut State) -> Option<String> {
+        let now = self.clock.now();
+        if st
+            .dictation_id
+            .as_ref()
+            .is_some_and(|(_, until)| now.0 >= until.0)
+        {
+            st.dictation_id = None;
+        }
+        // Already well formed: the proto reader kept nothing else.
+        st.dictation_id.as_ref().map(|(id, _)| id.clone())
+    }
+
     /// The person's text (typed, or a take ended with `Send`): with a conversation open
     /// `POST …/messages`, with none `POST /conversations {message}`. Not sent gives the text back.
     fn send_text(&self, st: &mut State, text: String, interrupt: bool) -> TextOutcome {
@@ -1173,11 +1240,15 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
             return TextOutcome::Busy(text);
         }
         let open = self.chat.borrow().open_id().map(str::to_owned);
+        // Only `POST …/messages` takes it (`POST /conversations` refuses unknown fields).
+        let mut dictation_id = None;
         let started = match open {
             Some(id) => {
+                dictation_id = self.dictation_id_to_send(st);
                 let body = serde_json::to_vec(&PostMessage {
                     text: Cow::Borrowed(&text),
                     interrupt: interrupt.then_some(true),
+                    dictation_id: dictation_id.as_deref().map(Cow::Borrowed),
                 });
                 let seen = self.chat.borrow().own_sent(&id, &text);
                 let (Some(path), Ok(body)) = (PathId::new(&id), body) else {
@@ -1236,6 +1307,12 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
         match started {
             Ok(()) => {
                 Stats::inc(&self.stats.texts_sent);
+                if dictation_id.is_some() {
+                    Stats::inc(&self.stats.dictation_ids_sent);
+                }
+                // Used (or, for a new conversation, not carried: the gateway then pairs by
+                // device): a later message never carries it.
+                st.dictation_id = None;
                 TextOutcome::Accepted
             }
             // Not started (writes at their cap).
@@ -1351,6 +1428,8 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
                 }
                 // The choice of «Nueva» was for a new one.
                 st.new_agent = None;
+                // The draft of a take belongs to the conversation it was dictated in.
+                st.dictation_id = None;
                 self.open(st, &id);
                 let _ = reply.send(());
             }
@@ -1376,6 +1455,8 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
                     return;
                 }
                 st.new_agent = agent;
+                // The draft of a take belongs to the conversation it was dictated in.
+                st.dictation_id = None;
                 // A late state, history or reopen of the old one must not bring it back.
                 st.open_seq += 1;
                 st.reopen_at = None;
@@ -1425,7 +1506,71 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
                     st.capture.ask_permission(reply);
                 }
             }
+            Command::Vocabulary(req, reply) => {
+                if !reply.is_closed() {
+                    self.vocabulary(st, req, reply);
+                }
+            }
         }
+    }
+
+    /// A vocabulary request of the app: one REST call, answered when the gateway did. A text the
+    /// gateway could not take, a read-only account (writes) and an offline link are answered
+    /// without a call.
+    fn vocabulary(
+        &self,
+        st: &mut State,
+        req: vocabulary::Request,
+        reply: oneshot::Sender<vocabulary::Answer>,
+    ) {
+        use fogar_ports::ipc::VocabularyFailure as F;
+        let refuse = |why: F, reply: oneshot::Sender<vocabulary::Answer>| {
+            Stats::inc(&self.stats.vocabulary_refused);
+            let _ = reply.send(Err(why));
+        };
+        // The text was validated at the IPC (`Conn::vocabulary`), the one place that does.
+        if st.write_denied && req.is_write() {
+            return refuse(F::MissingScope, reply);
+        }
+        if !req.is_write() && st.vocab_read {
+            return refuse(F::Busy, reply);
+        }
+        let Some((call, body)) = req.call() else {
+            return refuse(F::Invalid, reply);
+        };
+        let job = Job::Vocab {
+            shape: req.shape(),
+            reply,
+        };
+        match self.try_call(st, job, call, body) {
+            Ok(()) => {
+                st.vocab_read |= !req.is_write();
+                Stats::inc(&self.stats.vocabulary_calls);
+            }
+            Err(Job::Vocab { reply, .. }) => {
+                let why = if st.online && st.api.is_some() {
+                    F::Busy
+                } else {
+                    F::NotReady
+                };
+                refuse(why, reply);
+            }
+            Err(_) => {}
+        }
+    }
+
+    /// `vocabulary_learned`: the view carries it (numbered) for a while; one arriving while the
+    /// notice is up adds to it and restarts the wait.
+    fn on_learned(&self, st: &mut State, ev: fogar_proto::vocabulary::VocabularyLearnedEv) {
+        let Some(entries) = vocabulary::learned_view(ev) else {
+            return;
+        };
+        st.learned_seq += 1;
+        st.learned_until = Some(self.clock.now().saturating_add(LEARNED_SHOWN_FOR));
+        Stats::inc(&self.stats.vocabulary_learned_events);
+        let seq = st.learned_seq;
+        self.conv
+            .send_if_modified(|v| conversation::learned(v, seq, entries));
     }
 
     fn on_capture(&self, st: &mut State, ev: GateEvent) {
@@ -1444,6 +1589,8 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
                     return;
                 };
                 st.take_seq += 1;
+                // A new take: the id of the one before (never sent) is not this one's.
+                st.dictation_id = None;
                 let (audio, audio_rx) = mpsc::channel(queues::DICTATION_AUDIO);
                 let (finish, finish_rx) = oneshot::channel();
                 let stop = CancellationToken::new();
@@ -1574,9 +1721,9 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
         let Some(d) = st.dictation.take_if(|d| d.task == id) else {
             return;
         };
-        let (ending, sent_end, mut text, hanging) = match o {
-            Some(o) => (o.ending, o.sent_end, o.text, o.hanging),
-            None => (Ending::Failed, false, String::new(), String::new()),
+        let (ending, sent_end, mut text, hanging, dictation_id) = match o {
+            Some(o) => (o.ending, o.sent_end, o.text, o.hanging, o.dictation_id),
+            None => (Ending::Failed, false, String::new(), String::new(), None),
         };
         let now = self.clock.now();
         let recording = d.ended.is_none();
@@ -1626,6 +1773,9 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
         if text.is_empty() {
             return;
         }
+        // The id waits with the text: a `Send` below uses it at once, a draft keeps it for the
+        // `SendText` the person makes from it (`send_text` clears it when it posts).
+        st.dictation_id = dictation_id.map(|id| (id, now.saturating_add(DICTATION_ID_TTL)));
         let review = match then {
             CaptureThen::Send => match self.send_text(st, text, false) {
                 TextOutcome::Accepted => None,
@@ -1721,6 +1871,7 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
                 st.epoch += 1;
                 st.rest.abort_all();
                 st.writes = 0;
+                st.vocab_read = false;
                 st.open_step = None;
                 st.sys_in_flight = false; // aborted with the set
                 st.list_in_flight = false;
@@ -1776,6 +1927,12 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
                 bytes,
                 charge,
             } => {
+                if let Event::VocabularyLearned(l) = ev {
+                    // Not a conversation's: the store never sees it.
+                    drop(charge);
+                    self.on_learned(st, l);
+                    return;
+                }
                 match &ev {
                     Event::TurnStart(_) => Stats::inc(&self.stats.turns_started),
                     Event::TurnEnd(_) => Stats::inc(&self.stats.turns_completed),
@@ -1828,6 +1985,9 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
         if job.is_write() {
             st.writes = st.writes.saturating_sub(1);
         }
+        if matches!(&job, Job::Vocab { shape, .. } if !shape.is_write()) {
+            st.vocab_read = false;
+        }
         if epoch != st.epoch {
             if job.is_write() {
                 Stats::inc(&self.stats.rest_stale_writes);
@@ -1844,13 +2004,35 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
             failure_code(class)
         };
         let ok = class == HttpClass::Ok;
-        if !ok {
+        // A vocabulary job counts its own failures below: a 404 on a delete, a 409, 422 or 429 is
+        // the person's answer, not a REST failure.
+        if !ok && !matches!(job, Job::Vocab { .. }) {
             Stats::inc(&self.stats.rest_failures);
         }
+        // A missing scope on a write is the account's (the gateway's `/me/vocabulary` writes need
+        // `conversations:write`); on a vocabulary read it is not (the account may still write).
         if class == HttpClass::MissingScope && job.is_write() {
             Stats::inc(&self.stats.writes_missing_scope);
             st.write_denied = true;
             self.publish_read_only(st);
+        }
+        if let Job::Vocab {
+            shape,
+            reply: answer,
+        } = job
+        {
+            let result = vocabulary::answer(shape, reply.as_ref());
+            if result.is_err() {
+                Stats::inc(&self.stats.vocabulary_refused);
+            }
+            if result
+                .as_ref()
+                .is_err_and(|f| *f == fogar_ports::ipc::VocabularyFailure::NotReady)
+            {
+                Stats::inc(&self.stats.rest_failures);
+            }
+            let _ = answer.send(result);
+            return;
         }
         if matches!(job, Job::SystemState) {
             let status = reply.as_ref().map(|r| r.status);
@@ -2050,7 +2232,7 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
                 }
             }
             // Handled above (`on_system_state`).
-            Job::Cancel | Job::SystemState => {}
+            Job::Cancel | Job::SystemState | Job::Vocab { .. } => {}
         }
     }
 

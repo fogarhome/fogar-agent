@@ -6,8 +6,9 @@ import Foundation
 /// 4 = conversation (S2), 5 = account (login/logout; pair/unpair removed), 6 = the conversations
 /// over `/events` (list, open, new; messages and turns as entries; no `turn_visible`), 7 = writing
 /// for real (send now, withdraw, the agent of a new conversation, older pages, notification device), 8 = listening to a reply on demand,
-/// 9 = the account and OpenClaw in the status, the home's state for administrators.
-public let ipcVersion: UInt32 = 9
+/// 9 = the account and OpenClaw in the status, the home's state for administrators, 10 = the person's
+/// speech vocabulary (list/add/delete) and what the gateway learned of it (`WireConversation.learned`).
+public let ipcVersion: UInt32 = 10
 
 public enum WireCodec {
     public static func encode(_ value: some Encodable) throws -> Data {
@@ -126,7 +127,7 @@ struct ConversacionTolerante: Decodable {
 
     enum K: String, CodingKey {
         case id, activity, live, draft, entries, mic, transcriber, notice, read_only
-        case agents, default_agent, notify_device, has_older, older_from, listen
+        case agents, default_agent, notify_device, has_older, older_from, listen, learned
     }
 
     init(from decoder: Decoder) throws {
@@ -154,7 +155,9 @@ struct ConversacionTolerante: Decodable {
             has_older: try c.decodeIfPresent(Bool.self, forKey: .has_older) ?? false,
             older_from: try c.decodeIfPresent(String.self, forKey: .older_from),
             // v8: absent, or a state this app does not know, reads as nothing being listened to.
-            listen: (try? c.decodeIfPresent(WireListenView.self, forKey: .listen)) ?? nil)
+            listen: (try? c.decodeIfPresent(WireListenView.self, forKey: .listen)) ?? nil,
+            // v10: absent, or entries this app does not know, reads as nothing learned.
+            learned: (try? c.decodeIfPresent(WireLearned.self, forKey: .learned)) ?? nil)
 
     }
 }

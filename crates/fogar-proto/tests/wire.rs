@@ -279,8 +279,13 @@ fn arb_server_msg() -> impl Strategy<Value = ServerMsg> {
                     protocol: None,
                 })
             }),
-        arb_text().prop_map(|text| ServerMsg::TranscriptionPartial(Transcription { text })),
-        arb_text().prop_map(|text| ServerMsg::Transcription(Transcription { text })),
+        arb_text().prop_map(|text| ServerMsg::TranscriptionPartial(Transcription {
+            text,
+            dictation_id: None
+        })),
+        (arb_text(), proptest::option::of("[A-Za-z0-9_-]{1,64}")).prop_map(
+            |(text, dictation_id)| ServerMsg::Transcription(Transcription { text, dictation_id })
+        ),
         (arb_text(), any::<u16>()).prop_map(|(turn_id, turn_seq)| ServerMsg::TurnStart(
             TurnStart {
                 turn_id,
@@ -450,6 +455,10 @@ fn debug_output_redacts_user_content() {
     for (frame, secret) in [
         (
             r#"{"type":"transcription","text":"my bank PIN is 4321"}"#,
+            "4321",
+        ),
+        (
+            r#"{"type":"transcription","text":"hola","dictation_id":"d-4321"}"#,
             "4321",
         ),
         (

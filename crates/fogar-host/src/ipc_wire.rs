@@ -16,10 +16,11 @@ use fogar_ports::{
     ipc::{
         AccountInfo, ActionRefusal, CaptureGesture, CaptureRefusal, CaptureThen,
         ConversationSummary, ConversationView, GatewayCandidate, GatewayInfo, IpcError, IpcRequest,
-        IpcResponse, LinkPhase, ListenState, ListenView, LoginFailure, LoginForm, MAX_FRAME_BYTES,
-        MessageState, MessageView, Notice, OlderPage, Password, PeerCheck, ProgressKind,
-        ServiceState, StatusReport, SystemStateError, SystemStateUpdate, TextRefusal, TurnOutcome,
-        TurnSource, TurnView, UserActivity, UserText, ViewEntry,
+        IpcResponse, LearnedView, LinkPhase, ListenState, ListenView, LoginFailure, LoginForm,
+        MAX_FRAME_BYTES, MessageState, MessageView, Notice, OlderPage, Password, PeerCheck,
+        ProgressKind, ServiceState, StatusReport, SystemStateError, SystemStateUpdate, TextRefusal,
+        TurnOutcome, TurnSource, TurnView, UserActivity, UserText, ViewEntry, VocabularyEntry,
+        VocabularyFailure, VocabularyKind, VocabularyList,
     },
 };
 use secrecy::zeroize::{Zeroize, Zeroizing};
@@ -97,6 +98,151 @@ pub enum WireRequest {
     Listen(WireListen),
     StopListening,
     WatchSystemState(WireWatchSystemState),
+    ListVocabulary(WireListVocabulary),
+    AddVocabularyTerm(WireAddTerm),
+    AddVocabularyRule(WireAddRule),
+    DeleteVocabulary(WireDeleteVocabulary),
+}
+
+// ---- the person's speech vocabulary (v10) ----
+
+#[cfg_attr(typeshare, typeshare)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WireVocabularyKind {
+    Term,
+    Rule,
+}
+
+#[cfg_attr(typeshare, typeshare)]
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WireListVocabulary {
+    pub kind: WireVocabularyKind,
+}
+
+/// `add_vocabulary_term`: the word the person typed. `Debug` shows its size.
+#[cfg_attr(typeshare, typeshare)]
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WireAddTerm {
+    pub term: String,
+}
+
+impl std::fmt::Debug for WireAddTerm {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "WireAddTerm({} B)", self.term.len())
+    }
+}
+
+/// `add_vocabulary_rule`: what the person typed. `Debug` shows sizes.
+#[cfg_attr(typeshare, typeshare)]
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WireAddRule {
+    pub from: String,
+    pub to: String,
+}
+
+impl std::fmt::Debug for WireAddRule {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "WireAddRule({} B, {} B)", self.from.len(), self.to.len())
+    }
+}
+
+/// `delete_vocabulary`: a row of the list by the id the list gave.
+#[cfg_attr(typeshare, typeshare)]
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WireDeleteVocabulary {
+    pub kind: WireVocabularyKind,
+    #[cfg_attr(typeshare, typeshare(serialized_as = "Int"))]
+    pub id: u64,
+}
+
+/// A word (`kind: term`: `term` set) or a rule (`kind: rule`: `from` and `to` set); the other
+/// fields are `null`. `learned`: the gateway learned it, the person did not add it.
+#[cfg_attr(typeshare, typeshare)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WireVocabularyEntry {
+    pub kind: WireVocabularyKind,
+    #[cfg_attr(typeshare, typeshare(serialized_as = "Int"))]
+    pub id: u64,
+    pub term: Option<String>,
+    pub from: Option<String>,
+    pub to: Option<String>,
+    pub learned: bool,
+}
+
+impl std::fmt::Debug for WireVocabularyEntry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "WireVocabularyEntry({:?}, {})", self.kind, self.id)
+    }
+}
+
+/// `vocabulary_list`: the rows of one list.
+#[cfg_attr(typeshare, typeshare)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WireVocabularyList {
+    pub kind: WireVocabularyKind,
+    pub entries: Vec<WireVocabularyEntry>,
+}
+
+impl std::fmt::Debug for WireVocabularyList {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "WireVocabularyList({:?}, {} entries)",
+            self.kind,
+            self.entries.len()
+        )
+    }
+}
+
+#[cfg_attr(typeshare, typeshare)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WireVocabularyFailure {
+    Unsupported,
+    PersonRequired,
+    TooManyWrites,
+    Full,
+    Conflict,
+    Invalid,
+    MissingScope,
+    NotReady,
+    Busy,
+}
+
+#[cfg_attr(typeshare, typeshare)]
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WireVocabularyRefused {
+    pub reason: WireVocabularyFailure,
+}
+
+/// What the gateway last learned (v10): `seq` grows with every event, so the app shows each
+/// once.
+#[cfg_attr(typeshare, typeshare)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WireLearned {
+    #[cfg_attr(typeshare, typeshare(serialized_as = "Int"))]
+    pub seq: u64,
+    pub entries: Vec<WireVocabularyEntry>,
+}
+
+impl std::fmt::Debug for WireLearned {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "WireLearned({}, {} entries)",
+            self.seq,
+            self.entries.len()
+        )
+    }
 }
 
 // ---- the home's state for administrators (v9) ----
@@ -510,6 +656,8 @@ pub struct WireConversation {
     pub older_from: Option<String>,
     /// The reply being listened to (v8), in any conversation (not only `id`); `null` = none.
     pub listen: Option<WireListenView>,
+    /// What the gateway last learned of the person's vocabulary (v10); `null` = nothing yet.
+    pub learned: Option<WireLearned>,
 }
 
 #[cfg_attr(typeshare, typeshare)]
@@ -718,6 +866,10 @@ pub enum WireResponse {
     ListenStopped,
     SystemStateWatch(WireWatchSystemState),
     SystemState(WireSystemState),
+    VocabularyList(WireVocabularyList),
+    VocabularyAdded(WireVocabularyEntry),
+    VocabularyDeleted,
+    VocabularyRefused(WireVocabularyRefused),
 }
 
 // ---- framing -----------------------------------------------------------------------------
@@ -812,6 +964,20 @@ pub fn decode_request(body: &[u8]) -> Result<IpcRequest, IpcError> {
             },
             WireRequest::StopListening => IpcRequest::StopListening,
             WireRequest::WatchSystemState(w) => IpcRequest::WatchSystemState { on: w.on },
+            WireRequest::ListVocabulary(l) => IpcRequest::ListVocabulary {
+                kind: vocab_kind_from_wire(l.kind),
+            },
+            WireRequest::AddVocabularyTerm(t) => IpcRequest::AddVocabularyTerm {
+                term: UserText(t.term),
+            },
+            WireRequest::AddVocabularyRule(r) => IpcRequest::AddVocabularyRule {
+                from: UserText(r.from),
+                to: UserText(r.to),
+            },
+            WireRequest::DeleteVocabulary(d) => IpcRequest::DeleteVocabulary {
+                kind: vocab_kind_from_wire(d.kind),
+                id: d.id,
+            },
         },
     )
 }
@@ -886,6 +1052,22 @@ pub fn encode_request(r: &IpcRequest) -> Result<Zeroizing<Vec<u8>>, IpcError> {
         IpcRequest::StopListening => WireRequest::StopListening,
         IpcRequest::WatchSystemState { on } => {
             WireRequest::WatchSystemState(WireWatchSystemState { on: *on })
+        }
+        IpcRequest::ListVocabulary { kind } => WireRequest::ListVocabulary(WireListVocabulary {
+            kind: vocab_kind_to_wire(*kind),
+        }),
+        IpcRequest::AddVocabularyTerm { term } => WireRequest::AddVocabularyTerm(WireAddTerm {
+            term: term.0.clone(),
+        }),
+        IpcRequest::AddVocabularyRule { from, to } => WireRequest::AddVocabularyRule(WireAddRule {
+            from: from.0.clone(),
+            to: to.0.clone(),
+        }),
+        IpcRequest::DeleteVocabulary { kind, id } => {
+            WireRequest::DeleteVocabulary(WireDeleteVocabulary {
+                kind: vocab_kind_to_wire(*kind),
+                id: *id,
+            })
         }
         _ => return Err(IpcError::Unsupported("request not in the wire vocabulary")),
     };
@@ -1295,6 +1477,120 @@ fn conversation_to_wire(c: ConversationView) -> WireConversation {
         has_older: c.has_older,
         older_from: c.older_from,
         listen: c.listen.map(listen_to_wire),
+        learned: c.learned.map(|l| WireLearned {
+            seq: l.seq,
+            entries: l
+                .entries
+                .into_iter()
+                .filter_map(vocab_entry_to_wire)
+                .collect(),
+        }),
+    }
+}
+
+fn vocab_kind_to_wire(k: VocabularyKind) -> WireVocabularyKind {
+    match k {
+        VocabularyKind::Rule => WireVocabularyKind::Rule,
+        _ => WireVocabularyKind::Term,
+    }
+}
+
+fn vocab_kind_from_wire(k: WireVocabularyKind) -> VocabularyKind {
+    match k {
+        WireVocabularyKind::Term => VocabularyKind::Term,
+        WireVocabularyKind::Rule => VocabularyKind::Rule,
+    }
+}
+
+/// `None` for an entry kind this wire does not know.
+fn vocab_entry_to_wire(e: VocabularyEntry) -> Option<WireVocabularyEntry> {
+    Some(match e {
+        VocabularyEntry::Term { id, term, learned } => WireVocabularyEntry {
+            kind: WireVocabularyKind::Term,
+            id,
+            term: Some(term),
+            from: None,
+            to: None,
+            learned,
+        },
+        VocabularyEntry::Rule {
+            id,
+            from,
+            to,
+            learned,
+        } => WireVocabularyEntry {
+            kind: WireVocabularyKind::Rule,
+            id,
+            term: None,
+            from: Some(from),
+            to: Some(to),
+            learned,
+        },
+        _ => return None,
+    })
+}
+
+/// `None` for an entry without what its kind needs (never produced by this agent).
+fn vocab_entry_from_wire(e: WireVocabularyEntry) -> Option<VocabularyEntry> {
+    Some(match e.kind {
+        WireVocabularyKind::Term => VocabularyEntry::Term {
+            id: e.id,
+            term: e.term?,
+            learned: e.learned,
+        },
+        WireVocabularyKind::Rule => VocabularyEntry::Rule {
+            id: e.id,
+            from: e.from?,
+            to: e.to?,
+            learned: e.learned,
+        },
+    })
+}
+
+fn vocab_failure_to_wire(f: VocabularyFailure) -> WireVocabularyFailure {
+    match f {
+        VocabularyFailure::Unsupported => WireVocabularyFailure::Unsupported,
+        VocabularyFailure::PersonRequired => WireVocabularyFailure::PersonRequired,
+        VocabularyFailure::TooManyWrites => WireVocabularyFailure::TooManyWrites,
+        VocabularyFailure::Full => WireVocabularyFailure::Full,
+        VocabularyFailure::Conflict => WireVocabularyFailure::Conflict,
+        VocabularyFailure::Invalid => WireVocabularyFailure::Invalid,
+        VocabularyFailure::MissingScope => WireVocabularyFailure::MissingScope,
+        VocabularyFailure::Busy => WireVocabularyFailure::Busy,
+        // NotReady and any future reason: the one that says "try again".
+        _ => WireVocabularyFailure::NotReady,
+    }
+}
+
+fn vocab_failure_from_wire(f: WireVocabularyFailure) -> VocabularyFailure {
+    match f {
+        WireVocabularyFailure::Unsupported => VocabularyFailure::Unsupported,
+        WireVocabularyFailure::PersonRequired => VocabularyFailure::PersonRequired,
+        WireVocabularyFailure::TooManyWrites => VocabularyFailure::TooManyWrites,
+        WireVocabularyFailure::Full => VocabularyFailure::Full,
+        WireVocabularyFailure::Conflict => VocabularyFailure::Conflict,
+        WireVocabularyFailure::Invalid => VocabularyFailure::Invalid,
+        WireVocabularyFailure::MissingScope => VocabularyFailure::MissingScope,
+        WireVocabularyFailure::NotReady => VocabularyFailure::NotReady,
+        WireVocabularyFailure::Busy => VocabularyFailure::Busy,
+    }
+}
+
+/// Encodes a vocabulary list so the frame ALWAYS fits: the last rows go first (JSON escaping
+/// can make a row up to 6x larger; the core already bounds rows and count).
+fn encode_vocabulary_list(mut l: WireVocabularyList) -> Result<Vec<u8>, IpcError> {
+    loop {
+        let body = serde_json::to_vec(&WireResponse::VocabularyList(l.clone()))
+            .map_err(|_| IpcError::Malformed)?;
+        if body.len() <= MAX_FRAME_BYTES {
+            return Ok(body);
+        }
+        if l.entries.pop().is_none() {
+            return Err(IpcError::TooLarge {
+                len: body.len(),
+                max: MAX_FRAME_BYTES,
+            });
+        }
     }
 }
 
@@ -1351,6 +1647,15 @@ fn conversation_from_wire(c: WireConversation) -> ConversationView {
     v.has_older = c.has_older;
     v.older_from = c.older_from;
     v.listen = c.listen.map(listen_from_wire);
+    v.learned = c.learned.map(|l| {
+        Box::new(LearnedView::new(
+            l.seq,
+            l.entries
+                .into_iter()
+                .filter_map(vocab_entry_from_wire)
+                .collect(),
+        ))
+    });
     v
 }
 
@@ -1523,6 +1828,8 @@ fn encode_conversation(mut c: WireConversation) -> Result<Vec<u8>, IpcError> {
         } else if !c.agents.is_empty() || c.default_agent.is_some() {
             c.agents.clear();
             c.default_agent = None;
+        } else if c.learned.is_some() {
+            c.learned = None;
         } else if c.id.is_some() {
             c.id = None;
         } else {
@@ -1667,6 +1974,28 @@ pub fn encode_response(r: IpcResponse) -> Result<Vec<u8>, IpcError> {
             WireResponse::SystemStateWatch(WireWatchSystemState { on })
         }
         IpcResponse::SystemState(u) => return encode_system_state(u),
+        IpcResponse::VocabularyList(l) => {
+            return encode_vocabulary_list(WireVocabularyList {
+                kind: vocab_kind_to_wire(l.kind),
+                entries: l
+                    .entries
+                    .into_iter()
+                    .filter_map(vocab_entry_to_wire)
+                    .collect(),
+            });
+        }
+        IpcResponse::VocabularyAdded(e) => match vocab_entry_to_wire(*e) {
+            Some(e) => WireResponse::VocabularyAdded(e),
+            None => WireResponse::Refused(WireRefused {
+                reason: "unsupported response".to_owned(),
+            }),
+        },
+        IpcResponse::VocabularyDeleted => WireResponse::VocabularyDeleted,
+        IpcResponse::VocabularyRefused(f) => {
+            WireResponse::VocabularyRefused(WireVocabularyRefused {
+                reason: vocab_failure_to_wire(f),
+            })
+        }
         _ => WireResponse::Refused(WireRefused {
             reason: "unsupported response".to_owned(),
         }),
@@ -1727,6 +2056,23 @@ pub fn decode_response(body: &[u8]) -> Result<IpcResponse, IpcError> {
             WireResponse::ListenStopped => IpcResponse::ListenStopped,
             WireResponse::SystemStateWatch(w) => IpcResponse::SystemStateWatch { on: w.on },
             WireResponse::SystemState(s) => IpcResponse::SystemState(system_state_from_wire(s)),
+            WireResponse::VocabularyList(l) => {
+                IpcResponse::VocabularyList(Box::new(VocabularyList::new(
+                    vocab_kind_from_wire(l.kind),
+                    l.entries
+                        .into_iter()
+                        .filter_map(vocab_entry_from_wire)
+                        .collect(),
+                )))
+            }
+            WireResponse::VocabularyAdded(e) => match vocab_entry_from_wire(e) {
+                Some(e) => IpcResponse::VocabularyAdded(Box::new(e)),
+                None => return Err(IpcError::Malformed),
+            },
+            WireResponse::VocabularyDeleted => IpcResponse::VocabularyDeleted,
+            WireResponse::VocabularyRefused(r) => {
+                IpcResponse::VocabularyRefused(vocab_failure_from_wire(r.reason))
+            }
         },
     )
 }
@@ -1769,6 +2115,93 @@ mod tests {
                 .with_admin(true),
             ))
             .with_orchestrator(ServiceState::Reconnecting)
+    }
+
+    fn v10_requests() -> Vec<IpcRequest> {
+        vec![
+            IpcRequest::ListVocabulary {
+                kind: VocabularyKind::Term,
+            },
+            IpcRequest::ListVocabulary {
+                kind: VocabularyKind::Rule,
+            },
+            IpcRequest::AddVocabularyTerm {
+                term: UserText("main".into()),
+            },
+            IpcRequest::AddVocabularyRule {
+                from: UserText("mina".into()),
+                to: UserText("main".into()),
+            },
+            IpcRequest::DeleteVocabulary {
+                kind: VocabularyKind::Term,
+                id: 7,
+            },
+            IpcRequest::DeleteVocabulary {
+                kind: VocabularyKind::Rule,
+                id: 9,
+            },
+        ]
+    }
+
+    fn learned_entries() -> Vec<VocabularyEntry> {
+        vec![
+            VocabularyEntry::Term {
+                id: 7,
+                term: "main".into(),
+                learned: true,
+            },
+            VocabularyEntry::Rule {
+                id: 9,
+                from: "mina".into(),
+                to: "main".into(),
+                learned: true,
+            },
+        ]
+    }
+
+    fn v10_responses() -> Vec<IpcResponse> {
+        let mut manual = learned_entries();
+        for e in &mut manual {
+            match e {
+                VocabularyEntry::Term { learned, .. } | VocabularyEntry::Rule { learned, .. } => {
+                    *learned = false;
+                }
+                _ => {}
+            }
+        }
+        vec![
+            IpcResponse::VocabularyList(Box::new(VocabularyList::new(
+                VocabularyKind::Term,
+                manual.iter().take(1).cloned().collect(),
+            ))),
+            IpcResponse::VocabularyList(Box::new(VocabularyList::new(
+                VocabularyKind::Rule,
+                manual.iter().skip(1).cloned().collect(),
+            ))),
+            IpcResponse::VocabularyList(Box::new(VocabularyList::new(
+                VocabularyKind::Term,
+                Vec::new(),
+            ))),
+            IpcResponse::VocabularyAdded(Box::new(manual[0].clone())),
+            IpcResponse::VocabularyAdded(Box::new(manual[1].clone())),
+            IpcResponse::VocabularyDeleted,
+        ]
+        .into_iter()
+        .chain(
+            [
+                VocabularyFailure::Unsupported,
+                VocabularyFailure::PersonRequired,
+                VocabularyFailure::TooManyWrites,
+                VocabularyFailure::Full,
+                VocabularyFailure::Conflict,
+                VocabularyFailure::Invalid,
+                VocabularyFailure::MissingScope,
+                VocabularyFailure::NotReady,
+                VocabularyFailure::Busy,
+            ]
+            .map(IpcResponse::VocabularyRefused),
+        )
+        .collect()
     }
 
     fn v9_requests() -> Vec<IpcRequest> {
@@ -1827,6 +2260,7 @@ mod tests {
             None,
             ListenState::Playing,
         ));
+        c.learned = Some(Box::new(LearnedView::new(3, learned_entries())));
         c
     }
 
@@ -1971,6 +2405,7 @@ mod tests {
         .chain(v7_requests())
         .chain(v8_requests())
         .chain(v9_requests())
+        .chain(v10_requests())
         {
             assert_eq!(decode_request(&encode_request(&r).unwrap()).unwrap(), r);
         }
@@ -2119,6 +2554,7 @@ mod tests {
             IpcResponse::SystemState(SystemStateUpdate::Failed(SystemStateError::Forbidden)),
         ]
         .into_iter()
+        .chain(v10_responses())
         .chain(
             [
                 ActionRefusal::AgentNotAllowed,
@@ -2478,6 +2914,85 @@ mod tests {
         assert!(!format!("{w:?}").contains(secret));
     }
 
+    /// Every list fits one frame whatever the texts (JSON escapes a control character to 6
+    /// bytes): the last rows go first, the rest round-trips exactly.
+    #[test]
+    fn vocabulary_list_always_fits_a_frame() {
+        let nasty = "\u{1}".repeat(60);
+        let rows: Vec<VocabularyEntry> = (1..=200)
+            .map(|id| VocabularyEntry::Rule {
+                id,
+                from: nasty.clone(),
+                to: nasty.clone(),
+                learned: id % 2 == 0,
+            })
+            .collect();
+        let body = encode_response(IpcResponse::VocabularyList(Box::new(VocabularyList::new(
+            VocabularyKind::Rule,
+            rows.clone(),
+        ))))
+        .unwrap();
+        assert!(body.len() <= MAX_FRAME_BYTES, "{}", body.len());
+        let IpcResponse::VocabularyList(back) = decode_response(&body).unwrap() else {
+            panic!("not a list")
+        };
+        assert!(back.entries.len() < rows.len() && !back.entries.is_empty());
+        assert_eq!(back.entries[..], rows[..back.entries.len()]);
+        // A normal list is whole.
+        let few: Vec<VocabularyEntry> = rows.into_iter().take(3).collect();
+        let body = encode_response(IpcResponse::VocabularyList(Box::new(VocabularyList::new(
+            VocabularyKind::Rule,
+            few.clone(),
+        ))))
+        .unwrap();
+        let IpcResponse::VocabularyList(back) = decode_response(&body).unwrap() else {
+            panic!("not a list")
+        };
+        assert_eq!(back.entries, few);
+    }
+
+    /// What the person typed or the gateway learned never shows in `Debug`, on either side.
+    #[test]
+    fn vocabulary_debug_prints_sizes_never_content() {
+        let secret = "sentinelword";
+        let e = || VocabularyEntry::Rule {
+            id: 1,
+            from: secret.into(),
+            to: secret.into(),
+            learned: true,
+        };
+        let mut c = ConversationView::default();
+        c.learned = Some(Box::new(LearnedView::new(1, vec![e()])));
+        let reqs = [
+            IpcRequest::AddVocabularyTerm {
+                term: UserText(secret.into()),
+            },
+            IpcRequest::AddVocabularyRule {
+                from: UserText(secret.into()),
+                to: UserText(secret.into()),
+            },
+        ];
+        for r in &reqs {
+            assert!(!format!("{r:?}").contains(secret));
+            let w: WireRequest = serde_json::from_slice(&encode_request(r).unwrap()).unwrap();
+            assert!(!format!("{w:?}").contains(secret));
+        }
+        for resp in [
+            IpcResponse::VocabularyAdded(Box::new(e())),
+            IpcResponse::VocabularyList(Box::new(VocabularyList::new(
+                VocabularyKind::Rule,
+                vec![e()],
+            ))),
+            IpcResponse::Conversation(c.clone()),
+        ] {
+            assert!(!format!("{resp:?}").contains(secret), "{resp:?}");
+            let body = encode_response(resp).unwrap();
+            let w: WireResponse = serde_json::from_slice(&body).unwrap();
+            assert!(!format!("{w:?}").contains(secret), "{w:?}");
+        }
+        assert!(!format!("{:?}", conversation_to_wire(c)).contains(secret));
+    }
+
     /// Golden JSON: this is what the Swift app parses. Changing it is an IPC_VERSION bump.
     #[test]
     fn golden_json() {
@@ -2491,7 +3006,7 @@ mod tests {
                 .unwrap();
         assert_eq!(
             s,
-            r#"{"type":"conversation","data":{"id":"0b9d","activity":"recording","live":"pon la","draft":"borrador","entries":[{"type":"message","data":{"id":"r-1","text":"¿qué tiempo hace?","mine":false,"from_name":"Cocina","state":"pending","error_code":null,"history_id":null}},{"type":"turn","data":{"turn_id":"t-3","source":"mine","by_name":"Cocina","by_self":false,"reply":"Soleado.","progress":"tool","tool":"ha_call_service","outcome":null,"error_code":null,"history_id":null}},{"type":"turn","data":{"turn_id":"t-4","source":"push","by_name":null,"by_self":false,"reply":"Recuerda la cita.","progress":null,"tool":null,"outcome":"error","error_code":"TURN_ERROR","history_id":null}},{"type":"message","data":{"id":"","text":"otra","mine":true,"from_name":null,"state":"failed","error_code":"missing_scope","history_id":null}}],"mic":"granted","transcriber":"degraded","notice":"silence_cut","read_only":true,"agents":["main","cocina"],"default_agent":"main","notify_device":true,"has_older":true,"older_from":"h-9","listen":{"conversation":"0b9d","turn_id":"t-3","history_id":null,"state":"playing"}}}"#
+            r#"{"type":"conversation","data":{"id":"0b9d","activity":"recording","live":"pon la","draft":"borrador","entries":[{"type":"message","data":{"id":"r-1","text":"¿qué tiempo hace?","mine":false,"from_name":"Cocina","state":"pending","error_code":null,"history_id":null}},{"type":"turn","data":{"turn_id":"t-3","source":"mine","by_name":"Cocina","by_self":false,"reply":"Soleado.","progress":"tool","tool":"ha_call_service","outcome":null,"error_code":null,"history_id":null}},{"type":"turn","data":{"turn_id":"t-4","source":"push","by_name":null,"by_self":false,"reply":"Recuerda la cita.","progress":null,"tool":null,"outcome":"error","error_code":"TURN_ERROR","history_id":null}},{"type":"message","data":{"id":"","text":"otra","mine":true,"from_name":null,"state":"failed","error_code":"missing_scope","history_id":null}}],"mic":"granted","transcriber":"degraded","notice":"silence_cut","read_only":true,"agents":["main","cocina"],"default_agent":"main","notify_device":true,"has_older":true,"older_from":"h-9","listen":{"conversation":"0b9d","turn_id":"t-3","history_id":null,"state":"playing"},"learned":{"seq":3,"entries":[{"kind":"term","id":7,"term":"main","from":null,"to":null,"learned":true},{"kind":"rule","id":9,"term":null,"from":"mina","to":"main","learned":true}]}}}"#
         );
         for (resp, json) in [
             (
@@ -2610,6 +3125,42 @@ mod tests {
                 json
             );
         }
+        // v10: the person's vocabulary.
+        for (req, json) in v10_requests().iter().zip([
+            r#"{"type":"list_vocabulary","data":{"kind":"term"}}"#,
+            r#"{"type":"list_vocabulary","data":{"kind":"rule"}}"#,
+            r#"{"type":"add_vocabulary_term","data":{"term":"main"}}"#,
+            r#"{"type":"add_vocabulary_rule","data":{"from":"mina","to":"main"}}"#,
+            r#"{"type":"delete_vocabulary","data":{"kind":"term","id":7}}"#,
+            r#"{"type":"delete_vocabulary","data":{"kind":"rule","id":9}}"#,
+        ]) {
+            assert_eq!(
+                std::str::from_utf8(&encode_request(req).unwrap()).unwrap(),
+                json
+            );
+        }
+        for (resp, json) in v10_responses().into_iter().zip([
+            r#"{"type":"vocabulary_list","data":{"kind":"term","entries":[{"kind":"term","id":7,"term":"main","from":null,"to":null,"learned":false}]}}"#,
+            r#"{"type":"vocabulary_list","data":{"kind":"rule","entries":[{"kind":"rule","id":9,"term":null,"from":"mina","to":"main","learned":false}]}}"#,
+            r#"{"type":"vocabulary_list","data":{"kind":"term","entries":[]}}"#,
+            r#"{"type":"vocabulary_added","data":{"kind":"term","id":7,"term":"main","from":null,"to":null,"learned":false}}"#,
+            r#"{"type":"vocabulary_added","data":{"kind":"rule","id":9,"term":null,"from":"mina","to":"main","learned":false}}"#,
+            r#"{"type":"vocabulary_deleted"}"#,
+            r#"{"type":"vocabulary_refused","data":{"reason":"unsupported"}}"#,
+            r#"{"type":"vocabulary_refused","data":{"reason":"person_required"}}"#,
+            r#"{"type":"vocabulary_refused","data":{"reason":"too_many_writes"}}"#,
+            r#"{"type":"vocabulary_refused","data":{"reason":"full"}}"#,
+            r#"{"type":"vocabulary_refused","data":{"reason":"conflict"}}"#,
+            r#"{"type":"vocabulary_refused","data":{"reason":"invalid"}}"#,
+            r#"{"type":"vocabulary_refused","data":{"reason":"missing_scope"}}"#,
+            r#"{"type":"vocabulary_refused","data":{"reason":"not_ready"}}"#,
+            r#"{"type":"vocabulary_refused","data":{"reason":"busy"}}"#,
+        ]) {
+            assert_eq!(
+                String::from_utf8(encode_response(resp).unwrap()).unwrap(),
+                json
+            );
+        }
         // v8: listening on demand.
         for (req, json) in v8_requests().iter().zip([
             r#"{"type":"listen","data":{"conversation":"0b9d","turn_id":"t-3","history_id":null}}"#,
@@ -2656,7 +3207,7 @@ mod tests {
         let s = String::from_utf8(encode_response(IpcResponse::Conversation(c)).unwrap()).unwrap();
         assert!(
             s.ends_with(
-                r#","listen":{"conversation":"c-1","turn_id":null,"history_id":"h-8","state":"no_voice"}}}"#
+                r#","listen":{"conversation":"c-1","turn_id":null,"history_id":"h-8","state":"no_voice"},"learned":null}}"#
             ),
             "{s}"
         );

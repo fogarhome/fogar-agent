@@ -24,7 +24,7 @@ nonisolated func vista(_ turns: [WireTurn] = [], entradas: [WireEntry] = [], id:
     WireConversation(id: id, activity: activity, live: live, draft: draft, entries: entradas + turns.map { .turn($0) },
                      mic: mic, transcriber: transcriber, notice: notice, read_only: soloLectura,
                      agents: agentes, default_agent: porDefecto, notify_device: avisos, has_older: masAntiguos,
-                     older_from: desde, listen: escucha)
+                     older_from: desde, listen: escucha, learned: nil)
 
 }
 

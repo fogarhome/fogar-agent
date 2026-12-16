@@ -355,8 +355,10 @@ actor StandIn {
             return .reconnecting
         case .subscribeConversation, .sendText, .captureStart, .captureEnd, .cancelTurn,
              .requestMicPermission, .listConversations, .openConversation, .newConversation,
-             .withdraw, .loadOlder, .setNotifyDevice, .listen, .stopListening, .watchSystemState:
+             .withdraw, .loadOlder, .setNotifyDevice, .listen, .stopListening, .watchSystemState,
+             .listVocabulary, .addVocabularyTerm, .addVocabularyRule, .deleteVocabulary:
             // Like the core: the conversation is strictly for the signed app (no dev opt-in).
+            // The stand-in has no vocabulary yet (the app's side of IPC v10 comes in its own PR).
             return .refused(WireRefused(reason: "needs the signed Fogar app"))
         }
     }

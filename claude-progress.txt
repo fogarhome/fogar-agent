@@ -1,5 +1,33 @@
 fogar-agent — progress log (honest status; update at the end of every agent session)
 ================================================================================
+2026-12-16  S5 A1 vocabulary, Rust core (branch feat/vocabulary-a1-core, IPC v10, PR #85)
+------------------------------------------------------------------------------------------
+Spec: FGA Tarea 2026-12-15 (gateway G1/G2: the gateway pairs a dictation with the message and
+learns by itself; the client only sends `dictation_id` back and shows/undoes what was learned).
+Done: fogar-proto (`Transcription.dictation_id`, `vocabulary_learned`, `/me/vocabulary` bodies and
+rows: bounded, tolerant, Debug sizes only), fogar-ports (6 HttpCall variants; IPC v10: list/add/
+delete requests and answers, `ConversationView::learned`), fogar-testkit (fake gateway: ids in
+finals, `dictation_id` on POST messages, `vocabulary_learned`, `/me/vocabulary*` with 404/403/429/
+409/422), fogar-host wire + goldens, fogar-core (id kept in memory with its text, sent once, cleared
+by a new take / sign-out / another account / 10 min; learned notice in the view; vocabulary calls
+through the REST writes), fuzz seeds + a `vocabulary_rows` target, agentd E2E against the mock.
+Decisions: the id waits in `State` (not in the view); `POST /conversations` refuses unknown
+fields so a new conversation's first message carries none; a take's id is the LAST final's and
+dies with a conversation switch; the learned notice takes new entries while it is up (newest 20
+stay, 30 s restart) and leaves the view after 30 s (an app that connects later never shows an old
+one); `retired` is not carried (IPC v10 unreleased); vocabulary writes share the REST write cap,
+list reads do not (one at a time); CHANGELOG.md is written by release-please from the commits.
+Review round 1 (code + security): spoofing() widened (fillers, selectors, tags), error codes read
+the same in classify_http and vocabulary::answer, mock fidelity at the cap (see the testkit).
+A typed text that merely follows a draft carries its id too: equivalent to the gateway's
+same-device pairing.
+Gates: see the PR (scripts/gates.sh output pasted there).
+Wire.swift is regenerated (typeshare-cli 1.13.4) and `ipcVersion` is 10; the app compiles against
+them by construction but was not built here (macOS CI runs `gen-wire.sh --check` and swift test).
+NOT done / not verified: the Swift app screens (notice «Aprendido · Deshacer», «Mi vocabulario»),
+the real gateway (PR #571 not in main: GATEWAY_REF and the mock's spec pin stay at v5.13.1),
+the 429 Retry-After (the HTTP port returns no headers), anything on the M2.
+
 2026-12-14  Mock and E2E pinned to gateway v5.13.1
 -----------------------------------------------
 The daily real-gateway E2E was red since 2026-12-07 only on spec_pin (drift from v5.4.0). Drift

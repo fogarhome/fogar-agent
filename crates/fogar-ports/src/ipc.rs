@@ -224,6 +224,160 @@ pub enum IpcRequest {
     /// `ActionRefused(NotReady)` while that is not known yet. It stops with `on: false`, when
     /// this connection closes, when the agent stops, and at a `Failed(Forbidden)`.
     WatchSystemState { on: bool },
+    // ---- the person's speech vocabulary (v10). Same-signer only: it is the person's words. ----
+    /// «Mi vocabulario»: the person's words (`kind: Term`) or rules (`kind: Rule`) from the
+    /// gateway (`GET /me/vocabulary[/replacements]`). Answered with `VocabularyList` or
+    /// `VocabularyRefused`.
+    ListVocabulary { kind: VocabularyKind },
+    /// Add a word by hand (`POST /me/vocabulary`). Answered with `VocabularyAdded` (also when it
+    /// was already there) or `VocabularyRefused`.
+    AddVocabularyTerm { term: UserText },
+    /// Add a replacement rule by hand (`POST /me/vocabulary/replacements`). Answered like
+    /// `AddVocabularyTerm`; the same `from` with another `to` is `Conflict`.
+    AddVocabularyRule { from: UserText, to: UserText },
+    /// Delete a row of the list by its `id` (also «Deshacer» of a learned entry: the gateway then
+    /// blocks that pair for 60 days). Answered with `VocabularyDeleted` (also when the row was
+    /// already gone: `NotFound` is not sent for it) or `VocabularyRefused`.
+    DeleteVocabulary { kind: VocabularyKind, id: u64 },
+}
+
+/// Which of the two vocabulary lists.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum VocabularyKind {
+    /// A word the transcriber should expect.
+    Term,
+    /// A rule that replaces `from` with `to` in what was dictated.
+    Rule,
+}
+
+/// Longest word and longest side of a rule, in bytes (the gateway's own limits), and the most
+/// rows of one list / entries of one learned notice the agent keeps.
+pub const VOCABULARY_TERM_MAX_BYTES: usize = 40;
+pub const VOCABULARY_RULE_MAX_BYTES: usize = 60;
+pub const VOCABULARY_LIST_MAX: usize = 200;
+pub const VOCABULARY_LEARNED_MAX: usize = 20;
+
+/// One word or rule of the person's vocabulary (a row of the list, or something just learned).
+/// `id` is the gateway's row id: what `DeleteVocabulary` takes. `Debug` shows sizes only.
+#[derive(Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum VocabularyEntry {
+    Term {
+        id: u64,
+        term: String,
+        /// The gateway learned it (else the person added it).
+        learned: bool,
+    },
+    Rule {
+        id: u64,
+        from: String,
+        to: String,
+        learned: bool,
+    },
+}
+
+impl VocabularyEntry {
+    pub fn kind(&self) -> VocabularyKind {
+        match self {
+            VocabularyEntry::Term { .. } => VocabularyKind::Term,
+            VocabularyEntry::Rule { .. } => VocabularyKind::Rule,
+        }
+    }
+    pub fn id(&self) -> u64 {
+        match self {
+            VocabularyEntry::Term { id, .. } | VocabularyEntry::Rule { id, .. } => *id,
+        }
+    }
+}
+
+impl std::fmt::Debug for VocabularyEntry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            VocabularyEntry::Term { id, term, learned } => {
+                write!(f, "Term({id}, {} B, learned {learned})", term.len())
+            }
+            VocabularyEntry::Rule {
+                id,
+                from,
+                to,
+                learned,
+            } => write!(
+                f,
+                "Rule({id}, {} B -> {} B, learned {learned})",
+                from.len(),
+                to.len()
+            ),
+        }
+    }
+}
+
+/// The answer to `ListVocabulary`: every row the gateway has, at most `VOCABULARY_LIST_MAX`
+/// (the wire layer trims it further if it would not fit one frame).
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct VocabularyList {
+    pub kind: VocabularyKind,
+    pub entries: Vec<VocabularyEntry>,
+}
+
+impl VocabularyList {
+    pub fn new(kind: VocabularyKind, entries: Vec<VocabularyEntry>) -> Self {
+        Self { kind, entries }
+    }
+}
+
+/// Why a vocabulary request gave nothing. One sentence each in the UI.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum VocabularyFailure {
+    /// `404` on a list or an add: this gateway does not learn vocabulary yet.
+    Unsupported,
+    /// `403 person_required`: a household device has no person; sign in with an account.
+    PersonRequired,
+    /// `429`: too many writes in a minute; wait a moment.
+    TooManyWrites,
+    /// `409 vocabulary_full`: the person is at the cap and nothing may be forgotten.
+    Full,
+    /// `409 rule_exists` / `vocabulary_conflict`: that `from` has another rule (delete it first).
+    Conflict,
+    /// `422`: the text was not accepted (empty, too long, odd characters).
+    Invalid,
+    /// The account may read but not write conversations (`403 missing_scope`).
+    MissingScope,
+    /// No link, no answer in time, a 5xx or a reply that could not be read: try again.
+    NotReady,
+    /// The agent is busy with other calls: try again.
+    Busy,
+}
+
+/// What the gateway just learned of the person's vocabulary (`vocabulary_learned` on `/events`),
+/// as the conversation view carries it. Latest wins (the view is latest-only): `seq` grows with
+/// every event so the app shows each one once, however many views it sees it in. A new account
+/// or a sign-out clears it.
+#[derive(Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct LearnedView {
+    pub seq: u64,
+    /// At most `VOCABULARY_LEARNED_MAX`; every one has `learned: true`.
+    pub entries: Vec<VocabularyEntry>,
+}
+
+impl LearnedView {
+    pub fn new(seq: u64, entries: Vec<VocabularyEntry>) -> Self {
+        Self { seq, entries }
+    }
+}
+
+impl std::fmt::Debug for LearnedView {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "LearnedView({}, {} entries)",
+            self.seq,
+            self.entries.len()
+        )
+    }
 }
 
 /// How often the agent reads `/system/state` while someone watches it.
@@ -556,6 +710,14 @@ pub enum IpcResponse {
     },
     /// Pushed WITHOUT a request while this connection watches the state (v9): each read.
     SystemState(SystemStateUpdate),
+    /// Answer to `ListVocabulary` (v10). Boxed: it can be large.
+    VocabularyList(Box<VocabularyList>),
+    /// Answer to `AddVocabularyTerm` / `AddVocabularyRule`: the row as the gateway keeps it.
+    VocabularyAdded(Box<VocabularyEntry>),
+    /// `DeleteVocabulary` done (or the row was already gone).
+    VocabularyDeleted,
+    /// A vocabulary request gave nothing.
+    VocabularyRefused(VocabularyFailure),
 }
 
 /// IPC protocol version spoken by this build. 2 = S1 (subscribe, discover, pair, unpair);
@@ -567,8 +729,10 @@ pub enum IpcResponse {
 /// demand (`Listen`, `StopListening`, `ConversationView::listen`); 9 = the account in the
 /// status (`StatusReport::account`), the orchestrator (`StatusReport::orchestrator`,
 /// `ServiceState::Reconnecting`) and the home's state for administrators (`WatchSystemState`,
-/// `SystemStateWatch`, `SystemState`).
-pub const IPC_VERSION: u32 = 9;
+/// `SystemStateWatch`, `SystemState`); 10 = the person's speech vocabulary (`ListVocabulary`,
+/// `AddVocabularyTerm`, `AddVocabularyRule`, `DeleteVocabulary` and their answers) and
+/// what the gateway learned of it (`ConversationView::learned`).
+pub const IPC_VERSION: u32 = 10;
 
 /// Why a v7 action was not done. One sentence each in the UI.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -955,6 +1119,8 @@ pub struct ConversationView {
     pub older_from: Option<String>,
     /// The reply being listened to (v8), in any conversation (not only `id`); `None` = none.
     pub listen: Option<ListenView>,
+    /// What the gateway last learned of the person's vocabulary (v10); `None` = nothing yet.
+    pub learned: Option<Box<LearnedView>>,
 }
 
 impl std::fmt::Debug for ConversationView {
@@ -974,6 +1140,7 @@ impl std::fmt::Debug for ConversationView {
             .field("has_older", &self.has_older)
             .field("older_from", &self.older_from)
             .field("listen", &self.listen)
+            .field("learned", &self.learned)
             .finish_non_exhaustive()
     }
 }

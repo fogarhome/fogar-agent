@@ -173,6 +173,10 @@ counters! {
     listens_started: "replies listened to on demand (`/speech` opened or looked up, S4 PR 6)",
     listens_failed: "listens that ended without their voice: no such reply, no TTS, no answer, cut or stalled",
     mic_permission_requests: "explicit permission requests passed to the OS",
+    dictation_ids_sent: "messages posted with the `dictation_id` of the take they came from (vocabulary learning)",
+    vocabulary_learned_events: "`vocabulary_learned` events shown to the app (counts events, never text)",
+    vocabulary_calls: "vocabulary list/add/delete REST calls made for the app",
+    vocabulary_refused: "vocabulary requests that gave no result: the gateway's refusal, no link, no answer",
 
     ipc_connections: "IPC connections served",
     legacy_secret_delete_failures: "old pairing items (S1 record, slice-0 key) the store failed to delete at login/logout",

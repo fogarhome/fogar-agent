@@ -33,6 +33,9 @@
 //! 100 ms pieces at playback pace, each piece an ODD number of bytes but the last (a sample
 //! split across chunks, as a real socket may split it); `speech_stall_after` keeps the stream
 //! open and silent (a stuck TTS whose 30 s cap has not fired).
+//! G1/G2 (`feature/vocabulary`): `POST …/messages` takes the optional `dictation_id` (recorded in
+//! order, `posted_dictation_ids`), `POST /conversations` does not (`extra="forbid"`: 422), `learn`
+//! publishes `vocabulary_learned` and plants the rows, `/me/vocabulary*` is `vocab.rs`.
 //! 5.1 (3f88571, `CancelTurn`, `MessageCreate`): `cancel {"turn_id"}` stops only that turn
 //! (not the open one: `{"cancelled": false}`, and no `cancel_head`); `""` text (or `message`) is
 //! FastAPI's 422 list, whitespace only is `422 empty_message`.
@@ -51,6 +54,7 @@
 //! Anything the documents do not say is marked GUESSED below.
 
 use super::http::{HookReply, HttpRoutes, RouteHook, SeenRequest, StreamStep};
+use super::vocab::{Call, Kind, Vocab};
 use serde_json::{Value, json};
 use std::{
     collections::VecDeque,
@@ -116,6 +120,12 @@ pub struct HubConfig {
     /// Gateway 5.1.2: a `done` `turn_end` names its reply's history id (`message_id`). `false`:
     /// omitted, as when the reply reaches the history after the run's final.
     pub turn_end_message_id: bool,
+    /// G1/G2: this gateway has `/me/vocabulary*` (`false`: 404 on every one, as before G1).
+    pub vocabulary: bool,
+    /// The device is a person's (`false`: a household device, 403 `person_required`).
+    pub person: bool,
+    /// `429 too_many_writes` once this many vocabulary writes were made (`None`: never).
+    pub vocabulary_write_limit: Option<usize>,
 }
 
 /// `/speech` audio: 24 kHz mono PCM16 LE.
@@ -173,6 +183,9 @@ impl Default for HubConfig {
             speech_cut_after: None,
             speech_stall_after: None,
             turn_end_message_id: true,
+            vocabulary: true,
+            person: true,
+            vocabulary_write_limit: None,
         }
     }
 }
@@ -306,6 +319,11 @@ struct State {
     agents: Agents,
     /// The person's notification device (`memberships.notify_client_id`).
     notify: Option<String>,
+    /// The person's vocabulary (`vocab.rs`).
+    vocab: Vocab,
+    /// The `dictation_id` of every message posted to `POST …/messages`, in order (`None`: the
+    /// body had none).
+    posted_dictation: Vec<Option<String>>,
 }
 
 #[derive(Debug)]
@@ -729,6 +747,8 @@ impl EventsHub {
             auth: Auth::default(),
             agents: Agents::default(),
             notify: None,
+            vocab: Vocab::default(),
+            posted_dictation: Vec::new(),
         };
         Self {
             shared: Arc::new(Shared {
@@ -925,6 +945,55 @@ impl EventsHub {
     pub fn last_id(&self) -> u64 {
         self.st().last_id
     }
+
+    /// The gateway learned these from the person's dictations: each becomes a `learned` row of
+    /// `/me/vocabulary[/replacements]` and one `vocabulary_learned` event announces them all,
+    /// Returns the row ids, in order.
+    pub fn learn(&self, items: &[Learn<'_>]) -> Vec<u64> {
+        let mut st = self.st();
+        let mut ids = Vec::new();
+        let mut learned = Vec::new();
+        for item in items {
+            match item {
+                Learn::Term(t) => {
+                    let id = st.vocab.learn(Kind::Term, t, "");
+                    learned.push(json!({"kind": "term", "id": id, "term": t}));
+                    ids.push(id);
+                }
+                Learn::Rule(from, to) => {
+                    let id = st.vocab.learn(Kind::Rule, from, to);
+                    learned.push(json!({"kind": "rule", "id": id, "from": from, "to": to}));
+                    ids.push(id);
+                }
+            }
+        }
+        st.publish(&json!({"type": "vocabulary_learned", "learned": learned}));
+        ids
+    }
+
+    /// Publishes any `vocabulary_learned` body as it is (odd ones included), without touching
+    /// the vocabulary.
+    pub fn publish_raw(&self, event: &Value) {
+        self.st().publish(event);
+    }
+
+    /// The `dictation_id` of each message posted so far (`None`: it came without one).
+    pub fn posted_dictation_ids(&self) -> Vec<Option<String>> {
+        self.st().posted_dictation.clone()
+    }
+
+    /// The row ids of the person's words (`terms`) or rules now.
+    pub fn vocabulary_ids(&self, rules: bool) -> Vec<u64> {
+        let k = if rules { Kind::Rule } else { Kind::Term };
+        self.st().vocab.ids(k)
+    }
+}
+
+/// One thing the gateway learned (`EventsHub::learn`).
+#[derive(Debug, Clone, Copy)]
+pub enum Learn<'a> {
+    Term(&'a str),
+    Rule(&'a str, &'a str),
 }
 
 #[derive(Debug)]
@@ -945,18 +1014,22 @@ enum Route<'a> {
     Me,
     UpdateMe,
     Speech(&'a str, &'a str),
+    Vocab(Call<'a>),
 }
 
 impl Route<'_> {
     fn needs_write(&self) -> bool {
-        matches!(
-            self,
-            Route::Create
-                | Route::Post(_)
-                | Route::Withdraw(..)
-                | Route::Cancel(_)
-                | Route::Speech(..)
-        )
+        match self {
+            Route::Vocab(c) => c.is_write(),
+            _ => matches!(
+                self,
+                Route::Create
+                    | Route::Post(_)
+                    | Route::Withdraw(..)
+                    | Route::Cancel(_)
+                    | Route::Speech(..)
+            ),
+        }
     }
     /// `current_caller` only: who you are, no scope.
     fn scope_free(&self) -> bool {
@@ -1075,9 +1148,21 @@ impl RouteHook for Hook {
             ("POST", ["conversations", id, "messages", m, "speech"]) => Route::Speech(id, m),
             ("GET", ["auth", "me"]) => Route::Me,
             ("PATCH", ["auth", "me"]) => Route::UpdateMe,
+            ("GET", ["me", "vocabulary"]) => Route::Vocab(Call::List(Kind::Term)),
+            ("POST", ["me", "vocabulary"]) => Route::Vocab(Call::Add(Kind::Term)),
+            ("GET", ["me", "vocabulary", "replacements"]) => Route::Vocab(Call::List(Kind::Rule)),
+            ("POST", ["me", "vocabulary", "replacements"]) => Route::Vocab(Call::Add(Kind::Rule)),
+            ("DELETE", ["me", "vocabulary", "replacements", id]) => {
+                Route::Vocab(Call::Delete(Kind::Rule, id))
+            }
+            ("DELETE", ["me", "vocabulary", id]) => Route::Vocab(Call::Delete(Kind::Term, id)),
             _ => return None,
         };
         let mut st = shared.state.lock().unwrap();
+        // A gateway before G1 has no such path: 404 before anything asks who you are.
+        if matches!(route, Route::Vocab(_)) && !st.cfg.vocabulary {
+            return Some(detail(404, "Not Found"));
+        }
         // Order as the gateway's dependencies: who are you (401), then the scope (403).
         let bearer = req
             .authorization
@@ -1178,9 +1263,19 @@ impl RouteHook for Hook {
                 let Some(ix) = st.conv_ix(id) else {
                     return Some(detail(404, "Conversation not found"));
                 };
-                if let Some(r) = body_error(&body, &["text", "interrupt", "speak"]) {
+                if let Some(r) = body_error(&body, &["text", "interrupt", "speak", "dictation_id"])
+                {
                     return Some(r);
                 }
+                // `MessageCreate.dictation_id`: a string of 1..=64 chars (an id the person does
+                // not own just pairs nothing: the 202 is the same).
+                let dictation_id = match body.get("dictation_id") {
+                    None | Some(Value::Null) => None,
+                    Some(Value::String(s)) if (1..=64).contains(&s.chars().count()) => {
+                        Some(s.clone())
+                    }
+                    Some(_) => return Some(invalid("dictation_id")),
+                };
                 let interrupt = match body.get("interrupt").map(lax_bool) {
                     None => false,
                     Some(Some(b)) => b,
@@ -1195,6 +1290,7 @@ impl RouteHook for Hook {
                         if interrupt {
                             st.interrupt(ix);
                         }
+                        st.posted_dictation.push(dictation_id);
                         let (mid, sp) = st.send(ix, me, t);
                         spawn = sp.then(|| id.to_owned());
                         ok(202, &json!({ "message_id": mid }))
@@ -1295,6 +1391,10 @@ impl RouteHook for Hook {
                 }
             }
             Route::Me => ok(200, &st.me_json()),
+            Route::Vocab(call) => {
+                let (person, limit) = (st.cfg.person, st.cfg.vocabulary_write_limit);
+                st.vocab.handle(call, &req.body, person, limit)
+            }
 
             Route::UpdateMe => {
                 let body: Value = serde_json::from_slice(&req.body).unwrap_or(Value::Null);
