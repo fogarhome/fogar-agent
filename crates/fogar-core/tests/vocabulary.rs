@@ -416,7 +416,9 @@ async fn a_second_learned_event_joins_the_notice_and_extends_it() {
     wait_ready(&mut rig.health).await;
     let mut app = app_with_c1(&rig).await;
     let a = rig.hub.learn(&[Learn::Term("uno")]);
-    let b = rig.hub.learn(&[Learn::Term("dos"), Learn::Rule("tres", "cuatro")]);
+    let b = rig
+        .hub
+        .learn(&[Learn::Term("dos"), Learn::Rule("tres", "cuatro")]);
     let v = until(&mut app, |v| v.learned.as_ref().is_some_and(|l| l.seq == 2)).await;
     let ids: Vec<u64> = v.learned.unwrap().entries.iter().map(|e| e.id()).collect();
     assert_eq!(ids, [a[0], b[0], b[1]]);
@@ -428,7 +430,11 @@ async fn a_second_learned_event_joins_the_notice_and_extends_it() {
     tokio::time::sleep(Duration::from_secs(20)).await;
     let l = rig.health.conversation().learned.unwrap();
     let ids: Vec<u64> = l.entries.iter().map(|e| e.id()).collect();
-    assert_eq!(ids, [a[0], b[0], b[1], c[0]], "still up 40 s after the first");
+    assert_eq!(
+        ids,
+        [a[0], b[0], b[1], c[0]],
+        "still up 40 s after the first"
+    );
     until(&mut app, |v| v.learned.is_none()).await;
     assert!(rig.agent.shutdown(Duration::from_secs(5)).await.clean);
 }
@@ -613,10 +619,13 @@ async fn every_refusal_has_its_own_answer() {
     );
     assert_eq!(calls(&rig), 0);
 
-    // At the cap (200 words), nothing may be forgotten: 409 vocabulary_full.
-    let words: Vec<String> = (0..200).map(|i| format!("w{i}")).collect();
-    let items: Vec<Learn> = words.iter().map(|w| Learn::Term(w)).collect();
-    rig.hub.learn(&items);
+    // At the cap (200 words the person typed), nothing may be forgotten: 409 vocabulary_full.
+    for i in 0..200 {
+        assert!(matches!(
+            vocab(&mut c, add(&format!("w{i}"))).await,
+            IpcResponse::VocabularyAdded(_)
+        ));
+    }
     assert_eq!(
         vocab(&mut c, add("uno-mas")).await,
         refused(VocabularyFailure::Full)

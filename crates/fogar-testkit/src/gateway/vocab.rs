@@ -4,7 +4,9 @@
 //!
 //! Modelled: the person's own list and rules (a row has `source` `manual` or `learned`), `201`
 //! for a new row and `200` for the same one again (any case), `409 rule_exists` (same `from`,
-//! another `to`), `409 vocabulary_full` at [`MAX_PER_OWNER`], `422` for a blank or too long text,
+//! another `to`), `409 vocabulary_full` only when [`MAX_PER_OWNER`] rows are all manual (at the cap
+//! an add forgets a learned row first: the oldest, the mock counts no hits), a manual add of a word
+//! the gateway learned keeps the row and makes it `manual` (200), `422` for a blank or too long text,
 //! `204` for a delete and `404` for a row that is not there, `403 person_required` for a device
 //! with no person, `429 too_many_writes` after `HubConfig::vocabulary_write_limit` writes, and
 //! `404` for every route when the gateway does not learn vocabulary (`HubConfig::vocabulary`
@@ -207,12 +209,14 @@ impl Vocab {
         };
         if let Some(r) = self
             .rows(k)
-            .iter()
+            .iter_mut()
             .find(|r| r.a.to_lowercase() == a.to_lowercase())
         {
             if k == Kind::Rule && r.b != b {
                 return code(409, "rule_exists");
             }
+            // The person now owns what was learned.
+            r.learned = false;
             let view = Self::view(k, r);
             return HookReply::Plain {
                 status: 200,
@@ -220,7 +224,12 @@ impl Vocab {
             };
         }
         if self.rows(k).len() >= MAX_PER_OWNER {
-            return code(409, "vocabulary_full");
+            // At the cap a learned row makes room (rows are in id order: the oldest goes).
+            let rows = self.rows(k);
+            let Some(p) = rows.iter().position(|r| r.learned) else {
+                return code(409, "vocabulary_full");
+            };
+            rows.remove(p);
         }
         self.next_id += 1;
         let row = Row {

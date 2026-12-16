@@ -887,6 +887,41 @@ async fn dictation_id_is_accepted_on_messages_only() {
     assert_eq!(st, 422);
 }
 
+/// The gateway's cap: at 200 rows an add forgets the oldest learned one; only a list of manual
+/// rows is `409 vocabulary_full`. A manual add of a learned word keeps the row as `manual`.
+#[tokio::test(start_paused = true)]
+async fn the_vocabulary_cap_forgets_learned_rows_and_a_manual_add_owns_them() {
+    use fogar_testkit::Learn;
+    let (hub, http) = rig();
+    let words: Vec<String> = (0..200).map(|i| format!("w{i}")).collect();
+    let items: Vec<Learn> = words.iter().map(|w| Learn::Term(w)).collect();
+    let ids = hub.learn(&items);
+    let add = |t: &str| Some(json!({"term": t}));
+    // Typing a learned word is the same row, now the person's own (200, source manual).
+    let (st, row) = call_json(&http, HttpCall::AddTerm, add("W5")).await;
+    assert_eq!(
+        (st, row["id"].as_u64(), row["source"].as_str()),
+        (200, Some(ids[5]), Some("manual"))
+    );
+    // At the cap a new word makes room: the oldest learned row goes.
+    let (st, _) = call_json(&http, HttpCall::AddTerm, add("nuevo")).await;
+    assert_eq!(st, 201);
+    let now = hub.vocabulary_ids(false);
+    assert_eq!(
+        (now.len(), now.contains(&ids[0]), now.contains(&ids[1])),
+        (200, false, true)
+    );
+    // Once every row is the person's, the cap is real.
+    for w in &words[1..] {
+        call_json(&http, HttpCall::AddTerm, add(w)).await;
+    }
+    let (st, body) = call_json(&http, HttpCall::AddTerm, add("otro")).await;
+    assert_eq!(
+        (st, body["detail"]["code"].as_str()),
+        (409, Some("vocabulary_full"))
+    );
+}
+
 /// G1/G2: the person's vocabulary routes and the `vocabulary_learned` event.
 #[tokio::test(start_paused = true)]
 async fn the_vocabulary_routes_and_the_learned_event() {
