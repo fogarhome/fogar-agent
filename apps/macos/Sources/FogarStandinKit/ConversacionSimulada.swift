@@ -109,7 +109,7 @@ public struct ConversacionSimulada: Sendable {
                          transcriber: transcriber, notice: notice, read_only: soloLectura,
                          agents: agentes, default_agent: agentePorDefecto, notify_device: listo ? avisosAqui : nil,
                          has_older: abierta.map { !(antiguos[$0] ?? []).isEmpty } ?? false,
-                         older_from: abierta.flatMap(desde), listen: escucha)
+                         older_from: abierta.flatMap(desde), listen: escucha, learned: nil)
 
     }
 

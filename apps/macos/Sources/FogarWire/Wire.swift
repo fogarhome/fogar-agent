@@ -44,6 +44,26 @@ public struct WireActionRefused: Codable, Sendable, Equatable, Hashable {
 	}
 }
 
+/// `add_vocabulary_rule`: what the person typed. `Debug` shows sizes.
+public struct WireAddRule: Codable, Sendable, Equatable, Hashable {
+	public let from: String
+	public let to: String
+
+	public init(from: String, to: String) {
+		self.from = from
+		self.to = to
+	}
+}
+
+/// `add_vocabulary_term`: the word the person typed. `Debug` shows its size.
+public struct WireAddTerm: Codable, Sendable, Equatable, Hashable {
+	public let term: String
+
+	public init(term: String) {
+		self.term = term
+	}
+}
+
 public struct WireCandidate: Codable, Sendable, Equatable, Hashable {
 	public let address: String
 	public let name: String
@@ -200,6 +220,45 @@ public struct WireListenView: Codable, Sendable, Equatable, Hashable {
 	}
 }
 
+public enum WireVocabularyKind: String, Codable, Sendable, Equatable, Hashable {
+	case term
+	case rule
+}
+
+/// A word (`kind: term`: `term` set) or a rule (`kind: rule`: `from` and `to` set); the other
+/// fields are `null`. `learned`: the gateway learned it, the person did not add it.
+public struct WireVocabularyEntry: Codable, Sendable, Equatable, Hashable {
+	public let kind: WireVocabularyKind
+	public let id: Int
+	public let term: String?
+	public let from: String?
+	public let to: String?
+	public let learned: Bool
+
+	public init(kind: WireVocabularyKind, id: Int, term: String?, from: String?, to: String?, learned: Bool) {
+		self.kind = kind
+		self.id = id
+		self.term = term
+		self.from = from
+		self.to = to
+		self.learned = learned
+	}
+}
+
+/// What the gateway last learned (v10): `seq` grows with every event, so the app shows each
+/// once. `retired`: `r<id>` of learned rules the gateway retired (not shown).
+public struct WireLearned: Codable, Sendable, Equatable, Hashable {
+	public let seq: Int
+	public let entries: [WireVocabularyEntry]
+	public let retired: [String]
+
+	public init(seq: Int, entries: [WireVocabularyEntry], retired: [String]) {
+		self.seq = seq
+		self.entries = entries
+		self.retired = retired
+	}
+}
+
 public struct WireConversation: Codable, Sendable, Equatable, Hashable {
 	public let id: String?
 	public let activity: WireActivity
@@ -217,8 +276,10 @@ public struct WireConversation: Codable, Sendable, Equatable, Hashable {
 	public let older_from: String?
 	/// The reply being listened to (v8), in any conversation (not only `id`); `null` = none.
 	public let listen: WireListenView?
+	/// What the gateway last learned of the person's vocabulary (v10); `null` = nothing yet.
+	public let learned: WireLearned?
 
-	public init(id: String?, activity: WireActivity, live: String, draft: String?, entries: [WireEntry], mic: WireMic, transcriber: WireService, notice: WireNotice?, read_only: Bool, agents: [String], default_agent: String?, notify_device: Bool?, has_older: Bool, older_from: String?, listen: WireListenView?) {
+	public init(id: String?, activity: WireActivity, live: String, draft: String?, entries: [WireEntry], mic: WireMic, transcriber: WireService, notice: WireNotice?, read_only: Bool, agents: [String], default_agent: String?, notify_device: Bool?, has_older: Bool, older_from: String?, listen: WireListenView?, learned: WireLearned?) {
 		self.id = id
 		self.activity = activity
 		self.live = live
@@ -234,6 +295,7 @@ public struct WireConversation: Codable, Sendable, Equatable, Hashable {
 		self.has_older = has_older
 		self.older_from = older_from
 		self.listen = listen
+		self.learned = learned
 	}
 }
 
@@ -258,6 +320,17 @@ public struct WireConversations: Codable, Sendable, Equatable, Hashable {
 
 	public init(conversations: [WireSummary]) {
 		self.conversations = conversations
+	}
+}
+
+/// `delete_vocabulary`: a row of the list by the id the list gave.
+public struct WireDeleteVocabulary: Codable, Sendable, Equatable, Hashable {
+	public let kind: WireVocabularyKind
+	public let id: Int
+
+	public init(kind: WireVocabularyKind, id: Int) {
+		self.kind = kind
+		self.id = id
 	}
 }
 
@@ -290,6 +363,14 @@ public struct WireHello: Codable, Sendable, Equatable, Hashable {
 
 	public init(version: UInt32) {
 		self.version = version
+	}
+}
+
+public struct WireListVocabulary: Codable, Sendable, Equatable, Hashable {
+	public let kind: WireVocabularyKind
+
+	public init(kind: WireVocabularyKind) {
+		self.kind = kind
 	}
 }
 
@@ -584,6 +665,37 @@ public struct WireTurn: Codable, Sendable, Equatable, Hashable {
 	}
 }
 
+/// `vocabulary_list`: the rows of one list.
+public struct WireVocabularyList: Codable, Sendable, Equatable, Hashable {
+	public let kind: WireVocabularyKind
+	public let entries: [WireVocabularyEntry]
+
+	public init(kind: WireVocabularyKind, entries: [WireVocabularyEntry]) {
+		self.kind = kind
+		self.entries = entries
+	}
+}
+
+public enum WireVocabularyFailure: String, Codable, Sendable, Equatable, Hashable {
+	case unsupported
+	case personRequired = "person_required"
+	case tooManyWrites = "too_many_writes"
+	case full
+	case conflict
+	case invalid
+	case missingScope = "missing_scope"
+	case notReady = "not_ready"
+	case busy
+}
+
+public struct WireVocabularyRefused: Codable, Sendable, Equatable, Hashable {
+	public let reason: WireVocabularyFailure
+
+	public init(reason: WireVocabularyFailure) {
+		self.reason = reason
+	}
+}
+
 /// `watch_system_state` (request) and `system_state_watch` (its answer).
 public struct WireWatchSystemState: Codable, Sendable, Equatable, Hashable {
 	public let on: Bool
@@ -624,6 +736,10 @@ public enum WireRequest: Codable, Sendable, Equatable, Hashable {
 	case listen(WireListen)
 	case stopListening
 	case watchSystemState(WireWatchSystemState)
+	case listVocabulary(WireListVocabulary)
+	case addVocabularyTerm(WireAddTerm)
+	case addVocabularyRule(WireAddRule)
+	case deleteVocabulary(WireDeleteVocabulary)
 
 	enum CodingKeys: String, CodingKey, Codable {
 		case hello,
@@ -647,7 +763,11 @@ public enum WireRequest: Codable, Sendable, Equatable, Hashable {
 			setNotifyDevice = "set_notify_device",
 			listen,
 			stopListening = "stop_listening",
-			watchSystemState = "watch_system_state"
+			watchSystemState = "watch_system_state",
+			listVocabulary = "list_vocabulary",
+			addVocabularyTerm = "add_vocabulary_term",
+			addVocabularyRule = "add_vocabulary_rule",
+			deleteVocabulary = "delete_vocabulary"
 	}
 
 	private enum ContainerCodingKeys: String, CodingKey {
@@ -748,6 +868,26 @@ public enum WireRequest: Codable, Sendable, Equatable, Hashable {
 					self = .watchSystemState(content)
 					return
 				}
+			case .listVocabulary:
+				if let content = try? container.decode(WireListVocabulary.self, forKey: .data) {
+					self = .listVocabulary(content)
+					return
+				}
+			case .addVocabularyTerm:
+				if let content = try? container.decode(WireAddTerm.self, forKey: .data) {
+					self = .addVocabularyTerm(content)
+					return
+				}
+			case .addVocabularyRule:
+				if let content = try? container.decode(WireAddRule.self, forKey: .data) {
+					self = .addVocabularyRule(content)
+					return
+				}
+			case .deleteVocabulary:
+				if let content = try? container.decode(WireDeleteVocabulary.self, forKey: .data) {
+					self = .deleteVocabulary(content)
+					return
+				}
 			}
 		}
 		throw DecodingError.typeMismatch(WireRequest.self, DecodingError.Context(codingPath: decoder.codingPath, debugDescription: "Wrong type for WireRequest"))
@@ -812,6 +952,18 @@ public enum WireRequest: Codable, Sendable, Equatable, Hashable {
 		case .watchSystemState(let content):
 			try container.encode(CodingKeys.watchSystemState, forKey: .type)
 			try container.encode(content, forKey: .data)
+		case .listVocabulary(let content):
+			try container.encode(CodingKeys.listVocabulary, forKey: .type)
+			try container.encode(content, forKey: .data)
+		case .addVocabularyTerm(let content):
+			try container.encode(CodingKeys.addVocabularyTerm, forKey: .type)
+			try container.encode(content, forKey: .data)
+		case .addVocabularyRule(let content):
+			try container.encode(CodingKeys.addVocabularyRule, forKey: .type)
+			try container.encode(content, forKey: .data)
+		case .deleteVocabulary(let content):
+			try container.encode(CodingKeys.deleteVocabulary, forKey: .type)
+			try container.encode(content, forKey: .data)
 		}
 	}
 }
@@ -848,6 +1000,10 @@ public enum WireResponse: Codable, Sendable, Equatable, Hashable {
 	case listenStopped
 	case systemStateWatch(WireWatchSystemState)
 	case systemState(WireSystemState)
+	case vocabularyList(WireVocabularyList)
+	case vocabularyAdded(WireVocabularyEntry)
+	case vocabularyDeleted
+	case vocabularyRefused(WireVocabularyRefused)
 
 	enum CodingKeys: String, CodingKey, Codable {
 		case hello,
@@ -880,7 +1036,11 @@ public enum WireResponse: Codable, Sendable, Equatable, Hashable {
 			listenStarted = "listen_started",
 			listenStopped = "listen_stopped",
 			systemStateWatch = "system_state_watch",
-			systemState = "system_state"
+			systemState = "system_state",
+			vocabularyList = "vocabulary_list",
+			vocabularyAdded = "vocabulary_added",
+			vocabularyDeleted = "vocabulary_deleted",
+			vocabularyRefused = "vocabulary_refused"
 	}
 
 	private enum ContainerCodingKeys: String, CodingKey {
@@ -1018,6 +1178,24 @@ public enum WireResponse: Codable, Sendable, Equatable, Hashable {
 					self = .systemState(content)
 					return
 				}
+			case .vocabularyList:
+				if let content = try? container.decode(WireVocabularyList.self, forKey: .data) {
+					self = .vocabularyList(content)
+					return
+				}
+			case .vocabularyAdded:
+				if let content = try? container.decode(WireVocabularyEntry.self, forKey: .data) {
+					self = .vocabularyAdded(content)
+					return
+				}
+			case .vocabularyDeleted:
+				self = .vocabularyDeleted
+				return
+			case .vocabularyRefused:
+				if let content = try? container.decode(WireVocabularyRefused.self, forKey: .data) {
+					self = .vocabularyRefused(content)
+					return
+				}
 			}
 		}
 		throw DecodingError.typeMismatch(WireResponse.self, DecodingError.Context(codingPath: decoder.codingPath, debugDescription: "Wrong type for WireResponse"))
@@ -1104,6 +1282,17 @@ public enum WireResponse: Codable, Sendable, Equatable, Hashable {
 			try container.encode(content, forKey: .data)
 		case .systemState(let content):
 			try container.encode(CodingKeys.systemState, forKey: .type)
+			try container.encode(content, forKey: .data)
+		case .vocabularyList(let content):
+			try container.encode(CodingKeys.vocabularyList, forKey: .type)
+			try container.encode(content, forKey: .data)
+		case .vocabularyAdded(let content):
+			try container.encode(CodingKeys.vocabularyAdded, forKey: .type)
+			try container.encode(content, forKey: .data)
+		case .vocabularyDeleted:
+			try container.encode(CodingKeys.vocabularyDeleted, forKey: .type)
+		case .vocabularyRefused(let content):
+			try container.encode(CodingKeys.vocabularyRefused, forKey: .type)
 			try container.encode(content, forKey: .data)
 		}
 	}
