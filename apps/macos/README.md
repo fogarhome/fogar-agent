@@ -132,7 +132,11 @@ prompt takes), `--no-mic`, `--transcriber up|down`, `--tts up|down` (status only
 On stdin: `push` (Fogar writes on its own), `otro <texto>` (another device, «Cocina», writes in the
 open conversation), `solo_lectura` / `escritura` (the account loses / gets `conversations:write`),
 `mic <state>`, `transcriber <state>`, `tts <state>`, `silencio` / `seguridad` (cut the open take),
-`frase_perdida`. Launch arguments `-seccion iniciarSesion` and `-apariencia clara|oscura|sistema` pick the
+`frase_perdida`. Ajustes → Mi vocabulario (IPC v10) works on an in-memory list; on stdin `aprende <palabra>` or
+`aprende <oído> <escrito>` makes the gateway learn a word or a rule (the «Aprendido · Deshacer» notice for 30 s;
+a second one joins it) and `vocabulario <motivo>` (`unsupported`, `person_required`, `too_many_writes`, `full`,
+`conflict`, `invalid`, `missing_scope`, `not_ready`, `busy`) refuses every vocabulary request with that reason
+(`vocabulario ok` stops it). Launch arguments `-seccion iniciarSesion` and `-apariencia clara|oscura|sistema` pick the
 screen and appearance.
 
 The account and the home's state (IPC v9): signed in, the account is «Sito» in «Casa de Sito», owner and

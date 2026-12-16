@@ -285,3 +285,56 @@ import Testing
         #expect(c.vista.listen?.state == .playing)
     }
 }
+
+/// The vocabulary (IPC v10): the four requests answer like the core, and what is learned reaches the
+/// view as one notice that a second event extends.
+@Suite struct VocabularioSimulado {
+    @Test func listarAnadirYBorrar() {
+        var c = ConversacionSimulada()
+        #expect(c.listarVocabulario(.term) == .vocabularyList(WireVocabularyList(kind: .term, entries: [])))
+        guard case .vocabularyAdded(let palabra) = c.anadirPalabra("  main  ") else { Issue.record("not added"); return }
+        #expect(palabra.term == "main" && palabra.kind == .term && !palabra.learned, "trimmed, by hand")
+        #expect(c.anadirPalabra("main") == .vocabularyAdded(palabra), "already there: the same row")
+        guard case .vocabularyAdded(let regla) = c.anadirRegla(from: "mina", to: "main") else { Issue.record("not added"); return }
+        #expect(regla.kind == .rule && regla.from == "mina" && regla.to == "main")
+        #expect(c.anadirRegla(from: "mina", to: "otra") == .vocabularyRefused(WireVocabularyRefused(reason: .conflict)))
+        #expect(c.listarVocabulario(.rule) == .vocabularyList(WireVocabularyList(kind: .rule, entries: [regla])))
+        #expect(c.borrarVocabulario(.term, id: palabra.id) == .vocabularyDeleted)
+        #expect(c.borrarVocabulario(.term, id: palabra.id) == .vocabularyDeleted, "a row already gone is quiet")
+        #expect(c.listarVocabulario(.term) == .vocabularyList(WireVocabularyList(kind: .term, entries: [])))
+        #expect(c.listarVocabulario(.rule) == .vocabularyList(WireVocabularyList(kind: .rule, entries: [regla])), "the other list is untouched")
+    }
+
+    @Test func limitesYRechazos() {
+        var c = ConversacionSimulada()
+        let invalido = WireResponse.vocabularyRefused(WireVocabularyRefused(reason: .invalid))
+        #expect(c.anadirPalabra("   ") == invalido)
+        #expect(c.anadirPalabra(String(repeating: "a", count: LimitesConversacion.palabraMaxBytes + 1)) == invalido)
+        #expect(c.anadirRegla(from: "", to: "x") == invalido)
+        #expect(c.anadirRegla(from: "x", to: String(repeating: "a", count: LimitesConversacion.reglaMaxBytes + 1)) == invalido)
+        c.listo = false
+        #expect(c.listarVocabulario(.term) == .vocabularyRefused(WireVocabularyRefused(reason: .notReady)))
+        c.listo = true
+        c.soloLectura = true
+        #expect(c.anadirPalabra("main") == .vocabularyRefused(WireVocabularyRefused(reason: .missingScope)))
+        #expect(c.listarVocabulario(.term) == .vocabularyList(WireVocabularyList(kind: .term, entries: [])), "reading is allowed")
+        c.soloLectura = false
+        c.vocabularioRechaza = .unsupported
+        #expect(c.listarVocabulario(.rule) == .vocabularyRefused(WireVocabularyRefused(reason: .unsupported)))
+        #expect(c.borrarVocabulario(.term, id: 1) == .vocabularyRefused(WireVocabularyRefused(reason: .unsupported)))
+    }
+
+    @Test func loAprendidoLlegaEnLaVistaYUnSegundoEventoSeUne() {
+        var c = ConversacionSimulada()
+        #expect(c.vista.learned == nil)
+        c.aprender("main")
+        #expect(c.vista.learned?.seq == 1 && c.vista.learned?.entries.count == 1)
+        c.aprender("mina", regla: "main")
+        let aviso = c.vista.learned
+        #expect(aviso?.seq == 2 && aviso?.entries.count == 2, "a later seq carries the earlier entries too")
+        #expect(aviso?.entries.allSatisfy(\.learned) == true)
+        #expect(c.palabras.count == 1 && c.reglas.count == 1, "what is learned is in the lists")
+        c.olvidarAprendido()
+        #expect(c.vista.learned == nil)
+    }
+}
