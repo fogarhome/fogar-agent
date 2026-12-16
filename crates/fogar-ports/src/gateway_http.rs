@@ -57,7 +57,7 @@ pub const MAX_CHUNK_BYTES: usize = 16 * 1024;
 /// Longest `Last-Event-ID` accepted by `open_stream`.
 pub const MAX_LAST_EVENT_ID: usize = 128;
 
-/// Largest response body for list-shaped replies (conversations, messages, agents) and for a
+/// Largest response body for list-shaped replies (conversations, messages, agents, approvals) and for a
 /// conversation's state: since gateway 5.9 its running `turn` carries every `turn_step` as is
 /// (up to ~12 000 characters each), which a `MAX_BODY_BYTES` cap cut after one or two (#71).
 pub const MAX_LIST_BODY_BYTES: usize = 256 * 1024;
@@ -136,6 +136,14 @@ pub enum HttpCall {
     /// `GET /system/state` (the home's live state; the gateway asks `home:read`). CERTAIN
     /// (gateway `api/system_routes.py`, 5.x)
     SystemState,
+    /// `GET /approvals`: every pending approval the caller sees, oldest first, ≤ 64. CERTAIN
+    /// (gateway 5.16, §20; older gateways answer 404)
+    ListApprovals,
+    /// `GET /conversations/{id}/approvals`: that conversation's pending ones. CERTAIN (gateway
+    /// 5.11, §20)
+    ConversationApprovals { id: PathId },
+    /// `POST /approvals/{id}` `{"decision": "approve" | "deny"}`. CERTAIN (gateway 5.11, §20)
+    AnswerApproval { id: PathId },
 }
 
 impl HttpCall {
@@ -150,7 +158,9 @@ impl HttpCall {
             | GetConversation { .. }
             | GetMessages { .. }
             | Events { .. }
-            | SystemState => "GET",
+            | SystemState
+            | ListApprovals
+            | ConversationApprovals { .. } => "GET",
             UpdateMe => "PATCH",
             Withdraw { .. } => "DELETE",
             Login
@@ -158,7 +168,8 @@ impl HttpCall {
             | CreateConversation
             | PostMessage { .. }
             | Cancel { .. }
-            | Speech { .. } => "POST",
+            | Speech { .. }
+            | AnswerApproval { .. } => "POST",
         }
     }
 
@@ -204,15 +215,21 @@ impl HttpCall {
                 message.as_str()
             ),
             SystemState => "/system/state".into(),
+            ListApprovals => "/approvals".into(),
+            ConversationApprovals { id } => format!("/conversations/{}/approvals", id.as_str()),
+            AnswerApproval { id } => format!("/approvals/{}", id.as_str()),
         }
     }
 
     pub fn max_body(&self) -> usize {
         use HttpCall::*;
         match self {
-            ListConversations | ListAgents | GetConversation { .. } | GetMessages { .. } => {
-                MAX_LIST_BODY_BYTES
-            }
+            ListConversations
+            | ListAgents
+            | GetConversation { .. }
+            | GetMessages { .. }
+            | ListApprovals
+            | ConversationApprovals { .. } => MAX_LIST_BODY_BYTES,
             SystemState => SYSTEM_STATE_MAX_BODY_BYTES,
             _ => MAX_BODY_BYTES,
         }
@@ -570,6 +587,21 @@ mod tests {
                 true,
             ),
             (HttpCall::SystemState, "GET", "/system/state", true, false),
+            (HttpCall::ListApprovals, "GET", "/approvals", true, false),
+            (
+                HttpCall::ConversationApprovals { id: id() },
+                "GET",
+                "/conversations/c1/approvals",
+                true,
+                false,
+            ),
+            (
+                HttpCall::AnswerApproval { id: id() },
+                "POST",
+                "/approvals/c1",
+                true,
+                false,
+            ),
         ];
         for (call, method, path, auth, stream) in cases {
             assert_eq!(
@@ -586,7 +618,9 @@ mod tests {
                 HttpCall::ListConversations
                 | HttpCall::ListAgents
                 | HttpCall::GetConversation { .. }
-                | HttpCall::GetMessages { .. } => MAX_LIST_BODY_BYTES,
+                | HttpCall::GetMessages { .. }
+                | HttpCall::ListApprovals
+                | HttpCall::ConversationApprovals { .. } => MAX_LIST_BODY_BYTES,
                 HttpCall::SystemState => SYSTEM_STATE_MAX_BODY_BYTES,
                 _ => MAX_BODY_BYTES,
             };
