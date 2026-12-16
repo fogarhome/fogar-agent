@@ -13,7 +13,10 @@ use crate::{
 };
 use fogar_ports::{
     gateway::GatewayAddr,
-    ipc::{CaptureGesture, MessageState, TurnOutcome, TurnSource, ViewEntry},
+    ipc::{
+        APPROVAL_SUMMARY_MAX_BYTES, APPROVAL_TITLE_MAX_BYTES, ApprovalRisk, CaptureGesture,
+        MessageState, TurnOutcome, TurnSource, ViewEntry,
+    },
 };
 use fogar_proto::events::decode_event;
 use fogar_testkit::{
@@ -832,6 +835,8 @@ struct Alone {
     status: watch::Receiver<EngineStatus>,
     /// The home's state reads (IPC v9).
     system: watch::Receiver<SystemStateFeed>,
+    /// The approvals tray (IPC v10).
+    approvals: watch::Receiver<ApprovalsView>,
     mic: FakeMic,
     speaker: FakeSpeaker,
     stats: Arc<Stats>,
@@ -850,6 +855,7 @@ fn alone(routes: &HttpRoutes) -> Alone {
     let (audio_tx, audio) = watch::channel(None);
     let (status_tx, status) = watch::channel(EngineStatus::default());
     let (system_tx, system) = watch::channel((0, None));
+    let (approvals_tx, approvals) = watch::channel(ApprovalsView::default());
     let engine = Engine {
         clock: Arc::new(TestClock::new()),
         cfg: cfg.clone(),
@@ -871,6 +877,7 @@ fn alone(routes: &HttpRoutes) -> Alone {
         audio: audio_tx,
         status: status_tx,
         system: system_tx,
+        approvals: approvals_tx,
     };
     let mic = FakeMic::healthy();
     let speaker = FakeSpeaker::healthy();
@@ -887,6 +894,7 @@ fn alone(routes: &HttpRoutes) -> Alone {
         audio,
         status,
         system,
+        approvals,
         mic,
         speaker,
         stats,
@@ -1134,6 +1142,7 @@ async fn no_gateway_sequence_opens_the_microphone_or_sounds() {
             audio: watch::channel(None).0,
             status: watch::channel(EngineStatus::default()).0,
             system: watch::channel((0, None)).0,
+            approvals: watch::channel(ApprovalsView::default()).0,
         };
         let mic = FakeMic::healthy();
         let speaker = FakeSpeaker::healthy();
@@ -2822,4 +2831,343 @@ async fn an_overflow_while_waiting_does_not_read_the_state_early() {
     tokio::time::sleep(REOPEN_TOO_LARGE_AFTER).await;
     assert_eq!(state_reads(&r), 2);
     r.stop().await;
+}
+
+// ---- Approvals tray (IPC v10, gateway §20) -------------------------------------------------
+
+fn requested(id: &str, conv: &str, risk: &str) -> String {
+    format!(
+        r#"{{"type":"approval_requested","id":"{id}","conversation":"{conv}","kind":"exec","title":"Ejecutar","summary":"ls -la","risk":"{risk}","expires_at":"2026-12-16T18:00:00+00:00"}}"#
+    )
+}
+
+fn resolved(id: &str, decision: &str, by: &str) -> String {
+    format!(
+        r#"{{"type":"approval_resolved","id":"{id}","conversation":"c-1","decision":"{decision}","by":{by}}}"#
+    )
+}
+
+/// `GET /approvals` answering these (oldest first).
+fn listed(ids: &[&str]) -> String {
+    let items: Vec<String> = ids.iter().map(|i| requested(i, "c-1", "normal")).collect();
+    format!("[{}]", items.join(","))
+}
+
+async fn ev(a: &Alone, budget: &ByteBudget, json: &str) {
+    let charge = budget.try_charge(json.len()).unwrap();
+    a.in_tx
+        .send(Inbound::Event {
+            ev: decode_event(json),
+            id: None,
+            bytes: json.len(),
+            charge,
+        })
+        .await
+        .unwrap();
+}
+
+/// `(id, closed)` of each item, in order.
+fn tray(a: &Alone) -> Vec<(String, bool)> {
+    a.approvals
+        .borrow()
+        .items
+        .iter()
+        .map(|i| (i.id.clone(), i.resolved.is_some()))
+        .collect()
+}
+
+fn ids(v: &[(&str, bool)]) -> Vec<(String, bool)> {
+    v.iter().map(|(i, c)| ((*i).to_owned(), *c)).collect()
+}
+
+fn approval_reads(routes: &HttpRoutes) -> usize {
+    routes
+        .seen()
+        .iter()
+        .filter(|r| r.method == "GET" && r.path == "/approvals")
+        .count()
+}
+
+async fn answer(a: &Alone, id: &str, approve: bool) -> ApprovalOutcome {
+    let (tx, rx) = oneshot::channel();
+    a.cmd_tx
+        .send(Command::AnswerApproval {
+            id: id.into(),
+            approve,
+            reply: tx,
+        })
+        .await
+        .unwrap();
+    rx.await.unwrap()
+}
+
+/// A fresh link reads the tray; a resync REPLACES it (a restarted gateway has new ids).
+#[tokio::test(start_paused = true)]
+async fn approvals_are_read_on_a_fresh_link_and_replaced_on_resync() {
+    let routes = HttpRoutes::fogar();
+    EventsHub::new().install(&routes);
+    routes.set("GET", "/approvals", 200, listed(&["ap-1", "ap-2"]));
+    let a = alone(&routes);
+    a.in_tx.send(fresh_up()).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(tray(&a), ids(&[("ap-1", false), ("ap-2", false)]));
+    routes.set("GET", "/approvals", 200, listed(&["ap-3"]));
+    a.in_tx.send(Inbound::Resync).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(tray(&a), ids(&[("ap-3", false)]));
+    a.stop().await;
+}
+
+/// Events that come while a read is in flight are replayed on top of it: nothing is lost and
+/// nothing closed comes back.
+#[tokio::test(start_paused = true)]
+async fn events_during_a_read_are_replayed_on_top_of_it() {
+    let routes = HttpRoutes::fogar();
+    EventsHub::new().install(&routes);
+    let budget = ByteBudget::new(1 << 20);
+    routes.set_delayed(
+        "GET",
+        "/approvals",
+        200,
+        listed(&["ap-1"]),
+        Duration::from_secs(2),
+    );
+    let a = alone(&routes);
+    a.in_tx.send(fresh_up()).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    ev(&a, &budget, &requested("ap-2", "c-2", "normal")).await;
+    ev(&a, &budget, &resolved("ap-1", "denied", "null")).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(tray(&a), ids(&[("ap-2", false)]), "live meanwhile");
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(tray(&a), ids(&[("ap-1", true), ("ap-2", false)]));
+    // The closed one leaves after its hold; then nothing is timed any more.
+    tokio::time::sleep(approvals::RESOLVED_HOLD).await;
+    assert_eq!(tray(&a), ids(&[("ap-2", false)]));
+    a.stop().await;
+}
+
+/// A gateway before 5.16 answers 404: live events only, not asked again until a fresh link.
+#[tokio::test(start_paused = true)]
+async fn an_old_gateway_is_live_only() {
+    let routes = HttpRoutes::fogar();
+    EventsHub::new().install(&routes);
+    let budget = ByteBudget::new(1 << 20);
+    routes.set("GET", "/approvals", 404, r#"{"detail":"Not Found"}"#);
+    let a = alone(&routes);
+    a.in_tx.send(fresh_up()).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    a.in_tx.send(Inbound::Resync).await.unwrap();
+    ev(&a, &budget, &requested("ap-1", "c-1", "high")).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(approval_reads(&routes), 1);
+    assert_eq!(tray(&a), ids(&[("ap-1", false)]));
+    a.in_tx.send(fresh_up()).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(approval_reads(&routes), 2, "a fresh link asks again");
+    a.stop().await;
+}
+
+/// Ingest: an unusable id is dropped, texts are cut at a char boundary, a 65th pending one is
+/// refused and counted, and a closed one makes room.
+#[tokio::test(start_paused = true)]
+async fn ingest_drops_bad_ids_cuts_texts_and_keeps_the_cap() {
+    let routes = HttpRoutes::fogar();
+    EventsHub::new().install(&routes);
+    let budget = ByteBudget::new(1 << 20);
+    let a = alone(&routes);
+    a.in_tx.send(fresh_up()).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    ev(&a, &budget, &requested("", "c-1", "normal")).await;
+    ev(&a, &budget, &requested("a/b", "c-1", "normal")).await;
+    let long = "é".repeat(2000);
+    let big = format!(
+        r#"{{"type":"approval_requested","id":"ap-big","conversation":"c-1","kind":"plugin","title":"{long}","summary":"{long}"}}"#
+    );
+    ev(&a, &budget, &big).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    {
+        let v = a.approvals.borrow();
+        assert_eq!(v.items.len(), 1, "only the usable id");
+        let it = &v.items[0];
+        assert!(it.title.len() <= APPROVAL_TITLE_MAX_BYTES && it.title.starts_with('é'));
+        assert!(it.summary.len() <= APPROVAL_SUMMARY_MAX_BYTES);
+        assert_eq!(it.risk, ApprovalRisk::High, "no risk: the safe side");
+    }
+    for n in 1..queues::APPROVALS {
+        ev(&a, &budget, &requested(&format!("ap-{n}"), "c-1", "normal")).await;
+    }
+    ev(&a, &budget, &requested("ap-new", "c-1", "normal")).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(tray(&a).len(), queues::APPROVALS);
+    assert_eq!(a.stats.snapshot().approvals_refused_full, 1);
+    ev(&a, &budget, &resolved("ap-1", "expired", "null")).await;
+    ev(&a, &budget, &requested("ap-new", "c-1", "normal")).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let t = tray(&a);
+    assert_eq!(t.len(), queues::APPROVALS);
+    assert!(
+        !t.iter().any(|(i, _)| i == "ap-1"),
+        "the closed one made room"
+    );
+    assert_eq!(t.last(), Some(&("ap-new".to_owned(), false)));
+    a.stop().await;
+}
+
+/// Review (PR 1 plan): an approval that comes while a conversation opens goes to the tray, not
+/// the open's buffer: it is kept and the open is not redone.
+#[tokio::test(start_paused = true)]
+async fn an_approval_during_an_open_stays_without_a_reopen() {
+    let routes = HttpRoutes::fogar();
+    let hub = EventsHub::new();
+    hub.install(&routes);
+    hub.seed_conversation("c-1", "Serie");
+    let budget = ByteBudget::new(1 << 20);
+    let a = alone(&routes);
+    a.in_tx.send(fresh_up()).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    routes.set_delayed(
+        "GET",
+        "/conversations/c-1",
+        200,
+        r#"{"id":"c-1","title":"Serie","state":"idle","running":null,"as_of":999999}"#,
+        Duration::from_secs(1),
+    );
+    let (tx, _rx) = oneshot::channel();
+    a.cmd_tx
+        .send(Command::Open("c-1".into(), tx))
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    ev(&a, &budget, &requested("ap-1", "c-1", "high")).await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(tray(&a), ids(&[("ap-1", false)]));
+    let opens = routes
+        .seen()
+        .iter()
+        .filter(|r| r.method == "GET" && r.path == "/conversations/c-1")
+        .count();
+    assert_eq!(opens, 1, "no reopen");
+    a.stop().await;
+}
+
+/// Answers: only an id pending in the tray is sent; each gateway reply has its outcome; a 403
+/// (high risk) never makes the account read-only.
+#[tokio::test(start_paused = true)]
+async fn answers_map_every_reply() {
+    let routes = HttpRoutes::fogar();
+    EventsHub::new().install(&routes);
+    routes.set(
+        "GET",
+        "/approvals",
+        200,
+        listed(&["ap-1", "ap-2", "ap-3", "ap-4", "ap-5"]),
+    );
+    let a = alone(&routes);
+    a.in_tx.send(fresh_up()).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let posts = || routes.seen().iter().filter(|r| r.method == "POST").count();
+
+    assert_eq!(answer(&a, "ap-9", true).await, ApprovalOutcome::Gone);
+    assert_eq!(answer(&a, "../auth/me", true).await, ApprovalOutcome::Gone);
+    assert_eq!(posts(), 0, "nothing sent for an id not in the tray");
+
+    routes.set(
+        "POST",
+        "/approvals/ap-1",
+        200,
+        r#"{"id":"ap-1","decision":"approved"}"#,
+    );
+    assert_eq!(answer(&a, "ap-1", true).await, ApprovalOutcome::Done);
+    assert_eq!(
+        a.approvals.borrow().items[0]
+            .resolved
+            .as_ref()
+            .map(|r| r.decision),
+        Some(ApprovalDecision::Approved)
+    );
+    assert_eq!(
+        answer(&a, "ap-1", true).await,
+        ApprovalOutcome::Gone,
+        "closed: not sent again"
+    );
+
+    routes.set(
+        "POST",
+        "/approvals/ap-2",
+        403,
+        r#"{"detail":"missing_scope"}"#,
+    );
+    assert_eq!(answer(&a, "ap-2", true).await, ApprovalOutcome::Forbidden);
+    assert!(
+        !a.conv.borrow().read_only,
+        "an approval's 403 is not the account's"
+    );
+
+    routes.set(
+        "POST",
+        "/approvals/ap-3",
+        503,
+        r#"{"detail":{"code":"orchestrator_unavailable"}}"#,
+    );
+    assert_eq!(answer(&a, "ap-3", false).await, ApprovalOutcome::Retry);
+
+    routes.set(
+        "POST",
+        "/approvals/ap-4",
+        409,
+        r#"{"detail":{"code":"already_resolved"}}"#,
+    );
+    assert_eq!(
+        answer(&a, "ap-4", false).await,
+        ApprovalOutcome::AlreadyResolved
+    );
+
+    routes.set(
+        "POST",
+        "/approvals/ap-5",
+        404,
+        r#"{"detail":{"code":"approval_not_found"}}"#,
+    );
+    assert_eq!(answer(&a, "ap-5", false).await, ApprovalOutcome::Gone);
+    assert_eq!(
+        tray(&a),
+        ids(&[
+            ("ap-1", true),
+            ("ap-2", false),
+            ("ap-3", false),
+            ("ap-4", true)
+        ])
+    );
+    let bodies: Vec<String> = routes
+        .seen()
+        .iter()
+        .filter(|r| r.method == "POST")
+        .map(|r| String::from_utf8_lossy(&r.body).into_owned())
+        .collect();
+    assert_eq!(bodies[0], r#"{"decision":"approve"}"#);
+    assert_eq!(bodies[2], r#"{"decision":"deny"}"#);
+
+    a.in_tx.send(Inbound::Down).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(10)).await;
+    assert_eq!(answer(&a, "ap-2", true).await, ApprovalOutcome::NotReady);
+    a.stop().await;
+}
+
+/// A sign-out empties the tray and forgets who may approve high-risk ones.
+#[tokio::test(start_paused = true)]
+async fn a_sign_out_empties_the_tray() {
+    let routes = HttpRoutes::fogar();
+    EventsHub::new().install(&routes);
+    routes.set("GET", "/approvals", 200, listed(&["ap-1"]));
+    routes.set("GET", "/auth/me", 200, READ_ONLY_ME);
+    let a = alone(&routes);
+    a.in_tx.send(fresh_up()).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(tray(&a).len(), 1);
+    assert_eq!(a.approvals.borrow().can_approve_high, Some(false));
+    a.in_tx.send(Inbound::SignedOut).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(*a.approvals.borrow(), ApprovalsView::default());
+    a.stop().await;
 }

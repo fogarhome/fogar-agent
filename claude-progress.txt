@@ -582,3 +582,12 @@ ws:// LAN + wss:// rustls, macOS UDS IPC with peer check, SwiftUI menu-bar app i
   only). queues::APPROVALS = 64. Testkit: EventsHub serves the routes; contract clause for every
   POST row. Pins: SPEC b51a1f0 (blob 5a0c88a), GATEWAY_REF b51a1f0. Wire.swift regenerated.
 - Verified / NOT verified: see features.json approvals-contract.
+
+## 2026-12-16 · Approvals tray PR 2 (the engine; IPC v10)
+- Core approvals.rs: pending approvals (<= 64) + closed ones held 8 s (only timer). Own engine
+  branch for approval_* (never the store). GET /approvals on fresh link and resync REPLACES the
+  pending set; events during the read replayed (<= 128); 404 = pre-5.16, live only.
+- Ingest: bad ids dropped, texts cut 480/2000 bytes; a 65th refused (approvals_refused_full).
+- AnswerApproval: only ids pending in the tray are sent; 200/409/404/403/503 mapped; a 403 never
+  marks the account read-only. WatchApprovals pushes the latest view.
+- Verified / NOT verified: see features.json approvals-core.
