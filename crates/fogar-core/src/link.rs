@@ -115,12 +115,13 @@ pub(crate) fn classify_http(status: u16, body: Option<&[u8]>) -> HttpClass {
     match status {
         200..=299 => HttpClass::Ok,
         // Only the gateway's own answer signs out; any other 401 (a proxy page) backs off.
+        // Both forms of the code count: `"detail": "code"` and `"detail": {"code": "code"}`.
         401 => match body.and_then(|b| serde_json::from_slice::<ApiError>(b).ok()) {
-            Some(e) if e.code() == Some("not_authenticated") => HttpClass::Revoked,
+            Some(e) if e.any_code() == Some("not_authenticated") => HttpClass::Revoked,
             _ => HttpClass::Retry,
         },
         403 => match body.and_then(|b| serde_json::from_slice::<ApiError>(b).ok()) {
-            Some(e) if e.code() == Some("missing_scope") => HttpClass::MissingScope,
+            Some(e) if e.any_code() == Some("missing_scope") => HttpClass::MissingScope,
             Some(_) => HttpClass::Fatal,
             // Undecodable (a proxy page?): back off, never a tight loop.
             None => HttpClass::Retry,
@@ -816,6 +817,8 @@ mod tests {
     #[test]
     fn statuses_are_classified() {
         let scope = Some(br#"{"detail":"missing_scope"}"#.as_slice());
+        let scope_obj = Some(br#"{"detail":{"code":"missing_scope"}}"#.as_slice());
+        let auth_obj = Some(br#"{"detail":{"code":"not_authenticated"}}"#.as_slice());
         let other = Some(br#"{"detail":"forbidden"}"#.as_slice());
         let auth = Some(br#"{"detail":"not_authenticated"}"#.as_slice());
         // 5.1 §16: `""` text is FastAPI's validation list, whitespace is `empty_message`.
@@ -831,6 +834,8 @@ mod tests {
             (401, other, HttpClass::Retry),
             (401, Some(b"<html>".as_slice()), HttpClass::Retry),
             (403, scope, HttpClass::MissingScope),
+            (403, scope_obj, HttpClass::MissingScope),
+            (401, auth_obj, HttpClass::Revoked),
             (403, other, HttpClass::Fatal),
             (403, Some(b"<html>".as_slice()), HttpClass::Retry),
             (403, None, HttpClass::Retry),
