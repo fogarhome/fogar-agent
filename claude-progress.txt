@@ -1,5 +1,22 @@
 fogar-agent — progress log (honest status; update at the end of every agent session)
 ================================================================================
+2026-12-16  S5 A1 vocabulary, Swift app (branch feat/vocabulary-a1-app, stacked on PR #85)
+------------------------------------------------------------------------------------------
+Done: `Vocabulario` model (Model/Vocabulario.swift, copy in TextosVocabulario.swift) and views
+(Views/VocabularioView.swift): the grouped «Aprendido · Deshacer» notice over the box (each `seq`
+once, «Deshecho» 3 s, refusal keeps it and says why, first one ever explains itself with a link to
+Ajustes → Mi vocabulario) and the «Mi vocabulario» block in Ajustes (words, rules «oído → escrito»,
+«aprendida», delete, add by hand, loading/empty/error, one sentence per refusal reason). Requests
+go on `pedirAparte` (own connection, one at a time). Stand-in answers the four requests; stdin
+`aprende …` and `vocabulario <motivo>`. Tests: FogarDesktopTests/VocabularioTests.swift,
+FogarStandinTests VocabularioSimulado. No «Aprender de mis correcciones» switch existed (D-A7).
+Decisions: one model for the notice and the list (same connection, same refusal copy); the notice
+is hidden by equality with the last closed `seq` (shortcut: see Vocabulario.descartada); the link
+is a link-style button, not an inline Markdown link (no OpenURLAction needed).
+NOT verified: no Mac and no Swift toolchain on the host that wrote this: NOTHING of it was
+compiled or run. Only the CI `macos` job can say it builds and its tests pass; nobody has seen the
+screens (VoiceOver, Reduce Motion, keyboard) on a Mac. Rust gates: unchanged (no Rust touched).
+
 2026-12-16  S5 A1 vocabulary, Rust core (branch feat/vocabulary-a1-core, IPC v10, PR #85)
 ------------------------------------------------------------------------------------------
 Spec: FGA Tarea 2026-12-15 (gateway G1/G2: the gateway pairs a dictation with the message and
