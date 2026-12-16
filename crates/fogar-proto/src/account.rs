@@ -131,8 +131,9 @@ pub struct UpdateMe<'a> {
     pub notify_client_id: Option<Cow<'a, str>>,
 }
 
-/// Any non-2xx JSON body: `{"detail": "<code>"}`, or FastAPI's 422 list.
-/// `Debug` shows only the string code: the raw body is server text and stays out of logs.
+/// Any non-2xx JSON body: `{"detail": "<code>"}`, `{"detail": {"code": "<code>", ...}}` (the
+/// approvals' errors, §20) or FastAPI's 422 list.
+/// `Debug` shows only the code: the raw body is server text and stays out of logs.
 #[derive(Clone, PartialEq, Deserialize)]
 pub struct ApiError {
     pub detail: Value,
@@ -150,8 +151,11 @@ impl fmt::Debug for ApiError {
 }
 
 impl ApiError {
-    /// The error code when `detail` is a string (`missing_scope`, `invalid_credentials`…).
+    /// The error code when `detail` is a string (`missing_scope`, `invalid_credentials`…) or an
+    /// object with a string `code` (`approval_not_found`, `invalid_params`…).
     pub fn code(&self) -> Option<&str> {
-        self.detail.as_str()
+        self.detail
+            .as_str()
+            .or_else(|| self.detail.get("code").and_then(Value::as_str))
     }
 }

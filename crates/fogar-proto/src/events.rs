@@ -1,5 +1,5 @@
 //! The events of `GET /events` (gateway 5.0, `client-protocol.md` §16 and §5 at 290efa0; JSON
-//! exactly as built by `services/events.py`). Each SSE `data` is one JSON object: the WebSocket's
+//! exactly as built by `services/events.py`; approvals §20 at v5.17.0). Each SSE `data` is one JSON object: the WebSocket's
 //! vocabulary plus `conversation` on every event.
 //!
 //! Tolerant reader: every field is optional and an oddly typed value takes its default, so a known
@@ -41,6 +41,10 @@ pub enum Event {
     TurnEnd(TurnEndEv),
     /// Push audio (base64 PCM, `/events?audio=1` or `speak`): payload never decoded.
     Audio,
+    /// §20 (gateway ≥ 5.11): OpenClaw asks permission; belongs to no turn.
+    ApprovalRequested(ApprovalEv),
+    /// §20: that approval was closed (answered, expired, or settled in OpenClaw).
+    ApprovalResolved(ApprovalResolvedEv),
     Unknown,
 }
 
@@ -67,6 +71,8 @@ pub fn decode_event(data: &str) -> Event {
         "error" => body(data).map(Event::Error),
         "turn_end" => body(data).map(Event::TurnEnd),
         "audio" => Some(Event::Audio),
+        "approval_requested" => body(data).map(Event::ApprovalRequested),
+        "approval_resolved" => body(data).map(Event::ApprovalResolved),
         _ => None,
     };
     ev.unwrap_or(Event::Unknown)
@@ -280,6 +286,159 @@ pub struct TurnEndEv {
     /// when the reply reached the history after the run's final; never invented.
     #[serde(default, deserialize_with = "lenient_opt_string")]
     pub message_id: Option<String>,
+}
+
+// --- approvals (§20) ---------------------------------------------------------------------------
+
+/// `approval_requested`, and each item of `GET /approvals` / `GET /conversations/{id}/approvals`
+/// (same shape). CERTAIN (gateway v5.17.0 §12, §20, `services/approvals.py::requested`).
+/// `title` (≤ 120 chars) and `summary` (≤ 500, the command of an `exec`) are plain text, never
+/// markup. `expires_at` stays as sent (ISO 8601, e.g. `2026-12-15T18:02:00+00:00`): the gateway
+/// sends `approval_resolved` `expired` itself, so a client needs no timer. `Debug` hides `title`
+/// and `summary`.
+#[derive(Clone, PartialEq, Eq, Deserialize)]
+pub struct ApprovalEv {
+    /// The gateway's id (≤ 64 chars); OpenClaw's never leaves the gateway.
+    #[serde(default, deserialize_with = "lenient_string")]
+    pub id: String,
+    #[serde(default, deserialize_with = "lenient_string")]
+    pub conversation: String,
+    #[serde(default = "kind_other", deserialize_with = "lenient_kind")]
+    pub kind: ApprovalKind,
+    #[serde(default, deserialize_with = "lenient_string")]
+    pub title: String,
+    #[serde(default, deserialize_with = "lenient_string")]
+    pub summary: String,
+    #[serde(default = "risk_high", deserialize_with = "lenient_risk")]
+    pub risk: ApprovalRisk,
+    #[serde(default, deserialize_with = "lenient_opt_string")]
+    pub expires_at: Option<String>,
+}
+
+impl fmt::Debug for ApprovalEv {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ApprovalEv")
+            .field("id", &self.id)
+            .field("conversation", &self.conversation)
+            .field("kind", &self.kind)
+            .field("title", &Redacted(self.title.len()))
+            .field("summary", &Redacted(self.summary.len()))
+            .field("risk", &self.risk)
+            .field("expires_at", &self.expires_at)
+            .finish()
+    }
+}
+
+/// `approval_resolved`. CERTAIN (v5.17.0 §12, `services/approvals.py`). `by`: who answered as the
+/// others see it (a person's display name or a household device's name), `None` for OpenClaw,
+/// the expiry or the machine. `Debug` hides `by`.
+#[derive(Clone, PartialEq, Eq, Deserialize)]
+pub struct ApprovalResolvedEv {
+    #[serde(default, deserialize_with = "lenient_string")]
+    pub id: String,
+    #[serde(default, deserialize_with = "lenient_string")]
+    pub conversation: String,
+    #[serde(default = "decision_resolved", deserialize_with = "lenient_decision")]
+    pub decision: ApprovalDecision,
+    #[serde(default, deserialize_with = "lenient_opt_string")]
+    pub by: Option<String>,
+}
+
+impl fmt::Debug for ApprovalResolvedEv {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ApprovalResolvedEv")
+            .field("id", &self.id)
+            .field("conversation", &self.conversation)
+            .field("decision", &self.decision)
+            .field("by", &self.by.as_ref().map(|b| Redacted(b.len())))
+            .finish()
+    }
+}
+
+/// `approval_requested.kind`: a command (`exec`) or a plugin action; `Other` for a missing or new
+/// value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ApprovalKind {
+    Exec,
+    Plugin,
+    Other,
+}
+
+/// `approval_requested.risk`. Only an admin or owner with `home:admin` may approve `High` (every
+/// `exec`). A missing or unknown value is `High`: the safe side.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ApprovalRisk {
+    Normal,
+    High,
+}
+
+/// `approval_resolved.decision` (and the `decision` of `POST /approvals/{id}`'s 200). `Resolved`:
+/// settled another way, or a missing or unknown value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ApprovalDecision {
+    Approved,
+    Denied,
+    Expired,
+    Resolved,
+}
+
+impl FromJsonStr for ApprovalKind {
+    fn from_json_str<E: de::Error>(s: &str) -> Option<Self> {
+        Some(
+            ApprovalKind::deserialize(de::value::StrDeserializer::<E>::new(s))
+                .unwrap_or(ApprovalKind::Other),
+        )
+    }
+}
+
+impl FromJsonStr for ApprovalRisk {
+    fn from_json_str<E: de::Error>(s: &str) -> Option<Self> {
+        Some(
+            ApprovalRisk::deserialize(de::value::StrDeserializer::<E>::new(s))
+                .unwrap_or(ApprovalRisk::High),
+        )
+    }
+}
+
+impl FromJsonStr for ApprovalDecision {
+    fn from_json_str<E: de::Error>(s: &str) -> Option<Self> {
+        Some(
+            ApprovalDecision::deserialize(de::value::StrDeserializer::<E>::new(s))
+                .unwrap_or(ApprovalDecision::Resolved),
+        )
+    }
+}
+
+fn kind_other() -> ApprovalKind {
+    ApprovalKind::Other
+}
+
+fn risk_high() -> ApprovalRisk {
+    ApprovalRisk::High
+}
+
+pub(crate) fn decision_resolved() -> ApprovalDecision {
+    ApprovalDecision::Resolved
+}
+
+fn lenient_kind<'de, D: Deserializer<'de>>(d: D) -> Result<ApprovalKind, D::Error> {
+    Ok(d.deserialize_any(Lenient::<ApprovalKind>(PhantomData))?
+        .unwrap_or(ApprovalKind::Other))
+}
+
+fn lenient_risk<'de, D: Deserializer<'de>>(d: D) -> Result<ApprovalRisk, D::Error> {
+    Ok(d.deserialize_any(Lenient::<ApprovalRisk>(PhantomData))?
+        .unwrap_or(ApprovalRisk::High))
+}
+
+pub(crate) fn lenient_decision<'de, D: Deserializer<'de>>(
+    d: D,
+) -> Result<ApprovalDecision, D::Error> {
+    Ok(d.deserialize_any(Lenient::<ApprovalDecision>(PhantomData))?
+        .unwrap_or(ApprovalDecision::Resolved))
 }
 
 // --- a nested object that may be `null` or the wrong shape -----------------------------------
