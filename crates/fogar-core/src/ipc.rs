@@ -30,6 +30,7 @@ use crate::{
     queues::IPC_MAX_CONNS,
     stats::Stats,
     time::deadline,
+    vocabulary,
 };
 use fogar_ports::{
     clock::Clock,
@@ -187,6 +188,26 @@ impl<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers> Conn<K, C, H, T> {
 
     fn may_pair(&self) -> bool {
         self.peer_check == PeerCheck::SameSigner || self.limits.pair_from_uid_only_peers
+    }
+
+    /// One vocabulary request, answered after the gateway did (`rest_wait`). A text over the
+    /// gateway's limits is refused here, before the engine's queue.
+    async fn vocabulary(&mut self, req: vocabulary::Request) -> IpcResponse {
+        if let Err(why) = req.validate() {
+            Stats::inc(&self.health.stats.vocabulary_refused);
+            return IpcResponse::VocabularyRefused(why);
+        }
+        let within = self.limits.rest_wait;
+        match self
+            .ask_within(within, |tx| Command::Vocabulary(req, tx))
+            .await
+        {
+            Some(Ok(vocabulary::Reply::List(l))) => IpcResponse::VocabularyList(Box::new(l)),
+            Some(Ok(vocabulary::Reply::Added(e))) => IpcResponse::VocabularyAdded(Box::new(e)),
+            Some(Ok(vocabulary::Reply::Deleted)) => IpcResponse::VocabularyDeleted,
+            Some(Err(why)) => IpcResponse::VocabularyRefused(why),
+            None => BUSY,
+        }
     }
 
     /// `&mut`: the future must stay `Send` without requiring `K: Sync`.
@@ -448,6 +469,10 @@ async fn serve<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers>(mut c: Con
             | IpcRequest::Listen { .. }
             | IpcRequest::StopListening
             | IpcRequest::WatchSystemState { .. }
+            | IpcRequest::ListVocabulary { .. }
+            | IpcRequest::AddVocabularyTerm { .. }
+            | IpcRequest::AddVocabularyRule { .. }
+            | IpcRequest::DeleteVocabulary { .. }
                 if c.peer_check != PeerCheck::SameSigner =>
             {
                 IpcResponse::Refused {
@@ -516,6 +541,24 @@ async fn serve<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers>(mut c: Con
                 Some(()) => IpcResponse::ListenStopped,
                 None => BUSY,
             },
+            // The person's vocabulary: one gateway call each, answered after it (like the older
+            // page); a text over the gateway's limits is refused here without asking the engine.
+            IpcRequest::ListVocabulary { kind } => {
+                c.vocabulary(vocabulary::Request::List(kind)).await
+            }
+            IpcRequest::AddVocabularyTerm { term } => {
+                c.vocabulary(vocabulary::Request::AddTerm(term.0)).await
+            }
+            IpcRequest::AddVocabularyRule { from, to } => {
+                let req = vocabulary::Request::AddRule {
+                    from: from.0,
+                    to: to.0,
+                };
+                c.vocabulary(req).await
+            }
+            IpcRequest::DeleteVocabulary { kind, id } => {
+                c.vocabulary(vocabulary::Request::Delete { kind, id }).await
+            }
             IpcRequest::WatchSystemState { on: false } => {
                 system_owner = None;
                 IpcResponse::SystemStateWatch { on: false }

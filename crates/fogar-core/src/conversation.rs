@@ -111,7 +111,7 @@ pub(crate) fn cut(s: &str, max: usize) -> &str {
 
 /// A gateway name or title as shown: no control, bidi or invisible characters, cut to `max`
 /// bytes.
-fn clean(s: &str, max: usize) -> String {
+pub(crate) fn clean(s: &str, max: usize) -> String {
     if !s.chars().any(crate::discovery::spoofing) {
         return cut(s, max).to_owned();
     }
@@ -382,9 +382,12 @@ fn conv_of(ev: &Event) -> Option<&str> {
         Event::TurnProgress(p) => p.conversation.as_deref(),
         Event::Error(e) => e.conversation.as_deref(),
         Event::TurnEnd(t) => t.conversation.as_deref(),
-        Event::Ready { .. } | Event::Resync | Event::ToolCall | Event::Audio | Event::Unknown => {
-            None
-        }
+        Event::Ready { .. }
+        | Event::Resync
+        | Event::ToolCall
+        | Event::Audio
+        | Event::VocabularyLearned(_)
+        | Event::Unknown => None,
     }
 }
 
@@ -1505,6 +1508,26 @@ pub fn partial(v: &mut ConversationView, text: &str) -> bool {
 pub fn draft(v: &mut ConversationView, text: &str) -> bool {
     let text = cut(text, fogar_ports::ipc::SEND_TEXT_MAX_BYTES);
     set(&mut v.draft, Some(text.to_owned()))
+}
+
+/// What the gateway just learned (`vocabulary_learned`): the view carries it, latest wins.
+pub fn learned(
+    v: &mut ConversationView,
+    seq: u64,
+    entries: Vec<fogar_ports::ipc::VocabularyEntry>,
+    retired: Vec<String>,
+) -> bool {
+    set(
+        &mut v.learned,
+        Some(Box::new(fogar_ports::ipc::LearnedView::new(
+            seq, entries, retired,
+        ))),
+    )
+}
+
+/// The notice goes (it was shown long enough, or the account changed).
+pub fn clear_learned(v: &mut ConversationView) -> bool {
+    set(&mut v.learned, None)
 }
 
 /// The take ended: no live line; `notice` says why when it was cut automatically.

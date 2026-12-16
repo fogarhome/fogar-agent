@@ -71,6 +71,9 @@ pub(crate) struct Outcome {
     pub(crate) text: String,
     /// The last partial not followed by its final (a sentence left hanging).
     pub(crate) hanging: String,
+    /// The gateway's `dictation_id` of the take (G2): the first final that carried one. The
+    /// engine sends it back with the message made from this text; never printed or stored.
+    pub(crate) dictation_id: Option<String>,
 }
 
 impl std::fmt::Debug for Outcome {
@@ -81,6 +84,10 @@ impl std::fmt::Debug for Outcome {
             .field("sent_end", &self.sent_end)
             .field("text_bytes", &self.text.len())
             .field("hanging_bytes", &self.hanging.len())
+            .field(
+                "dictation_id_bytes",
+                &self.dictation_id.as_ref().map(String::len),
+            )
             .finish()
     }
 }
@@ -138,6 +145,7 @@ impl<C: Clock, L: GatewayLink> Task<C, L> {
             sent_end: false,
             text: String::new(),
             hanging: String::new(),
+            dictation_id: None,
         };
         let clock = self.clock.clone();
         let link = self.link.clone();
@@ -233,6 +241,11 @@ impl<C: Clock, L: GatewayLink> Task<C, L> {
             Ok(ServerMsg::Transcription(t)) => {
                 join(&mut out.text, &t.text);
                 out.hanging.clear();
+                // The same for every final of a take: the first one is kept (the proto reader
+                // already dropped anything that is not a well-formed id).
+                if out.dictation_id.is_none() {
+                    out.dictation_id = t.dictation_id;
+                }
             }
             // Nothing else is said on a dictation; ignored.
             _ => {}
@@ -405,6 +418,39 @@ mod tests {
         assert_eq!(log.client_msgs, ["end"]);
         let (take, p) = r.partials.recv().await.unwrap();
         assert_eq!((take, p.as_str()), (7, "pon la serie"));
+    }
+
+    /// G2: the id of the take's finals comes back in the outcome (the first one), and neither it
+    /// nor the text ever shows in `Debug`.
+    #[tokio::test(start_paused = true)]
+    async fn the_take_keeps_the_gateways_dictation_id() {
+        let mut r = start(
+            MockConfig {
+                partial_every_frames: Some(5),
+                dictation_final_every_frames: Some(20),
+                dictation_id: Some("d-SENTINEL-1".into()),
+                ..MockConfig::default()
+            },
+            KEY,
+        );
+        speak(&r, 30).await;
+        r.finish.take().unwrap().send(Finish::End).unwrap();
+        let o = r.task.await.unwrap();
+        assert_eq!(o.dictation_id.as_deref(), Some("d-SENTINEL-1"));
+        assert_eq!(o.text, "pon la serie pon la serie");
+        let dbg = format!("{o:?}");
+        assert!(!dbg.contains("SENTINEL") && !dbg.contains("serie"), "{dbg}");
+        // A gateway that sends none: none.
+        let mut r = start(
+            MockConfig {
+                dictation_final_every_frames: Some(20),
+                ..MockConfig::default()
+            },
+            KEY,
+        );
+        speak(&r, 30).await;
+        r.finish.take().unwrap().send(Finish::End).unwrap();
+        assert_eq!(r.task.await.unwrap().dictation_id, None);
     }
 
     #[tokio::test(start_paused = true)]
