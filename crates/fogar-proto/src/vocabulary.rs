@@ -394,4 +394,3 @@ impl<'de> Visitor<'de> for LearnedVisitor {
 fn lenient_learned<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Learned>, D::Error> {
     d.deserialize_any(LearnedVisitor)
 }
-

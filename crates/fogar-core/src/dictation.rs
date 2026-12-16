@@ -450,9 +450,15 @@ mod tests {
             dictation_id: None,
         };
         for (frame, want) in [
-            (r#"{"type":"transcription","text":"a","dictation_id":"d-1"}"#, "d-1"),
+            (
+                r#"{"type":"transcription","text":"a","dictation_id":"d-1"}"#,
+                "d-1",
+            ),
             (r#"{"type":"transcription","text":"b"}"#, "d-1"),
-            (r#"{"type":"transcription","text":"c","dictation_id":"d-2"}"#, "d-2"),
+            (
+                r#"{"type":"transcription","text":"c","dictation_id":"d-2"}"#,
+                "d-2",
+            ),
         ] {
             task.heard(frame, &mut out);
             assert_eq!(out.dictation_id.as_deref(), Some(want));
