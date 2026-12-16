@@ -717,6 +717,10 @@ async fn only_the_signed_app_may_ask() {
         IpcRequest::AddVocabularyTerm {
             term: UserText("x".into()),
         },
+        IpcRequest::AddVocabularyRule {
+            from: UserText("x".into()),
+            to: UserText("y".into()),
+        },
         IpcRequest::DeleteVocabulary {
             kind: VocabularyKind::Rule,
             id: 1,

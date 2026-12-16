@@ -11,8 +11,13 @@ use fogar_proto::{
 /// Gateway text frame -> `ServerMsg`. The transport only hands over valid UTF-8. (The 1 MiB
 /// `TooLarge` cut-off is out of libFuzzer's input sizes; only "no panic" is checked here.)
 pub fn decode_server(data: &[u8]) {
-    if let Ok(text) = core::str::from_utf8(data) {
-        let _ = fogar_proto::decode_server(text);
+    use fogar_proto::{ServerMsg, server::dictation_id_ok};
+    if let Ok(text) = core::str::from_utf8(data)
+        && let Ok(ServerMsg::Transcription(t) | ServerMsg::TranscriptionPartial(t)) =
+            fogar_proto::decode_server(text)
+    {
+        // Whatever the gateway says, only a well-formed id is kept.
+        assert!(t.dictation_id.as_deref().is_none_or(dictation_id_ok));
     }
 }
 
