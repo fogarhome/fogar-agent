@@ -97,7 +97,6 @@ use fogar_proto::{
     },
     encode_upload_f32le,
     events::Event,
-    server::dictation_id_ok,
 };
 use secrecy::zeroize::Zeroizing;
 use std::{borrow::Cow, convert::Infallible, sync::Arc, time::Duration};
@@ -122,6 +121,8 @@ const REOPEN_TOO_LARGE_AFTER: Duration = Duration::from_secs(60);
 const FETCH_RETRY_AFTER: Duration = Duration::from_secs(5);
 /// How long a take's `dictation_id` is worth sending back: the gateway forgets a pending
 /// dictation after 10 minutes (`pending_dictations.py`), so a later send would pair nothing.
+/// The window runs on the monotonic clock, which may stop while the Mac sleeps: after a sleep an
+/// id can outlive the gateway's 10 minutes, and then the gateway finds nothing to pair.
 const DICTATION_ID_TTL: Duration = Duration::from_secs(10 * 60);
 /// How long a `vocabulary_learned` stays in the view (the app shows it when it arrives; one that
 /// connects later within this still sees it, an old one never comes back).
@@ -1222,10 +1223,8 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
         {
             st.dictation_id = None;
         }
-        st.dictation_id
-            .as_ref()
-            .map(|(id, _)| id.clone())
-            .filter(|id| dictation_id_ok(id))
+        // Already well formed: the proto reader kept nothing else.
+        st.dictation_id.as_ref().map(|(id, _)| id.clone())
     }
 
     /// The person's text (typed, or a take ended with `Send`): with a conversation open
@@ -1529,9 +1528,7 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
             Stats::inc(&self.stats.vocabulary_refused);
             let _ = reply.send(Err(why));
         };
-        if let Err(why) = req.validate() {
-            return refuse(why, reply);
-        }
+        // The text was validated at the IPC (`Conn::vocabulary`), the one place that does.
         if st.write_denied && req.is_write() {
             return refuse(F::MissingScope, reply);
         }
@@ -2007,7 +2004,9 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
             failure_code(class)
         };
         let ok = class == HttpClass::Ok;
-        if !ok {
+        // A vocabulary job counts its own failures below: a 404 on a delete, a 409, 422 or 429 is
+        // the person's answer, not a REST failure.
+        if !ok && !matches!(job, Job::Vocab { .. }) {
             Stats::inc(&self.stats.rest_failures);
         }
         // A missing scope on a write is the account's (the gateway's `/me/vocabulary` writes need
@@ -2025,6 +2024,12 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
             let result = vocabulary::answer(shape, reply.as_ref());
             if result.is_err() {
                 Stats::inc(&self.stats.vocabulary_refused);
+            }
+            if result
+                .as_ref()
+                .is_err_and(|f| *f == fogar_ports::ipc::VocabularyFailure::NotReady)
+            {
+                Stats::inc(&self.stats.rest_failures);
             }
             let _ = answer.send(result);
             return;

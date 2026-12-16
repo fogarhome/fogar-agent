@@ -735,6 +735,91 @@ async fn one_vocabulary_read_at_a_time_outside_the_write_cap() {
     assert!(rig.agent.shutdown(Duration::from_secs(5)).await.clean);
 }
 
+/// What the person is told (a row already gone, a conflict, a limit) is an answer, not a failed
+/// REST call; a 5xx is.
+#[tokio::test(start_paused = true)]
+async fn the_gateways_answers_are_not_rest_failures() {
+    let mut rig = rig_with(MockConfig::default()).start();
+    wait_ready(&mut rig.health).await;
+    let mut c = rig.ipc.as_ref().unwrap().client().await;
+    let rule = |f: &str, t: &str| IpcRequest::AddVocabularyRule {
+        from: UserText(f.into()),
+        to: UserText(t.into()),
+    };
+    let failures = |rig: &Rig| rig.health.snapshot().stats.rest_failures;
+    let before = failures(&rig);
+    vocab(&mut c, rule("mina", "main")).await;
+    assert_eq!(
+        vocab(&mut c, rule("mina", "otra")).await,
+        IpcResponse::VocabularyRefused(VocabularyFailure::Conflict)
+    );
+    assert_eq!(
+        vocab(
+            &mut c,
+            IpcRequest::DeleteVocabulary {
+                kind: VocabularyKind::Term,
+                id: 999
+            }
+        )
+        .await,
+        IpcResponse::VocabularyDeleted
+    );
+    rig.hub.set_config(|h| h.vocabulary_write_limit = Some(0));
+    assert_eq!(
+        vocab(&mut c, rule("a", "b")).await,
+        IpcResponse::VocabularyRefused(VocabularyFailure::TooManyWrites)
+    );
+    assert_eq!(
+        failures(&rig),
+        before,
+        "the person's answers are not failures"
+    );
+    rig.routes.set("POST", "/me/vocabulary", 500, "");
+    assert_eq!(
+        vocab(
+            &mut c,
+            IpcRequest::AddVocabularyTerm {
+                term: UserText("x".into())
+            }
+        )
+        .await,
+        IpcResponse::VocabularyRefused(VocabularyFailure::NotReady)
+    );
+    assert_eq!(failures(&rig), before + 1);
+    assert!(rig.agent.shutdown(Duration::from_secs(5)).await.clean);
+}
+
+/// A request whose call is dropped (the account signs out meanwhile) is answered `NotReady`, not
+/// the generic busy of the other requests.
+#[tokio::test(start_paused = true)]
+async fn a_dropped_vocabulary_call_is_not_ready_never_busy() {
+    let b = rig_with(MockConfig::default());
+    b.routes.set("POST", "/auth/logout", 204, "");
+    let mut rig = b.start();
+    wait_ready(&mut rig.health).await;
+    rig.routes
+        .set_delayed("GET", "/me/vocabulary", 200, "[]", Duration::from_secs(5));
+    let mut slow = rig.ipc.as_ref().unwrap().client().await;
+    tx(
+        &mut slow,
+        &IpcRequest::ListVocabulary {
+            kind: VocabularyKind::Term,
+        },
+    )
+    .await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let mut p = rig.ipc.as_ref().unwrap().client().await;
+    assert!(matches!(
+        p.request(IpcRequest::Logout).await,
+        Some(IpcResponse::LoggedOut { .. })
+    ));
+    assert_eq!(
+        within(Duration::from_secs(60), slow.next()).await,
+        Some(IpcResponse::VocabularyRefused(VocabularyFailure::NotReady))
+    );
+    assert!(rig.agent.shutdown(Duration::from_secs(5)).await.clean);
+}
+
 /// Like every conversation request: only the signed app may read or change the person's words.
 #[tokio::test(start_paused = true)]
 async fn only_the_signed_app_may_ask() {

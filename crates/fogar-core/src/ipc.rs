@@ -191,7 +191,9 @@ impl<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers> Conn<K, C, H, T> {
     }
 
     /// One vocabulary request, answered after the gateway did (`rest_wait`). A text over the
-    /// gateway's limits is refused here, before the engine's queue.
+    /// gateway's limits is refused here, before the engine's queue (the one validation).
+    /// No answer in time, a full queue or a reply dropped with its epoch is `NotReady`: the
+    /// request had its own refusals, not the generic busy.
     async fn vocabulary(&mut self, req: vocabulary::Request) -> IpcResponse {
         if let Err(why) = req.validate() {
             Stats::inc(&self.health.stats.vocabulary_refused);
@@ -206,7 +208,7 @@ impl<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers> Conn<K, C, H, T> {
             Some(Ok(vocabulary::Reply::Added(e))) => IpcResponse::VocabularyAdded(Box::new(e)),
             Some(Ok(vocabulary::Reply::Deleted)) => IpcResponse::VocabularyDeleted,
             Some(Err(why)) => IpcResponse::VocabularyRefused(why),
-            None => BUSY,
+            None => IpcResponse::VocabularyRefused(fogar_ports::ipc::VocabularyFailure::NotReady),
         }
     }
 

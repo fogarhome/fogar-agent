@@ -497,6 +497,17 @@ mod tests {
         assert!(learned_view(filler).is_none());
     }
 
+    /// `fogar-ports` and `fogar-proto` do not depend on each other, so the limits are written in
+    /// both; the one crate that sees both keeps them equal.
+    #[test]
+    fn the_ports_limits_are_the_protocols() {
+        use fogar_proto::vocabulary as p;
+        assert_eq!(VOCABULARY_TERM_MAX_BYTES, p::TERM_MAX_BYTES);
+        assert_eq!(VOCABULARY_RULE_MAX_BYTES, p::RULE_MAX_BYTES);
+        assert_eq!(VOCABULARY_LIST_MAX, p::LIST_MAX);
+        assert_eq!(VOCABULARY_LEARNED_MAX, p::LEARNED_MAX);
+    }
+
     #[test]
     fn debug_hides_the_words() {
         for r in [
