@@ -657,6 +657,51 @@ async fn every_refusal_has_its_own_answer() {
     assert!(rig.agent.shutdown(Duration::from_secs(5)).await.clean);
 }
 
+/// A list read is not a write: one at a time, but outside the cap of the REST writes, so a
+/// slow list neither blocks a write nor gets blocked by one.
+#[tokio::test(start_paused = true)]
+async fn one_vocabulary_read_at_a_time_outside_the_write_cap() {
+    let mut rig = rig_with(MockConfig::default()).start();
+    wait_ready(&mut rig.health).await;
+    rig.routes
+        .set_delayed("GET", "/me/vocabulary", 200, "[]", Duration::from_secs(5));
+    let mut slow = rig.ipc.as_ref().unwrap().client().await;
+    let mut other = rig.ipc.as_ref().unwrap().client().await;
+    let list = IpcRequest::ListVocabulary {
+        kind: VocabularyKind::Term,
+    };
+    tx(&mut slow, &list).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    // Another read (of either list) finds the first one in flight; a write is not held back.
+    for kind in [VocabularyKind::Term, VocabularyKind::Rule] {
+        assert_eq!(
+            vocab(&mut other, IpcRequest::ListVocabulary { kind }).await,
+            IpcResponse::VocabularyRefused(VocabularyFailure::Busy)
+        );
+    }
+    assert!(matches!(
+        vocab(
+            &mut other,
+            IpcRequest::AddVocabularyTerm {
+                term: UserText("fogar".into())
+            }
+        )
+        .await,
+        IpcResponse::VocabularyAdded(_)
+    ));
+    // The slow one ends, and the slot is free again.
+    assert!(matches!(
+        within(Duration::from_secs(60), slow.next()).await,
+        Some(IpcResponse::VocabularyList(_))
+    ));
+    rig.routes.set("GET", "/me/vocabulary", 200, "[]");
+    assert!(matches!(
+        vocab(&mut other, list).await,
+        IpcResponse::VocabularyList(_)
+    ));
+    assert!(rig.agent.shutdown(Duration::from_secs(5)).await.clean);
+}
+
 /// Like every conversation request: only the signed app may read or change the person's words.
 #[tokio::test(start_paused = true)]
 async fn only_the_signed_app_may_ask() {

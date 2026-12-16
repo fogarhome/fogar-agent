@@ -339,8 +339,8 @@ enum Job {
     /// `PATCH /auth/me {notify_client_id}`; the waiting replies are in `State`.
     UpdateMe,
     /// `GET/POST/DELETE /me/vocabulary[/replacements]` for the app; answered when the gateway
-    /// did. Counted with the writes (`REST_IN_FLIGHT`), reads included: one cap for the app's
-    /// side requests.
+    /// did. Its writes count with the other writes (`REST_IN_FLIGHT`); its reads are not writes
+    /// (one at a time, `State::vocab_read`).
     Vocab {
         shape: vocabulary::Shape,
         reply: oneshot::Sender<vocabulary::Answer>,
@@ -358,8 +358,7 @@ impl Job {
                 | Job::Cancel
                 | Job::Withdraw { .. }
                 | Job::UpdateMe
-                | Job::Vocab { .. }
-        )
+        ) || matches!(self, Job::Vocab { shape, .. } if shape.is_write())
     }
 }
 
@@ -498,6 +497,9 @@ struct State {
     /// last one leaves the view.
     learned_seq: u64,
     learned_until: Option<Mono>,
+    /// A vocabulary list read is in flight: reads are not writes (outside `REST_IN_FLIGHT`), but
+    /// only one runs at a time.
+    vocab_read: bool,
 }
 
 fn decode<T: serde::de::DeserializeOwned>(r: &HttpReply) -> Option<T> {
@@ -602,6 +604,7 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
             dictation_id: None,
             learned_seq: 0,
             learned_until: None,
+            vocab_read: false,
         };
         self.refresh_mic(&st);
         // No IPC (or it stopped): the closed channel must not turn the branch into a hot loop.
@@ -1532,6 +1535,9 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
         if st.write_denied && req.is_write() {
             return refuse(F::MissingScope, reply);
         }
+        if !req.is_write() && st.vocab_read {
+            return refuse(F::Busy, reply);
+        }
         let Some((call, body)) = req.call() else {
             return refuse(F::Invalid, reply);
         };
@@ -1540,7 +1546,10 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
             reply,
         };
         match self.try_call(st, job, call, body) {
-            Ok(()) => Stats::inc(&self.stats.vocabulary_calls),
+            Ok(()) => {
+                st.vocab_read |= !req.is_write();
+                Stats::inc(&self.stats.vocabulary_calls);
+            }
             Err(Job::Vocab { reply, .. }) => {
                 let why = if st.online && st.api.is_some() {
                     F::Busy
@@ -1864,6 +1873,7 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
                 st.epoch += 1;
                 st.rest.abort_all();
                 st.writes = 0;
+                st.vocab_read = false;
                 st.open_step = None;
                 st.sys_in_flight = false; // aborted with the set
                 st.list_in_flight = false;
@@ -1977,6 +1987,9 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
         if job.is_write() {
             st.writes = st.writes.saturating_sub(1);
         }
+        if matches!(&job, Job::Vocab { shape, .. } if !shape.is_write()) {
+            st.vocab_read = false;
+        }
         if epoch != st.epoch {
             if job.is_write() {
                 Stats::inc(&self.stats.rest_stale_writes);
@@ -1996,7 +2009,9 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
         if !ok {
             Stats::inc(&self.stats.rest_failures);
         }
-        if class == HttpClass::MissingScope && job.is_write() && !matches!(job, Job::Vocab { .. }) {
+        // A missing scope on a write is the account's (the gateway's `/me/vocabulary` writes need
+        // `conversations:write`); on a vocabulary read it is not (the account may still write).
+        if class == HttpClass::MissingScope && job.is_write() {
             Stats::inc(&self.stats.writes_missing_scope);
             st.write_denied = true;
             self.publish_read_only(st);
@@ -2006,18 +2021,6 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
             reply: answer,
         } = job
         {
-            // A missing scope on a WRITE is the account's; on a read it is not (the account
-            // may still write).
-            if class == HttpClass::MissingScope
-                && !matches!(
-                    shape,
-                    vocabulary::Shape::ListTerms | vocabulary::Shape::ListRules
-                )
-            {
-                Stats::inc(&self.stats.writes_missing_scope);
-                st.write_denied = true;
-                self.publish_read_only(st);
-            }
             let result = vocabulary::answer(shape, reply.as_ref());
             if result.is_err() {
                 Stats::inc(&self.stats.vocabulary_refused);

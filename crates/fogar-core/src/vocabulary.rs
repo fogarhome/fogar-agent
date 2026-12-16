@@ -63,6 +63,12 @@ pub(crate) enum Reply {
 
 pub(crate) type Answer = Result<Reply, VocabularyFailure>;
 
+impl Shape {
+    pub(crate) fn is_write(self) -> bool {
+        !matches!(self, Shape::ListTerms | Shape::ListRules)
+    }
+}
+
 /// A text the gateway would take: not blank and at most `max` bytes. The gateway has the last
 /// word (invisible characters, a duplicate); this only spares a call that cannot work.
 fn fits(s: &str, max: usize) -> bool {
@@ -123,7 +129,7 @@ impl Request {
     }
 
     pub(crate) fn is_write(&self) -> bool {
-        !matches!(self, Request::List(_))
+        self.shape().is_write()
     }
 }
 
