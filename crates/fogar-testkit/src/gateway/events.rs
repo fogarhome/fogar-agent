@@ -36,6 +36,18 @@
 //! 5.1 (3f88571, `CancelTurn`, `MessageCreate`): `cancel {"turn_id"}` stops only that turn
 //! (not the open one: `{"cancelled": false}`, and no `cancel_head`); `""` text (or `message`) is
 //! FastAPI's 422 list, whitespace only is `422 empty_message`.
+//! Approvals (§20 at v5.17.0, literal from `api/approval_routes.py` / `services/approvals.py`):
+//! a test adds one (`request_approval`, as OpenClaw would) and it is published as
+//! `approval_requested`; at most [`APPROVALS_MAX`] pending and 8 per conversation (a further one
+//! stays in OpenClaw: not created). `GET /approvals` and `GET /conversations/{id}/approvals`
+//! (`conversations:read`) list the pending ones oldest first. `POST /approvals/{id}`
+//! (`conversations:write`) checks, in this order: the strict body (422 `invalid_params` with
+//! `field` and `error`), the id (404 `approval_not_found`; 409 `already_resolved` for one of the
+//! last 256 closed), the risk (a `high` one needs `set_admin`: else 403 `missing_scope`), then a
+//! scripted failure (`fail_answers`: 503 `audit_unavailable` only for a high one,
+//! `orchestrator_unavailable` for any, which stays pending); then 200 `{"id", "decision"}` and
+//! `approval_resolved` with `by` the person's display name. `close_approval` closes one as
+//! OpenClaw or the expiry would (`by: null`).
 //! NOT modelled: several devices (one device id, `other_device_send` is a second sender),
 //! private conversations and the home's notification device (`PATCH /home`: every conversation
 //! uses the person's), `push_enabled`, tool calls and `turn_progress`, `speak`,
@@ -75,6 +87,12 @@ pub const QUEUE_MAX: usize = 1000;
 const RESUME: Duration = Duration::from_secs(120);
 /// History kept per conversation (`chat.history` window).
 const HISTORY_MAX: usize = 1000;
+/// Pending approvals in the gateway (`MAX_PENDING`).
+pub const APPROVALS_MAX: usize = 64;
+/// Pending approvals per conversation (`MAX_PER_CONVERSATION`).
+const APPROVALS_PER_CONVERSATION: usize = 8;
+/// Closed approval ids remembered to answer 409 instead of 404 (`_RECENT`).
+const APPROVALS_RECENT: usize = 256;
 
 /// Which scope a test takes away from the token.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -247,6 +265,33 @@ struct Sub {
     silent: Arc<AtomicBool>,
 }
 
+/// A pending approval (`services/approvals.py::Approval`, what `requested()` shows).
+#[derive(Debug, Clone)]
+struct Approval {
+    id: String,
+    conversation: String,
+    kind: String,
+    title: String,
+    summary: String,
+    risk: String,
+    expires_at: String,
+}
+
+impl Approval {
+    fn requested(&self) -> Value {
+        json!({
+            "type": "approval_requested",
+            "id": self.id,
+            "conversation": self.conversation,
+            "kind": self.kind,
+            "title": self.title,
+            "summary": self.summary,
+            "risk": self.risk,
+            "expires_at": self.expires_at,
+        })
+    }
+}
+
 #[derive(Debug, Default)]
 struct Auth {
     revoked: bool,
@@ -306,6 +351,15 @@ struct State {
     agents: Agents,
     /// The person's notification device (`memberships.notify_client_id`).
     notify: Option<String>,
+    /// Pending approvals, oldest first (≤ `APPROVALS_MAX`).
+    approvals: VecDeque<Approval>,
+    /// The last closed approval ids (≤ `APPROVALS_RECENT`).
+    resolved: VecDeque<String>,
+    /// The person is an owner and this device holds `home:admin` (outside `Auth`: `restore`
+    /// keeps it).
+    admin: bool,
+    /// `fail_answers`: the 503 code the next answers get.
+    answer_failure: Option<&'static str>,
 }
 
 #[derive(Debug)]
@@ -729,6 +783,10 @@ impl EventsHub {
             auth: Auth::default(),
             agents: Agents::default(),
             notify: None,
+            approvals: VecDeque::new(),
+            resolved: VecDeque::new(),
+            admin: false,
+            answer_failure: None,
         };
         Self {
             shared: Arc::new(Shared {
@@ -925,6 +983,67 @@ impl EventsHub {
     pub fn last_id(&self) -> u64 {
         self.st().last_id
     }
+
+    /// OpenClaw asks permission in `conv` (`kind` `exec`/`plugin`, `risk` `normal`/`high`): kept
+    /// and published as `approval_requested`. `None` (nothing created, nothing published) for an
+    /// unknown conversation or when the gateway's limits are full.
+    pub fn request_approval(
+        &self,
+        conv: &str,
+        kind: &str,
+        title: &str,
+        summary: &str,
+        risk: &str,
+    ) -> Option<String> {
+        let mut st = self.st();
+        st.conv_ix(conv)?;
+        let in_conv = st
+            .approvals
+            .iter()
+            .filter(|a| a.conversation == conv)
+            .count();
+        if st.approvals.len() >= APPROVALS_MAX || in_conv >= APPROVALS_PER_CONVERSATION {
+            return None;
+        }
+        let a = Approval {
+            id: st.next_n("ap"),
+            conversation: conv.into(),
+            kind: kind.into(),
+            title: title.into(),
+            summary: summary.into(),
+            risk: risk.into(),
+            // GUESSED: any fixed time; the gateway sends `expired` itself, clients keep no timer.
+            expires_at: "2026-12-15T18:02:00+00:00".into(),
+        };
+        let ev = a.requested();
+        let id = a.id.clone();
+        st.approvals.push_back(a);
+        st.publish(&ev);
+        Some(id)
+    }
+
+    /// Closes `id` as OpenClaw or the expiry would (`decision` `expired`, `resolved`, ...;
+    /// `by: null`). `false` if it was not pending.
+    pub fn close_approval(&self, id: &str, decision: &str) -> bool {
+        self.st().close_approval(id, decision, None)
+    }
+
+    /// Pending approvals now.
+    pub fn pending_approvals(&self) -> usize {
+        self.st().approvals.len()
+    }
+
+    /// The person is an owner and this device holds `home:admin` (may approve high-risk ones;
+    /// `/auth/me` shows it). Not undone by `restore`.
+    pub fn set_admin(&self, admin: bool) {
+        self.st().admin = admin;
+    }
+
+    /// The next answers fail with 503 `code` (`audit_unavailable` or `orchestrator_unavailable`)
+    /// until `None`.
+    pub fn fail_answers(&self, code: Option<&'static str>) {
+        self.st().answer_failure = code;
+    }
 }
 
 #[derive(Debug)]
@@ -934,6 +1053,9 @@ struct Hook {
 
 enum Route<'a> {
     Events,
+    ListApprovals,
+    ConvApprovals(&'a str),
+    Answer(&'a str),
     List,
     Agents,
     Create,
@@ -956,6 +1078,7 @@ impl Route<'_> {
                 | Route::Withdraw(..)
                 | Route::Cancel(_)
                 | Route::Speech(..)
+                | Route::Answer(_)
         )
     }
     /// `current_caller` only: who you are, no scope.
@@ -1015,13 +1138,20 @@ impl State {
         if !self.auth.no_write {
             scopes.push("conversations:write");
         }
+        // 5.4: a member never gets `sensitive`/`manage`; an owner whose device holds
+        // `home:admin` gets them all (`set_admin`).
+        let (role, levels) = if self.admin {
+            scopes.push("home:admin");
+            ("owner", vec!["read", "operate", "sensitive", "manage"])
+        } else {
+            ("member", vec!["read", "operate"])
+        };
         json!({
-            "user": {"id": "u-1", "username": "sito", "display_name": "Sito", "role": "member"},
+            "user": {"id": "u-1", "username": "sito", "display_name": "Sito", "role": role},
             "home": {"id": "h-1", "name": "Casa"},
             "scopes": scopes,
             "notify_client_id": self.notify,
-            // 5.4: a member never gets `sensitive`/`manage`.
-            "levels": ["read", "operate"],
+            "levels": levels,
         })
     }
 
@@ -1051,6 +1181,87 @@ impl State {
     }
 }
 
+/// The approvals' error body (`approval_routes.py::_error`): `{"detail": {"code", ...}}`.
+fn approval_error(status: u16, code: &str, extra: &[(&str, &str)]) -> HookReply {
+    let mut d = json!({ "code": code });
+    for (k, v) in extra {
+        d[*k] = json!(v);
+    }
+    ok(status, &json!({ "detail": d }))
+}
+
+/// `_answer`: `{"decision": "approve" | "deny"}`, strict, or the 422.
+fn approval_answer(raw: &[u8]) -> Result<&'static str, Box<HookReply>> {
+    let bad = |field: &str, error: &str| {
+        Box::new(approval_error(
+            422,
+            "invalid_params",
+            &[("field", field), ("error", error)],
+        ))
+    };
+    let Ok(Value::Object(body)) = serde_json::from_slice::<Value>(raw) else {
+        return Err(bad("body", "type"));
+    };
+    if body.keys().any(|k| k != "decision") {
+        return Err(bad("body", "unknown"));
+    }
+    match body.get("decision") {
+        None | Some(Value::Null) => Err(bad("decision", "missing")),
+        Some(Value::String(d)) if d == "approve" => Ok("approved"),
+        Some(Value::String(d)) if d == "deny" => Ok("denied"),
+        Some(_) => Err(bad("decision", "choice")),
+    }
+}
+
+impl State {
+    /// Closes a pending approval and publishes `approval_resolved`; remembers its id for 409s.
+    fn close_approval(&mut self, id: &str, decision: &str, by: Option<&str>) -> bool {
+        let Some(pos) = self.approvals.iter().position(|a| a.id == id) else {
+            return false;
+        };
+        let Some(a) = self.approvals.remove(pos) else {
+            return false;
+        };
+        if self.resolved.len() == APPROVALS_RECENT {
+            self.resolved.pop_front();
+        }
+        self.resolved.push_back(a.id.clone());
+        self.publish(&json!({
+            "type": "approval_resolved",
+            "id": a.id,
+            "conversation": a.conversation,
+            "decision": decision,
+            "by": by,
+        }));
+        true
+    }
+
+    /// `POST /approvals/{id}`, in the gateway's order.
+    fn answer_approval(&mut self, id: &str, raw: &[u8]) -> HookReply {
+        let decision = match approval_answer(raw) {
+            Ok(d) => d,
+            Err(r) => return *r,
+        };
+        let Some(a) = self.approvals.iter().find(|a| a.id == id).cloned() else {
+            if self.resolved.iter().any(|r| r == id) {
+                return approval_error(409, "already_resolved", &[]);
+            }
+            return approval_error(404, "approval_not_found", &[]);
+        };
+        let high = a.risk == "high";
+        if high && !self.admin {
+            return detail(403, "missing_scope");
+        }
+        match self.answer_failure {
+            Some("audit_unavailable") if !high => {}
+            Some(code) => return approval_error(503, code, &[]),
+            None => {}
+        }
+        self.close_approval(id, decision, Some("Sito"));
+        ok(200, &json!({ "id": a.id, "decision": decision }))
+    }
+}
+
 fn parse_query(q: &str, key: &str) -> Option<String> {
     q.split('&')
         .find_map(|kv| kv.split_once('=').filter(|(k, _)| *k == key))
@@ -1064,6 +1275,9 @@ impl RouteHook for Hook {
         let segs: Vec<&str> = path.trim_matches('/').split('/').collect();
         let route = match (req.method.as_str(), segs.as_slice()) {
             ("GET", ["events"]) => Route::Events,
+            ("GET", ["approvals"]) => Route::ListApprovals,
+            ("GET", ["conversations", id, "approvals"]) => Route::ConvApprovals(id),
+            ("POST", ["approvals", id]) => Route::Answer(id),
             ("GET", ["conversations"]) => Route::List,
             ("GET", ["conversations", "agents"]) => Route::Agents,
             ("POST", ["conversations"]) => Route::Create,
@@ -1295,6 +1509,24 @@ impl RouteHook for Hook {
                 }
             }
             Route::Me => ok(200, &st.me_json()),
+            Route::ListApprovals => ok(
+                200,
+                &Value::Array(st.approvals.iter().map(Approval::requested).collect()),
+            ),
+            Route::ConvApprovals(id) => match st.conv_ix(id) {
+                None => detail(404, "Conversation not found"),
+                Some(_) => ok(
+                    200,
+                    &Value::Array(
+                        st.approvals
+                            .iter()
+                            .filter(|a| a.conversation == id)
+                            .map(Approval::requested)
+                            .collect(),
+                    ),
+                ),
+            },
+            Route::Answer(id) => st.answer_approval(id, &req.body),
 
             Route::UpdateMe => {
                 let body: Value = serde_json::from_slice(&req.body).unwrap_or(Value::Null);
