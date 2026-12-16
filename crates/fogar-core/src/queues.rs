@@ -34,6 +34,7 @@
 //! | home's state watchers (IPC v9, `WatchSystemState`) | IPC connections -> engine | one owner per connection, so at most `IPC_MAX_CONNS` | no queue: the engine keeps the owners and drops the closed ones before each read; with none left the reads stop. Accepted only for an administrator |
 //! | home's state reads (`GET /system/state`) | engine -> gateway, in the REST `JoinSet` | ONE at a time, shared by every watcher | never overlapping: the next read is due `SYSTEM_STATE_EVERY` (2.5 s) after the previous one ended; each under `Config::http_timeout`, body ≤ `SYSTEM_STATE_MAX_BODY_BYTES` (what fits one IPC frame once escaped: (`MAX_FRAME_BYTES` − 1 KiB) / 2 = 31 KiB), a larger one is pushed `Failed(TooLarge)` and the next read waits `SYSTEM_STATE_TOO_LARGE_EVERY` (30 s); 401/403, a sign-out, another account or losing admin stop them (pushed `Failed(Forbidden)`); offline the read waits for the link |
 //! | home's state and account/orchestrator status | engine -> each watching / subscribed connection | `watch` (1) each | coalesce: latest value wins, never a backlog; each read is pushed once (a sequence number marks it new); each push under `write_timeout`, a miss closes the connection; a read that does not fit one frame goes as `too_large` |
+//! | approvals (IPC v10, gateway §20; the tray is PR 2) | `/events` `approval_*` and `GET /approvals` -> engine -> each approvals watcher | `APPROVALS` items | the gateway never sends more than 64; on a 65th, drop resolved/expired entries first, otherwise refuse the newest (counted in Stats) and re-read with `GET /approvals` on the next resync |
 //! | account operations | IPC connections -> gateway `/auth/login`, `/auth/logout` | `ACCOUNT` in flight | admission control: a second `Login` gets `LoginFailure::Busy` at once (`try_acquire`); `Logout` waits for the running one, which is bounded by its deadlines (tailnet check, probe, `account_timeout`) |
 
 use std::{num::NonZeroUsize, sync::Arc};
@@ -69,6 +70,10 @@ pub const DICTATIONS: usize = 1;
 pub const LISTEN_AUDIO: usize = 8;
 /// Listens at once.
 pub const LISTENS: usize = 1;
+/// Approvals kept for the tray: the gateway's own limit (`MAX_PENDING`, §20). Full-policy: the
+/// gateway never sends more than 64; on a 65th, drop resolved/expired entries first, otherwise
+/// refuse the newest (counted in Stats) and re-read with `GET /approvals` on the next resync.
+pub const APPROVALS: usize = 64;
 /// Account operations (sign-in / sign-out) in flight: one, so two sign-ins cannot race to store.
 pub const ACCOUNT: usize = 1;
 /// Bytes of inbound frames (JSON text length / binary length) queued link -> engine at once

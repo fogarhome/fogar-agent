@@ -1770,6 +1770,12 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
                 self.refresh_list(st);
                 self.reopen(st);
             }
+            // PR 2: approvals get their own branch (the tray), never the conversation store.
+            Inbound::Event {
+                ev: Event::ApprovalRequested(_) | Event::ApprovalResolved(_),
+                charge,
+                ..
+            } => drop(charge),
             Inbound::Event {
                 ev,
                 id,

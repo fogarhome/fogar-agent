@@ -7,8 +7,9 @@
 mod common;
 use common::*;
 use fogar_ports::ipc::{
-    ActionRefusal, CaptureGesture, CaptureRefusal, CaptureThen, ConversationView, IpcRequest,
-    IpcResponse, SEND_TEXT_MAX_BYTES, ServiceState, TextRefusal, UserText,
+    ActionRefusal, ApprovalOutcome, ApprovalsView, CaptureGesture, CaptureRefusal, CaptureThen,
+    ConversationView, IpcRequest, IpcResponse, SEND_TEXT_MAX_BYTES, ServiceState, TextRefusal,
+    UserText,
 };
 use fogar_testkit::{FakeIpcClient, MemorySecretStore, MockConfig};
 use std::{sync::Arc, time::Duration};
@@ -121,6 +122,12 @@ async fn uid_only_peers_are_refused_even_with_the_pairing_opt_in() {
         },
         IpcRequest::LoadOlder { before: None },
         IpcRequest::SetNotifyDevice { on: true },
+        // v10: approvals show commands and answering one lets it run.
+        IpcRequest::WatchApprovals,
+        IpcRequest::AnswerApproval {
+            id: "a1".into(),
+            approve: true,
+        },
     ] {
         assert_eq!(
             c.request(req).await,
@@ -214,6 +221,32 @@ async fn text_is_refused_while_the_link_is_not_ready() {
 }
 
 /// IPC v6: the list is pushed on its own (a text that creates a conversation lists it), «Nueva»
+/// IPC v10 before the tray exists (PR 2): watching answers one empty view and answering sends
+/// nothing to the gateway.
+#[tokio::test(start_paused = true)]
+async fn approvals_are_contract_only_for_now() {
+    let mut rig = rig_with(MockConfig::default()).start();
+    wait_ready(&mut rig.health).await;
+    let mut c = rig.ipc.as_ref().unwrap().client().await;
+    assert_eq!(
+        c.request(IpcRequest::WatchApprovals).await,
+        Some(IpcResponse::ApprovalsSubscribed)
+    );
+    assert_eq!(
+        c.next().await,
+        Some(IpcResponse::Approvals(ApprovalsView::default()))
+    );
+    assert_eq!(
+        c.request(IpcRequest::AnswerApproval {
+            id: "a1".into(),
+            approve: true,
+        })
+        .await,
+        Some(IpcResponse::ApprovalAnswered(ApprovalOutcome::NotReady))
+    );
+    assert!(rig.agent.shutdown(Duration::from_secs(5)).await.clean);
+}
+
 /// leaves nothing open, and opening an id from the list shows it.
 #[tokio::test(start_paused = true)]
 async fn list_new_and_open_over_ipc() {

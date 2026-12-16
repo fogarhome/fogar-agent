@@ -382,9 +382,14 @@ fn conv_of(ev: &Event) -> Option<&str> {
         Event::TurnProgress(p) => p.conversation.as_deref(),
         Event::Error(e) => e.conversation.as_deref(),
         Event::TurnEnd(t) => t.conversation.as_deref(),
-        Event::Ready { .. } | Event::Resync | Event::ToolCall | Event::Audio | Event::Unknown => {
-            None
-        }
+        // Approvals never reach the store: the engine takes them first (PR 2).
+        Event::Ready { .. }
+        | Event::Resync
+        | Event::ToolCall
+        | Event::Audio
+        | Event::ApprovalRequested(_)
+        | Event::ApprovalResolved(_)
+        | Event::Unknown => None,
     }
 }
 
