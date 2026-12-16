@@ -83,7 +83,8 @@ func answers(version: UInt32 = ipcVersion, login: WireResponse = .loggedIn(ready
         case .status: [.status(ready)]
         case .subscribeConversation, .sendText, .captureStart, .captureEnd, .cancelTurn,
              .requestMicPermission, .listConversations, .openConversation, .newConversation,
-             .withdraw, .loadOlder, .setNotifyDevice, .listen, .stopListening, .watchSystemState:
+             .withdraw, .loadOlder, .setNotifyDevice, .listen, .stopListening, .watchSystemState,
+             .watchApprovals, .answerApproval:
             [.refused(WireRefused(reason: "not in these tests"))]
 
         }
