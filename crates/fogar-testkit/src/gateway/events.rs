@@ -47,7 +47,7 @@
 //! scripted failure (`fail_answers`: 503 `audit_unavailable` only for a high one,
 //! `orchestrator_unavailable` for any, which stays pending); then 200 `{"id", "decision"}` and
 //! `approval_resolved` with `by` the person's display name. `close_approval` closes one as
-//! OpenClaw or the expiry would (`by: null`).
+//! OpenClaw or the expiry would (`by: "OpenClaw"` for an approval there, else `null`).
 //! NOT modelled: several devices (one device id, `other_device_send` is a second sender),
 //! private conversations and the home's notification device (`PATCH /home`: every conversation
 //! uses the person's), `push_enabled`, tool calls and `turn_progress`, `speak`,
@@ -1022,10 +1022,12 @@ impl EventsHub {
         Some(id)
     }
 
-    /// Closes `id` as OpenClaw or the expiry would (`decision` `expired`, `resolved`, ...;
-    /// `by: null`). `false` if it was not pending.
+    /// Closes `id` as OpenClaw or the expiry would (`decision` `approved`, `denied`, `expired`,
+    /// ...): `by` is `"OpenClaw"` for an approval there (`OPENCLAW_BY`), else `null`. `false` if
+    /// it was not pending.
     pub fn close_approval(&self, id: &str, decision: &str) -> bool {
-        self.st().close_approval(id, decision, None)
+        let by = (decision == "approved").then_some("OpenClaw");
+        self.st().close_approval(id, decision, by)
     }
 
     /// Pending approvals now.

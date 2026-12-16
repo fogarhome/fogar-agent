@@ -600,9 +600,12 @@ pub const APPROVAL_SUMMARY_MAX_BYTES: usize = 2000;
 // Frame budget: `APPROVALS_MAX` items at these caps (~160 KB of text, more once JSON-escaped)
 // do NOT fit one `MAX_FRAME_BYTES` frame; 64 ASCII items at the gateway's 120 + 500 characters
 // with 64-byte ids do (~57 KB, tested in fogar-host `ipc_wire`). The wire encoder therefore
-// guarantees the fit: it drops resolved items first, then halves the longest title or summary
-// and ends it with «…» (the app shows the text was cut; the whole command stays in OpenClaw's
-// Control UI), never a pending item unless nothing else is left to cut.
+// guarantees the fit: it drops resolved items first, then halves the longest title or summary,
+// appends «…» and sets that item's `ApprovalView::cut`; a pending item goes only when nothing
+// else is left to cut. `cut` is the signal, not the «…»: a trailing «…» may also be the
+// gateway's own cut (`clean_display`) or genuine text. The app must not offer «Aprobar» for an
+// `exec` whose `cut` is true or whose summary ends in «…» (the whole command is in OpenClaw's
+// Control UI).
 
 /// `approval_requested.kind`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -643,8 +646,8 @@ pub enum ApprovalDecision {
 #[non_exhaustive]
 pub struct ApprovalResolution {
     pub decision: ApprovalDecision,
-    /// Who answered as the gateway names them (a person or a household device); `None` for
-    /// OpenClaw, the expiry or the machine.
+    /// Who answered as the gateway names them: a person, a household device, or `"OpenClaw"`
+    /// when approved there; `None` for a deny or expiry in OpenClaw, or the machine.
     pub by: Option<String>,
 }
 
@@ -681,6 +684,9 @@ pub struct ApprovalView {
     pub expires_at: Option<String>,
     /// `None` while pending.
     pub resolved: Option<ApprovalResolution>,
+    /// The wire encoder cut `title` or `summary` to fit one frame (set only by fogar-host's
+    /// encoder; the core builds it `false`). Never approve an `exec` shown cut.
+    pub cut: bool,
 }
 
 impl std::fmt::Debug for ApprovalView {
@@ -694,6 +700,7 @@ impl std::fmt::Debug for ApprovalView {
             .field("risk", &self.risk)
             .field("expires_at", &self.expires_at)
             .field("resolved", &self.resolved)
+            .field("cut", &self.cut)
             .finish()
     }
 }

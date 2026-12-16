@@ -330,8 +330,9 @@ impl fmt::Debug for ApprovalEv {
 }
 
 /// `approval_resolved`. CERTAIN (v5.17.0 §12, `services/approvals.py`). `by`: who answered as the
-/// others see it (a person's display name or a household device's name), `None` for OpenClaw,
-/// the expiry or the machine. `Debug` hides `by`.
+/// others see it: a person's display name or a household device's name, `"OpenClaw"`
+/// (`OPENCLAW_BY`) when approved in OpenClaw, `None` for a deny or expiry there, or the machine.
+/// `Debug` hides `by`.
 #[derive(Clone, PartialEq, Eq, Deserialize)]
 pub struct ApprovalResolvedEv {
     #[serde(default, deserialize_with = "lenient_string")]

@@ -980,6 +980,24 @@ async fn approvals_live_list_and_answer() {
     );
     let (_, l) = list(&http, HttpCall::ListApprovals).await;
     assert_eq!(l, Some(vec![]));
+    // Approved in OpenClaw: `by` is "OpenClaw" (`OPENCLAW_BY`); denied there: null.
+    let a = hub
+        .request_approval("c1", "plugin", "t", "", "normal")
+        .unwrap();
+    let d = hub
+        .request_approval("c1", "plugin", "t", "", "normal")
+        .unwrap();
+    assert!(hub.close_approval(&a, "approved"));
+    assert!(hub.close_approval(&d, "denied"));
+    let got = ev.events(4).await;
+    let by: Vec<(String, Option<String>)> = got
+        .iter()
+        .filter_map(|(_, v)| match decode_event(&v.to_string()) {
+            Event::ApprovalResolved(r) => Some((r.id, r.by)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(by, vec![(a, Some("OpenClaw".into())), (d, None)]);
     // `/auth/me` shows the administrator.
     let (_, me) = call_json(&http, HttpCall::Me, None).await;
     assert!(

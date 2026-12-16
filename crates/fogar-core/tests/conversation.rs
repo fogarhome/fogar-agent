@@ -220,7 +220,6 @@ async fn text_is_refused_while_the_link_is_not_ready() {
     assert!(rig.agent.shutdown(Duration::from_secs(5)).await.clean);
 }
 
-/// IPC v6: the list is pushed on its own (a text that creates a conversation lists it), «Nueva»
 /// IPC v10 before the tray exists (PR 2): watching answers one empty view and answering sends
 /// nothing to the gateway.
 #[tokio::test(start_paused = true)]
@@ -247,6 +246,7 @@ async fn approvals_are_contract_only_for_now() {
     assert!(rig.agent.shutdown(Duration::from_secs(5)).await.clean);
 }
 
+/// IPC v6: the list is pushed on its own (a text that creates a conversation lists it), «Nueva»
 /// leaves nothing open, and opening an id from the list shows it.
 #[tokio::test(start_paused = true)]
 async fn list_new_and_open_over_ipc() {

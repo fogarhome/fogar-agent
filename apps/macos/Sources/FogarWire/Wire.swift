@@ -74,7 +74,8 @@ public enum WireApprovalDecision: String, Codable, Sendable, Equatable, Hashable
 	case resolved
 }
 
-/// A closed approval: how, and who answered (`null`: OpenClaw, the expiry or the machine).
+/// A closed approval: how, and who answered (`"OpenClaw"` when approved there; `null` for a deny
+/// or expiry in OpenClaw, or the machine).
 public struct WireApprovalResolution: Codable, Sendable, Equatable, Hashable {
 	public let decision: WireApprovalDecision
 	public let by: String?
@@ -85,8 +86,10 @@ public struct WireApprovalResolution: Codable, Sendable, Equatable, Hashable {
 	}
 }
 
-/// One approval. `title` and `summary` are plain text; one that ends in «…» was cut to fit the
-/// frame. `resolved` is `null` while pending.
+/// One approval. `title` and `summary` are plain text. `cut`: the agent cut the title or summary
+/// to fit the frame; that flag is the signal, not a trailing «…» (which may also be the
+/// gateway's own cut or genuine text). Never offer «Aprobar» for an `exec` whose `cut` is true or
+/// whose summary ends in «…». `resolved` is `null` while pending.
 public struct WireApproval: Codable, Sendable, Equatable, Hashable {
 	public let id: String
 	public let conversation: String
@@ -96,8 +99,9 @@ public struct WireApproval: Codable, Sendable, Equatable, Hashable {
 	public let risk: WireApprovalRisk
 	public let expires_at: String?
 	public let resolved: WireApprovalResolution?
+	public let cut: Bool
 
-	public init(id: String, conversation: String, kind: WireApprovalKind, title: String, summary: String, risk: WireApprovalRisk, expires_at: String?, resolved: WireApprovalResolution?) {
+	public init(id: String, conversation: String, kind: WireApprovalKind, title: String, summary: String, risk: WireApprovalRisk, expires_at: String?, resolved: WireApprovalResolution?, cut: Bool) {
 		self.id = id
 		self.conversation = conversation
 		self.kind = kind
@@ -106,6 +110,7 @@ public struct WireApproval: Codable, Sendable, Equatable, Hashable {
 		self.risk = risk
 		self.expires_at = expires_at
 		self.resolved = resolved
+		self.cut = cut
 	}
 }
 

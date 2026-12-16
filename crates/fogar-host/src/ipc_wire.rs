@@ -142,7 +142,8 @@ pub enum WireApprovalDecision {
     Resolved,
 }
 
-/// A closed approval: how, and who answered (`null`: OpenClaw, the expiry or the machine).
+/// A closed approval: how, and who answered (`"OpenClaw"` when approved there; `null` for a deny
+/// or expiry in OpenClaw, or the machine).
 #[cfg_attr(typeshare, typeshare)]
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -162,8 +163,10 @@ impl std::fmt::Debug for WireApprovalResolution {
     }
 }
 
-/// One approval. `title` and `summary` are plain text; one that ends in «…» was cut to fit the
-/// frame. `resolved` is `null` while pending.
+/// One approval. `title` and `summary` are plain text. `cut`: the agent cut the title or summary
+/// to fit the frame; that flag is the signal, not a trailing «…» (which may also be the
+/// gateway's own cut or genuine text). Never offer «Aprobar» for an `exec` whose `cut` is true or
+/// whose summary ends in «…». `resolved` is `null` while pending.
 #[cfg_attr(typeshare, typeshare)]
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -176,19 +179,21 @@ pub struct WireApproval {
     pub risk: WireApprovalRisk,
     pub expires_at: Option<String>,
     pub resolved: Option<WireApprovalResolution>,
+    pub cut: bool,
 }
 
 impl std::fmt::Debug for WireApproval {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "WireApproval({}, {:?}, {:?}, title {} B, summary {} B, {:?})",
+            "WireApproval({}, {:?}, {:?}, title {} B, summary {} B, {:?}, cut {})",
             self.id,
             self.kind,
             self.risk,
             self.title.len(),
             self.summary.len(),
-            self.resolved
+            self.resolved,
+            self.cut
         )
     }
 }
@@ -1753,6 +1758,7 @@ fn approval_to_wire(a: ApprovalView) -> WireApproval {
             },
             by: r.by,
         }),
+        cut: a.cut,
     }
 }
 
@@ -1772,6 +1778,7 @@ fn approval_from_wire(a: WireApproval) -> ApprovalView {
         WireApprovalRisk::High => ApprovalRisk::High,
     };
     v.expires_at = a.expires_at;
+    v.cut = a.cut;
     v.resolved = a.resolved.map(|r| {
         ApprovalResolution::new(
             match r.decision {
@@ -1827,9 +1834,10 @@ const CUT_MIN_BYTES: usize = 8;
 
 /// Encodes the approvals so the frame ALWAYS fits (`ports::ipc` documents the budget): resolved
 /// items go first (they only show «Aprobado por …» for a moment), then the longest title or
-/// summary is halved and ends in «…», so the app shows it was cut; a pending item is dropped
-/// (the newest) only when no text is left to cut.
+/// summary is halved, gets «…» and its item `cut = true` (the app's signal, not the «…»); a
+/// pending item is dropped (the newest) only when no text is left to cut.
 fn encode_approvals(mut v: WireApprovals) -> Result<Vec<u8>, IpcError> {
+    // shortcut: re-clones and re-serialises the view on every pass, cap title/summary at ingest in PR 2
     loop {
         let body = serde_json::to_vec(&WireResponse::Approvals(v.clone()))
             .map_err(|_| IpcError::Malformed)?;
@@ -1840,15 +1848,20 @@ fn encode_approvals(mut v: WireApprovals) -> Result<Vec<u8>, IpcError> {
             v.items.remove(i);
             continue;
         }
-        let longest = v
+        if let Some(a) = v
             .items
             .iter_mut()
-            .flat_map(|a| [&mut a.title, &mut a.summary])
-            .max_by_key(|s| s.len())
-            .filter(|s| s.len() > CUT_MIN_BYTES);
-        if let Some(s) = longest {
+            .filter(|a| a.title.len().max(a.summary.len()) > CUT_MIN_BYTES)
+            .max_by_key(|a| a.title.len().max(a.summary.len()))
+        {
+            let s = if a.summary.len() >= a.title.len() {
+                &mut a.summary
+            } else {
+                &mut a.title
+            };
             halve(s);
             s.push('…');
+            a.cut = true;
             continue;
         }
         if v.items.pop().is_none() {
@@ -2813,6 +2826,7 @@ mod tests {
                     a.kind = kind;
                     a.risk = risk;
                     a.resolved = d.map(|d| ApprovalResolution::new(d, None));
+                    a.cut = i % 2 == 1;
                     let mut v = ApprovalsView::default();
                     v.items = vec![a];
                     v.can_approve_high = if i % 2 == 0 { Some(false) } else { None };
@@ -2849,12 +2863,13 @@ mod tests {
         v.can_approve_high = Some(false);
         let body = encode_response(IpcResponse::Approvals(v.clone())).unwrap();
         assert!(body.len() <= MAX_FRAME_BYTES, "{} B", body.len());
+        // Equal to the input, so every `cut` is still false.
         assert_eq!(decode_response(&body).unwrap(), IpcResponse::Approvals(v));
     }
 
     /// Worst case (4-byte characters, quotes and control characters that escape 6x, at the
     /// core's byte caps): still one frame, resolved items go first, every pending one is kept and
-    /// a cut text ends in «…».
+    /// an item whose text was cut says so in `cut`.
     #[test]
     fn approvals_always_fit_a_frame_and_keep_every_pending_one() {
         let nasty_title: String = "\u{1F600}\"\u{1}".repeat(APPROVAL_TITLE_MAX_BYTES / 6);
@@ -2890,7 +2905,8 @@ mod tests {
         );
         for a in &back.items {
             assert!(a.title.len() <= nasty_title.len());
-            assert!(a.summary.ends_with('…'), "a cut summary shows it");
+            assert!(a.cut, "every kept item was cut, and says so");
+            assert!(a.summary.ends_with('…'));
         }
     }
 
@@ -3077,7 +3093,7 @@ mod tests {
             ),
             (
                 IpcResponse::Approvals(approvals()),
-                r#"{"type":"approvals","data":{"items":[{"id":"9f2c","conversation":"c-1","kind":"exec","title":"Ejecutar un comando","summary":"ls -la \"/tmp\"","risk":"high","expires_at":"2026-12-15T18:02:00+00:00","resolved":null},{"id":"41ab","conversation":"c-7","kind":"plugin","title":"Enviar el correo","summary":"","risk":"normal","expires_at":null,"resolved":{"decision":"approved","by":"Sito"}}],"can_approve_high":true}}"#,
+                r#"{"type":"approvals","data":{"items":[{"id":"9f2c","conversation":"c-1","kind":"exec","title":"Ejecutar un comando","summary":"ls -la \"/tmp\"","risk":"high","expires_at":"2026-12-15T18:02:00+00:00","resolved":null,"cut":false},{"id":"41ab","conversation":"c-7","kind":"plugin","title":"Enviar el correo","summary":"","risk":"normal","expires_at":null,"resolved":{"decision":"approved","by":"Sito"},"cut":false}],"can_approve_high":true}}"#,
             ),
             (
                 IpcResponse::Approvals(ApprovalsView::default()),

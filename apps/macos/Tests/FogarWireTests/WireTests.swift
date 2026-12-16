@@ -127,14 +127,14 @@ import Testing
 
     /// IPC v10: the approvals (the Rust golden JSON).
     @Test func v10ApprovalsDecode() throws {
-        let json = #"{"type":"approvals","data":{"items":[{"id":"9f2c","conversation":"c-1","kind":"exec","title":"Ejecutar un comando","summary":"ls -la \"/tmp\"","risk":"high","expires_at":"2026-12-15T18:02:00+00:00","resolved":null},{"id":"41ab","conversation":"c-7","kind":"plugin","title":"Enviar el correo","summary":"","risk":"normal","expires_at":null,"resolved":{"decision":"approved","by":"Sito"}}],"can_approve_high":true}}"#
+        let json = #"{"type":"approvals","data":{"items":[{"id":"9f2c","conversation":"c-1","kind":"exec","title":"Ejecutar un comando","summary":"ls -la \"/tmp\"","risk":"high","expires_at":"2026-12-15T18:02:00+00:00","resolved":null,"cut":false},{"id":"41ab","conversation":"c-7","kind":"plugin","title":"Enviar el correo","summary":"","risk":"normal","expires_at":null,"resolved":{"decision":"approved","by":"Sito"},"cut":false}],"can_approve_high":true}}"#
         let want = WireApprovals(items: [
             WireApproval(id: "9f2c", conversation: "c-1", kind: .exec, title: "Ejecutar un comando",
                          summary: "ls -la \"/tmp\"", risk: .high,
-                         expires_at: "2026-12-15T18:02:00+00:00", resolved: nil),
+                         expires_at: "2026-12-15T18:02:00+00:00", resolved: nil, cut: false),
             WireApproval(id: "41ab", conversation: "c-7", kind: .plugin, title: "Enviar el correo",
                          summary: "", risk: .normal, expires_at: nil,
-                         resolved: WireApprovalResolution(decision: .approved, by: "Sito")),
+                         resolved: WireApprovalResolution(decision: .approved, by: "Sito"), cut: false),
         ], can_approve_high: true)
         #expect(try WireCodec.decodeResponse(Data(json.utf8)) == .approvals(want))
         for (json, ok) in [
