@@ -125,6 +125,42 @@ import Testing
         #expect(c.agents.isEmpty && c.default_agent == nil && c.notify_device == nil && !c.has_older)
     }
 
+    /// IPC v10: the approvals (the Rust golden JSON).
+    @Test func v10ApprovalsDecode() throws {
+        let json = #"{"type":"approvals","data":{"items":[{"id":"9f2c","conversation":"c-1","kind":"exec","title":"Ejecutar un comando","summary":"ls -la \"/tmp\"","risk":"high","expires_at":"2026-12-15T18:02:00+00:00","resolved":null,"cut":false},{"id":"41ab","conversation":"c-7","kind":"plugin","title":"Enviar el correo","summary":"","risk":"normal","expires_at":null,"resolved":{"decision":"approved","by":"Sito"},"cut":false}],"can_approve_high":true}}"#
+        let want = WireApprovals(items: [
+            WireApproval(id: "9f2c", conversation: "c-1", kind: .exec, title: "Ejecutar un comando",
+                         summary: "ls -la \"/tmp\"", risk: .high,
+                         expires_at: "2026-12-15T18:02:00+00:00", resolved: nil, cut: false),
+            WireApproval(id: "41ab", conversation: "c-7", kind: .plugin, title: "Enviar el correo",
+                         summary: "", risk: .normal, expires_at: nil,
+                         resolved: WireApprovalResolution(decision: .approved, by: "Sito"), cut: false),
+        ], can_approve_high: true)
+        #expect(try WireCodec.decodeResponse(Data(json.utf8)) == .approvals(want))
+        for (json, ok) in [
+            (#"{"type":"approvals_subscribed"}"#, WireResponse.approvalsSubscribed),
+            (#"{"type":"approvals","data":{"items":[],"can_approve_high":null}}"#,
+             .approvals(WireApprovals(items: [], can_approve_high: nil))),
+            (#"{"type":"approval_answered","data":{"outcome":"already_resolved"}}"#,
+             .approvalAnswered(WireApprovalAnswered(outcome: .alreadyResolved))),
+            (#"{"type":"approval_answered","data":{"outcome":"not_ready"}}"#,
+             .approvalAnswered(WireApprovalAnswered(outcome: .notReady))),
+        ] {
+            #expect(try WireCodec.decodeResponse(Data(json.utf8)) == ok)
+        }
+        for (raw, outcome) in [("done", WireApprovalOutcome.done), ("gone", .gone),
+                               ("forbidden", .forbidden), ("retry", .retry)] {
+            let json = #"{"type":"approval_answered","data":{"outcome":"\#(raw)"}}"#
+            #expect(try WireCodec.decodeResponse(Data(json.utf8))
+                    == .approvalAnswered(WireApprovalAnswered(outcome: outcome)))
+        }
+        for (raw, d) in [("denied", WireApprovalDecision.denied), ("expired", .expired),
+                         ("resolved", .resolved)] {
+            #expect(WireApprovalDecision(rawValue: raw) == d)
+        }
+        #expect(WireApprovalKind(rawValue: "other") == .other)
+    }
+
     /// Requests are compared as JSON objects: JSONEncoder's key order is not stable.
     @Test(arguments: [
         // Fixed test credentials only: a failing expectation prints both sides.
@@ -155,6 +191,12 @@ import Testing
         // Swift leaves a nil `before` out (`{}`): Rust reads it as the view's start.
         (.loadOlder(WireLoadOlder(before: nil)), #"{"type":"load_older","data":{}}"#),
         (.setNotifyDevice(WireSetNotifyDevice(on: true)), #"{"type":"set_notify_device","data":{"on":true}}"#),
+        // v10, as the Rust golden JSON.
+        (.watchApprovals, #"{"type":"watch_approvals"}"#),
+        (.answerApproval(WireAnswerApproval(id: "9f2c", approve: true)),
+         #"{"type":"answer_approval","data":{"id":"9f2c","approve":true}}"#),
+        (.answerApproval(WireAnswerApproval(id: "41ab", approve: false)),
+         #"{"type":"answer_approval","data":{"id":"41ab","approve":false}}"#),
     ])
     func requestsMatchRust(request: WireRequest, golden: String) throws {
         let ours = try JSONSerialization.jsonObject(with: WireCodec.encode(request)) as? NSDictionary

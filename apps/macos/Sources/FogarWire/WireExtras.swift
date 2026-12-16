@@ -6,8 +6,9 @@ import Foundation
 /// 4 = conversation (S2), 5 = account (login/logout; pair/unpair removed), 6 = the conversations
 /// over `/events` (list, open, new; messages and turns as entries; no `turn_visible`), 7 = writing
 /// for real (send now, withdraw, the agent of a new conversation, older pages, notification device), 8 = listening to a reply on demand,
-/// 9 = the account and OpenClaw in the status, the home's state for administrators.
-public let ipcVersion: UInt32 = 9
+/// 9 = the account and OpenClaw in the status, the home's state for administrators,
+/// 10 = the approvals (watch them, answer one).
+public let ipcVersion: UInt32 = 10
 
 public enum WireCodec {
     public static func encode(_ value: some Encodable) throws -> Data {

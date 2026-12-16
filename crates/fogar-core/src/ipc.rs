@@ -35,9 +35,10 @@ use fogar_ports::{
     clock::Clock,
     gateway_http::GatewayHttp,
     ipc::{
-        ActionRefusal, CaptureGesture, CaptureRefusal, IPC_VERSION, IpcConn, IpcError, IpcRequest,
-        IpcResponse, IpcServer, LoginForm, PeerCheck, SEND_TEXT_MAX_BYTES, ServiceState,
-        StatusReport, SystemStateError, SystemStateUpdate, TextRefusal,
+        ActionRefusal, ApprovalOutcome, ApprovalsView, CaptureGesture, CaptureRefusal, IPC_VERSION,
+        IpcConn, IpcError, IpcRequest, IpcResponse, IpcServer, LoginForm, PeerCheck,
+        SEND_TEXT_MAX_BYTES, ServiceState, StatusReport, SystemStateError, SystemStateUpdate,
+        TextRefusal,
     },
     tailnet::TailnetPeers,
 };
@@ -448,6 +449,8 @@ async fn serve<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers>(mut c: Con
             | IpcRequest::Listen { .. }
             | IpcRequest::StopListening
             | IpcRequest::WatchSystemState { .. }
+            | IpcRequest::WatchApprovals
+            | IpcRequest::AnswerApproval { .. }
                 if c.peer_check != PeerCheck::SameSigner =>
             {
                 IpcResponse::Refused {
@@ -691,6 +694,17 @@ async fn serve<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers>(mut c: Con
             IpcRequest::CaptureEnd { .. } => IpcResponse::Refused {
                 reason: "no take on this connection",
             },
+            // PR 2: the engine's approvals tray pushes the view; until then one empty view.
+            IpcRequest::WatchApprovals => {
+                if !c.send(IpcResponse::ApprovalsSubscribed).await {
+                    return;
+                }
+                IpcResponse::Approvals(ApprovalsView::default())
+            }
+            // PR 2: answered by the engine (`POST /approvals/{id}`); nothing is sent yet.
+            IpcRequest::AnswerApproval { .. } => {
+                IpcResponse::ApprovalAnswered(ApprovalOutcome::NotReady)
+            }
             IpcRequest::RequestMicPermission => {
                 let within = c.limits.permission_wait;
                 match c.ask_within(within, Command::RequestMicPermission).await {

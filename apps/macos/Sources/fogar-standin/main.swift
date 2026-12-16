@@ -355,8 +355,10 @@ actor StandIn {
             return .reconnecting
         case .subscribeConversation, .sendText, .captureStart, .captureEnd, .cancelTurn,
              .requestMicPermission, .listConversations, .openConversation, .newConversation,
-             .withdraw, .loadOlder, .setNotifyDevice, .listen, .stopListening, .watchSystemState:
+             .withdraw, .loadOlder, .setNotifyDevice, .listen, .stopListening, .watchSystemState,
+             .watchApprovals, .answerApproval:
             // Like the core: the conversation is strictly for the signed app (no dev opt-in).
+            // The approvals (v10) are not simulated yet: refused here too.
             return .refused(WireRefused(reason: "needs the signed Fogar app"))
         }
     }

@@ -1,10 +1,15 @@
 //! `GET /events` (gateway 5.0, `client-protocol.md` §16 at 290efa0): the SSE reader and the event
-//! vocabulary, plus the REST bodies of §16 (conversation state, post a message).
+//! vocabulary, plus the REST bodies of §16 (conversation state, post a message) and §20
+//! (approvals, at v5.17.0).
 
+use fogar_proto::approvals::{APPROVALS_MAX, AnswerApproval, ApprovalAnswered, decode_approvals};
 use fogar_proto::conversations::{
     Accepted, CANCEL_TURN_ID_MAX, CancelTurn, ConversationState, PostMessage,
 };
-use fogar_proto::events::{Event, MsgState, decode_event};
+use fogar_proto::events::{
+    ApprovalDecision, ApprovalEv, ApprovalKind, ApprovalResolvedEv, ApprovalRisk, Event, MsgState,
+    decode_event,
+};
 use fogar_proto::server::{TurnEndReason, TurnOrigin};
 use fogar_proto::sse::{MAX_EVENT_BYTES, SseItem, SseReader};
 use std::borrow::Cow;
@@ -434,16 +439,282 @@ fn cancel_turn_shape() {
 }
 
 #[test]
-fn gateway_5_9_to_5_13_events_are_ignored() {
-    // 5.9/5.10 `turn_step` and 5.11+ approvals (§20), shaped after the gateway spec at v5.13.1
-    // (§5 example and §12 table, plus `/events`' `conversation`). Regression guard:
-    // this client neither shows nor answers them yet, and they must not break the stream.
+fn gateway_5_9_to_5_17_extras_are_ignored() {
+    // 5.9/5.10 `turn_step` (§5 example plus `/events`' `conversation`) and 5.17 `vocabulary_learned`
+    // (§16 example), at the gateway spec v5.17.0. Regression guard: this client does not show
+    // them, and they must not break the stream.
     for data in [
         r#"{ "type": "turn_step", "turn_id": "t-1", "step": 1, "name": "web_search", "state": "running", "ms": null, "detail": "tiempo en Madrid", "input": "{\n  \"query\": \"tiempo en Madrid\"\n}", "output": null, "conversation": "c1" }"#,
-        r#"{"type":"approval_requested","id":"a1","conversation":"c1","kind":"exec","title":"ls","summary":"ls -la","risk":"high","expires_at":"2026-12-14T12:00:00Z"}"#,
-        r#"{"type":"approval_resolved","id":"a1","conversation":"c1","decision":"approved","by":null}"#,
+        r#"{"type":"vocabulary_learned","learned":[{"kind":"term","id":7,"term":"main"},{"kind":"rule","id":9,"from":"mina","to":"main"}],"retired":["r12"]}"#,
     ] {
         assert_eq!(decode_event(data), Event::Unknown, "{data}");
+    }
+}
+
+/// §20 at v5.17.0, the example of `GET /approvals`.
+const APPROVALS_DOC: &str = r#"[{"type":"approval_requested","id":"9f2c…","conversation":"c-1","kind":"exec","title":"Ejecutar un comando","summary":"ls -la /tmp","risk":"high","expires_at":"2026-12-15T18:02:00+00:00"},
+   {"type":"approval_requested","id":"41ab…","conversation":"c-7","kind":"plugin","title":"Enviar el correo","summary":"","risk":"normal","expires_at":"2026-12-15T18:05:00+00:00"}]"#;
+
+fn approval(
+    id: &str,
+    conversation: &str,
+    kind: ApprovalKind,
+    title: &str,
+    summary: &str,
+    risk: ApprovalRisk,
+    expires_at: Option<&str>,
+) -> ApprovalEv {
+    ApprovalEv {
+        id: id.into(),
+        conversation: conversation.into(),
+        kind,
+        title: title.into(),
+        summary: summary.into(),
+        risk,
+        expires_at: expires_at.map(String::from),
+    }
+}
+
+#[test]
+fn approval_events_decode() {
+    assert_eq!(
+        decode_event(
+            r#"{"type":"approval_requested","id":"9f2c…","conversation":"c-1","kind":"exec","title":"Ejecutar un comando","summary":"ls -la /tmp","risk":"high","expires_at":"2026-12-15T18:02:00+00:00"}"#
+        ),
+        Event::ApprovalRequested(approval(
+            "9f2c…",
+            "c-1",
+            ApprovalKind::Exec,
+            "Ejecutar un comando",
+            "ls -la /tmp",
+            ApprovalRisk::High,
+            Some("2026-12-15T18:02:00+00:00"),
+        ))
+    );
+    // Unknown kind is `Other`; unknown, missing or odd risk is `High` (the safe side); missing
+    // fields take their defaults.
+    for (data, kind, risk) in [
+        (
+            r#"{"type":"approval_requested","id":"a","kind":"browser","risk":"medium"}"#,
+            ApprovalKind::Other,
+            ApprovalRisk::High,
+        ),
+        (
+            r#"{"type":"approval_requested","id":"a","kind":7,"risk":null}"#,
+            ApprovalKind::Other,
+            ApprovalRisk::High,
+        ),
+        (
+            r#"{"type":"approval_requested","id":"a"}"#,
+            ApprovalKind::Other,
+            ApprovalRisk::High,
+        ),
+        (
+            r#"{"type":"approval_requested","id":"a","kind":"plugin","risk":"normal","extra":{"x":1}}"#,
+            ApprovalKind::Plugin,
+            ApprovalRisk::Normal,
+        ),
+    ] {
+        assert_eq!(
+            decode_event(data),
+            Event::ApprovalRequested(approval("a", "", kind, "", "", risk, None)),
+            "{data}"
+        );
+    }
+    assert_eq!(
+        decode_event(
+            r#"{"type":"approval_resolved","id":"a1","conversation":"c1","decision":"approved","by":null}"#
+        ),
+        Event::ApprovalResolved(ApprovalResolvedEv {
+            id: "a1".into(),
+            conversation: "c1".into(),
+            decision: ApprovalDecision::Approved,
+            by: None,
+        })
+    );
+    for (d, want) in [
+        ("\"denied\"", ApprovalDecision::Denied),
+        ("\"expired\"", ApprovalDecision::Expired),
+        ("\"resolved\"", ApprovalDecision::Resolved),
+        ("\"withdrawn\"", ApprovalDecision::Resolved),
+        ("3", ApprovalDecision::Resolved),
+    ] {
+        let data = format!(
+            r#"{{"type":"approval_resolved","id":"a1","conversation":"c1","decision":{d},"by":"Sito"}}"#
+        );
+        let Event::ApprovalResolved(r) = decode_event(&data) else {
+            panic!("{data}")
+        };
+        assert_eq!(
+            (r.decision, r.by.as_deref()),
+            (want, Some("Sito")),
+            "{data}"
+        );
+    }
+    let Event::ApprovalResolved(r) = decode_event(r#"{"type":"approval_resolved","id":"a1"}"#)
+    else {
+        panic!()
+    };
+    assert_eq!((r.decision, r.by), (ApprovalDecision::Resolved, None));
+}
+
+#[test]
+fn approval_debug_hides_text() {
+    let evs = [
+        decode_event(
+            r#"{"type":"approval_requested","id":"a","conversation":"c","kind":"exec","title":"secreto1","summary":"rm secreto2","risk":"high"}"#,
+        ),
+        decode_event(
+            r#"{"type":"approval_resolved","id":"a","conversation":"c","decision":"approved","by":"Ana secreta"}"#,
+        ),
+    ];
+    for e in &evs {
+        let dbg = format!("{e:?}");
+        assert!(!dbg.contains("secreto") && !dbg.contains("Ana"), "{dbg}");
+    }
+}
+
+#[test]
+fn approval_list_decodes_leniently() {
+    let l = decode_approvals(APPROVALS_DOC.as_bytes()).unwrap();
+    assert_eq!(
+        l,
+        vec![
+            approval(
+                "9f2c…",
+                "c-1",
+                ApprovalKind::Exec,
+                "Ejecutar un comando",
+                "ls -la /tmp",
+                ApprovalRisk::High,
+                Some("2026-12-15T18:02:00+00:00"),
+            ),
+            approval(
+                "41ab…",
+                "c-7",
+                ApprovalKind::Plugin,
+                "Enviar el correo",
+                "",
+                ApprovalRisk::Normal,
+                Some("2026-12-15T18:05:00+00:00"),
+            ),
+        ]
+    );
+    assert_eq!(decode_approvals(b"[]"), Some(vec![]));
+    // Non-objects and items without an id are skipped, not a failure.
+    let l = decode_approvals(
+        br#"[1, "x", null, [], {"conversation":"c"}, {"id":""}, {"id":"a","risk":"odd"}, true]"#,
+    )
+    .unwrap();
+    assert_eq!(
+        l,
+        vec![approval(
+            "a",
+            "",
+            ApprovalKind::Other,
+            "",
+            "",
+            ApprovalRisk::High,
+            None
+        )]
+    );
+    // Not a list (an error body, garbage): `None`.
+    for bad in [
+        &br#"{"detail":"Not Found"}"#[..],
+        b"\"x\"",
+        b"null",
+        b"7",
+        b"",
+        b"[",
+        b"not json",
+    ] {
+        assert_eq!(
+            decode_approvals(bad),
+            None,
+            "{}",
+            String::from_utf8_lossy(bad)
+        );
+    }
+    // At most 64 kept (the gateway's limit), the oldest; the rest read past.
+    let many = format!(
+        "[{}]",
+        (0..100)
+            .map(|i| format!(r#"{{"id":"a{i}"}}"#))
+            .collect::<Vec<_>>()
+            .join(",")
+    );
+    let l = decode_approvals(many.as_bytes()).unwrap();
+    assert_eq!(l.len(), APPROVALS_MAX);
+    assert_eq!((l[0].id.as_str(), l[63].id.as_str()), ("a0", "a63"));
+}
+
+#[test]
+fn answer_approval_shapes() {
+    assert_eq!(
+        serde_json::to_string(&AnswerApproval::new(true)).unwrap(),
+        r#"{"decision":"approve"}"#
+    );
+    assert_eq!(
+        serde_json::to_string(&AnswerApproval::new(false)).unwrap(),
+        r#"{"decision":"deny"}"#
+    );
+    let a: ApprovalAnswered =
+        serde_json::from_str(r#"{"id":"9f2c…","decision":"approved"}"#).unwrap();
+    assert_eq!(
+        (a.id.as_str(), a.decision),
+        ("9f2c…", ApprovalDecision::Approved)
+    );
+    let a: ApprovalAnswered = serde_json::from_str(r#"{"id":"x","decision":"denied"}"#).unwrap();
+    assert_eq!(a.decision, ApprovalDecision::Denied);
+    let a: ApprovalAnswered = serde_json::from_str(r#"{"id":"x","decision":"later"}"#).unwrap();
+    assert_eq!(a.decision, ApprovalDecision::Resolved);
+}
+
+proptest::proptest! {
+    #![proptest_config(proptest::prelude::ProptestConfig { cases: 256, ..Default::default() })]
+
+    /// Any text: never a panic; any approval built from arbitrary strings decodes to them.
+    #[test]
+    fn approvals_never_panic_and_round_trip(
+        junk in "\\PC{0,300}",
+        id in "\\PC{1,64}",
+        conv in "\\PC{0,64}",
+        title in "\\PC{0,120}",
+        summary in "\\PC{0,500}",
+        by in proptest::option::of("\\PC{0,64}"),
+        high in proptest::bool::ANY,
+    ) {
+        let _ = decode_event(&junk);
+        let _ = decode_approvals(junk.as_bytes());
+        let risk = if high { "high" } else { "normal" };
+        let v = serde_json::json!({
+            "type": "approval_requested", "id": id, "conversation": conv, "kind": "exec",
+            "title": title, "summary": summary, "risk": risk, "expires_at": null,
+        });
+        let want = approval(
+            &id,
+            &conv,
+            ApprovalKind::Exec,
+            &title,
+            &summary,
+            if high { ApprovalRisk::High } else { ApprovalRisk::Normal },
+            None,
+        );
+        proptest::prop_assert_eq!(decode_event(&v.to_string()), Event::ApprovalRequested(want.clone()));
+        let list = serde_json::Value::Array(vec![v, serde_json::json!(1)]);
+        proptest::prop_assert_eq!(decode_approvals(list.to_string().as_bytes()), Some(vec![want]));
+        let r = serde_json::json!({
+            "type": "approval_resolved", "id": id, "conversation": conv, "decision": "denied", "by": by,
+        });
+        proptest::prop_assert_eq!(
+            decode_event(&r.to_string()),
+            Event::ApprovalResolved(ApprovalResolvedEv {
+                id: id.clone(),
+                conversation: conv.clone(),
+                decision: ApprovalDecision::Denied,
+                by: by.clone(),
+            })
+        );
     }
 }
 
