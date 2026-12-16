@@ -43,13 +43,14 @@ mod driver;
 mod events;
 mod http;
 mod memory;
+mod vocab;
 mod ws;
 
 pub use driver::{
     Ctl, GatewayLog, MockConfig, REASON_BAD_JSON, REASON_BAD_KEY, REASON_NOT_TEXT, REASON_PROTOCOL,
     REASON_TIMEOUT, REASON_TOO_LARGE,
 };
-pub use events::{EventsHub, HubConfig, QUEUE_MAX, RING_MAX, Scope};
+pub use events::{EventsHub, HubConfig, Learn, QUEUE_MAX, RING_MAX, Scope};
 pub use http::{
     FakeGatewayHttp, FakeStreamBody, HttpRoutes, MockHttpServer, SeenRequest, StreamStep,
 };

@@ -154,4 +154,11 @@ impl ApiError {
     pub fn code(&self) -> Option<&str> {
         self.detail.as_str()
     }
+
+    /// The code of a `{"detail": {"code": "…"}}` error (the vocabulary routes' `person_required`,
+    /// `too_many_writes`, `vocabulary_full`…); the string form of [`ApiError::code`] counts too.
+    pub fn any_code(&self) -> Option<&str> {
+        self.code()
+            .or_else(|| self.detail.get("code").and_then(Value::as_str))
+    }
 }

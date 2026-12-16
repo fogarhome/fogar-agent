@@ -136,6 +136,18 @@ pub enum HttpCall {
     /// `GET /system/state` (the home's live state; the gateway asks `home:read`). CERTAIN
     /// (gateway `api/system_routes.py`, 5.x)
     SystemState,
+    /// `GET /me/vocabulary`: the person's own words. CERTAIN (gateway `vocabulary_routes.py`, G1)
+    ListTerms,
+    /// `POST /me/vocabulary {"term"}`.
+    AddTerm,
+    /// `DELETE /me/vocabulary/{id}`: `id` is a row id of the list, never text.
+    DeleteTerm { id: u64 },
+    /// `GET /me/vocabulary/replacements`: the person's own rules.
+    ListRules,
+    /// `POST /me/vocabulary/replacements {"from", "to"}`.
+    AddRule,
+    /// `DELETE /me/vocabulary/replacements/{id}`.
+    DeleteRule { id: u64 },
 }
 
 impl HttpCall {
@@ -150,15 +162,19 @@ impl HttpCall {
             | GetConversation { .. }
             | GetMessages { .. }
             | Events { .. }
-            | SystemState => "GET",
+            | SystemState
+            | ListTerms
+            | ListRules => "GET",
             UpdateMe => "PATCH",
-            Withdraw { .. } => "DELETE",
+            Withdraw { .. } | DeleteTerm { .. } | DeleteRule { .. } => "DELETE",
             Login
             | Logout
             | CreateConversation
             | PostMessage { .. }
             | Cancel { .. }
-            | Speech { .. } => "POST",
+            | Speech { .. }
+            | AddTerm
+            | AddRule => "POST",
         }
     }
 
@@ -204,15 +220,22 @@ impl HttpCall {
                 message.as_str()
             ),
             SystemState => "/system/state".into(),
+            ListTerms | AddTerm => "/me/vocabulary".into(),
+            DeleteTerm { id } => format!("/me/vocabulary/{id}"),
+            ListRules | AddRule => "/me/vocabulary/replacements".into(),
+            DeleteRule { id } => format!("/me/vocabulary/replacements/{id}"),
         }
     }
 
     pub fn max_body(&self) -> usize {
         use HttpCall::*;
         match self {
-            ListConversations | ListAgents | GetConversation { .. } | GetMessages { .. } => {
-                MAX_LIST_BODY_BYTES
-            }
+            ListConversations
+            | ListAgents
+            | GetConversation { .. }
+            | GetMessages { .. }
+            | ListTerms
+            | ListRules => MAX_LIST_BODY_BYTES,
             SystemState => SYSTEM_STATE_MAX_BODY_BYTES,
             _ => MAX_BODY_BYTES,
         }
@@ -570,6 +593,36 @@ mod tests {
                 true,
             ),
             (HttpCall::SystemState, "GET", "/system/state", true, false),
+            (HttpCall::ListTerms, "GET", "/me/vocabulary", true, false),
+            (HttpCall::AddTerm, "POST", "/me/vocabulary", true, false),
+            (
+                HttpCall::DeleteTerm { id: 7 },
+                "DELETE",
+                "/me/vocabulary/7",
+                true,
+                false,
+            ),
+            (
+                HttpCall::ListRules,
+                "GET",
+                "/me/vocabulary/replacements",
+                true,
+                false,
+            ),
+            (
+                HttpCall::AddRule,
+                "POST",
+                "/me/vocabulary/replacements",
+                true,
+                false,
+            ),
+            (
+                HttpCall::DeleteRule { id: 9 },
+                "DELETE",
+                "/me/vocabulary/replacements/9",
+                true,
+                false,
+            ),
         ];
         for (call, method, path, auth, stream) in cases {
             assert_eq!(
@@ -586,7 +639,9 @@ mod tests {
                 HttpCall::ListConversations
                 | HttpCall::ListAgents
                 | HttpCall::GetConversation { .. }
-                | HttpCall::GetMessages { .. } => MAX_LIST_BODY_BYTES,
+                | HttpCall::GetMessages { .. }
+                | HttpCall::ListTerms
+                | HttpCall::ListRules => MAX_LIST_BODY_BYTES,
                 HttpCall::SystemState => SYSTEM_STATE_MAX_BODY_BYTES,
                 _ => MAX_BODY_BYTES,
             };

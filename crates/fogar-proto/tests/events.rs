@@ -405,17 +405,31 @@ fn post_message_shape() {
     let p = PostMessage {
         text: Cow::Borrowed("hola"),
         interrupt: None,
+        dictation_id: None,
     };
     assert_eq!(serde_json::to_string(&p).unwrap(), r#"{"text":"hola"}"#);
     assert!(!format!("{p:?}").contains("hola"));
     let p = PostMessage {
         text: Cow::Borrowed("ya"),
         interrupt: Some(true),
+        dictation_id: None,
     };
     assert_eq!(
         serde_json::to_string(&p).unwrap(),
         r#"{"text":"ya","interrupt":true}"#
     );
+    // G2: the id of the dictation the text came from goes only when there is one, and never
+    // shows in `Debug`.
+    let p = PostMessage {
+        text: Cow::Borrowed("hola"),
+        interrupt: None,
+        dictation_id: Some(Cow::Borrowed("d-sentinel-9")),
+    };
+    assert_eq!(
+        serde_json::to_string(&p).unwrap(),
+        r#"{"text":"hola","dictation_id":"d-sentinel-9"}"#
+    );
+    assert!(!format!("{p:?}").contains("sentinel"));
     let a: Accepted = serde_json::from_str(r#"{"message_id":"run-9","x":1}"#).unwrap();
     assert_eq!(a.message_id, "run-9");
 }

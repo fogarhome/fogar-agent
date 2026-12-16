@@ -20,6 +20,7 @@ use crate::server::{
     lenient_bool, lenient_end_reason, lenient_opt_string, lenient_origin, lenient_other,
     lenient_phase, lenient_string, lenient_tool, lenient_u32, working,
 };
+use crate::vocabulary::{LearnedBody, VocabularyLearnedEv};
 
 /// One `/events` event.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -41,6 +42,9 @@ pub enum Event {
     TurnEnd(TurnEndEv),
     /// Push audio (base64 PCM, `/events?audio=1` or `speak`): payload never decoded.
     Audio,
+    /// What the gateway learned of the person's vocabulary (G2): bounded and tolerant, `Debug`
+    /// shows sizes only.
+    VocabularyLearned(VocabularyLearnedEv),
     Unknown,
 }
 
@@ -67,6 +71,9 @@ pub fn decode_event(data: &str) -> Event {
         "error" => body(data).map(Event::Error),
         "turn_end" => body(data).map(Event::TurnEnd),
         "audio" => Some(Event::Audio),
+        "vocabulary_learned" => {
+            body::<LearnedBody>(data).map(|b| Event::VocabularyLearned(b.into()))
+        }
         _ => None,
     };
     ev.unwrap_or(Event::Unknown)
