@@ -47,6 +47,14 @@
 //!   The `/events` stream carries no service `status` (only `/ws/stream` does), so outside these
 //!   reads the orchestrator is `Unknown`.
 //!
+//! - IPC v10, the person's vocabulary (gateway G1/G2): the `dictation_id` of a take's finals waits
+//!   in memory with its text (a `Review` draft, or a `Send` that could not start) and goes in the
+//!   `POST …/messages` that posts it, once; a new take, a sign-out, another account or 10 minutes
+//!   drop it, and `POST /conversations` never carries it. `vocabulary_learned` events (not a
+//!   conversation's: the store never sees them) reach the app in `ConversationView::learned`;
+//!   `ListVocabulary`/`Add…`/`DeleteVocabulary` are one REST call each (`vocabulary.rs`), answered
+//!   when the gateway did. Counters only: no text and no id is ever printed or stored.
+//!
 //! S2 Decision 1: the microphone is never opened at start. The engine does not hold the
 //! microphone at all: it owns the consent gate (`capture.rs`), the single point that can open a
 //! take, and only on a `Command::CaptureStart` carrying the person's `UserAct`. Gateway events

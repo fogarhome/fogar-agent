@@ -852,3 +852,124 @@ async fn the_same_hub_over_a_real_socket() {
     assert_eq!(hub.subscribers(), 1);
     drop(s);
 }
+
+/// G2 (`MessageCreate.dictation_id`): `POST …/messages` takes the optional id (1..=64 chars) and
+/// the hub records it in order; `POST /conversations` has no such field (`extra="forbid"`).
+#[tokio::test(start_paused = true)]
+async fn dictation_id_is_accepted_on_messages_only() {
+    let (hub, http) = rig();
+    hub.seed_conversation("c1", "Hola");
+    let (st, _) = call_json(
+        &http,
+        post_msg("c1"),
+        Some(json!({"text": "a", "dictation_id": "d-1"})),
+    )
+    .await;
+    assert_eq!(st, 202);
+    let (st, _) = call_json(&http, post_msg("c1"), Some(json!({"text": "b"}))).await;
+    assert_eq!(st, 202);
+    for bad in [json!(""), json!("x".repeat(65)), json!(7), json!(["a"])] {
+        let (st, _) = call_json(
+            &http,
+            post_msg("c1"),
+            Some(json!({"text": "c", "dictation_id": bad})),
+        )
+        .await;
+        assert_eq!(st, 422, "{bad}");
+    }
+    assert_eq!(hub.posted_dictation_ids(), [Some("d-1".to_owned()), None]);
+    let (st, _) = call_json(
+        &http,
+        HttpCall::CreateConversation,
+        Some(json!({"message": "hola", "dictation_id": "d-1"})),
+    )
+    .await;
+    assert_eq!(st, 422);
+}
+
+/// G1/G2: the person's vocabulary routes and the `vocabulary_learned` event.
+#[tokio::test(start_paused = true)]
+async fn the_vocabulary_routes_and_the_learned_event() {
+    use fogar_testkit::Learn;
+    let (hub, http) = rig();
+    let mut c = open(&http, None).await;
+    c.events(1).await;
+    let ids = hub.learn(
+        &[Learn::Term("main"), Learn::Rule("mina", "main")],
+        &["r12"],
+    );
+    let evs = c.events(1).await;
+    assert_eq!(
+        evs[0].1,
+        json!({"type": "vocabulary_learned", "retired": ["r12"], "learned": [
+            {"kind": "term", "id": ids[0], "term": "main"},
+            {"kind": "rule", "id": ids[1], "from": "mina", "to": "main"},
+        ]})
+    );
+    let (st, list) = call_json(&http, HttpCall::ListTerms, None).await;
+    assert_eq!(st, 200);
+    assert_eq!(
+        (list[0]["term"].as_str(), list[0]["source"].as_str()),
+        (Some("main"), Some("learned"))
+    );
+    // 201 new, 200 the same again, 422 blank / too long / extra field / not an object.
+    let add = |t: &str| Some(json!({"term": t}));
+    assert_eq!(
+        call_json(&http, HttpCall::AddTerm, add("fogar")).await.0,
+        201
+    );
+    assert_eq!(
+        call_json(&http, HttpCall::AddTerm, add("FOGAR")).await.0,
+        200
+    );
+    let too_long = "x".repeat(41);
+    for bad in [
+        add(" "),
+        add(&too_long),
+        Some(json!({"term": "a", "x": 1})),
+        Some(json!([])),
+    ] {
+        assert_eq!(call_json(&http, HttpCall::AddTerm, bad).await.0, 422);
+    }
+    // 409 for the same `from` with another `to`.
+    let rule = |f: &str, t: &str| Some(json!({"from": f, "to": t}));
+    assert_eq!(
+        call_json(&http, HttpCall::AddRule, rule("a", "b")).await.0,
+        201
+    );
+    let (st, body) = call_json(&http, HttpCall::AddRule, rule("A", "c")).await;
+    assert_eq!(
+        (st, body["detail"]["code"].as_str()),
+        (409, Some("rule_exists"))
+    );
+    // Delete: 204, then 404 for a row that is not there.
+    let gone = HttpCall::DeleteTerm { id: ids[0] };
+    assert_eq!(call_json(&http, gone.clone(), None).await.0, 204);
+    assert_eq!(call_json(&http, gone, None).await.0, 404);
+    // A household device, too many writes, a read-only token, a gateway without the routes.
+    hub.set_config(|c| c.person = false);
+    let (st, body) = call_json(&http, HttpCall::ListRules, None).await;
+    assert_eq!(
+        (st, body["detail"]["code"].as_str()),
+        (403, Some("person_required"))
+    );
+    hub.set_config(|c| {
+        c.person = true;
+        c.vocabulary_write_limit = Some(0);
+    });
+    let (st, body) = call_json(&http, HttpCall::AddTerm, add("otra")).await;
+    assert_eq!(
+        (st, body["detail"]["code"].as_str()),
+        (429, Some("too_many_writes"))
+    );
+    hub.set_config(|c| c.vocabulary_write_limit = None);
+    hub.missing_scope(Scope::Write);
+    assert_eq!(
+        call_json(&http, HttpCall::AddTerm, add("otra")).await.0,
+        403
+    );
+    assert_eq!(call_json(&http, HttpCall::ListTerms, None).await.0, 200);
+    hub.restore();
+    hub.set_config(|c| c.vocabulary = false);
+    assert_eq!(call_json(&http, HttpCall::ListTerms, None).await.0, 404);
+}
