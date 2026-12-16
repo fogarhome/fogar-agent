@@ -71,8 +71,9 @@ pub(crate) struct Outcome {
     pub(crate) text: String,
     /// The last partial not followed by its final (a sentence left hanging).
     pub(crate) hanging: String,
-    /// The gateway's `dictation_id` of the take (G2): the first final that carried one. The
-    /// engine sends it back with the message made from this text; never printed or stored.
+    /// The gateway's `dictation_id` of the take (G2): the last final that carried one (the one
+    /// the gateway pairs). The engine sends it back with the message made from this text; never
+    /// printed or stored.
     pub(crate) dictation_id: Option<String>,
 }
 
@@ -241,9 +242,9 @@ impl<C: Clock, L: GatewayLink> Task<C, L> {
             Ok(ServerMsg::Transcription(t)) => {
                 join(&mut out.text, &t.text);
                 out.hanging.clear();
-                // The same for every final of a take: the first one is kept (the proto reader
+                // The last one is kept: it is the newest the gateway has (the proto reader
                 // already dropped anything that is not a well-formed id).
-                if out.dictation_id.is_none() {
+                if t.dictation_id.is_some() {
                     out.dictation_id = t.dictation_id;
                 }
             }
@@ -420,7 +421,45 @@ mod tests {
         assert_eq!((take, p.as_str()), (7, "pon la serie"));
     }
 
-    /// G2: the id of the take's finals comes back in the outcome (the first one), and neither it
+    /// The last final that carries an id wins; a final without one leaves it alone.
+    #[test]
+    fn the_last_dictation_id_of_a_take_is_kept() {
+        let link = FakeGatewayLink::new(MockConfig::default());
+        let (_audio, audio) = mpsc::channel(1);
+        let (_finish, finish) = oneshot::channel();
+        let (partials, _rx) = mpsc::channel(1);
+        let task = Task {
+            clock: Arc::new(TestClock::new()),
+            link: Arc::new(link.clone()),
+            stats: Arc::new(Stats::default()),
+            limits: limits(),
+            take: 1,
+            addr: link.addr(),
+            token: KEY.to_owned().into(),
+            audio,
+            finish,
+            partials,
+            stop: CancellationToken::new(),
+        };
+        let mut out = Outcome {
+            take: 1,
+            ending: Ending::Failed,
+            sent_end: false,
+            text: String::new(),
+            hanging: String::new(),
+            dictation_id: None,
+        };
+        for (frame, want) in [
+            (r#"{"type":"transcription","text":"a","dictation_id":"d-1"}"#, "d-1"),
+            (r#"{"type":"transcription","text":"b"}"#, "d-1"),
+            (r#"{"type":"transcription","text":"c","dictation_id":"d-2"}"#, "d-2"),
+        ] {
+            task.heard(frame, &mut out);
+            assert_eq!(out.dictation_id.as_deref(), Some(want));
+        }
+    }
+
+    /// G2: the id of the take's finals comes back in the outcome (the last one), and neither it
     /// nor the text ever shows in `Debug`.
     #[tokio::test(start_paused = true)]
     async fn the_take_keeps_the_gateways_dictation_id() {
