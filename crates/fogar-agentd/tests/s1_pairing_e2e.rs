@@ -296,7 +296,7 @@ async fn vocabulary_against_the_mock_gateway() {
     );
 
     // What the gateway learns reaches the view, with the ids a «Deshacer» needs.
-    let ids = hub.learn(&[Learn::Term("main"), Learn::Rule("mina", "main")], &[]);
+    let ids = hub.learn(&[Learn::Term("main"), Learn::Rule("mina", "main")]);
     chat.until("the learned notice", Duration::from_secs(10), |a| {
         a.view.learned.is_some()
     })

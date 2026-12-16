@@ -87,7 +87,7 @@ fn the_documented_event_decodes() {
             },
         ]
     );
-    assert_eq!(ev.retired, ["r12"]);
+    // The gateway's `retired` list is not read.
 }
 
 #[test]
@@ -119,7 +119,6 @@ fn the_event_is_tolerant_and_bounded() {
             term: "ok".into()
         }]
     );
-    assert_eq!(ev.retired, ["r1", "r2"]);
     // A field of the wrong shape reads as empty, never as `Unknown`.
     for data in [
         r#"{"type":"vocabulary_learned"}"#,
@@ -128,28 +127,23 @@ fn the_event_is_tolerant_and_bounded() {
         r#"{"type":"vocabulary_learned","learned":null,"retired":null}"#,
     ] {
         let ev = learned(data);
-        assert!(ev.learned.is_empty() && ev.retired.is_empty(), "{data}");
+        assert!(ev.learned.is_empty(), "{data}");
     }
-    // At most LEARNED_MAX of each; the rest is skipped.
+    // At most LEARNED_MAX; the rest is skipped.
     let many: Vec<String> = (1..=100)
         .map(|i| format!(r#"{{"kind":"term","id":{i},"term":"w{i}"}}"#))
         .collect();
-    let retired: Vec<String> = (1..=100).map(|i| format!(r#""r{i}""#)).collect();
     let ev = learned(&format!(
-        r#"{{"type":"vocabulary_learned","learned":[{}],"retired":[{}]}}"#,
-        many.join(","),
-        retired.join(",")
+        r#"{{"type":"vocabulary_learned","learned":[{}]}}"#,
+        many.join(",")
     ));
-    assert_eq!(
-        (ev.learned.len(), ev.retired.len()),
-        (LEARNED_MAX, LEARNED_MAX)
-    );
+    assert_eq!(ev.learned.len(), LEARNED_MAX);
 }
 
 #[test]
 fn the_event_debug_hides_the_words() {
     let ev = learned(
-        r#"{"type":"vocabulary_learned","learned":[{"kind":"term","id":7,"term":"sentinelword"},{"kind":"rule","id":9,"from":"sentinelfrom","to":"sentinelto"}],"retired":[]}"#,
+        r#"{"type":"vocabulary_learned","learned":[{"kind":"term","id":7,"term":"sentinelword"},{"kind":"rule","id":9,"from":"sentinelfrom","to":"sentinelto"}]}"#,
     );
     let dbg = format!("{ev:?}");
     assert!(!dbg.contains("sentinel"), "{dbg}");
@@ -261,8 +255,8 @@ proptest! {
         let _ = decode_term(&data);
         let _ = decode_rule(&data);
         if let Ok(s) = core::str::from_utf8(&data)
-            && let Event::VocabularyLearned(l) = decode_event(&format!(r#"{{"type":"vocabulary_learned","learned":{s},"retired":{s}}}"#)) {
-            prop_assert!(l.learned.len() <= LEARNED_MAX && l.retired.len() <= LEARNED_MAX);
+            && let Event::VocabularyLearned(l) = decode_event(&format!(r#"{{"type":"vocabulary_learned","learned":{s}}}"#)) {
+            prop_assert!(l.learned.len() <= LEARNED_MAX);
         }
     }
 }

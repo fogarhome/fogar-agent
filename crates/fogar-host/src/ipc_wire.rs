@@ -224,7 +224,7 @@ pub struct WireVocabularyRefused {
 }
 
 /// What the gateway last learned (v10): `seq` grows with every event, so the app shows each
-/// once. `retired`: `r<id>` of learned rules the gateway retired (not shown).
+/// once.
 #[cfg_attr(typeshare, typeshare)]
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -232,17 +232,15 @@ pub struct WireLearned {
     #[cfg_attr(typeshare, typeshare(serialized_as = "Int"))]
     pub seq: u64,
     pub entries: Vec<WireVocabularyEntry>,
-    pub retired: Vec<String>,
 }
 
 impl std::fmt::Debug for WireLearned {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "WireLearned({}, {} entries, {} retired)",
+            "WireLearned({}, {} entries)",
             self.seq,
-            self.entries.len(),
-            self.retired.len()
+            self.entries.len()
         )
     }
 }
@@ -1486,7 +1484,6 @@ fn conversation_to_wire(c: ConversationView) -> WireConversation {
                 .into_iter()
                 .filter_map(vocab_entry_to_wire)
                 .collect(),
-            retired: l.retired,
         }),
     }
 }
@@ -1657,7 +1654,6 @@ fn conversation_from_wire(c: WireConversation) -> ConversationView {
                 .into_iter()
                 .filter_map(vocab_entry_from_wire)
                 .collect(),
-            l.retired,
         ))
     });
     v
@@ -2264,11 +2260,7 @@ mod tests {
             None,
             ListenState::Playing,
         ));
-        c.learned = Some(Box::new(LearnedView::new(
-            3,
-            learned_entries(),
-            vec!["r12".into()],
-        )));
+        c.learned = Some(Box::new(LearnedView::new(3, learned_entries())));
         c
     }
 
@@ -2970,7 +2962,7 @@ mod tests {
             learned: true,
         };
         let mut c = ConversationView::default();
-        c.learned = Some(Box::new(LearnedView::new(1, vec![e()], vec![])));
+        c.learned = Some(Box::new(LearnedView::new(1, vec![e()])));
         let reqs = [
             IpcRequest::AddVocabularyTerm {
                 term: UserText(secret.into()),
@@ -3014,7 +3006,7 @@ mod tests {
                 .unwrap();
         assert_eq!(
             s,
-            r#"{"type":"conversation","data":{"id":"0b9d","activity":"recording","live":"pon la","draft":"borrador","entries":[{"type":"message","data":{"id":"r-1","text":"¿qué tiempo hace?","mine":false,"from_name":"Cocina","state":"pending","error_code":null,"history_id":null}},{"type":"turn","data":{"turn_id":"t-3","source":"mine","by_name":"Cocina","by_self":false,"reply":"Soleado.","progress":"tool","tool":"ha_call_service","outcome":null,"error_code":null,"history_id":null}},{"type":"turn","data":{"turn_id":"t-4","source":"push","by_name":null,"by_self":false,"reply":"Recuerda la cita.","progress":null,"tool":null,"outcome":"error","error_code":"TURN_ERROR","history_id":null}},{"type":"message","data":{"id":"","text":"otra","mine":true,"from_name":null,"state":"failed","error_code":"missing_scope","history_id":null}}],"mic":"granted","transcriber":"degraded","notice":"silence_cut","read_only":true,"agents":["main","cocina"],"default_agent":"main","notify_device":true,"has_older":true,"older_from":"h-9","listen":{"conversation":"0b9d","turn_id":"t-3","history_id":null,"state":"playing"},"learned":{"seq":3,"entries":[{"kind":"term","id":7,"term":"main","from":null,"to":null,"learned":true},{"kind":"rule","id":9,"term":null,"from":"mina","to":"main","learned":true}],"retired":["r12"]}}}"#
+            r#"{"type":"conversation","data":{"id":"0b9d","activity":"recording","live":"pon la","draft":"borrador","entries":[{"type":"message","data":{"id":"r-1","text":"¿qué tiempo hace?","mine":false,"from_name":"Cocina","state":"pending","error_code":null,"history_id":null}},{"type":"turn","data":{"turn_id":"t-3","source":"mine","by_name":"Cocina","by_self":false,"reply":"Soleado.","progress":"tool","tool":"ha_call_service","outcome":null,"error_code":null,"history_id":null}},{"type":"turn","data":{"turn_id":"t-4","source":"push","by_name":null,"by_self":false,"reply":"Recuerda la cita.","progress":null,"tool":null,"outcome":"error","error_code":"TURN_ERROR","history_id":null}},{"type":"message","data":{"id":"","text":"otra","mine":true,"from_name":null,"state":"failed","error_code":"missing_scope","history_id":null}}],"mic":"granted","transcriber":"degraded","notice":"silence_cut","read_only":true,"agents":["main","cocina"],"default_agent":"main","notify_device":true,"has_older":true,"older_from":"h-9","listen":{"conversation":"0b9d","turn_id":"t-3","history_id":null,"state":"playing"},"learned":{"seq":3,"entries":[{"kind":"term","id":7,"term":"main","from":null,"to":null,"learned":true},{"kind":"rule","id":9,"term":null,"from":"mina","to":"main","learned":true}]}}}"#
         );
         for (resp, json) in [
             (

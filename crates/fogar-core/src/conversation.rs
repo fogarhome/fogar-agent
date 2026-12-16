@@ -1510,18 +1510,23 @@ pub fn draft(v: &mut ConversationView, text: &str) -> bool {
     set(&mut v.draft, Some(text.to_owned()))
 }
 
-/// What the gateway just learned (`vocabulary_learned`): the view carries it, latest wins.
+/// What the gateway just learned (`vocabulary_learned`): the view carries it. A notice still in
+/// the view takes the new entries after its own (the newest
+/// `VOCABULARY_LEARNED_MAX` stay), so two events within one push interval lose nothing.
 pub fn learned(
     v: &mut ConversationView,
     seq: u64,
     entries: Vec<fogar_ports::ipc::VocabularyEntry>,
-    retired: Vec<String>,
 ) -> bool {
+    let mut all = v.learned.take().map_or_else(Vec::new, |l| l.entries);
+    all.extend(entries);
+    let over = all
+        .len()
+        .saturating_sub(fogar_ports::ipc::VOCABULARY_LEARNED_MAX);
+    all.drain(..over);
     set(
         &mut v.learned,
-        Some(Box::new(fogar_ports::ipc::LearnedView::new(
-            seq, entries, retired,
-        ))),
+        Some(Box::new(fogar_ports::ipc::LearnedView::new(seq, all))),
     )
 }
 

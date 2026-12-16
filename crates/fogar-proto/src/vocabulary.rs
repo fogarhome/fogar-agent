@@ -22,10 +22,8 @@ pub const TERM_MAX_BYTES: usize = 40;
 pub const RULE_MAX_BYTES: usize = 60;
 /// Rows kept of one `GET /me/vocabulary[/replacements]` (the gateway's `MAX_PER_OWNER`).
 pub const LIST_MAX: usize = 200;
-/// Entries kept of one `vocabulary_learned` event (and as many `retired` ids).
+/// Entries kept of one `vocabulary_learned` event.
 pub const LEARNED_MAX: usize = 20;
-/// Longest `retired` id kept (`r` and the row id).
-const RETIRED_MAX_BYTES: usize = 21;
 
 // ---- requests -----------------------------------------------------------------------------
 
@@ -333,30 +331,23 @@ impl fmt::Debug for Learned {
     }
 }
 
-/// `{"type":"vocabulary_learned","learned":[…],"retired":["r12"]}`: what the gateway learned
-/// of the person's dictations just now, and the learned rules it retired (the person undid them
-/// twice). Entries that are not well formed are dropped; at most [`LEARNED_MAX`] of each.
+/// `{"type":"vocabulary_learned","learned":[…]}`: what the gateway learned of the person's
+/// dictations just now (a `retired` list the gateway may add is ignored). Entries that are not
+/// well formed are dropped; at most [`LEARNED_MAX`] are kept.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct VocabularyLearnedEv {
     pub learned: Vec<Learned>,
-    /// `r<id>` of rules retired; never shown, the list refreshes.
-    pub retired: Vec<String>,
 }
 
 #[derive(Deserialize)]
 pub(crate) struct LearnedBody {
     #[serde(default, deserialize_with = "lenient_learned")]
     learned: Vec<Learned>,
-    #[serde(default, deserialize_with = "lenient_retired")]
-    retired: Vec<String>,
 }
 
 impl From<LearnedBody> for VocabularyLearnedEv {
     fn from(b: LearnedBody) -> Self {
-        Self {
-            learned: b.learned,
-            retired: b.retired,
-        }
+        Self { learned: b.learned }
     }
 }
 
@@ -404,45 +395,3 @@ fn lenient_learned<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Learned>, D::E
     d.deserialize_any(LearnedVisitor)
 }
 
-/// `r<digits>` (a retired rule); at most [`LEARNED_MAX`] kept.
-struct RetiredVisitor;
-
-impl<'de> Visitor<'de> for RetiredVisitor {
-    type Value = Vec<String>;
-    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("any JSON value")
-    }
-    fn visit_seq<A: SeqAccess<'de>>(self, mut a: A) -> Result<Self::Value, A::Error> {
-        let mut out = Vec::new();
-        while let Some(s) = a.next_element_seed(Lenient::<RetiredId>(PhantomData))? {
-            if let Some(RetiredId(s)) = s.filter(|_| out.len() < LEARNED_MAX) {
-                out.push(s);
-            }
-        }
-        Ok(out)
-    }
-    fn visit_map<A: MapAccess<'de>>(self, mut a: A) -> Result<Self::Value, A::Error> {
-        while a.next_entry::<de::IgnoredAny, de::IgnoredAny>()?.is_some() {}
-        Ok(Vec::new())
-    }
-    fn visit_str<E: de::Error>(self, _: &str) -> Result<Self::Value, E> {
-        Ok(Vec::new())
-    }
-    lenient_other!(Vec::new());
-}
-
-struct RetiredId(String);
-
-impl FromJsonStr for RetiredId {
-    fn from_json_str<E: de::Error>(s: &str) -> Option<Self> {
-        let digits = s.strip_prefix('r')?;
-        (s.len() <= RETIRED_MAX_BYTES
-            && !digits.is_empty()
-            && digits.bytes().all(|b| b.is_ascii_digit()))
-        .then(|| RetiredId(String::from(s)))
-    }
-}
-
-fn lenient_retired<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
-    d.deserialize_any(RetiredVisitor)
-}

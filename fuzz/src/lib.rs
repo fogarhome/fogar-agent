@@ -56,7 +56,7 @@ pub fn decode_event(data: &[u8]) {
         // A `vocabulary_learned` is bounded whatever it says.
         if let fogar_proto::events::Event::VocabularyLearned(l) = &ev {
             use fogar_proto::vocabulary::{LEARNED_MAX, Learned, RULE_MAX_BYTES, TERM_MAX_BYTES};
-            assert!(l.learned.len() <= LEARNED_MAX && l.retired.len() <= LEARNED_MAX);
+            assert!(l.learned.len() <= LEARNED_MAX);
             for e in &l.learned {
                 match e {
                     Learned::Term { id, term } => {

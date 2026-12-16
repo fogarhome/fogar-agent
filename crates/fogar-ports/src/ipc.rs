@@ -361,18 +361,11 @@ pub struct LearnedView {
     pub seq: u64,
     /// At most `VOCABULARY_LEARNED_MAX`; every one has `learned: true`.
     pub entries: Vec<VocabularyEntry>,
-    /// `r<id>` of learned rules the gateway retired (the person undid them twice): not shown;
-    /// an open list is read again.
-    pub retired: Vec<String>,
 }
 
 impl LearnedView {
-    pub fn new(seq: u64, entries: Vec<VocabularyEntry>, retired: Vec<String>) -> Self {
-        Self {
-            seq,
-            entries,
-            retired,
-        }
+    pub fn new(seq: u64, entries: Vec<VocabularyEntry>) -> Self {
+        Self { seq, entries }
     }
 }
 
@@ -380,10 +373,9 @@ impl std::fmt::Debug for LearnedView {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "LearnedView({}, {} entries, {} retired)",
+            "LearnedView({}, {} entries)",
             self.seq,
-            self.entries.len(),
-            self.retired.len()
+            self.entries.len()
         )
     }
 }

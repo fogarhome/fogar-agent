@@ -353,14 +353,12 @@ async fn what_the_gateway_learned_reaches_the_app() {
     let mut app = app_with_c1(&rig).await;
     assert!(rig.health.conversation().learned.is_none());
 
-    let ids = rig.hub.learn(
-        &[Learn::Term("main"), Learn::Rule("mina", "main")],
-        &["r12"],
-    );
+    let ids = rig
+        .hub
+        .learn(&[Learn::Term("main"), Learn::Rule("mina", "main")]);
     let v = until(&mut app, |v| v.learned.is_some()).await;
     let l = v.learned.unwrap();
     assert_eq!(l.seq, 1);
-    assert_eq!(l.retired, ["r12"]);
     assert_eq!(
         l.entries,
         vec![
@@ -404,14 +402,39 @@ async fn what_the_gateway_learned_reaches_the_app() {
     // It leaves the view on its own: an app that connects later never shows an old one.
     let v = until(&mut app, |v| v.learned.is_none()).await;
     assert!(v.learned.is_none());
-    rig.hub.learn(&[Learn::Term("fogar")], &[]);
+    rig.hub.learn(&[Learn::Term("fogar")]);
     let v = until(&mut app, |v| v.learned.is_some()).await;
     assert_eq!(v.learned.unwrap().seq, 2);
     assert!(rig.agent.shutdown(Duration::from_secs(5)).await.clean);
 }
 
-/// An event with nothing usable in it, or a flood of entries, shows nothing / a bounded notice;
-/// a sign-out takes what was shown away.
+/// A `vocabulary_learned` while the notice is up adds to it (two events within one push interval
+/// lose nothing) and restarts its 30 s.
+#[tokio::test(start_paused = true)]
+async fn a_second_learned_event_joins_the_notice_and_extends_it() {
+    let mut rig = rig_with(MockConfig::default()).start();
+    wait_ready(&mut rig.health).await;
+    let mut app = app_with_c1(&rig).await;
+    let a = rig.hub.learn(&[Learn::Term("uno")]);
+    let b = rig.hub.learn(&[Learn::Term("dos"), Learn::Rule("tres", "cuatro")]);
+    let v = until(&mut app, |v| v.learned.as_ref().is_some_and(|l| l.seq == 2)).await;
+    let ids: Vec<u64> = v.learned.unwrap().entries.iter().map(|e| e.id()).collect();
+    assert_eq!(ids, [a[0], b[0], b[1]]);
+
+    // 20 s later another one: the first notice would be gone at 30 s, this one keeps it up.
+    tokio::time::sleep(Duration::from_secs(20)).await;
+    let c = rig.hub.learn(&[Learn::Term("cinco")]);
+    until(&mut app, |v| v.learned.as_ref().is_some_and(|l| l.seq == 3)).await;
+    tokio::time::sleep(Duration::from_secs(20)).await;
+    let l = rig.health.conversation().learned.unwrap();
+    let ids: Vec<u64> = l.entries.iter().map(|e| e.id()).collect();
+    assert_eq!(ids, [a[0], b[0], b[1], c[0]], "still up 40 s after the first");
+    until(&mut app, |v| v.learned.is_none()).await;
+    assert!(rig.agent.shutdown(Duration::from_secs(5)).await.clean);
+}
+
+/// An event with nothing usable in it (a list of `retired` rules only, included), or a flood of
+/// entries, shows nothing / a bounded notice; a sign-out takes what was shown away.
 #[tokio::test(start_paused = true)]
 async fn odd_learned_events_show_nothing_and_a_sign_out_clears() {
     let b = rig_with(MockConfig::default());
@@ -422,13 +445,14 @@ async fn odd_learned_events_show_nothing_and_a_sign_out_clears() {
     for odd in [
         serde_json::json!({"type": "vocabulary_learned"}),
         serde_json::json!({"type": "vocabulary_learned", "learned": "x", "retired": 7}),
+        serde_json::json!({"type": "vocabulary_learned", "learned": [], "retired": ["r12"]}),
         serde_json::json!({"type": "vocabulary_learned", "learned": [{"kind":"term","id":0,"term":"zero"}], "retired": []}),
     ] {
         rig.hub.publish_raw(&odd);
     }
     let many: Vec<String> = (0..50).map(|i| format!("w{i}")).collect();
     let items: Vec<Learn> = many.iter().map(|w| Learn::Term(w)).collect();
-    rig.hub.learn(&items, &[]);
+    rig.hub.learn(&items);
     let v = until(&mut app, |v| v.learned.is_some()).await;
     let l = v.learned.unwrap();
     assert_eq!(l.seq, 1, "the odd ones were not numbered");
@@ -471,7 +495,7 @@ fn terms(r: IpcResponse) -> Vec<(u64, String, bool)> {
 async fn the_list_adds_and_deletes_through_the_gateway() {
     let mut rig = rig_with(MockConfig::default()).start();
     wait_ready(&mut rig.health).await;
-    let ids = rig.hub.learn(&[Learn::Term("main")], &[]);
+    let ids = rig.hub.learn(&[Learn::Term("main")]);
     let mut c = rig.ipc.as_ref().unwrap().client().await;
 
     let list = |kind| IpcRequest::ListVocabulary { kind };
@@ -592,7 +616,7 @@ async fn every_refusal_has_its_own_answer() {
     // At the cap (200 words), nothing may be forgotten: 409 vocabulary_full.
     let words: Vec<String> = (0..200).map(|i| format!("w{i}")).collect();
     let items: Vec<Learn> = words.iter().map(|w| Learn::Term(w)).collect();
-    rig.hub.learn(&items, &[]);
+    rig.hub.learn(&items);
     assert_eq!(
         vocab(&mut c, add("uno-mas")).await,
         refused(VocabularyFailure::Full)
@@ -753,13 +777,10 @@ async fn no_text_and_no_id_in_debug_or_stats() {
     wait_ready(&mut rig.health).await;
     let mut app = app_with_c1(&rig).await;
     take(&rig, &mut app, CaptureThen::Review).await;
-    rig.hub.learn(
-        &[
-            Learn::Term("sentinelword"),
-            Learn::Rule("sentinelfrom", "sentinelto"),
-        ],
-        &[],
-    );
+    rig.hub.learn(&[
+        Learn::Term("sentinelword"),
+        Learn::Rule("sentinelfrom", "sentinelto"),
+    ]);
     until(&mut app, |v| v.learned.is_some()).await;
     let mut dumps = vec![
         format!("{:?}", rig.health.snapshot()),

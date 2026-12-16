@@ -894,14 +894,11 @@ async fn the_vocabulary_routes_and_the_learned_event() {
     let (hub, http) = rig();
     let mut c = open(&http, None).await;
     c.events(1).await;
-    let ids = hub.learn(
-        &[Learn::Term("main"), Learn::Rule("mina", "main")],
-        &["r12"],
-    );
+    let ids = hub.learn(&[Learn::Term("main"), Learn::Rule("mina", "main")]);
     let evs = c.events(1).await;
     assert_eq!(
         evs[0].1,
-        json!({"type": "vocabulary_learned", "retired": ["r12"], "learned": [
+        json!({"type": "vocabulary_learned", "learned": [
             {"kind": "term", "id": ids[0], "term": "main"},
             {"kind": "rule", "id": ids[1], "from": "mina", "to": "main"},
         ]})

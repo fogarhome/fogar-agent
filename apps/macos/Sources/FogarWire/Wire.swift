@@ -246,16 +246,14 @@ public struct WireVocabularyEntry: Codable, Sendable, Equatable, Hashable {
 }
 
 /// What the gateway last learned (v10): `seq` grows with every event, so the app shows each
-/// once. `retired`: `r<id>` of learned rules the gateway retired (not shown).
+/// once.
 public struct WireLearned: Codable, Sendable, Equatable, Hashable {
 	public let seq: Int
 	public let entries: [WireVocabularyEntry]
-	public let retired: [String]
 
-	public init(seq: Int, entries: [WireVocabularyEntry], retired: [String]) {
+	public init(seq: Int, entries: [WireVocabularyEntry]) {
 		self.seq = seq
 		self.entries = entries
-		self.retired = retired
 	}
 }
 

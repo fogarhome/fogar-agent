@@ -1562,9 +1562,10 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
         }
     }
 
-    /// `vocabulary_learned`: the view carries it (latest wins, numbered) for a while.
+    /// `vocabulary_learned`: the view carries it (numbered) for a while; one arriving while the
+    /// notice is up adds to it and restarts the wait.
     fn on_learned(&self, st: &mut State, ev: fogar_proto::vocabulary::VocabularyLearnedEv) {
-        let Some((entries, retired)) = vocabulary::learned_view(ev) else {
+        let Some(entries) = vocabulary::learned_view(ev) else {
             return;
         };
         st.learned_seq += 1;
@@ -1572,7 +1573,7 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
         Stats::inc(&self.stats.vocabulary_learned_events);
         let seq = st.learned_seq;
         self.conv
-            .send_if_modified(|v| conversation::learned(v, seq, entries, retired));
+            .send_if_modified(|v| conversation::learned(v, seq, entries));
     }
 
     fn on_capture(&self, st: &mut State, ev: GateEvent) {

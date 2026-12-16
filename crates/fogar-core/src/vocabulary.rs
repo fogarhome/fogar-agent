@@ -206,8 +206,8 @@ pub(crate) fn answer(shape: Shape, reply: Option<&HttpReply>) -> Answer {
 }
 
 /// What a `vocabulary_learned` event shows: the entries the app can undo, as `learned: true`
-/// rows, and the retired rule ids. `None` when nothing is left to show.
-pub(crate) fn learned_view(ev: VocabularyLearnedEv) -> Option<(Vec<VocabularyEntry>, Vec<String>)> {
+/// rows. `None` when nothing is left to show.
+pub(crate) fn learned_view(ev: VocabularyLearnedEv) -> Option<Vec<VocabularyEntry>> {
     let entries: Vec<VocabularyEntry> = ev
         .learned
         .into_iter()
@@ -226,7 +226,7 @@ pub(crate) fn learned_view(ev: VocabularyLearnedEv) -> Option<(Vec<VocabularyEnt
         })
         .take(VOCABULARY_LEARNED_MAX)
         .collect();
-    (!entries.is_empty() || !ev.retired.is_empty()).then_some((entries, ev.retired))
+    (!entries.is_empty()).then_some(entries)
 }
 
 #[cfg(test)]
@@ -461,9 +461,8 @@ mod tests {
                     to: "ma\u{202e}in".into(),
                 },
             ],
-            retired: vec!["r12".into()],
         };
-        let (entries, retired) = learned_view(ev).unwrap();
+        let entries = learned_view(ev).unwrap();
         assert_eq!(
             entries,
             vec![
@@ -480,7 +479,6 @@ mod tests {
                 },
             ]
         );
-        assert_eq!(retired, ["r12"]);
         assert!(learned_view(VocabularyLearnedEv::default()).is_none());
         // Entries that clean to nothing leave nothing to show.
         let blank = VocabularyLearnedEv {
@@ -488,7 +486,6 @@ mod tests {
                 id: 1,
                 term: "\u{200b}".into(),
             }],
-            retired: Vec::new(),
         };
         assert!(learned_view(blank).is_none());
         let filler = VocabularyLearnedEv {
@@ -496,7 +493,6 @@ mod tests {
                 id: 1,
                 term: "\u{3164}\u{2800}\u{E0100}".into(),
             }],
-            retired: Vec::new(),
         };
         assert!(learned_view(filler).is_none());
     }

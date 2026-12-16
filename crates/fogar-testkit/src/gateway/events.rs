@@ -948,8 +948,8 @@ impl EventsHub {
 
     /// The gateway learned these from the person's dictations: each becomes a `learned` row of
     /// `/me/vocabulary[/replacements]` and one `vocabulary_learned` event announces them all,
-    /// with the `retired` ids. Returns the row ids, in order.
-    pub fn learn(&self, items: &[Learn<'_>], retired: &[&str]) -> Vec<u64> {
+    /// Returns the row ids, in order.
+    pub fn learn(&self, items: &[Learn<'_>]) -> Vec<u64> {
         let mut st = self.st();
         let mut ids = Vec::new();
         let mut learned = Vec::new();
@@ -967,9 +967,7 @@ impl EventsHub {
                 }
             }
         }
-        st.publish(&json!({
-            "type": "vocabulary_learned", "learned": learned, "retired": retired,
-        }));
+        st.publish(&json!({"type": "vocabulary_learned", "learned": learned}));
         ids
     }
 
