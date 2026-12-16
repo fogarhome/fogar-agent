@@ -394,6 +394,11 @@ mod tests {
             {"id": 1, "term": "ma\u{202e}in"},
             {"id": 2, "term": "\u{200b}\u{202e}"},
             {"id": 3, "term": "ok"},
+            // Invisible fillers and selectors: gone, and a row made only of them is dropped.
+            {"id": 4, "term": "\u{3164}\u{FFA0}\u{115F}\u{1160}"},
+            {"id": 5, "term": "\u{2800}\u{00AD}\u{034F}\u{180E}"},
+            {"id": 6, "term": "\u{FE0F}\u{E0100}\u{E0041}\u{FFF9}\u{2028}\u{2029}"},
+            {"id": 7, "term": "so\u{00AD}ft\u{3164}\u{E0067}"},
         ])
         .to_string();
         let Ok(Reply::List(l)) = answer(Shape::ListTerms, Some(&http(200, &body))) else {
@@ -407,7 +412,25 @@ mod tests {
                 _ => unreachable!(),
             })
             .collect();
-        assert_eq!(terms, ["main", "ok"]);
+        assert_eq!(terms, ["main", "ok", "soft"]);
+        // A rule with an invisible side is dropped as a whole.
+        let rules = serde_json::json!([
+            {"id": 1, "from": "mina", "to": "\u{3164}"},
+            {"id": 2, "from": "mi\u{2800}na", "to": "main"},
+        ])
+        .to_string();
+        let Ok(Reply::List(l)) = answer(Shape::ListRules, Some(&http(200, &rules))) else {
+            panic!()
+        };
+        assert_eq!(
+            l.entries,
+            [VocabularyEntry::Rule {
+                id: 2,
+                from: "mina".into(),
+                to: "main".into(),
+                learned: false
+            }]
+        );
         let rows: Vec<String> = (1..=300)
             .map(|i| format!(r#"{{"id":{i},"term":"w{i}"}}"#))
             .collect();
@@ -462,6 +485,14 @@ mod tests {
             retired: Vec::new(),
         };
         assert!(learned_view(blank).is_none());
+        let filler = VocabularyLearnedEv {
+            learned: vec![Learned::Term {
+                id: 1,
+                term: "\u{3164}\u{2800}\u{E0100}".into(),
+            }],
+            retired: Vec::new(),
+        };
+        assert!(learned_view(filler).is_none());
     }
 
     #[test]
