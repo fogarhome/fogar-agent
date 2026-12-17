@@ -652,11 +652,16 @@ actor StandIn {
         case ("aprende", let primera?):
             // `aprende main` learns a word; `aprende mina main` a rule (heard → written).
             let resto = palabras.dropFirst(2).joined(separator: " ")
-            await cambiar { $0.aprender(String(primera), regla: resto.isEmpty ? nil : resto) }
-            olvidarAprendidoEn30s()
+            var aprendido = false
+            await cambiar { aprendido = $0.aprender(String(primera), regla: resto.isEmpty ? nil : resto) }
+            if aprendido { olvidarAprendidoEn30s() } else { print("fogar-standin: already in the vocabulary, nothing learned") }
         case ("vocabulario", let e?):
             // `vocabulario unsupported|person_required|too_many_writes|full|conflict|invalid|missing_scope|not_ready|busy`
             // refuses every vocabulary request that way; `vocabulario ok` answers for real again.
+            guard e == "ok" || WireVocabularyFailure(rawValue: e) != nil else {
+                FileHandle.standardError.write(Data("fogar-standin: unknown vocabulary reason \(e) (or `vocabulario ok`)\n".utf8))
+                return true
+            }
             await cambiar { $0.vocabularioRechaza = WireVocabularyFailure(rawValue: e) }
         case ("cuenta", let e?): await cambiarAdmin(e == "admin")
         case ("openclaw", let e?): openclaw = WireService(rawValue: e) ?? openclaw; await broadcast()

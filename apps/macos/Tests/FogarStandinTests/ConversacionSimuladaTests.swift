@@ -337,4 +337,24 @@ import Testing
         c.olvidarAprendido()
         #expect(c.vista.learned == nil)
     }
+
+    /// What the gateway already has is not learned again; a row that was undone leaves the notice, so a
+    /// later event does not bring it back (the core's rule), and an empty notice goes.
+    @Test func loDeshechoNoVuelveEnElAviso() {
+        var c = ConversacionSimulada()
+        #expect(c.aprender("main"))
+        #expect(!c.aprender("main"), "already there: no event")
+        #expect(c.vista.learned?.seq == 1 && c.palabras.count == 1)
+        let main = c.palabras[0]
+        #expect(c.borrarVocabulario(.term, id: main.id) == .vocabularyDeleted)
+        #expect(c.vista.learned == nil, "an empty notice goes")
+        #expect(c.aprender("main"), "gone, so it can be learned again")
+        #expect(c.aprender("mina", regla: "main"))
+        #expect(!c.aprender("mina", regla: "otra"), "a rule for those words is already there")
+        let nueva = c.palabras[0]
+        #expect(c.borrarVocabulario(.term, id: nueva.id) == .vocabularyDeleted)
+        #expect(c.vista.learned?.entries.map(\.kind) == [.rule], "only the rule is left in the notice")
+        #expect(c.aprender("otra"))
+        #expect(c.vista.learned?.entries.count == 2 && c.vista.learned?.entries.contains(nueva) == false)
+    }
 }

@@ -403,9 +403,15 @@ public struct ConversacionSimulada: Sendable {
     }
 
     /// `delete_vocabulary`: a row that is already gone is answered `vocabulary_deleted` all the same.
+    /// Like the core, the notice forgets the row too (an empty notice goes), so a later `aprende`
+    /// that joins it cannot bring it back.
     public mutating func borrarVocabulario(_ kind: WireVocabularyKind, id: Int) -> WireResponse {
         if let r = vocabularioNoDisponible(escribe: true) { return r }
         if kind == .term { palabras.removeAll { $0.id == id } } else { reglas.removeAll { $0.id == id } }
+        if let a = aprendido {
+            let quedan = a.entries.filter { !($0.kind == kind && $0.id == id) }
+            aprendido = quedan.isEmpty ? nil : WireLearned(seq: a.seq, entries: quedan)
+        }
         return .vocabularyDeleted
     }
 
@@ -417,13 +423,18 @@ public struct ConversacionSimulada: Sendable {
     /// The gateway learned a word (`regla == nil`) or a rule (`texto` heard, `regla` written): it
     /// joins the list and the view's notice, which a second event extends (the core's merge, at
     /// most `LimitesConversacion.aprendidoMax` entries).
-    public mutating func aprender(_ texto: String, regla: String? = nil) {
+    /// What the gateway already has is not learned again (no event): `false` then.
+    @discardableResult
+    public mutating func aprender(_ texto: String, regla: String? = nil) -> Bool {
+        if regla == nil, palabras.contains(where: { $0.term == texto }) { return false }
+        if regla != nil, reglas.contains(where: { $0.from == texto }) { return false }
         let e = regla.map { WireVocabularyEntry(kind: .rule, id: nuevaFila(), term: nil, from: texto, to: $0, learned: true) }
             ?? WireVocabularyEntry(kind: .term, id: nuevaFila(), term: texto, from: nil, to: nil, learned: true)
         if e.kind == .term { palabras.append(e) } else { reglas.append(e) }
         secuenciaAprendido += 1
         let todas = (aprendido?.entries ?? []) + [e]
         aprendido = WireLearned(seq: secuenciaAprendido, entries: Array(todas.suffix(LimitesConversacion.aprendidoMax)))
+        return true
     }
 
     /// The notice goes (shown long enough).
