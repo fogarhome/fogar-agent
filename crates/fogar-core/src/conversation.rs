@@ -1530,6 +1530,25 @@ pub fn learned(
     )
 }
 
+/// The person deleted a row (or it was already gone): the notice no longer holds it, so a later
+/// event that joins the notice cannot bring it back; an empty notice goes.
+pub fn forget_learned(
+    v: &mut ConversationView,
+    kind: fogar_ports::ipc::VocabularyKind,
+    id: u64,
+) -> bool {
+    let Some(l) = v.learned.as_mut() else {
+        return false;
+    };
+    let before = l.entries.len();
+    l.entries.retain(|e| (e.kind(), e.id()) != (kind, id));
+    if l.entries.is_empty() {
+        v.learned = None;
+        return true;
+    }
+    l.entries.len() != before
+}
+
 /// The notice goes (it was shown long enough, or the account changed).
 pub fn clear_learned(v: &mut ConversationView) -> bool {
     set(&mut v.learned, None)

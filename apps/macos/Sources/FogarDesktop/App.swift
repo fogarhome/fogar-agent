@@ -11,6 +11,8 @@ import SwiftUI
 struct FogarDesktopApp: App {
     @State private var link: AgentLink
     @State private var conversacion: Conversacion
+    /// The person's vocabulary (the learned notice and «Mi vocabulario»), on the same connection.
+    @State private var vocabulario: Vocabulario
     @State private var nav = Navegacion()
     /// The agent's LaunchAgent (registered once at first launch; S2 PR 6).
     @State private var servicio = ServicioAgente()
@@ -27,6 +29,7 @@ struct FogarDesktopApp: App {
         // ⌘. (and Esc / Return in a take) handled by the app itself, not by a button (#33).
         conv.escucharTeclado()
         _conversacion = State(initialValue: conv)
+        _vocabulario = State(initialValue: Vocabulario(link: c))
     }
 
     var body: some Scene {
@@ -34,6 +37,7 @@ struct FogarDesktopApp: App {
             RootView()
                 .environment(link)
                 .environment(conversacion)
+                .environment(vocabulario)
                 .environment(nav)
                 .environment(servicio)
         }
@@ -112,6 +116,10 @@ final class Navegacion {
     /// «Cerrar sesión…» from the account block: Ajustes opens its own confirmation (and keeps
     /// its notice of how it went), then clears this. Not restored at launch.
     var pedirCierre = false
+
+    /// The learned notice's link: Ajustes scrolls to «Mi vocabulario», then clears this. Not restored
+    /// at launch.
+    var verVocabulario = false
 
     init() {
         seccion = UserDefaults.standard.string(forKey: "seccion").flatMap(Seccion.init(rawValue:)) ?? .estado

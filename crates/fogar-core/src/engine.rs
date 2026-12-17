@@ -344,6 +344,8 @@ enum Job {
     /// (one at a time, `State::vocab_read`).
     Vocab {
         shape: vocabulary::Shape,
+        /// A delete: the row it removes, to drop from the learned notice once it is gone.
+        forget: Option<(fogar_ports::ipc::VocabularyKind, u64)>,
         reply: oneshot::Sender<vocabulary::Answer>,
     },
     /// `GET /system/state`, for the watchers in `State`.
@@ -1540,6 +1542,10 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
         };
         let job = Job::Vocab {
             shape: req.shape(),
+            forget: match &req {
+                vocabulary::Request::Delete { kind, id } => Some((*kind, *id)),
+                _ => None,
+            },
             reply,
         };
         match self.try_call(st, job, call, body) {
@@ -2018,10 +2024,21 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
         }
         if let Job::Vocab {
             shape,
+            forget,
             reply: answer,
         } = job
         {
             let result = vocabulary::answer(shape, reply.as_ref());
+            // A row the person deleted (or that was already gone) must not come back in a notice
+            // that a later event merges: the notice drops it, and goes when it is empty.
+            if let (Some((kind, id)), Ok(vocabulary::Reply::Deleted)) = (forget, &result)
+                && self
+                    .conv
+                    .send_if_modified(|v| conversation::forget_learned(v, kind, id))
+                && self.conv.borrow().learned.is_none()
+            {
+                st.learned_until = None;
+            }
             if result.is_err() {
                 Stats::inc(&self.stats.vocabulary_refused);
             }
