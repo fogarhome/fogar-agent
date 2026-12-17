@@ -999,7 +999,17 @@ async fn v11_takes_wait_for_the_core_and_deliver_never_reaches_the_chat() {
         ask(&mut sub, end(CaptureThen::Deliver)).await,
         IpcResponse::CaptureEnded
     );
-    let v = until(&mut sub, |v| v.activity == UserActivity::Idle).await;
+    // Discarded at once: no `end` to the gateway, so it never waits for a transcript.
+    let transcribing = std::cell::Cell::new(false);
+    let v = until(&mut sub, |v| {
+        transcribing.set(transcribing.get() || v.activity == UserActivity::Transcribing);
+        v.activity == UserActivity::Idle
+    })
+    .await;
+    assert!(
+        !transcribing.get(),
+        "a deliver end is a discard in this step"
+    );
     assert_eq!(v.draft, None);
     assert!(v.entries.is_empty(), "nothing sent");
     assert!(rig.agent.shutdown(Duration::from_secs(5)).await.clean);

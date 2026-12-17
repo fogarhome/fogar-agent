@@ -107,6 +107,15 @@ async fn uid_only_peers_are_refused_even_with_the_pairing_opt_in() {
         IpcRequest::CaptureEnd {
             then: CaptureThen::Send,
         },
+        // v11: the same gate, before the stub's own refusals.
+        IpcRequest::CaptureStart {
+            gesture: CaptureGesture::Hold,
+            mode: CaptureMode::Auto { silence_ms: 1500 },
+            then: CaptureThen::Deliver,
+        },
+        IpcRequest::SetCaptureMode {
+            mode: CaptureMode::HandsFree,
+        },
         IpcRequest::RequestMicPermission,
         IpcRequest::ListConversations,
         IpcRequest::OpenConversation { id: "c-1".into() },

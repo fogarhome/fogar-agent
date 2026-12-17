@@ -169,7 +169,21 @@ pub enum IpcRequest {
     /// chat sends `Review`; system dictation (S10) sends `Deliver`, or `Send` for its «send to
     /// Fogar» key. A cut (silence 5 s, safety 115 s, the gateway's own) never sends: `Send`
     /// falls back to `Review`, `Deliver` delivers marked `partial`. An `Auto` silence end is the
-    /// person's own end, like `CaptureEnd { then }`.
+    /// person's own end, like `CaptureEnd { then }` (with `Send`: only a clean, non-empty take is
+    /// sent, as for `CaptureEnd { Send }`).
+    ///
+    /// A take started with `then: Deliver` is a *system take*, whatever ends it:
+    /// - its words never reach the shared `ConversationView`: no `live` partials, no `draft`, no
+    ///   entries; only `activity` changes;
+    /// - while its owner is connected, it gets exactly one `Dictated` per take, for every end:
+    ///   `CaptureEnd { Deliver | Review }`, an `Auto` silence, a cut, a take shorter than the
+    ///   minimum, a failure, a sign-out or the agent stopping (empty text when nothing usable);
+    ///   `CaptureEnd { Discard }` delivers an empty text; `CaptureEnd { Send }` sends instead (the
+    ///   person switched to «send to Fogar»), with no `Dictated`.
+    ///
+    /// A take started with any other `then` never produces a `Dictated`; its `CaptureEnd { Deliver }`
+    /// is handled as `Discard`. The connection must still be conversation-subscribed to start
+    /// either kind.
     CaptureStart {
         gesture: CaptureGesture,
         mode: CaptureMode,
@@ -548,11 +562,15 @@ pub enum IpcResponse {
     /// `SetCaptureMode` handled (v11).
     CaptureModeSet,
     /// Pushed WITHOUT a request to the take's owner only, while its take records (v11): the
-    /// voice level, latest only, at most `CAPTURE_LEVEL_HZ` a second. Nothing at rest.
+    /// voice level, latest only, at most `CAPTURE_LEVEL_HZ` a second, over that connection only
+    /// (never the shared view). Nothing at rest; it stops when the microphone closes.
     CaptureLevel(u8),
-    /// Pushed WITHOUT a request to the take's owner only (v11): exactly one per `Deliver` take,
-    /// even when nothing was heard (empty text) or it failed. Ordering (like issue #26): it
-    /// comes BEFORE the `Conversation` push whose activity leaves `Recording`/`Transcribing`.
+    /// Pushed WITHOUT a request to the take's owner only (v11), for a system take (see
+    /// `IpcRequest::CaptureStart`): exactly one per take, bound to it (never delivered for a
+    /// later take or to another connection; dropped if the owner went away). Ordering (like
+    /// issue #26): it comes BEFORE the `Conversation` push whose activity leaves
+    /// `Recording`/`Transcribing`. The core cuts the text to `SEND_TEXT_MAX_BYTES` on a char
+    /// boundary (`partial` set) before pushing it.
     Dictated(Dictation),
     TextAccepted,
     TextRefused(TextRefusal),

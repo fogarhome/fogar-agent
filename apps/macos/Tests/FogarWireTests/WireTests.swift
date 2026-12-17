@@ -171,6 +171,8 @@ import Testing
         ] {
             #expect(try WireCodec.decodeResponse(Data(json.utf8)) == ok)
         }
+        let d = WireDictated(text: "secreto", partial: false)
+        #expect(!"\(d)".contains("secreto") && !String(reflecting: d).contains("secreto"))
     }
 
     /// Requests are compared as JSON objects: JSONEncoder's key order is not stable.
@@ -218,6 +220,8 @@ import Testing
         (.captureEnd(WireCaptureEnd(then: .deliver)), #"{"type":"capture_end","data":{"then":"deliver"}}"#),
         (.setCaptureMode(WireSetCaptureMode(mode: .handsFree)),
          #"{"type":"set_capture_mode","data":{"mode":{"type":"hands_free"}}}"#),
+        (.setCaptureMode(WireSetCaptureMode(mode: .auto(WireAutoMode(silence_ms: 1000)))),
+         #"{"type":"set_capture_mode","data":{"mode":{"type":"auto","data":{"silence_ms":1000}}}}"#),
     ])
     func requestsMatchRust(request: WireRequest, golden: String) throws {
         let ours = try JSONSerialization.jsonObject(with: WireCodec.encode(request)) as? NSDictionary

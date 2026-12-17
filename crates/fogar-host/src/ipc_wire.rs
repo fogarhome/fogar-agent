@@ -2740,8 +2740,7 @@ mod tests {
         }
     }
 
-    /// Whatever the content, a pushed conversation always fits one frame (an encode error would
-    /// make the watch resend the same oversized view on every change and freeze the app).
+    /// A `Dictated` at its cap always fits one frame, and its `Debug` never shows the words.
     #[test]
     fn dictated_always_fits_a_frame_and_debug_hides_the_text() {
         // Worst escaping: every byte a control character, written `\u0001` (6 bytes).
@@ -2757,6 +2756,8 @@ mod tests {
         assert!(!format!("{w:?}").contains("secreto"));
     }
 
+    /// Whatever the content, a pushed conversation always fits one frame (an encode error would
+    /// make the watch resend the same oversized view on every change and freeze the app).
     #[test]
     fn conversation_always_fits_a_frame() {
         let quotes = "\"".repeat(60 * 1024); // 2x when escaped
