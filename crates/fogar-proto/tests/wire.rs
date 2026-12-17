@@ -827,6 +827,15 @@ fn api_error_code() {
     let dbg = format!("{e:?}");
     assert!(!dbg.contains("Field required"), "{dbg}");
     assert!(dbg.contains("<non-string detail>"), "{dbg}");
+    // §20: `{"detail": {"code", ...}}`; the extra fields never reach Debug.
+    let e: ApiError = serde_json::from_str(
+        r#"{"detail":{"code":"invalid_params","field":"decision","error":"choice"}}"#,
+    )
+    .unwrap();
+    assert_eq!(e.code(), Some("invalid_params"));
+    assert!(!format!("{e:?}").contains("choice"));
+    let e: ApiError = serde_json::from_str(r#"{"detail":{"code":7}}"#).unwrap();
+    assert_eq!(e.code(), None);
     let e: ApiError = serde_json::from_str(r#"{"detail":"bad\nINFO forged"}"#).unwrap();
     assert!(!format!("{e:?}").contains('\n'));
 }

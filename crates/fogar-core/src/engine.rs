@@ -47,7 +47,7 @@
 //!   The `/events` stream carries no service `status` (only `/ws/stream` does), so outside these
 //!   reads the orchestrator is `Unknown`.
 //!
-//! - IPC v10, the person's vocabulary (gateway G1/G2): the `dictation_id` of a take's finals waits
+//! - IPC v11, the person's vocabulary (gateway G1/G2): the `dictation_id` of a take's finals waits
 //!   in memory with its text (a `Review` draft, or a `Send` that could not start) and goes in the
 //!   `POST …/messages` that posts it, once; a new take, a sign-out, another account or 10 minutes
 //!   drop it, and `POST /conversations` never carries it. `vocabulary_learned` events (not a
@@ -64,6 +64,7 @@
 //! (`playback.rs`), the single output point.
 
 use crate::{
+    approvals::{self, Added, Change, Tray},
     capture::{CaptureGate, Cut, GateEvent, Owner, Readiness, Reply, Start},
     config::Config,
     conversation::{self, Chat, Effect, HISTORY_LIMIT},
@@ -82,14 +83,15 @@ use fogar_ports::{
     gateway::GatewayLink,
     gateway_http::{GatewayHttp, HttpCall, HttpError, HttpReply, PathId},
     ipc::{
-        AccountInfo, ActionRefusal, CaptureRefusal, CaptureThen, ConversationSummary,
-        ConversationView, ListenState, ListenView, Notice, OlderPage, SYSTEM_STATE_EVERY,
-        SYSTEM_STATE_TOO_LARGE_EVERY, ServiceState, SystemStateError, SystemStateUpdate,
-        TextRefusal, UserActivity,
+        AccountInfo, ActionRefusal, ApprovalDecision, ApprovalOutcome, ApprovalsView,
+        CaptureRefusal, CaptureThen, ConversationSummary, ConversationView, ListenState,
+        ListenView, Notice, OlderPage, SYSTEM_STATE_EVERY, SYSTEM_STATE_TOO_LARGE_EVERY,
+        ServiceState, SystemStateError, SystemStateUpdate, TextRefusal, UserActivity,
     },
 };
 use fogar_proto::{
     account::{ApiError, Me, Scope, UpdateMe},
+    approvals::{AnswerApproval, ApprovalAnswered, decode_approvals},
     close::CLOSE_SPEECH_UNAVAILABLE,
     conversations::{
         Agents, CancelTurn, Conversation, ConversationState, CreateConversation, History,
@@ -236,6 +238,12 @@ pub(crate) enum Command {
         owner: oneshot::Receiver<Infallible>,
         reply: oneshot::Sender<Result<(), ActionRefusal>>,
     },
+    /// Approve or deny one approval of the tray; answered after the gateway did.
+    AnswerApproval {
+        id: String,
+        approve: bool,
+        reply: oneshot::Sender<ApprovalOutcome>,
+    },
     /// The person's vocabulary (list, add, delete); answered after the gateway did.
     Vocabulary(vocabulary::Request, oneshot::Sender<vocabulary::Answer>),
 }
@@ -273,6 +281,13 @@ impl std::fmt::Debug for Command {
             }
             Command::StopListening(_) => f.write_str("StopListening"),
             Command::WatchSystemState { .. } => f.write_str("WatchSystemState"),
+            Command::AnswerApproval { id, approve, .. } => {
+                write!(
+                    f,
+                    "AnswerApproval({}, {approve})",
+                    conversation::bounded(id)
+                )
+            }
             Command::Vocabulary(r, _) => write!(f, "Vocabulary({r:?})"),
         }
     }
@@ -301,6 +316,8 @@ pub(crate) struct Engine<C, H, L> {
     pub(crate) status: watch::Sender<EngineStatus>,
     /// Each `/system/state` read, for the connections that watch it (IPC v9).
     pub(crate) system: watch::Sender<SystemStateFeed>,
+    /// The approvals tray as the app draws it (IPC v10).
+    pub(crate) approvals: watch::Sender<ApprovalsView>,
 }
 
 /// What a REST call was for. Holds the user's text for a write (never printed).
@@ -350,6 +367,13 @@ enum Job {
     },
     /// `GET /system/state`, for the watchers in `State`.
     SystemState,
+    /// `GET /approvals`: replaces the tray.
+    Approvals,
+    /// `POST /approvals/{id}`; answered when the gateway did.
+    Answer {
+        id: String,
+        reply: oneshot::Sender<ApprovalOutcome>,
+    },
 }
 
 impl Job {
@@ -361,6 +385,7 @@ impl Job {
                 | Job::Cancel
                 | Job::Withdraw { .. }
                 | Job::UpdateMe
+                | Job::Answer { .. }
         ) || matches!(self, Job::Vocab { shape, .. } if shape.is_write())
     }
 }
@@ -492,6 +517,20 @@ struct State {
     /// One `/system/state` read at a time; the next is due at `sys_at`.
     sys_in_flight: bool,
     sys_at: Option<Mono>,
+    /// Every pending approval the account sees, and the just-closed ones (`approvals.rs`).
+    tray: Tray,
+    /// One `GET /approvals` at a time; one asked meanwhile runs after it.
+    appr_in_flight: bool,
+    appr_again: bool,
+    /// The `approval_*` events that came while a read was in flight, already cut, replayed on
+    /// top of it (`queues::APPROVALS_REPLAY`; past it the read is simply done again).
+    appr_replay: Vec<Change>,
+    /// One delayed retry per fresh link of a failed `GET /approvals` (a restarted gateway's
+    /// forgotten ids must not stay pending until some later resync).
+    appr_retry: Retry,
+    /// `GET /approvals` answered 404 (a gateway before 5.16): only live events until the next
+    /// fresh link.
+    appr_unsupported: bool,
     /// The `dictation_id` of the take whose text is waiting to be sent (the draft in the app's
     /// box, or a send that could not start) and when it stops being worth sending. In memory
     /// only; cleared when used, by a new take, a sign-out or another account. Never printed.
@@ -604,6 +643,12 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
             sys_watchers: Vec::new(),
             sys_in_flight: false,
             sys_at: None,
+            tray: Tray::default(),
+            appr_in_flight: false,
+            appr_again: false,
+            appr_replay: Vec::new(),
+            appr_retry: Retry::Unused,
+            appr_unsupported: false,
             dictation_id: None,
             learned_seq: 0,
             learned_until: None,
@@ -613,15 +658,21 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
         // No IPC (or it stopped): the closed channel must not turn the branch into a hot loop.
         let mut cmds_open = true;
         loop {
-            let retry_at = min_opt(st.me_retry.at(), st.agents_retry.at());
+            let retry_at = min_opt(
+                min_opt(st.me_retry.at(), st.agents_retry.at()),
+                st.appr_retry.at(),
+            );
             let wake_at = min_opt(
                 min_opt(
                     min_opt(st.list_at, st.reopen_at),
                     min_opt(retry_at, st.sys_at),
                 ),
                 min_opt(
-                    min_opt(st.stt_down_until, st.learned_until),
-                    self.listen_poll(&st),
+                    min_opt(
+                        min_opt(st.stt_down_until, st.learned_until),
+                        self.listen_poll(&st),
+                    ),
+                    st.tray.next_at(),
                 ),
             );
             let room = st.playback.queued_samples() < listen::AHEAD;
@@ -747,6 +798,7 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
         if !admin {
             self.stop_system_state(st);
         }
+        self.publish_approvals(st);
         // The development key has no client id: unknown, not «no» (T2-L8).
         st.notify = st
             .api
@@ -810,6 +862,8 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
         self.conv.send_if_modified(conversation::clear_learned);
         st.admin = None;
         self.stop_system_state(st);
+        st.tray.clear();
+        self.publish_approvals(st);
         self.status.send_if_modified(|s| s.account.take().is_some());
     }
 
@@ -926,6 +980,168 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
             }
         }
         st.sys_at = Some(self.clock.now().saturating_add(SYSTEM_STATE_EVERY));
+    }
+
+    /// The tray as the app draws it; `can_approve_high` follows `/auth/me` (interface only:
+    /// the gateway's 403 decides).
+    fn publish_approvals(&self, st: &State) {
+        let mut view = ApprovalsView::default();
+        view.items = st.tray.items();
+        view.can_approve_high = st.admin;
+        self.approvals.send_if_modified(|v| {
+            let changed = *v != view;
+            *v = view;
+            changed
+        });
+    }
+
+    /// `GET /approvals`, unless the gateway is too old for it; one asked while one runs is
+    /// folded into one more after it.
+    fn read_approvals(&self, st: &mut State) {
+        if st.appr_unsupported {
+            return;
+        }
+        if st.appr_in_flight {
+            st.appr_again = true;
+            return;
+        }
+        st.appr_in_flight = self.call(st, Job::Approvals, HttpCall::ListApprovals, None);
+    }
+
+    /// An `approval_*` event: straight into the tray (never the conversation store: there it
+    /// could be buffered, cut or dropped by an open in progress). While a read is in flight its
+    /// cut form is also kept, to be replayed on top of the read.
+    fn on_approval(&self, st: &mut State, ev: Event) {
+        let Some(ch) = approvals::change(ev) else {
+            return;
+        };
+        if st.appr_in_flight {
+            if st.appr_replay.len() < queues::APPROVALS_REPLAY {
+                st.appr_replay.push(ch.clone());
+            } else {
+                st.appr_again = true;
+            }
+        }
+        if self.apply_approval(st, ch, true) {
+            self.publish_approvals(st);
+        }
+    }
+
+    /// `live`: counted when refused (a replay was counted when it came).
+    fn apply_approval(&self, st: &mut State, ch: Change, live: bool) -> bool {
+        match ch {
+            Change::Requested(v) => match st.tray.request(v) {
+                Added::Changed => true,
+                Added::Same => false,
+                Added::Full => {
+                    if live {
+                        Stats::inc(&self.stats.approvals_refused_full);
+                    }
+                    false
+                }
+            },
+            Change::Resolved { id, decision, by } => {
+                st.tray
+                    .resolve(&id, decision, by.as_deref(), self.clock.now())
+            }
+        }
+    }
+
+    /// A `GET /approvals` ended (`reply` whatever its status; `None`: no answer).
+    fn on_approvals_read(&self, st: &mut State, reply: Option<&HttpReply>) {
+        st.appr_in_flight = false;
+        let replay = std::mem::take(&mut st.appr_replay);
+        let mut changed = false;
+        let ok = reply.filter(|r| (200..300).contains(&r.status));
+        match ok.and_then(|r| decode_approvals(&r.body)) {
+            Some(list) => changed |= st.tray.replace(list),
+            // A gateway before 5.16 (its own JSON 404, not a proxy's page): live events only,
+            // not asked again on this link.
+            None if reply.is_some_and(|r| r.status == 404 && decode::<ApiError>(r).is_some()) => {
+                st.appr_unsupported = true;
+                st.appr_again = false;
+            }
+            // Kept as it was: once more a little later (once per fresh link), then on resync.
+            None => st.appr_retry.failed(self.clock.now()),
+        }
+        for ch in replay {
+            changed |= self.apply_approval(st, ch, false);
+        }
+        if changed {
+            self.publish_approvals(st);
+        }
+        if std::mem::take(&mut st.appr_again) {
+            self.read_approvals(st);
+        }
+    }
+
+    /// `AnswerApproval`: only an id pending in the tray is ever sent (never one the app made up).
+    fn answer_approval(
+        &self,
+        st: &mut State,
+        id: String,
+        approve: bool,
+        reply: oneshot::Sender<ApprovalOutcome>,
+    ) {
+        let path = st.tray.is_pending(&id).then(|| PathId::new(&id)).flatten();
+        let Some(path) = path else {
+            let _ = reply.send(ApprovalOutcome::Gone);
+            return;
+        };
+        if !st.online {
+            let _ = reply.send(ApprovalOutcome::NotReady);
+            return;
+        }
+        let Ok(body) = serde_json::to_vec(&AnswerApproval::new(approve)) else {
+            let _ = reply.send(ApprovalOutcome::NotReady);
+            return;
+        };
+        let job = Job::Answer { id, reply };
+        // Online, so only the writes' cap refuses it: still pending, try again.
+        if let Err(Job::Answer { reply, .. }) =
+            self.try_call(st, job, HttpCall::AnswerApproval { id: path }, Some(body))
+        {
+            let _ = reply.send(ApprovalOutcome::Retry);
+        }
+    }
+
+    /// `POST /approvals/{id}` ended (`reply` whatever its status; `None`: no answer at all, the
+    /// gateway may have it: its `approval_resolved` will say).
+    fn on_answer(
+        &self,
+        st: &mut State,
+        id: &str,
+        reply: Option<&HttpReply>,
+        answer: oneshot::Sender<ApprovalOutcome>,
+    ) {
+        let now = self.clock.now();
+        let (outcome, changed) = match reply.map(|r| r.status) {
+            Some(200..=299) => {
+                let d = reply
+                    .and_then(decode::<ApprovalAnswered>)
+                    .map_or(ApprovalDecision::Resolved, |a| {
+                        approvals::decision(a.decision)
+                    });
+                (ApprovalOutcome::Done, st.tray.resolve(id, d, None, now))
+            }
+            Some(409) => (
+                ApprovalOutcome::AlreadyResolved,
+                st.tray.resolve(id, ApprovalDecision::Resolved, None, now),
+            ),
+            // Only the gateway's own «not found» removes it (a proxy's 404 says nothing).
+            Some(404) if reply.and_then(detail).as_deref() == Some("approval_not_found") => {
+                (ApprovalOutcome::Gone, st.tray.remove(id))
+            }
+            Some(403) => (ApprovalOutcome::Forbidden, false),
+            Some(503) => (ApprovalOutcome::Retry, false),
+            // 401: the credential (the link signs out); 422: a body this agent should never
+            // build; anything else or no answer: not answered as far as we know.
+            _ => (ApprovalOutcome::NotReady, false),
+        };
+        let _ = answer.send(outcome);
+        if changed {
+            self.publish_approvals(st);
+        }
     }
 
     fn publish_activity(&self, st: &State) {
@@ -1183,6 +1399,12 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
         if st.sys_at.is_some_and(|t| t.0 <= now.0) {
             self.read_system_state(st);
         }
+        if st.appr_retry.due(now) {
+            self.read_approvals(st);
+        }
+        if st.tray.tick(now) {
+            self.publish_approvals(st);
+        }
         if st.learned_until.is_some_and(|t| t.0 <= now.0) {
             st.learned_until = None;
             self.conv.send_if_modified(conversation::clear_learned);
@@ -1328,6 +1550,11 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
             Command::WatchSystemState { owner, reply } => {
                 if !reply.is_closed() {
                     self.watch_system_state(st, owner, reply);
+                }
+            }
+            Command::AnswerApproval { id, approve, reply } => {
+                if !reply.is_closed() {
+                    self.answer_approval(st, id, approve, reply);
                 }
             }
             Command::Listen {
@@ -1824,6 +2051,12 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
                         st.sys_in_flight = false;
                         st.sys_at = Some(self.clock.now());
                     }
+                    // The approvals are read again (a newer gateway may be behind this link).
+                    st.appr_in_flight = false;
+                    st.appr_again = false;
+                    st.appr_replay.clear();
+                    st.appr_retry = Retry::Unused;
+                    st.appr_unsupported = false;
                     st.list_in_flight = false;
                     st.me_in_flight = false;
                     st.me_again = false;
@@ -1847,6 +2080,7 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
                     self.refresh_me(st);
                     self.refresh_agents(st);
                     self.refresh_list(st);
+                    self.read_approvals(st);
                     if let Some(id) = open {
                         self.open(st, &id);
                     }
@@ -1880,6 +2114,11 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
                 st.vocab_read = false;
                 st.open_step = None;
                 st.sys_in_flight = false; // aborted with the set
+                st.appr_in_flight = false;
+                st.appr_again = false;
+                st.appr_replay.clear();
+                st.appr_retry = Retry::Unused;
+                st.appr_unsupported = false;
                 st.list_in_flight = false;
                 st.list_again = false;
                 st.me_in_flight = false;
@@ -1925,7 +2164,17 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
                 }
                 self.refresh_agents(st);
                 self.refresh_list(st);
+                self.read_approvals(st);
                 self.reopen(st);
+            }
+            // Approvals get their own branch (the tray), never the conversation store.
+            Inbound::Event {
+                ev: ev @ (Event::ApprovalRequested(_) | Event::ApprovalResolved(_)),
+                charge,
+                ..
+            } => {
+                drop(charge);
+                self.on_approval(st, ev);
             }
             Inbound::Event {
                 ev,
@@ -1998,6 +2247,9 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
             if job.is_write() {
                 Stats::inc(&self.stats.rest_stale_writes);
             }
+            if let Job::Answer { reply, .. } = job {
+                let _ = reply.send(ApprovalOutcome::NotReady);
+            }
             return;
         }
         let class = reply.as_ref().map_or(HttpClass::Retry, |r| {
@@ -2017,7 +2269,9 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
         }
         // A missing scope on a write is the account's (the gateway's `/me/vocabulary` writes need
         // `conversations:write`); on a vocabulary read it is not (the account may still write).
-        if class == HttpClass::MissingScope && job.is_write() {
+        // An approval's 403 is about that approval (high risk), not the account's write scope.
+        if class == HttpClass::MissingScope && job.is_write() && !matches!(job, Job::Answer { .. })
+        {
             Stats::inc(&self.stats.writes_missing_scope);
             st.write_denied = true;
             self.publish_read_only(st);
@@ -2049,6 +2303,14 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
                 Stats::inc(&self.stats.rest_failures);
             }
             let _ = answer.send(result);
+            return;
+        }
+        if let Job::Answer { id, reply: answer } = job {
+            self.on_answer(st, &id, reply.as_ref(), answer);
+            return;
+        }
+        if matches!(job, Job::Approvals) {
+            self.on_approvals_read(st, reply.as_ref());
             return;
         }
         if matches!(job, Job::SystemState) {
@@ -2249,7 +2511,11 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
                 }
             }
             // Handled above (`on_system_state`).
-            Job::Cancel | Job::SystemState | Job::Vocab { .. } => {}
+            Job::Cancel
+            | Job::SystemState
+            | Job::Vocab { .. }
+            | Job::Approvals
+            | Job::Answer { .. } => {}
         }
     }
 

@@ -224,7 +224,15 @@ pub enum IpcRequest {
     /// `ActionRefused(NotReady)` while that is not known yet. It stops with `on: false`, when
     /// this connection closes, when the agent stops, and at a `Failed(Forbidden)`.
     WatchSystemState { on: bool },
-    // ---- the person's speech vocabulary (v10). Same-signer only: it is the person's words. ----
+    // ---- approvals (v10, gateway §20). Same-signer only: they show the commands OpenClaw wants
+    // to run and answering one lets it run. ----
+    /// From now on the agent pushes `IpcResponse::Approvals` (latest view only, every
+    /// conversation the account sees). Answered with `ApprovalsSubscribed` + one `Approvals`.
+    WatchApprovals,
+    /// «Aprobar» (`approve`) or «Denegar» an approval of the view by its `id`. Answered with
+    /// `ApprovalAnswered`; the view follows the gateway's `approval_resolved`.
+    AnswerApproval { id: String, approve: bool },
+    // ---- the person's speech vocabulary (v11). Same-signer only: it is the person's words. ----
     /// «Mi vocabulario»: the person's words (`kind: Term`) or rules (`kind: Rule`) from the
     /// gateway (`GET /me/vocabulary[/replacements]`). Answered with `VocabularyList` or
     /// `VocabularyRefused`.
@@ -710,7 +718,13 @@ pub enum IpcResponse {
     },
     /// Pushed WITHOUT a request while this connection watches the state (v9): each read.
     SystemState(SystemStateUpdate),
-    /// Answer to `ListVocabulary` (v10). Boxed: it can be large.
+    /// `WatchApprovals` accepted; one `Approvals` follows, then one per change.
+    ApprovalsSubscribed,
+    /// Pushed WITHOUT a request after `WatchApprovals`: the latest view (watch, no backlog).
+    Approvals(ApprovalsView),
+    /// Answer to `AnswerApproval`.
+    ApprovalAnswered(ApprovalOutcome),
+    /// Answer to `ListVocabulary` (v11). Boxed: it can be large.
     VocabularyList(Box<VocabularyList>),
     /// Answer to `AddVocabularyTerm` / `AddVocabularyRule`: the row as the gateway keeps it.
     VocabularyAdded(Box<VocabularyEntry>),
@@ -729,10 +743,162 @@ pub enum IpcResponse {
 /// demand (`Listen`, `StopListening`, `ConversationView::listen`); 9 = the account in the
 /// status (`StatusReport::account`), the orchestrator (`StatusReport::orchestrator`,
 /// `ServiceState::Reconnecting`) and the home's state for administrators (`WatchSystemState`,
-/// `SystemStateWatch`, `SystemState`); 10 = the person's speech vocabulary (`ListVocabulary`,
-/// `AddVocabularyTerm`, `AddVocabularyRule`, `DeleteVocabulary` and their answers) and
-/// what the gateway learned of it (`ConversationView::learned`).
-pub const IPC_VERSION: u32 = 10;
+/// `SystemStateWatch`, `SystemState`); 10 = the approvals (`WatchApprovals`, `AnswerApproval`,
+/// `ApprovalsSubscribed`, `Approvals`, `ApprovalAnswered`); 11 = the person's speech vocabulary
+/// (`ListVocabulary`, `AddVocabularyTerm`, `AddVocabularyRule`, `DeleteVocabulary` and their
+/// answers) and what the gateway learned of it (`ConversationView::learned`).
+pub const IPC_VERSION: u32 = 11;
+
+// ---- approvals (IPC v10, gateway §20) ---------------------------------------------------
+//
+// The commands OpenClaw asks to run: user content. `Debug` prints sizes, never `title`,
+// `summary` or `by`.
+
+/// Most approvals in the view: the gateway keeps at most 64 pending (fogar-core `queues::APPROVALS`).
+pub const APPROVALS_MAX: usize = 64;
+/// Longest `ApprovalView::title` the core keeps (UTF-8 bytes): the gateway's 120 characters at 4
+/// bytes each, so only a gateway breaking its own limit is cut.
+pub const APPROVAL_TITLE_MAX_BYTES: usize = 480;
+/// Longest `ApprovalView::summary` the core keeps (UTF-8 bytes): the gateway's 500 characters.
+pub const APPROVAL_SUMMARY_MAX_BYTES: usize = 2000;
+// Frame budget: `APPROVALS_MAX` items at these caps (~160 KB of text, more once JSON-escaped)
+// do NOT fit one `MAX_FRAME_BYTES` frame; 64 ASCII items at the gateway's 120 + 500 characters
+// with 64-byte ids do (~57 KB, tested in fogar-host `ipc_wire`). The wire encoder therefore
+// guarantees the fit: it drops resolved items first, then halves the longest title or summary,
+// appends «…» and sets that item's `ApprovalView::cut`; a pending item goes only when nothing
+// else is left to cut. `cut` is the signal, not the «…»: a trailing «…» may also be the
+// gateway's own cut (`clean_display`) or genuine text. The app must not offer «Aprobar» for an
+// `exec` whose `cut` is true or whose summary ends in «…» (the whole command is in OpenClaw's
+// Control UI).
+
+/// `approval_requested.kind`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum ApprovalKind {
+    /// A command on OpenClaw's machine (`summary` is the command).
+    Exec,
+    Plugin,
+    /// A kind this agent does not know.
+    #[default]
+    Other,
+}
+
+/// `approval_requested.risk`. Only an administrator (`ApprovalsView::can_approve_high`) may
+/// approve `High`; an unknown risk is `High`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum ApprovalRisk {
+    Normal,
+    #[default]
+    High,
+}
+
+/// How an approval was closed (`approval_resolved.decision`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ApprovalDecision {
+    Approved,
+    Denied,
+    /// OpenClaw's deadline passed (the gateway says so; no timer here).
+    Expired,
+    /// Settled another way (OpenClaw's Control UI), or a decision this agent does not know.
+    Resolved,
+}
+
+/// A closed approval, kept briefly so the app can say «Aprobado por …».
+#[derive(Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ApprovalResolution {
+    pub decision: ApprovalDecision,
+    /// Who answered as the gateway names them: a person, a household device, or `"OpenClaw"`
+    /// when approved there; `None` for a deny or expiry in OpenClaw, or the machine.
+    pub by: Option<String>,
+}
+
+impl ApprovalResolution {
+    pub fn new(decision: ApprovalDecision, by: Option<String>) -> Self {
+        Self { decision, by }
+    }
+}
+
+impl std::fmt::Debug for ApprovalResolution {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ApprovalResolution")
+            .field("decision", &self.decision)
+            .field("by_bytes", &self.by.as_ref().map(String::len))
+            .finish()
+    }
+}
+
+/// One approval. Built by the core; fields are public so it can fill a `default()` value.
+/// `title` and `summary` are plain text (render as text, never markup).
+#[derive(Clone, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub struct ApprovalView {
+    /// The gateway's id: what `AnswerApproval` names.
+    pub id: String,
+    pub conversation: String,
+    pub kind: ApprovalKind,
+    /// ≤ `APPROVAL_TITLE_MAX_BYTES`.
+    pub title: String,
+    /// ≤ `APPROVAL_SUMMARY_MAX_BYTES`.
+    pub summary: String,
+    pub risk: ApprovalRisk,
+    /// As the gateway sent it (ISO 8601); `None` when it did not.
+    pub expires_at: Option<String>,
+    /// `None` while pending.
+    pub resolved: Option<ApprovalResolution>,
+    /// `title` or `summary` is not exactly what the gateway sent: cut or escaped at ingest by
+    /// the core (a gateway past its own limits, or hidden characters shown as `<U+XXXX>`), or
+    /// cut by fogar-host's wire encoder to fit one frame. Never approve an `exec` shown cut.
+    pub cut: bool,
+}
+
+impl std::fmt::Debug for ApprovalView {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ApprovalView")
+            .field("id", &self.id)
+            .field("conversation", &self.conversation)
+            .field("kind", &self.kind)
+            .field("title_bytes", &self.title.len())
+            .field("summary_bytes", &self.summary.len())
+            .field("risk", &self.risk)
+            .field("expires_at", &self.expires_at)
+            .field("resolved", &self.resolved)
+            .field("cut", &self.cut)
+            .finish()
+    }
+}
+
+/// The approvals as the app draws them, oldest first, ≤ `APPROVALS_MAX` items.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub struct ApprovalsView {
+    pub items: Vec<ApprovalView>,
+    /// The account may approve high-risk ones (`/auth/me`: admin or owner with `home:admin`);
+    /// `None` = not known yet.
+    pub can_approve_high: Option<bool>,
+}
+
+/// What came of an `AnswerApproval`. One sentence each in the app.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ApprovalOutcome {
+    /// Answered in OpenClaw (`200`).
+    Done,
+    /// Someone else, OpenClaw or the expiry answered first (`409 already_resolved`).
+    AlreadyResolved,
+    /// It no longer exists or is not visible (`404 approval_not_found`).
+    Gone,
+    /// This account may not answer it (`403 missing_scope`: a high-risk one needs an
+    /// administrator).
+    Forbidden,
+    /// Not answered, still pending: try again (`503 audit_unavailable` or
+    /// `orchestrator_unavailable`).
+    Retry,
+    /// No link, no answer in time, or the agent could not ask.
+    NotReady,
+}
 
 /// Why a v7 action was not done. One sentence each in the UI.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1119,7 +1285,7 @@ pub struct ConversationView {
     pub older_from: Option<String>,
     /// The reply being listened to (v8), in any conversation (not only `id`); `None` = none.
     pub listen: Option<ListenView>,
-    /// What the gateway last learned of the person's vocabulary (v10); `None` = nothing yet.
+    /// What the gateway last learned of the person's vocabulary (v11); `None` = nothing yet.
     pub learned: Option<Box<LearnedView>>,
 }
 

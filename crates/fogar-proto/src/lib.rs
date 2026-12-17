@@ -19,6 +19,7 @@ extern crate alloc;
 extern crate std;
 
 pub mod account;
+pub mod approvals;
 pub mod audio;
 pub mod client;
 pub mod close;

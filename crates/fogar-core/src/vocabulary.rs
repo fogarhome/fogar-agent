@@ -1,4 +1,4 @@
-//! The person's speech vocabulary, for the app (IPC v10): the REST call behind each request, how
+//! The person's speech vocabulary, for the app (IPC v11): the REST call behind each request, how
 //! the gateway's answer reads back (`vocabulary_routes.py` statuses and codes) and what a
 //! `vocabulary_learned` event becomes in the view. Pure: no I/O, no time.
 //!

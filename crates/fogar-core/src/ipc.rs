@@ -36,9 +36,9 @@ use fogar_ports::{
     clock::Clock,
     gateway_http::GatewayHttp,
     ipc::{
-        ActionRefusal, CaptureGesture, CaptureRefusal, IPC_VERSION, IpcConn, IpcError, IpcRequest,
-        IpcResponse, IpcServer, LoginForm, PeerCheck, SEND_TEXT_MAX_BYTES, ServiceState,
-        StatusReport, SystemStateError, SystemStateUpdate, TextRefusal,
+        ActionRefusal, ApprovalOutcome, CaptureGesture, CaptureRefusal, IPC_VERSION, IpcConn,
+        IpcError, IpcRequest, IpcResponse, IpcServer, LoginForm, PeerCheck, SEND_TEXT_MAX_BYTES,
+        ServiceState, StatusReport, SystemStateError, SystemStateUpdate, TextRefusal,
     },
     tailnet::TailnetPeers,
 };
@@ -309,6 +309,9 @@ async fn serve<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers>(mut c: Con
     let mut list = c.health.list.clone();
     let mut engine_status = c.health.status.clone();
     let mut system = c.health.system.clone();
+    let mut approvals = c.health.approvals.clone();
+    // This connection watches the approvals tray (v10).
+    let mut approvals_watch = false;
     // Sending half of this connection's watch of the home's state (v9): dropping it (off, the
     // connection closes, a `Forbidden` read) takes this connection out of the reads.
     let mut system_owner: Option<oneshot::Sender<Infallible>> = None;
@@ -336,7 +339,7 @@ async fn serve<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers>(mut c: Con
                 () = c.cancel.cancelled() => return,
                 // Requests BEFORE pushes (review M2): a dense token stream must never starve a
                 // CancelTurn/SendText on a subscribed connection.
-                r = recv_within(&*c.clock, &mut c.conn, (!subscribed && !conv_subscribed && !list_subscribed).then_some(c.limits.idle_timeout)) => match r {
+                r = recv_within(&*c.clock, &mut c.conn, (!subscribed && !conv_subscribed && !list_subscribed && !approvals_watch).then_some(c.limits.idle_timeout)) => match r {
                     Some(Ok(Some(req))) => req,
                     // Idle, peer gone or a bad frame: close the connection (dropping it).
                     None | Some(Ok(None) | Err(_)) => return,
@@ -410,6 +413,17 @@ async fn serve<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers>(mut c: Con
                     }
                     continue;
                 }
+                // The approvals tray, while this connection watches it.
+                r = approvals.changed(), if approvals_watch => {
+                    if r.is_err() {
+                        return;
+                    }
+                    let latest = approvals.borrow_and_update().clone();
+                    if !c.send(IpcResponse::Approvals(latest)).await {
+                        return;
+                    }
+                    continue;
+                }
                 // The list (its own watch: tokens never wake this branch).
                 r = list.changed(), if list_subscribed => {
                     if r.is_err() {
@@ -436,6 +450,7 @@ async fn serve<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers>(mut c: Con
                 }
                 if !version_ok {
                     system_owner = None;
+                    approvals_watch = false;
                 }
                 IpcResponse::Hello {
                     version: IPC_VERSION,
@@ -471,6 +486,8 @@ async fn serve<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers>(mut c: Con
             | IpcRequest::Listen { .. }
             | IpcRequest::StopListening
             | IpcRequest::WatchSystemState { .. }
+            | IpcRequest::WatchApprovals
+            | IpcRequest::AnswerApproval { .. }
             | IpcRequest::ListVocabulary { .. }
             | IpcRequest::AddVocabularyTerm { .. }
             | IpcRequest::AddVocabularyRule { .. }
@@ -736,6 +753,25 @@ async fn serve<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers>(mut c: Con
             IpcRequest::CaptureEnd { .. } => IpcResponse::Refused {
                 reason: "no take on this connection",
             },
+            IpcRequest::WatchApprovals => {
+                if !c.send(IpcResponse::ApprovalsSubscribed).await {
+                    return;
+                }
+                approvals_watch = true;
+                IpcResponse::Approvals(approvals.borrow_and_update().clone())
+            }
+            // Answered after the gateway did (or `NotReady` when the engine could not in time).
+            IpcRequest::AnswerApproval { id, approve } => {
+                let within = c.limits.rest_wait;
+                let answer = c
+                    .ask_within(within, |reply| Command::AnswerApproval {
+                        id,
+                        approve,
+                        reply,
+                    })
+                    .await;
+                IpcResponse::ApprovalAnswered(answer.unwrap_or(ApprovalOutcome::NotReady))
+            }
             IpcRequest::RequestMicPermission => {
                 let within = c.limits.permission_wait;
                 match c.ask_within(within, Command::RequestMicPermission).await {
