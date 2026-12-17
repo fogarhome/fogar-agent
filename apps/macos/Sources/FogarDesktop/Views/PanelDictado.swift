@@ -61,7 +61,15 @@ private struct OndaDictado: View {
             .background(Capsule().fill(Color.piedraAlta))
             .overlay(Capsule().strokeBorder(Color.hilo))
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel(modo == .manosLibres ? "Dictando, manos libres" : "Dictando")
+            .accessibilityLabel(Self.etiqueta(modo))
+        }
+    }
+
+    private static func etiqueta(_ modo: GestoDictado.Modo) -> String {
+        switch modo {
+        case .mantener: "Dictando mientras mantienes 🌐"
+        case .auto: "Dictando, termina al callarte"
+        case .manosLibres: "Dictando, manos libres"
         }
     }
 }
@@ -72,7 +80,8 @@ private struct Barras: View {
     private let n = 9
 
     var body: some View {
-        TimelineView(.animation(paused: !animadas)) { ctx in
+        // 30 fps is plenty for a wave; a hands-free take can last minutes on a 120 Hz screen.
+        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !animadas)) { ctx in
             let t = ctx.date.timeIntervalSinceReferenceDate
             HStack(spacing: 3) {
                 ForEach(0..<n, id: \.self) { i in

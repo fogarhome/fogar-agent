@@ -16,7 +16,7 @@ struct FogarDesktopApp: App {
     @State private var servicio = ServicioAgente()
     @AppStorage("apariencia") private var apariencia = Apariencia.sistema
     /// The 🌐 Fn key and its panel (S10; a trial, off by default).
-    @State private var dictado = DictadoSistema()
+    @State private var dictado: DictadoSistema
 
     init() {
         Tipo.registrar()
@@ -28,6 +28,10 @@ struct FogarDesktopApp: App {
         let conv = Conversacion(link: c)
         // ⌘. (and Esc / Return in a take) handled by the app itself, not by a button (#33).
         conv.escucharTeclado()
+        // Started here, not from a view: a hidden menu bar item must not leave the key deaf.
+        let d = DictadoSistema()
+        d.arrancar()
+        _dictado = State(initialValue: d)
         _conversacion = State(initialValue: conv)
     }
 
@@ -57,7 +61,6 @@ struct FogarDesktopApp: App {
                 .onChange(of: link.state.status != nil) { _, vivo in if vivo { conversacion.link.retryNow() } }
                 // First launch: register the agent with launchd; then keep its state current.
                 .task { await servicio.arrancar() }
-                .task { dictado.arrancar() }
         }
         .menuBarExtraStyle(.window)
     }
