@@ -684,8 +684,9 @@ pub struct ApprovalView {
     pub expires_at: Option<String>,
     /// `None` while pending.
     pub resolved: Option<ApprovalResolution>,
-    /// The wire encoder cut `title` or `summary` to fit one frame (set only by fogar-host's
-    /// encoder; the core builds it `false`). Never approve an `exec` shown cut.
+    /// `title` or `summary` is not exactly what the gateway sent: cut or escaped at ingest by
+    /// the core (a gateway past its own limits, or hidden characters shown as `<U+XXXX>`), or
+    /// cut by fogar-host's wire encoder to fit one frame. Never approve an `exec` shown cut.
     pub cut: bool,
 }
 

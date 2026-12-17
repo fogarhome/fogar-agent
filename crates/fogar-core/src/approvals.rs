@@ -7,6 +7,10 @@
 //!   gateway's in-memory UUIDs and all change after it restarts.
 //! - An event without a usable id (empty, or not a [`PathId`]) is dropped: it could never be
 //!   answered. Text is cut at ingest (`APPROVAL_TITLE_MAX_BYTES`, `APPROVAL_SUMMARY_MAX_BYTES`).
+//! - The `summary` (an `exec`'s command) never hides anything: control, bidi and invisible
+//!   characters other than line breaks and tabs are shown escaped (`<U+202E>`), never dropped,
+//!   and such a summary, like one cut at ingest, is marked `cut` (the app then offers no
+//!   «Aprobar» for an `exec`). `title` and `by` are cleaned like a conversation title.
 //! - Full (`queues::APPROVALS`): a held resolved one goes first, otherwise the newest is refused
 //!   (the engine counts it and reads again on the next resync). The most urgent never goes.
 //! - No expiry timer: the gateway sends `approval_resolved` `expired` itself. The only timer is
@@ -21,8 +25,8 @@ use fogar_ports::{
         ApprovalResolution, ApprovalRisk, ApprovalView,
     },
 };
-use fogar_proto::events::{self as ev, ApprovalEv};
-use std::time::Duration;
+use fogar_proto::events::{self as ev, ApprovalEv, Event};
+use std::{fmt::Write as _, time::Duration};
 
 /// How long a closed approval stays in the tray (its card shows who answered).
 pub(crate) const RESOLVED_HOLD: Duration = Duration::from_secs(8);
@@ -38,8 +42,6 @@ struct Item {
 pub(crate) enum Added {
     Changed,
     Same,
-    /// Unusable id: dropped.
-    Ignored,
     /// The tray is full of pending ones: refused.
     Full,
 }
@@ -59,6 +61,54 @@ pub(crate) fn decision(d: ev::ApprovalDecision) -> ApprovalDecision {
     }
 }
 
+/// An `approval_*` event in the form the tray keeps (already cut and escaped), so the replay
+/// buffer never holds raw gateway text.
+#[derive(Clone)]
+pub(crate) enum Change {
+    Requested(ApprovalView),
+    Resolved {
+        id: String,
+        decision: ApprovalDecision,
+        by: Option<String>,
+    },
+}
+
+/// `None` for anything that is not a usable `approval_*` event.
+pub(crate) fn change(e: Event) -> Option<Change> {
+    match e {
+        Event::ApprovalRequested(a) => view(a).map(Change::Requested),
+        Event::ApprovalResolved(r) => {
+            PathId::new(&r.id)?;
+            Some(Change::Resolved {
+                id: r.id,
+                decision: decision(r.decision),
+                by: r
+                    .by
+                    .map(|b| conversation::clean(&b, conversation::ID_MAX_BYTES)),
+            })
+        }
+        _ => None,
+    }
+}
+
+/// `s` with every control, bidi or invisible character but `\n` and `\t` written out as
+/// `<U+XXXX>`; `true` when there was one.
+fn escaped(s: &str) -> (String, bool) {
+    let hidden = |c: char| crate::discovery::spoofing(c) && !matches!(c, '\n' | '\t');
+    if !s.chars().any(hidden) {
+        return (s.to_owned(), false);
+    }
+    let mut out = String::with_capacity(s.len() + 16);
+    for c in s.chars() {
+        if hidden(c) {
+            let _ = write!(out, "<U+{:04X}>", u32::from(c));
+        } else {
+            out.push(c);
+        }
+    }
+    (out, true)
+}
+
 /// The view of one `approval_requested`; `None` when its id could never be answered.
 fn view(e: ApprovalEv) -> Option<ApprovalView> {
     PathId::new(&e.id)?;
@@ -73,8 +123,10 @@ fn view(e: ApprovalEv) -> Option<ApprovalView> {
         ev::ApprovalRisk::Normal => ApprovalRisk::Normal,
         ev::ApprovalRisk::High => ApprovalRisk::High,
     };
-    v.title = conversation::cut(&e.title, APPROVAL_TITLE_MAX_BYTES).to_owned();
-    v.summary = conversation::cut(&e.summary, APPROVAL_SUMMARY_MAX_BYTES).to_owned();
+    v.title = conversation::clean(&e.title, APPROVAL_TITLE_MAX_BYTES);
+    let (summary, hidden) = escaped(&e.summary);
+    v.summary = conversation::cut(&summary, APPROVAL_SUMMARY_MAX_BYTES).to_owned();
+    v.cut = hidden || v.summary.len() < summary.len() || v.title.len() < e.title.len();
     v.expires_at = e
         .expires_at
         .as_deref()
@@ -94,11 +146,8 @@ impl Tray {
             .is_some_and(|p| self.items[p].drop_at.is_none())
     }
 
-    /// `approval_requested`.
-    pub(crate) fn request(&mut self, e: ApprovalEv) -> Added {
-        let Some(v) = view(e) else {
-            return Added::Ignored;
-        };
+    /// `approval_requested` (see [`change`]).
+    pub(crate) fn request(&mut self, v: ApprovalView) -> Added {
         if let Some(p) = self.pos(&v.id) {
             let it = &mut self.items[p];
             if it.view == v && it.drop_at.is_none() {
@@ -138,7 +187,7 @@ impl Tray {
         let Some(p) = self.pos(id) else {
             return false;
         };
-        let by = by.map(|b| conversation::bounded(b).to_owned());
+        let by = by.map(str::to_owned);
         let it = &mut self.items[p];
         let r = match (&it.view.resolved, it.drop_at) {
             (Some(old), Some(_)) if by.is_none() => old.clone(),

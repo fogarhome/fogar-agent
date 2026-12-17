@@ -56,7 +56,7 @@
 //! (`playback.rs`), the single output point.
 
 use crate::{
-    approvals::{self, Added, Tray},
+    approvals::{self, Added, Change, Tray},
     capture::{CaptureGate, Cut, GateEvent, Owner, Readiness, Reply, Start},
     config::Config,
     conversation::{self, Chat, Effect, HISTORY_LIMIT},
@@ -493,9 +493,12 @@ struct State {
     /// One `GET /approvals` at a time; one asked meanwhile runs after it.
     appr_in_flight: bool,
     appr_again: bool,
-    /// The `approval_*` events that came while a read was in flight, replayed on top of it
-    /// (`queues::APPROVALS_REPLAY`; past it the read is simply done again).
-    appr_replay: Vec<Event>,
+    /// The `approval_*` events that came while a read was in flight, already cut, replayed on
+    /// top of it (`queues::APPROVALS_REPLAY`; past it the read is simply done again).
+    appr_replay: Vec<Change>,
+    /// One delayed retry per fresh link of a failed `GET /approvals` (a restarted gateway's
+    /// forgotten ids must not stay pending until some later resync).
+    appr_retry: Retry,
     /// `GET /approvals` answered 404 (a gateway before 5.16): only live events until the next
     /// fresh link.
     appr_unsupported: bool,
@@ -604,13 +607,17 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
             appr_in_flight: false,
             appr_again: false,
             appr_replay: Vec::new(),
+            appr_retry: Retry::Unused,
             appr_unsupported: false,
         };
         self.refresh_mic(&st);
         // No IPC (or it stopped): the closed channel must not turn the branch into a hot loop.
         let mut cmds_open = true;
         loop {
-            let retry_at = min_opt(st.me_retry.at(), st.agents_retry.at());
+            let retry_at = min_opt(
+                min_opt(st.me_retry.at(), st.agents_retry.at()),
+                st.appr_retry.at(),
+            );
             let wake_at = min_opt(
                 min_opt(
                     min_opt(st.list_at, st.reopen_at),
@@ -951,58 +958,63 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
     }
 
     /// An `approval_*` event: straight into the tray (never the conversation store: there it
-    /// could be buffered, cut or dropped by an open in progress). While a read is in flight it is
-    /// also kept, to be replayed on top of the read.
+    /// could be buffered, cut or dropped by an open in progress). While a read is in flight its
+    /// cut form is also kept, to be replayed on top of the read.
     fn on_approval(&self, st: &mut State, ev: Event) {
+        let Some(ch) = approvals::change(ev) else {
+            return;
+        };
         if st.appr_in_flight {
             if st.appr_replay.len() < queues::APPROVALS_REPLAY {
-                st.appr_replay.push(ev.clone());
+                st.appr_replay.push(ch.clone());
             } else {
                 st.appr_again = true;
             }
         }
-        if self.apply_approval(st, ev) {
+        if self.apply_approval(st, ch, true) {
             self.publish_approvals(st);
         }
     }
 
-    fn apply_approval(&self, st: &mut State, ev: Event) -> bool {
-        match ev {
-            Event::ApprovalRequested(a) => match st.tray.request(a) {
+    /// `live`: counted when refused (a replay was counted when it came).
+    fn apply_approval(&self, st: &mut State, ch: Change, live: bool) -> bool {
+        match ch {
+            Change::Requested(v) => match st.tray.request(v) {
                 Added::Changed => true,
-                Added::Same | Added::Ignored => false,
+                Added::Same => false,
                 Added::Full => {
-                    Stats::inc(&self.stats.approvals_refused_full);
+                    if live {
+                        Stats::inc(&self.stats.approvals_refused_full);
+                    }
                     false
                 }
             },
-            Event::ApprovalResolved(r) => st.tray.resolve(
-                &r.id,
-                approvals::decision(r.decision),
-                r.by.as_deref(),
-                self.clock.now(),
-            ),
-            _ => false,
+            Change::Resolved { id, decision, by } => {
+                st.tray
+                    .resolve(&id, decision, by.as_deref(), self.clock.now())
+            }
         }
     }
 
-    /// A `GET /approvals` ended (`reply` only when 2xx).
-    fn on_approvals_read(&self, st: &mut State, status: Option<u16>, reply: Option<&HttpReply>) {
+    /// A `GET /approvals` ended (`reply` whatever its status; `None`: no answer).
+    fn on_approvals_read(&self, st: &mut State, reply: Option<&HttpReply>) {
         st.appr_in_flight = false;
         let replay = std::mem::take(&mut st.appr_replay);
         let mut changed = false;
-        match reply.and_then(|r| decode_approvals(&r.body)) {
+        let ok = reply.filter(|r| (200..300).contains(&r.status));
+        match ok.and_then(|r| decode_approvals(&r.body)) {
             Some(list) => changed |= st.tray.replace(list),
-            // A gateway before 5.16: live events only, not asked again on this link.
-            None if status == Some(404) => {
+            // A gateway before 5.16 (its own JSON 404, not a proxy's page): live events only,
+            // not asked again on this link.
+            None if reply.is_some_and(|r| r.status == 404 && decode::<ApiError>(r).is_some()) => {
                 st.appr_unsupported = true;
                 st.appr_again = false;
             }
-            // Kept as it was; the next resync reads again.
-            None => {}
+            // Kept as it was: once more a little later (once per fresh link), then on resync.
+            None => st.appr_retry.failed(self.clock.now()),
         }
-        for ev in replay {
-            changed |= self.apply_approval(st, ev);
+        for ch in replay {
+            changed |= self.apply_approval(st, ch, false);
         }
         if changed {
             self.publish_approvals(st);
@@ -1065,7 +1077,10 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
                 ApprovalOutcome::AlreadyResolved,
                 st.tray.resolve(id, ApprovalDecision::Resolved, None, now),
             ),
-            Some(404) => (ApprovalOutcome::Gone, st.tray.remove(id)),
+            // Only the gateway's own «not found» removes it (a proxy's 404 says nothing).
+            Some(404) if reply.and_then(detail).as_deref() == Some("approval_not_found") => {
+                (ApprovalOutcome::Gone, st.tray.remove(id))
+            }
             Some(403) => (ApprovalOutcome::Forbidden, false),
             Some(503) => (ApprovalOutcome::Retry, false),
             // 401: the credential (the link signs out); 422: a body this agent should never
@@ -1332,6 +1347,9 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
         }
         if st.sys_at.is_some_and(|t| t.0 <= now.0) {
             self.read_system_state(st);
+        }
+        if st.appr_retry.due(now) {
+            self.read_approvals(st);
         }
         if st.tray.tick(now) {
             self.publish_approvals(st);
@@ -1881,6 +1899,7 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
                     st.appr_in_flight = false;
                     st.appr_again = false;
                     st.appr_replay.clear();
+                    st.appr_retry = Retry::Unused;
                     st.appr_unsupported = false;
                     st.list_in_flight = false;
                     st.me_in_flight = false;
@@ -1941,6 +1960,7 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
                 st.appr_in_flight = false;
                 st.appr_again = false;
                 st.appr_replay.clear();
+                st.appr_retry = Retry::Unused;
                 st.appr_unsupported = false;
                 st.list_in_flight = false;
                 st.list_again = false;
@@ -2091,8 +2111,7 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
             return;
         }
         if matches!(job, Job::Approvals) {
-            let status = reply.as_ref().map(|r| r.status);
-            self.on_approvals_read(st, status, reply.as_ref().filter(|_| ok));
+            self.on_approvals_read(st, reply.as_ref());
             return;
         }
         if matches!(job, Job::SystemState) {

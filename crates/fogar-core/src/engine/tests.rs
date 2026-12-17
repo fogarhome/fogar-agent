@@ -3171,3 +3171,120 @@ async fn a_sign_out_empties_the_tray() {
     assert_eq!(*a.approvals.borrow(), ApprovalsView::default());
     a.stop().await;
 }
+
+/// Security review F1/F3: an `exec` command never hides a character (bidi, zero-width, control)
+/// and is marked `cut` when escaped or cut; line breaks stay as they are; the title is cleaned.
+#[tokio::test(start_paused = true)]
+async fn hidden_characters_are_shown_escaped_and_marked() {
+    let routes = HttpRoutes::fogar();
+    EventsHub::new().install(&routes);
+    let budget = ByteBudget::new(1 << 20);
+    let a = alone(&routes);
+    a.in_tx.send(fresh_up()).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let json = r#"{"type":"approval_requested","id":"ap-1","conversation":"c-1","kind":"exec","title":"Ejecutar\u202e","summary":"rm -rf ~ #\u202eflesym\nls\u200b","risk":"high"}"#;
+    ev(&a, &budget, json).await;
+    let plain = r#"{"type":"approval_requested","id":"ap-2","conversation":"c-1","kind":"exec","title":"Ejecutar","summary":"ls -la\ncd /tmp","risk":"high"}"#;
+    ev(&a, &budget, plain).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let v = a.approvals.borrow();
+    assert_eq!(v.items[0].summary, "rm -rf ~ #<U+202E>flesym\nls<U+200B>");
+    assert_eq!(v.items[0].title, "Ejecutar");
+    assert!(v.items[0].cut, "escaped: never approved from the tray");
+    assert_eq!(v.items[1].summary, "ls -la\ncd /tmp");
+    assert!(!v.items[1].cut);
+    drop(v);
+    a.stop().await;
+}
+
+/// Code review M1: a failed read on a fresh link is tried once more, so a restarted gateway's
+/// forgotten ids do not stay pending until some later resync.
+#[tokio::test(start_paused = true)]
+async fn a_failed_read_is_tried_once_more() {
+    let routes = HttpRoutes::fogar();
+    EventsHub::new().install(&routes);
+    routes.set("GET", "/approvals", 200, listed(&["ap-old"]));
+    let a = alone(&routes);
+    a.in_tx.send(fresh_up()).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(tray(&a), ids(&[("ap-old", false)]));
+    // The gateway restarts: the fresh link's read fails, then works.
+    routes.set("GET", "/approvals", 503, r#"{"detail":"starting"}"#);
+    a.in_tx.send(fresh_up()).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(tray(&a), ids(&[("ap-old", false)]), "kept while unknown");
+    routes.set("GET", "/approvals", 200, listed(&["ap-new"]));
+    tokio::time::sleep(FETCH_RETRY_AFTER).await;
+    assert_eq!(tray(&a), ids(&[("ap-new", false)]));
+    assert_eq!(approval_reads(&routes), 3);
+    // A proxy's 404 page is a failure, not an old gateway.
+    routes.set("GET", "/approvals", 404, "<html>not found</html>");
+    a.in_tx.send(fresh_up()).await.unwrap();
+    tokio::time::sleep(FETCH_RETRY_AFTER + Duration::from_secs(1)).await;
+    assert_eq!(
+        approval_reads(&routes),
+        5,
+        "tried again: not marked unsupported"
+    );
+    a.stop().await;
+}
+
+const ADMIN_ME: &str = r#"{"user":{"id":"u","username":"s","display_name":"S","role":"owner"},"scopes":["conversations:read","conversations:write","home:admin"]}"#;
+
+/// An administrator may approve high-risk ones (interface only); another account's fresh link
+/// empties the tray.
+#[tokio::test(start_paused = true)]
+async fn an_admin_may_approve_high_and_another_account_starts_empty() {
+    let routes = HttpRoutes::fogar();
+    EventsHub::new().install(&routes);
+    routes.set("GET", "/approvals", 200, listed(&["ap-1"]));
+    routes.set("GET", "/auth/me", 200, ADMIN_ME);
+    let a = alone(&routes);
+    a.in_tx.send(fresh_up()).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(a.approvals.borrow().can_approve_high, Some(true));
+    assert_eq!(tray(&a).len(), 1);
+    // Another account (its read fails, so nothing of the first one may show).
+    routes.set("GET", "/approvals", 500, "{}");
+    a.in_tx
+        .send(Inbound::Up {
+            api: Api {
+                addr: GatewayAddr::parse(GW).unwrap(),
+                token: "otro".to_owned().into(),
+                client_id: "dev-mac".into(),
+            },
+            resumed: false,
+        })
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(tray(&a).is_empty(), "nothing of the other account");
+    a.stop().await;
+}
+
+/// Each refused one is counted once, even when it is replayed on top of a read.
+#[tokio::test(start_paused = true)]
+async fn a_refused_one_is_counted_once() {
+    let routes = HttpRoutes::fogar();
+    EventsHub::new().install(&routes);
+    let budget = ByteBudget::new(1 << 20);
+    let full: Vec<String> = (0..queues::APPROVALS).map(|n| format!("ap-{n}")).collect();
+    let full: Vec<&str> = full.iter().map(String::as_str).collect();
+    routes.set_delayed(
+        "GET",
+        "/approvals",
+        200,
+        listed(&full),
+        Duration::from_secs(2),
+    );
+    let a = alone(&routes);
+    a.in_tx.send(fresh_up()).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(tray(&a).len(), queues::APPROVALS);
+    a.in_tx.send(Inbound::Resync).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    ev(&a, &budget, &requested("ap-extra", "c-1", "normal")).await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(a.stats.snapshot().approvals_refused_full, 1);
+    a.stop().await;
+}
