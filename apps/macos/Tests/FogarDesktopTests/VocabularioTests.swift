@@ -136,13 +136,16 @@ extension Result {
         #expect(borrados(registro).count == 2, "nothing left to undo")
     }
 
-    /// A refusal keeps the notice, says why, and trying again deletes what is left (a row already
-    /// gone is quiet, so repeating is safe).
+    /// A partial failure (the word goes, the rule is refused) keeps the notice, says why, and trying
+    /// again goes through the whole snapshot (a row already gone is quiet, so repeating is safe).
     @Test func deshacerRechazadoSeVuelveAIntentar() async throws {
         let registro = Registro()
         let aprendido = WireLearned(seq: 2, entries: [palabraDe(7, "main"), reglaDe(9, "mina", "main")])
         let agent = try FakeAgent(agenteVocabulario(registro, inicial: vista(aprendido: aprendido)) { req in
-            if case .deleteVocabulary = req, registro.cuantos(req) == 1 { return rechazoVocabulario(.tooManyWrites) }
+            // The first delete of the rule is refused; the word's goes through every time.
+            if case .deleteVocabulary(let d) = req, d.kind == .rule, registro.cuantos(req) == 1 {
+                return rechazoVocabulario(.tooManyWrites)
+            }
             return .vocabularyDeleted
         })
         let (link, _) = try await conectar(agent)
@@ -150,11 +153,13 @@ extension Result {
         let voc = Vocabulario(link: link)
         #expect(await esperar { voc.aprendido != nil })
         await voc.deshacer()
-        #expect(borrados(registro).count == 1, "it stops at the first refusal")
+        #expect(borrados(registro) == [.deleteVocabulary(WireDeleteVocabulary(kind: .term, id: 7)),
+                                       .deleteVocabulary(WireDeleteVocabulary(kind: .rule, id: 9))],
+                "the word went, the rule was refused, and it stops there")
         #expect(voc.errorDeshacer?.seq == 2 && voc.errorDeshacer?.texto == "No se pudo deshacer. Espera un momento.")
         #expect(voc.deshechaSeq == nil && voc.aprendido?.seq == 2, "the notice stays")
         await voc.deshacer()
-        #expect(borrados(registro).count == 3)
+        #expect(borrados(registro).count == 4, "the word again (already gone, quiet) and the rule, now accepted")
         #expect(voc.deshechaSeq == 2 && voc.errorDeshacer == nil)
     }
 
