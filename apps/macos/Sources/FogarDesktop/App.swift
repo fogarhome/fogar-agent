@@ -15,6 +15,8 @@ struct FogarDesktopApp: App {
     /// The agent's LaunchAgent (registered once at first launch; S2 PR 6).
     @State private var servicio = ServicioAgente()
     @AppStorage("apariencia") private var apariencia = Apariencia.sistema
+    /// The 🌐 Fn key and its panel (S10; a trial, off by default).
+    @State private var dictado = DictadoSistema()
 
     init() {
         Tipo.registrar()
@@ -55,6 +57,7 @@ struct FogarDesktopApp: App {
                 .onChange(of: link.state.status != nil) { _, vivo in if vivo { conversacion.link.retryNow() } }
                 // First launch: register the agent with launchd; then keep its state current.
                 .task { await servicio.arrancar() }
+                .task { dictado.arrancar() }
         }
         .menuBarExtraStyle(.window)
     }
