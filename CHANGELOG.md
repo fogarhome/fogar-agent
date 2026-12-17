@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.3.0](https://github.com/fogarhome/fogar-agent/compare/v1.2.0...v1.3.0) (2026-12-17)
+
+### Features
+
+* **macos:** S10 · gestos de la tecla de dictado ([#88](https://github.com/fogarhome/fogar-agent/issues/88)) ([e71384f](https://github.com/fogarhome/fogar-agent/commit/e71384fabd10414f273a558ea7651d81edcd52aa)), references [#87](https://github.com/fogarhome/fogar-agent/issues/87)
+* **macos:** S10 gestos de la tecla de dictado (mantener, una pulsación, dos) ([69011e9](https://github.com/fogarhome/fogar-agent/commit/69011e99630a1295acce5625b1a78a9ceca16140))
+
 ## [1.2.0](https://github.com/fogarhome/fogar-agent/compare/v1.1.0...v1.2.0) (2026-12-17)
 
 ### Features
