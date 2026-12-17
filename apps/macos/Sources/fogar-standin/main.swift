@@ -8,6 +8,7 @@
 //       [--mic granted|denied|not_determined|restricted] [--mic-deny] [--transcriber up|down|degraded]
 //       [--tts up|down] [--mic-prompt-secs N] [--no-mic]
 //       [--cuenta admin|miembro] [--openclaw up|reconnecting|down] [--casa ok|grande|caida|prohibido]
+//       [--permisos muchos]
 //
 // Never the real agent's socket: it refuses that path. The app trusts this unsigned stand-in only
 // in a debug build started with FOGAR_AGENT_UNSIGNED=1 (see the README).
@@ -44,6 +45,9 @@
 // `--casa` scripts the reads: `grande` too_large, `caida` unavailable, `prohibido` forbidden (the
 // watch stops). On stdin: `cuenta admin|miembro` (losing admin stops the watch with forbidden),
 // `openclaw <state>`, `casa <modo>`.
+// The approvals (IPC v10, signed app only): synthetic requests of every kind (normal, high risk,
+// a command cut by the agent, closed in OpenClaw, expired); the first expires 90 s after start.
+// `--permisos muchos`: the core's cap, 64 pending, one of them a command several KB long.
 import FogarStandinKit
 import FogarWire
 import Foundation
@@ -71,6 +75,7 @@ struct Options {
     var admin = true
     var openclaw = WireService.up
     var casa = "ok"
+    var muchosPermisos = false
 
     init(_ args: [String]) {
         var it = args.dropFirst().makeIterator()
@@ -94,6 +99,7 @@ struct Options {
             case "--cuenta": admin = (it.next() ?? "admin") == "admin"
             case "--openclaw": openclaw = WireService(rawValue: it.next() ?? "") ?? openclaw
             case "--casa": casa = it.next() ?? casa
+            case "--permisos": muchosPermisos = it.next() == "muchos"
             default: fail("unknown argument \(a)")
             }
         }
@@ -128,12 +134,16 @@ actor StandIn {
     private var vigias: [Int: FramedConnection] = [:]
     private var latido: Task<Void, Never>?
     private let arranque = Date()
+    /// The approvals tray (IPC v10, synthetic) and the connections that watch it.
+    private var permisos: PermisosSimulados
+    private var vigiasPermisos: [Int: FramedConnection] = [:]
 
     init(_ options: Options) {
         self.options = options
         admin = options.admin
         openclaw = options.openclaw
         casa = options.casa
+        permisos = PermisosSimulados(admin: options.admin, ahora: Date(), muchos: options.muchosPermisos)
         link = options.phase
         gateway = options.phase == "not_paired" ? nil : greenHouse
         sim = ConversacionSimulada(mic: options.mic, transcriber: options.transcriber, tts: options.tts,
@@ -223,8 +233,40 @@ actor StandIn {
         if vigias.count != antes { pararLatido(); await broadcast() } // OpenClaw leaves the status with the last watcher
     }
 
+    // MARK: The approvals (IPC v10)
+
+    /// `watch_approvals` from connection `id`: like the core, signed app only.
+    func vigilarPermisos(conexion id: Int, _ c: FramedConnection) -> WireResponse {
+        guard options.peer == .sameSigner, !options.old else { return soloAppFirmada }
+        vigiasPermisos[id] = c
+        return .approvalsSubscribed
+    }
+
+    func vistaPermisos() -> WireResponse { .approvals(permisos.vista) }
+
+    /// `answer_approval`: the gateway's rules, then the changed tray to every watcher.
+    func contestarPermiso(_ a: WireAnswerApproval) async -> WireResponse {
+        guard options.peer == .sameSigner, !options.old else { return soloAppFirmada }
+        let o = permisos.contestar(a.id, aprobar: a.approve)
+        await difundirPermisos()
+        return .approvalAnswered(WireApprovalAnswered(outcome: o))
+    }
+
+    /// The latest tray to every watcher (a slow one is dropped, like the core).
+    private func difundirPermisos() async {
+        let push = WireResponse.approvals(permisos.vista)
+        for (id, c) in vigiasPermisos {
+            do { try await withDeadline(.seconds(2)) { try await c.send(WireCodec.encode(push)) } } catch {
+                vigiasPermisos[id] = nil
+                c.cancel()
+            }
+        }
+    }
+
     private func cambiarAdmin(_ nuevo: Bool) async {
         admin = nuevo
+        permisos.admin = nuevo
+        await difundirPermisos()
         if !admin, !vigias.isEmpty {
             let push = WireResponse.systemState(WireSystemState(json: nil, error: .forbidden))
             for (_, c) in vigias { try? await withDeadline(.seconds(2)) { try await c.send(WireCodec.encode(push)) } }
@@ -358,7 +400,7 @@ actor StandIn {
              .withdraw, .loadOlder, .setNotifyDevice, .listen, .stopListening, .watchSystemState,
              .watchApprovals, .answerApproval:
             // Like the core: the conversation is strictly for the signed app (no dev opt-in).
-            // The approvals (v10) are not simulated yet: refused here too.
+            // The approvals (v10) are served by `serve` before this (signed app only).
             return .refused(WireRefused(reason: "needs the signed Fogar app"))
         }
     }
@@ -453,6 +495,7 @@ actor StandIn {
     func soltar(_ id: Int) async {
         conversacion[id] = nil
         listas[id] = nil
+        vigiasPermisos[id] = nil
         if vigias.removeValue(forKey: id) != nil { pararLatido(); await broadcast() }
         sim.conexionPerdida(id)
         await difundir()
@@ -653,6 +696,10 @@ func serve(_ c: FramedConnection, _ agent: StandIn) async {
             var conversacion = false
             if case .watchSystemState(let w) = request {
                 response = await agent.vigilar(w.on, conexion: id, c)
+            } else if case .watchApprovals = request {
+                response = await agent.vigilarPermisos(conexion: id, c)
+            } else if case .answerApproval(let a) = request {
+                response = await agent.contestarPermiso(a)
             } else if StandIn.esDeConversacion(request) {
                 response = await agent.conversar(request, conexion: id, suscrita: suscrita)
                 conversacion = true
@@ -663,6 +710,7 @@ func serve(_ c: FramedConnection, _ agent: StandIn) async {
             try await enviar(c, response)
             // Like the core: the first read soon after the watch starts.
             if case .systemStateWatch(let w) = response, w.on { await agent.empujarCasa() }
+            if case .approvalsSubscribed = response { try await enviar(c, await agent.vistaPermisos()) }
             if case .subscribe = request, case .subscribed = response {
                 await agent.subscribe(c)
                 try await enviar(c, WireResponse.event(await agent.status))

@@ -46,6 +46,9 @@ final class ConversationLink {
     /// unparsable body counts as `unavailable`; `forbidden` (the agent stopped the watch) drops it.
     private(set) var casa: EstadoSistema?
     private(set) var casaError: WireSystemStateError?
+    /// The approvals tray (IPC v10) as the agent last pushed it on this connection; `nil` while
+    /// not subscribed (no connection, or refused): never a stale count.
+    private(set) var permisos: WireApprovals?
     /// The latest watch turn taken (`nuevoTurnoCasa`).
     @ObservationIgnored private var turnoCasa = 0
     /// A watch is on (asked, not stopped): a read already on its way when the stop goes is dropped.
@@ -130,6 +133,10 @@ final class ConversationLink {
                 conexion = c
                 enlace = .viva
                 estuvoViva = true
+                // The approvals on this same connection (the agent caps connections at 4): asked
+                // after the handshake, whose loop takes no other frame; `approvals_subscribed`
+                // answers it like any request, and the pushes follow.
+                Task { _ = try? await pedir(.watchApprovals) }
                 backoff = .milliseconds(500)
                 defer { soltar(c) }
                 while !Task.isCancelled {
@@ -157,6 +164,8 @@ final class ConversationLink {
             vista = v
         case .conversations(let l):
             lista = l.conversations
+        case .approvals(let a):
+            permisos = a
         case .systemState(let s):
             guard vigilando else { break }
             if let json = s.json, let leido = EstadoSistema.leer(json) {
@@ -182,6 +191,7 @@ final class ConversationLink {
     private func soltar(_ c: FramedConnection) {
         c.cancel()
         if conexion === c { conexion = nil }
+        permisos = nil
         let fallidos = pendientes
         pendientes.removeAll()
         for (_, t) in plazos { t.cancel() }
@@ -307,7 +317,7 @@ final class ConversationLink {
             return try await withDeadline(plazo) {
                 while true {
                     switch try WireCodec.decodeResponseTolerante(await c.receive()) {
-                    case .event, .status, .conversation, .conversations, .systemState: continue // never the answer
+                    case .event, .status, .conversation, .conversations, .systemState, .approvals: continue // never the answer
                     case let answer: return answer
                     }
                 }
