@@ -46,10 +46,12 @@ final class Vocabulario {
     // MARK: The list
 
     private(set) var estado: Estado = .sinPedir
+    /// In the gateway's order (by row id, so a new row is last).
     private(set) var palabras: [WireVocabularyEntry] = []
     private(set) var reglas: [WireVocabularyEntry] = []
-    /// One sentence about the last add or delete that did not go through (cleared by the next one).
-    private(set) var aviso: String?
+    /// One sentence about the last delete that did not go through, and the list its row is in
+    /// (cleared by the next add or delete). A refused add is the sentence `anadirPalabra` returns.
+    private(set) var aviso: (kind: WireVocabularyKind, texto: String)?
     /// An add is on its way (one at a time), and the rows whose delete is.
     private(set) var anadiendo = false
     private(set) var borrando: Set<WireVocabularyEntry> = []
@@ -57,13 +59,22 @@ final class Vocabulario {
     // MARK: The notice
 
     /// The last notice the person is done with (undone, or its «Deshecho» shown): `seq` is shown
-    /// once. shortcut: compared by equality, so an agent restart that numbers a new notice with
-    /// this same `seq` stays hidden once; at most one notice, until the next event.
+    /// once. Forgotten when the view holds no notice (`avisoCambio`), so an agent restart that numbers
+    /// a new one from 1 again is not taken for it; at most one notice, until the next event.
     private(set) var descartada: Int?
     /// «Deshacer» is on its way, what went wrong with it (and for which notice), and the notice it undid.
     private(set) var deshaciendo = false
     private(set) var errorDeshacer: (seq: Int, texto: String)?
     private(set) var deshechaSeq: Int?
+    /// The notice «Deshacer» works on, and then the «Deshecho» that stays a moment: the agent drops
+    /// a notice from its view as soon as its last row is deleted, so it is kept here until `cerrar`.
+    private var retenida: Aprendido?
+
+    /// A read of both lists is on its way (it runs in a task of its own, so a view going away
+    /// does not cancel it), and whether another was asked meanwhile (and whether that one clears).
+    private var lectura: Task<Void, Never>?
+    private var otraVez = false
+    private var otraLimpia = false
 
     init(link: ConversationLink) {
         self.link = link
@@ -88,17 +99,34 @@ final class Vocabulario {
         return Aprendido(seq: l.seq, entradas: l.entries, texto: texto)
     }
 
-    /// The agent's `learned`, while connected (a stale view cannot be undone).
+    /// The agent's `learned`, while connected (a stale view cannot be undone); the notice being
+    /// undone (or just undone) while the view no longer holds it.
     var aprendido: Aprendido? {
         guard vivo else { return nil }
-        return Self.noticia(link.vista?.learned, descartada: descartada)
+        return Self.noticia(link.vista?.learned, descartada: descartada) ?? retenida
     }
 
-    /// Changes with every learned event (Ajustes reads the list again).
+    /// Changes with every learned event (Ajustes reads the list again); `nil`: the view holds none.
     var seqAprendido: Int? { link.vista?.learned?.seq }
 
     /// The notice is done with: it does not come back.
-    func cerrar(_ seq: Int) { descartada = seq }
+    func cerrar(_ seq: Int) {
+        if link.vista?.learned?.seq == seq { descartada = seq }
+        if retenida?.seq == seq { retenida = nil }
+        if deshechaSeq == seq { deshechaSeq = nil }
+    }
+
+    /// The view's notice changed (`seqAprendido`). `nil`: it holds none any more, so the next one is
+    /// new whatever its number. Another number: the notice kept for «Deshecho» is not on show again.
+    func avisoCambio(_ seq: Int?) {
+        if seq == nil {
+            descartada = nil
+            errorDeshacer = nil
+        } else if let r = retenida, r.seq != seq {
+            retenida = nil
+            if deshechaSeq == r.seq { deshechaSeq = nil }
+        }
+    }
 
     // MARK: Requests
 
@@ -120,27 +148,68 @@ final class Vocabulario {
         }
     }
 
-    /// Reads both lists again (what was shown is dropped first: it may be another account's).
-    func cargar() async {
-        guard estado != .cargando else { return }
-        estado = .cargando
-        palabras = []
-        reglas = []
-        aviso = nil
+    /// Reads both lists again. `limpiando`: what was shown is dropped first (it may be another
+    /// account's) and the list says «cargando»; otherwise (the gateway learned something) the rows
+    /// stay, and both lists are swapped for the new ones once both have answered. A read asked while
+    /// one is on its way is not dropped: it runs right after (clearing if either asked to).
+    func cargar(limpiando: Bool = true) async {
+        if let t = lectura {
+            otraVez = true
+            otraLimpia = otraLimpia || limpiando
+            await t.value
+            return
+        }
+        let t = Task {
+            var limpiar = limpiando
+            while true {
+                await leer(limpiando: limpiar)
+                guard otraVez else { break }
+                limpiar = otraLimpia
+                otraVez = false
+                otraLimpia = false
+            }
+            lectura = nil
+        }
+        lectura = t
+        await t.value
+    }
+
+    /// One read of both lists. A quiet one that fails changes nothing (the rows are still what the
+    /// gateway last said); a quiet one before the first answer is a full one.
+    /// shortcut: a delete or an add that went through while the read was on its way may be undone
+    /// in the lists until the next read; rare, and the gateway has the truth.
+    private func leer(limpiando: Bool) async {
+        let callada = !limpiando && estado == .listo
+        if !callada {
+            estado = .cargando
+            palabras = []
+            reglas = []
+            aviso = nil
+        }
+        var nuevasPalabras: [WireVocabularyEntry] = []
+        var nuevasReglas: [WireVocabularyEntry] = []
         for kind in [WireVocabularyKind.term, .rule] {
             switch await pedir(.listVocabulary(WireListVocabulary(kind: kind))) {
             case .ok(.vocabularyList(let l)) where l.kind == kind:
                 let filas = l.entries.filter { $0.kind == kind && Textos.entrada($0) != nil }
-                if kind == .term { palabras = filas } else { reglas = filas }
+                if kind == .term { nuevasPalabras = filas } else { nuevasReglas = filas }
             case .ok:
-                estado = .error(Textos.fallo(CommandError.unexpected))
+                if !callada { estado = .error(Textos.fallo(CommandError.unexpected)) }
                 return
             case .no(let texto):
-                estado = .error(texto)
+                if !callada { estado = .error(texto) }
                 return
             }
         }
+        palabras = nuevasPalabras
+        reglas = nuevasReglas
         estado = .listo
+    }
+
+    /// The row is gone (deleted): out of both lists, by kind and id.
+    private func quitar(_ e: WireVocabularyEntry) {
+        palabras.removeAll { $0.kind == e.kind && $0.id == e.id }
+        reglas.removeAll { $0.kind == e.kind && $0.id == e.id }
     }
 
     /// `nil`: added. Otherwise the sentence to show next to the field.
@@ -166,10 +235,15 @@ final class Vocabulario {
         defer { anadiendo = false }
         switch await pedir(r) {
         case .ok(.vocabularyAdded(let e)):
-            // Added twice, or already there: the gateway answers the row it has.
+            // Added twice, or already there: the gateway answers the row it has (a learned one
+            // the person typed is now theirs), where the list already has it. A new row goes last:
+            // the gateway lists by id.
             guard Textos.entrada(e) != nil else { return Textos.fallo(CommandError.unexpected) }
-            if e.kind == .term, !palabras.contains(where: { $0.id == e.id }) { palabras.insert(e, at: 0) }
-            if e.kind == .rule, !reglas.contains(where: { $0.id == e.id }) { reglas.insert(e, at: 0) }
+            if e.kind == .term {
+                if let i = palabras.firstIndex(where: { $0.id == e.id }) { palabras[i] = e } else { palabras.append(e) }
+            } else {
+                if let i = reglas.firstIndex(where: { $0.id == e.id }) { reglas[i] = e } else { reglas.append(e) }
+            }
             return nil
         case .ok: return Textos.fallo(CommandError.unexpected)
         case .no(let texto): return texto
@@ -192,30 +266,30 @@ final class Vocabulario {
         aviso = nil
         defer { borrando.remove(e) }
         if let texto = await borrarFila(e) {
-            aviso = texto
+            aviso = (e.kind, texto)
             return
         }
-        palabras.removeAll { $0 == e }
-        reglas.removeAll { $0 == e }
+        quitar(e)
     }
 
     /// «Deshacer» on the notice: every entry in it is deleted (a row already gone is quiet, so
-    /// trying again after a refusal repeats nothing that matters). Stops at the first refusal; the
-    /// notice stays, with what went wrong, so the person may try again.
+    /// trying again after a refusal repeats nothing that matters), and each one that is gone leaves
+    /// the lists of Ajustes at once. Stops at the first refusal; the notice stays (the agent has
+    /// dropped what was deleted from it), with what went wrong, so the person may try again.
     func deshacer() async {
         guard !deshaciendo, let a = aprendido, deshechaSeq != a.seq else { return }
         deshaciendo = true
         errorDeshacer = nil
+        retenida = a
         defer { deshaciendo = false }
         for e in a.entradas {
             if let texto = await borrarFila(e) {
                 errorDeshacer = (a.seq, Textos.noSePudoDeshacer(texto))
+                retenida = nil
                 return
             }
+            quitar(e)
         }
         deshechaSeq = a.seq
-        // What is shown in Ajustes may have held them.
-        palabras.removeAll { p in a.entradas.contains(p) }
-        reglas.removeAll { r in a.entradas.contains(r) }
     }
 }

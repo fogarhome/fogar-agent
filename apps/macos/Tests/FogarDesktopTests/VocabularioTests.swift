@@ -55,7 +55,7 @@ nonisolated func agenteVocabulario(_ registro: Registro, inicial: WireConversati
         // A few are listed; many are counted.
         #expect(Textos.aprendido([main, mina]) == "Aprendido: main, mina → main")
         #expect(Textos.aprendido((1...Textos.aprendidoListadoMax).map { palabraDe($0, "p\($0)") }) == "Aprendido: p1, p2, p3")
-        #expect(Textos.aprendido((1...5).map { palabraDe($0, "p\($0)") }) == "Aprendido: 5 palabras y reglas")
+        #expect(Textos.aprendido((1...5).map { palabraDe($0, "p\($0)") }) == "Aprendido: 5 cambios")
         #expect(Textos.aprendido([]) == nil)
         // A row without its text is never read out.
         #expect(Textos.aprendido([WireVocabularyEntry(kind: .rule, id: 3, term: nil, from: "mina", to: nil, learned: true)]) == nil)
@@ -92,12 +92,13 @@ nonisolated func agenteVocabulario(_ registro: Registro, inicial: WireConversati
     @Test func cadaMotivoTieneSuFrase() {
         #expect(Textos.vocabulario(.unsupported) == "Este gateway todavía no aprende vocabulario.")
         #expect(Textos.vocabulario(.personRequired) == "Entra con tu cuenta para ver tu vocabulario.")
-        #expect(Textos.vocabulario(.tooManyWrites) == "Espera un momento.")
-        #expect(Textos.vocabulario(.notReady) == "No hay conexión con el gateway.")
+        #expect(Textos.vocabulario(.tooManyWrites) == "Has hecho muchos cambios seguidos. Espera un minuto y prueba otra vez.")
+        #expect(Textos.vocabulario(.notReady) == "El gateway no ha contestado. Prueba otra vez en un momento.")
         let todos: [WireVocabularyFailure] = [.unsupported, .personRequired, .tooManyWrites, .full, .conflict, .invalid,
                                               .missingScope, .notReady, .busy]
         #expect(Set(todos.map(Textos.vocabulario)).count == todos.count, "no two reasons share a sentence")
-        #expect(Textos.noSePudoDeshacer("Espera un momento.") == "No se pudo deshacer. Espera un momento.")
+        #expect(Textos.noSePudoDeshacer("Prueba otra vez.") == "No se pudo deshacer. Prueba otra vez.")
+        #expect(Textos.aprendidoEtiqueta == "Vocabulario aprendido")
     }
 
     @Test func laFilaDiceSuTexto() {
@@ -109,6 +110,27 @@ nonisolated func agenteVocabulario(_ registro: Registro, inicial: WireConversati
 
 extension Result {
     var isSuccess: Bool { if case .success = self { true } else { false } }
+}
+
+/// The lists the fake gateway answers with (changed by a test while the app is reading them).
+nonisolated final class ListasDelGateway: @unchecked Sendable {
+    private let lock = NSLock()
+    private var palabras: [WireVocabularyEntry]
+    private var reglas: [WireVocabularyEntry]
+    private var _rechazar = false
+    init(palabras: [WireVocabularyEntry], reglas: [WireVocabularyEntry]) {
+        self.palabras = palabras
+        self.reglas = reglas
+    }
+    func poner(palabras: [WireVocabularyEntry], reglas: [WireVocabularyEntry]) {
+        lock.withLock { self.palabras = palabras; self.reglas = reglas }
+    }
+    func lista(_ kind: WireVocabularyKind) -> [WireVocabularyEntry] { lock.withLock { kind == .term ? palabras : reglas } }
+    /// Every list read is refused (`unsupported`).
+    var rechazar: Bool {
+        get { lock.withLock { _rechazar } }
+        set { lock.withLock { _rechazar = newValue } }
+    }
 }
 
 /// The notice and the list against an agent over a real socket.
@@ -134,6 +156,10 @@ extension Result {
         #expect(voc.aprendido == nil)
         await voc.deshacer()
         #expect(borrados(registro).count == 2, "nothing left to undo")
+        // Once the view holds no notice, a later one is new whatever its number (an agent restart
+        // numbers from 1 again): here the view still holds seq 4, so it shows again.
+        voc.avisoCambio(nil)
+        #expect(voc.aprendido?.seq == 4)
     }
 
     /// A partial failure (the word goes, the rule is refused) keeps the notice, says why, and trying
@@ -142,25 +168,33 @@ extension Result {
         let registro = Registro()
         let aprendido = WireLearned(seq: 2, entries: [palabraDe(7, "main"), reglaDe(9, "mina", "main")])
         let agent = try FakeAgent(agenteVocabulario(registro, inicial: vista(aprendido: aprendido)) { req in
+            switch req {
+            case .listVocabulary(let l):
+                return .vocabularyList(WireVocabularyList(kind: l.kind, entries: l.kind == .term ? [palabraDe(7, "main")] : [reglaDe(9, "mina", "main")]))
             // The first delete of the rule is refused; the word's goes through every time.
-            if case .deleteVocabulary(let d) = req, d.kind == .rule, registro.cuantos(req) == 1 {
+            case .deleteVocabulary(let d) where d.kind == .rule && registro.cuantos(req) == 1:
                 return rechazoVocabulario(.tooManyWrites)
+            default:
+                return .vocabularyDeleted
             }
-            return .vocabularyDeleted
         })
         let (link, _) = try await conectar(agent)
         defer { link.stop() }
         let voc = Vocabulario(link: link)
         #expect(await esperar { voc.aprendido != nil })
+        await voc.cargar()
+        #expect(voc.palabras.count == 1 && voc.reglas.count == 1)
         await voc.deshacer()
+        #expect(voc.palabras.isEmpty && voc.reglas.count == 1, "what went is out of the list at once, what did not stays")
         #expect(borrados(registro) == [.deleteVocabulary(WireDeleteVocabulary(kind: .term, id: 7)),
                                        .deleteVocabulary(WireDeleteVocabulary(kind: .rule, id: 9))],
                 "the word went, the rule was refused, and it stops there")
-        #expect(voc.errorDeshacer?.seq == 2 && voc.errorDeshacer?.texto == "No se pudo deshacer. Espera un momento.")
+        #expect(voc.errorDeshacer?.seq == 2 && voc.errorDeshacer?.texto == "No se pudo deshacer. " + Textos.vocabulario(.tooManyWrites))
         #expect(voc.deshechaSeq == nil && voc.aprendido?.seq == 2, "the notice stays")
         await voc.deshacer()
         #expect(borrados(registro).count == 4, "the word again (already gone, quiet) and the rule, now accepted")
         #expect(voc.deshechaSeq == 2 && voc.errorDeshacer == nil)
+        #expect(voc.palabras.isEmpty && voc.reglas.isEmpty)
     }
 
     /// C5: the list shows what the gateway lists; delete sends the `DELETE` and drops the row; an add
@@ -194,10 +228,71 @@ extension Result {
 
         #expect(await voc.anadirPalabra("  Lugo ") == nil)
         #expect(altas(registro) == [.addVocabularyTerm(WireAddTerm(term: "Lugo"))])
-        #expect(voc.palabras.first?.term == "Lugo", "the new row is on top")
+        #expect(voc.palabras.last?.term == "Lugo", "the new row is last, where the gateway's list (by id) puts it")
         #expect(await voc.anadirRegla(oido: " mina ", escrito: "main") == nil)
         #expect(altas(registro).last == .addVocabularyRule(WireAddRule(from: "mina", to: "main")))
-        #expect(voc.reglas.first?.id == 9)
+        #expect(voc.reglas.last?.id == 9)
+    }
+
+    /// Reading again because the gateway learned something keeps the lists on screen (state and rows)
+    /// until both answers are in, and swaps both at once.
+    @Test func laRecargaCalladaMantieneLaListaHastaTenerLasDos() async throws {
+        let registro = Registro()
+        let datos = ListasDelGateway(palabras: [palabraDe(1, "main")], reglas: [reglaDe(2, "mina", "main")])
+        let reglas = WireRequest.listVocabulary(WireListVocabulary(kind: .rule))
+        let agent = try FakeAgent(agenteVocabulario(registro) { req in
+            guard case .listVocabulary(let l) = req else { return .vocabularyDeleted }
+            if datos.rechazar { return rechazoVocabulario(.unsupported) }
+            let filas = datos.lista(l.kind)
+            // The second read of the rules is slow: by then the words have answered.
+            if l.kind == .rule, registro.cuantos(reglas) == 2 { Thread.sleep(forTimeInterval: 0.5) }
+            return .vocabularyList(WireVocabularyList(kind: l.kind, entries: filas))
+        })
+        let (link, _) = try await conectar(agent)
+        defer { link.stop() }
+        let voc = Vocabulario(link: link)
+        await voc.cargar()
+        #expect(voc.estado == .listo && voc.palabras.count == 1 && voc.reglas.count == 1)
+
+        datos.poner(palabras: [palabraDe(1, "main"), palabraDe(3, "Lugo")], reglas: [reglaDe(2, "mina", "main"), reglaDe(4, "x", "y")])
+        let lectura = Task { await voc.cargar(limpiando: false) }
+        #expect(await esperar { registro.cuantos(reglas) == 2 })
+        #expect(voc.estado == .listo && voc.palabras.count == 1 && voc.reglas.count == 1, "rows stay until both answers are in")
+        await lectura.value
+        #expect(voc.estado == .listo && voc.palabras.count == 2 && voc.reglas.count == 2)
+
+        // A quiet read that fails changes nothing.
+        datos.rechazar = true
+        await voc.cargar(limpiando: false)
+        #expect(voc.estado == .listo && voc.palabras.count == 2 && voc.reglas.count == 2)
+        // A full one says so, and why.
+        await voc.cargar()
+        #expect(voc.estado == .error(Textos.vocabulario(.unsupported)) && voc.palabras.isEmpty)
+    }
+
+    /// A read asked while one is on its way is not dropped: it runs right after and shows what the
+    /// gateway has by then.
+    @Test func unaRecargaPedidaEnMitadDeOtraSeEjecutaDespues() async throws {
+        let registro = Registro()
+        let datos = ListasDelGateway(palabras: [palabraDe(1, "main")], reglas: [])
+        let palabras = WireRequest.listVocabulary(WireListVocabulary(kind: .term))
+        let agent = try FakeAgent(agenteVocabulario(registro) { req in
+            guard case .listVocabulary(let l) = req else { return .vocabularyDeleted }
+            let filas = datos.lista(l.kind)
+            // The first read is slow, and answers what the gateway had when it was asked.
+            if l.kind == .term, registro.cuantos(palabras) == 1 { Thread.sleep(forTimeInterval: 0.5) }
+            return .vocabularyList(WireVocabularyList(kind: l.kind, entries: filas))
+        })
+        let (link, _) = try await conectar(agent)
+        defer { link.stop() }
+        let voc = Vocabulario(link: link)
+        let primera = Task { await voc.cargar() }
+        #expect(await esperar { registro.cuantos(palabras) == 1 })
+        datos.poner(palabras: [palabraDe(1, "main"), palabraDe(3, "Lugo")], reglas: [])
+        await voc.cargar(limpiando: false)
+        await primera.value
+        #expect(registro.cuantos(palabras) == 2, "asked again, not dropped")
+        #expect(voc.estado == .listo && voc.palabras.count == 2, "the second read's rows")
     }
 
     /// C5: every reason the gateway gives has its own sentence in the list; a refused add or delete
@@ -222,7 +317,7 @@ extension Result {
         #expect(voc.palabras.isEmpty)
         let fila = palabraDe(1, "main")
         await voc.borrar(fila)
-        #expect(voc.aviso == "Espera un momento.")
+        #expect(voc.aviso?.texto == Textos.vocabulario(.tooManyWrites) && voc.aviso?.kind == .term)
     }
 
     /// Without an agent the list says so, in its own words, and never stays «cargando».

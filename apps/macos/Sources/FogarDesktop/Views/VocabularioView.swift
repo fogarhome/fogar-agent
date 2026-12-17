@@ -15,15 +15,19 @@ struct AvisoAprendido: View {
     var body: some View {
         Group {
             if let a = voc.aprendido {
-                FilaAprendido(aviso: a).transition(.opacity)
+                // Keyed by its number: a later event is another notice (its state starts again).
+                FilaAprendido(aviso: a).id(a.seq).transition(.opacity)
             }
         }
         .animation(reduce ? nil : .easeOut(duration: Medida.base), value: voc.aprendido?.seq)
+        // The view holds none (the next notice is new, whatever its number) or another one.
+        .onChange(of: voc.seqAprendido) { _, s in voc.avisoCambio(s) }
     }
 }
 
 /// One notice: the sentence, «Deshacer», what went wrong with it, and, the first time ever, what
-/// this is and where to see it. Created and dropped with the notice, so its state is the notice's.
+/// this is and where to see it. `AvisoAprendido` keys it by the notice's number, so its state is
+/// the notice's and a later event starts a new row (and is announced by `onAppear`).
 private struct FilaAprendido: View {
     let aviso: Vocabulario.Aprendido
     @Environment(Vocabulario.self) private var voc
@@ -83,7 +87,7 @@ private struct FilaAprendido: View {
             RoundedRectangle(cornerRadius: Medida.radioBloque).strokeBorder(Color.veta, lineWidth: 1)
         }
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("Vocabulario aprendido")
+        .accessibilityLabel(Textos.aprendidoEtiqueta)
         .onAppear {
             if !explicado {
                 explicar = true
@@ -91,8 +95,6 @@ private struct FilaAprendido: View {
             }
             AccessibilityNotification.Announcement(aviso.texto).post()
         }
-        // A later event joined the notice: heard as well as seen.
-        .onChange(of: aviso.texto) { _, t in AccessibilityNotification.Announcement(t).post() }
         .onChange(of: deshecho) { _, d in
             if d { AccessibilityNotification.Announcement(Textos.deshecho).post() }
         }
@@ -138,25 +140,26 @@ struct MiVocabulario: View {
                 contenido
             }
         }
-        // Again when the connection comes back, and when the gateway learns something new.
+        // Again when the connection comes back (what was shown may be another account's)...
         .task(id: voc.vivo) { await voc.cargar() }
-        .onChange(of: voc.seqAprendido) { Task { await voc.cargar() } }
+        // ...and, without clearing the lists or the fields, when the gateway learns something new.
+        .onChange(of: voc.seqAprendido) { _, s in
+            if s != nil { Task { await voc.cargar(limpiando: false) } }
+        }
+        // A delete the gateway refused is heard as well as seen (next to its list).
+        .onChange(of: voc.aviso?.texto) { _, t in
+            if let t { AccessibilityNotification.Announcement(t).post() }
+        }
     }
 
     @ViewBuilder private var contenido: some View {
-        ListaVocabulario(titulo: Textos.palabrasTitulo, ayuda: nil, vacio: Textos.sinPalabras, filas: voc.palabras)
+        ListaVocabulario(titulo: Textos.palabrasTitulo, ayuda: nil, vacio: Textos.sinPalabras, filas: voc.palabras,
+                         error: voc.aviso.flatMap { $0.kind == .term ? $0.texto : nil })
         AnadirPalabra()
-        ListaVocabulario(titulo: Textos.reglasTitulo, ayuda: Textos.reglasAyuda, vacio: Textos.sinReglas, filas: voc.reglas)
+        ListaVocabulario(titulo: Textos.reglasTitulo, ayuda: Textos.reglasAyuda, vacio: Textos.sinReglas, filas: voc.reglas,
+                         error: voc.aviso.flatMap { $0.kind == .rule ? $0.texto : nil })
             .padding(.top, 8)
         AnadirRegla()
-        if let aviso = voc.aviso {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                EstadoIcono(tono: .warn, tam: 12)
-                Text(aviso).font(Tipo.cuerpo).foregroundStyle(Color.hueso)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            .accessibilityElement(children: .combine)
-        }
     }
 }
 
@@ -165,6 +168,8 @@ private struct ListaVocabulario: View {
     let ayuda: String?
     let vacio: String
     let filas: [WireVocabularyEntry]
+    /// Why the last delete of one of these rows did not go through.
+    let error: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -180,6 +185,14 @@ private struct ListaVocabulario: View {
                 VStack(spacing: 0) {
                     ForEach(filas, id: \.self) { FilaVocabulario(entrada: $0) }
                 }
+            }
+            if let error {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    EstadoIcono(tono: .warn, tam: 12)
+                    Text(error).font(Tipo.cuerpo).foregroundStyle(Color.hueso)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .accessibilityElement(children: .combine)
             }
         }
     }
