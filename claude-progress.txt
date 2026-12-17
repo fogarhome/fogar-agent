@@ -13,9 +13,17 @@ FogarStandinTests VocabularioSimulado. No «Aprender de mis correcciones» switc
 Decisions: one model for the notice and the list (same connection, same refusal copy); the notice
 is hidden by equality with the last closed `seq` (shortcut: see Vocabulario.descartada); the link
 is a link-style button, not an inline Markdown link (no OpenURLAction needed).
+Review round 1 (2026-12-17): the core drops an undone row from the live learned notice (and the
+notice when empty: `conversation::forget_learned`, test an_undone_row_does_not_come_back_in_a_merged_notice),
+so the app keeps the notice it undoes in `Vocabulario.retenida` for «Deshecho»; a learned event
+reloads Ajustes quietly (`cargar(limpiando: false)`: state and rows stay, both lists swap when both
+answered, forms keep their text) and a read asked mid-read runs after it (`otraVez`); rows go out of
+the lists one by one as they are deleted; new rows go last (the gateway lists by id); a refused
+delete is shown under its list and announced; `descartada` is forgotten when the view holds no notice;
+copy for notReady / tooManyWrites; the stand-in forgets undone rows and does not learn a word twice.
 NOT verified: no Mac and no Swift toolchain on the host that wrote this: NOTHING of it was
 compiled or run. Only the CI `macos` job can say it builds and its tests pass; nobody has seen the
-screens (VoiceOver, Reduce Motion, keyboard) on a Mac. Rust gates: unchanged (no Rust touched).
+screens (VoiceOver, Reduce Motion, keyboard) on a Mac. Rust gates: green after round 1 (core touched).
 
 2026-12-16  S5 A1 vocabulary, Rust core (branch feat/vocabulary-a1-core, IPC v10, PR #85)
 ------------------------------------------------------------------------------------------
