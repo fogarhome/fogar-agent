@@ -161,6 +161,18 @@ import Testing
         #expect(WireApprovalKind(rawValue: "other") == .other)
     }
 
+    /// v11 (S10): the agent's dictation pushes, as the Rust golden JSON.
+    @Test func dictationPushesDecode() throws {
+        for (json, ok) in [
+            (#"{"type":"capture_mode_set"}"#, WireResponse.captureModeSet),
+            (#"{"type":"capture_level","data":{"level":200}}"#, .captureLevel(WireCaptureLevel(level: 200))),
+            (#"{"type":"dictated","data":{"text":"hola \"Fogar\"","partial":true}}"#,
+             .dictated(WireDictated(text: "hola \"Fogar\"", partial: true))),
+        ] {
+            #expect(try WireCodec.decodeResponse(Data(json.utf8)) == ok)
+        }
+    }
+
     /// Requests are compared as JSON objects: JSONEncoder's key order is not stable.
     @Test(arguments: [
         // Fixed test credentials only: a failing expectation prints both sides.
@@ -175,7 +187,8 @@ import Testing
          #"{"type":"send_text","data":{"text":"hola \"Fogar\"\n","interrupt":false}}"#),
         // `nil` is left out (Rust reads it as false).
         (.sendText(WireSendText(text: "x", interrupt: nil)), #"{"type":"send_text","data":{"text":"x"}}"#),
-        (.captureStart(WireCaptureStart(gesture: .hold)), #"{"type":"capture_start","data":{"gesture":"hold"}}"#),
+        (.captureStart(WireCaptureStart(gesture: .hold, mode: .hold, then: .review)),
+         #"{"type":"capture_start","data":{"gesture":"hold","mode":{"type":"hold"},"then":"review"}}"#),
         (.captureEnd(WireCaptureEnd(then: .review)), #"{"type":"capture_end","data":{"then":"review"}}"#),
         (.cancelTurn, #"{"type":"cancel_turn"}"#),
         (.requestMicPermission, #"{"type":"request_mic_permission"}"#),
@@ -197,6 +210,14 @@ import Testing
          #"{"type":"answer_approval","data":{"id":"9f2c","approve":true}}"#),
         (.answerApproval(WireAnswerApproval(id: "41ab", approve: false)),
          #"{"type":"answer_approval","data":{"id":"41ab","approve":false}}"#),
+        // v11, as the Rust golden JSON.
+        (.captureStart(WireCaptureStart(gesture: .hold, mode: .auto(WireAutoMode(silence_ms: 1500)), then: .deliver)),
+         #"{"type":"capture_start","data":{"gesture":"hold","mode":{"type":"auto","data":{"silence_ms":1500}},"then":"deliver"}}"#),
+        (.captureStart(WireCaptureStart(gesture: .hold, mode: .handsFree, then: .send)),
+         #"{"type":"capture_start","data":{"gesture":"hold","mode":{"type":"hands_free"},"then":"send"}}"#),
+        (.captureEnd(WireCaptureEnd(then: .deliver)), #"{"type":"capture_end","data":{"then":"deliver"}}"#),
+        (.setCaptureMode(WireSetCaptureMode(mode: .handsFree)),
+         #"{"type":"set_capture_mode","data":{"mode":{"type":"hands_free"}}}"#),
     ])
     func requestsMatchRust(request: WireRequest, golden: String) throws {
         let ours = try JSONSerialization.jsonObject(with: WireCodec.encode(request)) as? NSDictionary

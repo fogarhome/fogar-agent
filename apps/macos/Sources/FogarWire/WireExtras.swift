@@ -8,7 +8,7 @@ import Foundation
 /// for real (send now, withdraw, the agent of a new conversation, older pages, notification device), 8 = listening to a reply on demand,
 /// 9 = the account and OpenClaw in the status, the home's state for administrators,
 /// 10 = the approvals (watch them, answer one).
-public let ipcVersion: UInt32 = 10
+public let ipcVersion: UInt32 = 11
 
 public enum WireCodec {
     public static func encode(_ value: some Encodable) throws -> Data {

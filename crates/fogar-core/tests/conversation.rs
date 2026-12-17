@@ -7,9 +7,9 @@
 mod common;
 use common::*;
 use fogar_ports::ipc::{
-    ActionRefusal, ApprovalDecision, ApprovalOutcome, CaptureGesture, CaptureRefusal, CaptureThen,
-    ConversationView, IpcRequest, IpcResponse, SEND_TEXT_MAX_BYTES, ServiceState, TextRefusal,
-    UserText,
+    ActionRefusal, ApprovalDecision, ApprovalOutcome, CaptureGesture, CaptureMode, CaptureRefusal,
+    CaptureThen, ConversationView, IpcRequest, IpcResponse, SEND_TEXT_MAX_BYTES, ServiceState,
+    TextRefusal, UserText,
 };
 use fogar_testkit::{FakeIpcClient, MemorySecretStore, MockConfig};
 use std::{sync::Arc, time::Duration};
@@ -101,6 +101,8 @@ async fn uid_only_peers_are_refused_even_with_the_pairing_opt_in() {
         IpcRequest::CancelTurn,
         IpcRequest::CaptureStart {
             gesture: CaptureGesture::Hold,
+            mode: CaptureMode::Hold,
+            then: CaptureThen::Review,
         },
         IpcRequest::CaptureEnd {
             then: CaptureThen::Send,
@@ -161,6 +163,8 @@ async fn text_refusals_and_later_requests_never_touch_the_mic() {
     assert_eq!(
         c.request(IpcRequest::CaptureStart {
             gesture: CaptureGesture::Toggle,
+            mode: CaptureMode::Hold,
+            then: CaptureThen::Review,
         })
         .await,
         Some(IpcResponse::CaptureRefused(CaptureRefusal::NotSubscribed))

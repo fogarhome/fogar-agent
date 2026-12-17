@@ -14,14 +14,14 @@
 use fogar_ports::{
     audio::MicPermission,
     ipc::{
-        AccountInfo, ActionRefusal, ApprovalDecision, ApprovalKind, ApprovalOutcome,
-        ApprovalResolution, ApprovalRisk, ApprovalView, ApprovalsView, CaptureGesture,
-        CaptureRefusal, CaptureThen, ConversationSummary, ConversationView, GatewayCandidate,
-        GatewayInfo, IpcError, IpcRequest, IpcResponse, LinkPhase, ListenState, ListenView,
-        LoginFailure, LoginForm, MAX_FRAME_BYTES, MessageState, MessageView, Notice, OlderPage,
-        Password, PeerCheck, ProgressKind, ServiceState, StatusReport, SystemStateError,
-        SystemStateUpdate, TextRefusal, TurnOutcome, TurnSource, TurnView, UserActivity, UserText,
-        ViewEntry,
+        AUTO_SILENCE_MS, AccountInfo, ActionRefusal, ApprovalDecision, ApprovalKind,
+        ApprovalOutcome, ApprovalResolution, ApprovalRisk, ApprovalView, ApprovalsView,
+        CaptureGesture, CaptureMode, CaptureRefusal, CaptureThen, ConversationSummary,
+        ConversationView, Dictation, GatewayCandidate, GatewayInfo, IpcError, IpcRequest,
+        IpcResponse, LinkPhase, ListenState, ListenView, LoginFailure, LoginForm, MAX_FRAME_BYTES,
+        MessageState, MessageView, Notice, OlderPage, Password, PeerCheck, ProgressKind,
+        ServiceState, StatusReport, SystemStateError, SystemStateUpdate, TextRefusal, TurnOutcome,
+        TurnSource, TurnView, UserActivity, UserText, ViewEntry,
     },
 };
 use secrecy::zeroize::{Zeroize, Zeroizing};
@@ -88,6 +88,7 @@ pub enum WireRequest {
     SendText(WireSendText),
     CaptureStart(WireCaptureStart),
     CaptureEnd(WireCaptureEnd),
+    SetCaptureMode(WireSetCaptureMode),
     CancelTurn,
     RequestMicPermission,
     ListConversations,
@@ -385,6 +386,65 @@ pub enum WireGesture {
 #[serde(deny_unknown_fields)]
 pub struct WireCaptureStart {
     pub gesture: WireGesture,
+    pub mode: WireCaptureMode,
+    pub then: WireThen,
+}
+
+/// How a take ends (v11). `auto`'s silence is checked against `AUTO_SILENCE_MS`.
+#[cfg_attr(typeshare, typeshare)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "type",
+    content = "data",
+    rename_all = "snake_case",
+    deny_unknown_fields
+)]
+pub enum WireCaptureMode {
+    Hold,
+    Auto(WireAutoMode),
+    HandsFree,
+}
+
+#[cfg_attr(typeshare, typeshare)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WireAutoMode {
+    pub silence_ms: u16,
+}
+
+#[cfg_attr(typeshare, typeshare)]
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WireSetCaptureMode {
+    pub mode: WireCaptureMode,
+}
+
+/// The voice level of the open take, 0-255 (v11).
+#[cfg_attr(typeshare, typeshare)]
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WireCaptureLevel {
+    pub level: u8,
+}
+
+/// A `deliver` take's transcript (v11): user content, never logged.
+#[cfg_attr(typeshare, typeshare)]
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WireDictated {
+    pub text: String,
+    pub partial: bool,
+}
+
+impl std::fmt::Debug for WireDictated {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "WireDictated({} B, partial: {})",
+            self.text.len(),
+            self.partial
+        )
+    }
 }
 
 #[cfg_attr(typeshare, typeshare)]
@@ -394,6 +454,7 @@ pub enum WireThen {
     Send,
     Review,
     Discard,
+    Deliver,
 }
 
 #[cfg_attr(typeshare, typeshare)]
@@ -829,6 +890,9 @@ pub enum WireResponse {
     CaptureStarted,
     CaptureRefused(WireCaptureRefused),
     CaptureEnded,
+    CaptureModeSet,
+    CaptureLevel(WireCaptureLevel),
+    Dictated(WireDictated),
     TextAccepted,
     TextRefused(WireTextRefused),
     TurnCancelSent,
@@ -892,6 +956,46 @@ pub fn frame(body: &[u8]) -> Result<Zeroizing<Vec<u8>>, IpcError> {
 
 // ---- requests ----------------------------------------------------------------------------
 
+fn then_from_wire(t: WireThen) -> CaptureThen {
+    match t {
+        WireThen::Send => CaptureThen::Send,
+        WireThen::Review => CaptureThen::Review,
+        WireThen::Discard => CaptureThen::Discard,
+        WireThen::Deliver => CaptureThen::Deliver,
+    }
+}
+
+fn then_to_wire(t: CaptureThen) -> WireThen {
+    match t {
+        CaptureThen::Send => WireThen::Send,
+        CaptureThen::Review => WireThen::Review,
+        CaptureThen::Deliver => WireThen::Deliver,
+        // Discard and any future ending: the safe one (nothing is sent).
+        _ => WireThen::Discard,
+    }
+}
+
+/// An `auto` silence outside `AUTO_SILENCE_MS` is `Malformed`: the core never sees it.
+fn mode_from_wire(m: WireCaptureMode) -> Result<CaptureMode, IpcError> {
+    Ok(match m {
+        WireCaptureMode::Hold => CaptureMode::Hold,
+        WireCaptureMode::HandsFree => CaptureMode::HandsFree,
+        WireCaptureMode::Auto(a) if AUTO_SILENCE_MS.contains(&a.silence_ms) => CaptureMode::Auto {
+            silence_ms: a.silence_ms,
+        },
+        WireCaptureMode::Auto(_) => return Err(IpcError::Malformed),
+    })
+}
+
+fn mode_to_wire(m: CaptureMode) -> WireCaptureMode {
+    match m {
+        CaptureMode::Auto { silence_ms } => WireCaptureMode::Auto(WireAutoMode { silence_ms }),
+        CaptureMode::HandsFree => WireCaptureMode::HandsFree,
+        // Hold and any future mode: the person ends it.
+        _ => WireCaptureMode::Hold,
+    }
+}
+
 /// Server side: frame body -> port request. Anything outside the vocabulary is `Malformed`.
 pub fn decode_request(body: &[u8]) -> Result<IpcRequest, IpcError> {
     Ok(
@@ -917,13 +1021,14 @@ pub fn decode_request(body: &[u8]) -> Result<IpcRequest, IpcError> {
                     WireGesture::Hold => CaptureGesture::Hold,
                     WireGesture::Toggle => CaptureGesture::Toggle,
                 },
+                mode: mode_from_wire(c.mode)?,
+                then: then_from_wire(c.then),
             },
             WireRequest::CaptureEnd(c) => IpcRequest::CaptureEnd {
-                then: match c.then {
-                    WireThen::Send => CaptureThen::Send,
-                    WireThen::Review => CaptureThen::Review,
-                    WireThen::Discard => CaptureThen::Discard,
-                },
+                then: then_from_wire(c.then),
+            },
+            WireRequest::SetCaptureMode(m) => IpcRequest::SetCaptureMode {
+                mode: mode_from_wire(m.mode)?,
             },
             WireRequest::CancelTurn => IpcRequest::CancelTurn,
             WireRequest::RequestMicPermission => IpcRequest::RequestMicPermission,
@@ -975,19 +1080,23 @@ pub fn encode_request(r: &IpcRequest) -> Result<Zeroizing<Vec<u8>>, IpcError> {
             text: text.0.clone(),
             interrupt: *interrupt,
         }),
-        IpcRequest::CaptureStart { gesture } => WireRequest::CaptureStart(WireCaptureStart {
+        IpcRequest::CaptureStart {
+            gesture,
+            mode,
+            then,
+        } => WireRequest::CaptureStart(WireCaptureStart {
             gesture: match gesture {
                 CaptureGesture::Hold => WireGesture::Hold,
                 _ => WireGesture::Toggle,
             },
+            mode: mode_to_wire(*mode),
+            then: then_to_wire(*then),
         }),
         IpcRequest::CaptureEnd { then } => WireRequest::CaptureEnd(WireCaptureEnd {
-            then: match then {
-                CaptureThen::Send => WireThen::Send,
-                CaptureThen::Review => WireThen::Review,
-                // Discard and any future ending: the safe one (nothing is sent).
-                _ => WireThen::Discard,
-            },
+            then: then_to_wire(*then),
+        }),
+        IpcRequest::SetCaptureMode { mode } => WireRequest::SetCaptureMode(WireSetCaptureMode {
+            mode: mode_to_wire(*mode),
         }),
         IpcRequest::CancelTurn => WireRequest::CancelTurn,
         IpcRequest::RequestMicPermission => WireRequest::RequestMicPermission,
@@ -1908,6 +2017,12 @@ pub fn encode_response(r: IpcResponse) -> Result<Vec<u8>, IpcError> {
             reason: capture_refusal_to_wire(r),
         }),
         IpcResponse::CaptureEnded => WireResponse::CaptureEnded,
+        IpcResponse::CaptureModeSet => WireResponse::CaptureModeSet,
+        IpcResponse::CaptureLevel(level) => WireResponse::CaptureLevel(WireCaptureLevel { level }),
+        IpcResponse::Dictated(d) => WireResponse::Dictated(WireDictated {
+            text: d.text,
+            partial: d.partial,
+        }),
         IpcResponse::TextAccepted => WireResponse::TextAccepted,
         IpcResponse::TextRefused(r) => WireResponse::TextRefused(WireTextRefused {
             reason: text_refusal_to_wire(r),
@@ -1993,6 +2108,9 @@ pub fn decode_response(body: &[u8]) -> Result<IpcResponse, IpcError> {
                 IpcResponse::CaptureRefused(capture_refusal_from_wire(r.reason))
             }
             WireResponse::CaptureEnded => IpcResponse::CaptureEnded,
+            WireResponse::CaptureModeSet => IpcResponse::CaptureModeSet,
+            WireResponse::CaptureLevel(l) => IpcResponse::CaptureLevel(l.level),
+            WireResponse::Dictated(d) => IpcResponse::Dictated(Dictation::new(d.text, d.partial)),
             WireResponse::TextAccepted => IpcResponse::TextAccepted,
             WireResponse::TextRefused(r) => {
                 IpcResponse::TextRefused(text_refusal_from_wire(r.reason))
@@ -2230,6 +2348,36 @@ mod tests {
         vec![a, b]
     }
 
+    fn v11_requests() -> Vec<IpcRequest> {
+        vec![
+            IpcRequest::CaptureStart {
+                gesture: CaptureGesture::Hold,
+                mode: CaptureMode::Auto { silence_ms: 1500 },
+                then: CaptureThen::Deliver,
+            },
+            IpcRequest::CaptureStart {
+                gesture: CaptureGesture::Hold,
+                mode: CaptureMode::HandsFree,
+                then: CaptureThen::Send,
+            },
+            IpcRequest::CaptureEnd {
+                then: CaptureThen::Deliver,
+            },
+            IpcRequest::SetCaptureMode {
+                mode: CaptureMode::Auto { silence_ms: 1000 },
+            },
+            IpcRequest::SetCaptureMode {
+                mode: CaptureMode::Auto { silence_ms: 3000 },
+            },
+            IpcRequest::SetCaptureMode {
+                mode: CaptureMode::HandsFree,
+            },
+            IpcRequest::SetCaptureMode {
+                mode: CaptureMode::Hold,
+            },
+        ]
+    }
+
     fn v4_requests() -> Vec<IpcRequest> {
         vec![
             IpcRequest::SubscribeConversation,
@@ -2239,9 +2387,13 @@ mod tests {
             },
             IpcRequest::CaptureStart {
                 gesture: CaptureGesture::Hold,
+                mode: CaptureMode::Hold,
+                then: CaptureThen::Review,
             },
             IpcRequest::CaptureStart {
                 gesture: CaptureGesture::Toggle,
+                mode: CaptureMode::Hold,
+                then: CaptureThen::Review,
             },
             IpcRequest::CaptureEnd {
                 then: CaptureThen::Send,
@@ -2306,6 +2458,7 @@ mod tests {
         .chain(v8_requests())
         .chain(v9_requests())
         .chain(v10_requests())
+        .chain(v11_requests())
         {
             assert_eq!(decode_request(&encode_request(&r).unwrap()).unwrap(), r);
         }
@@ -2382,6 +2535,12 @@ mod tests {
             br#"{"type":"capture_start","data":{"gesture":"wake_word"}}"#,
             br#"{"type":"capture_end","data":{"then":"upload"}}"#,
             br#"{"type":"capture_start"}"#,
+            // v11: mode and then are required; the auto silence is bounded.
+            br#"{"type":"capture_start","data":{"gesture":"hold"}}"#,
+            br#"{"type":"capture_start","data":{"gesture":"hold","mode":{"type":"auto","data":{"silence_ms":999}},"then":"deliver"}}"#,
+            br#"{"type":"capture_start","data":{"gesture":"hold","mode":{"type":"auto","data":{"silence_ms":3001}},"then":"deliver"}}"#,
+            br#"{"type":"set_capture_mode","data":{"mode":{"type":"auto"}}}"#,
+            br#"{"type":"set_capture_mode","data":{"mode":{"type":"push_to_talk"}}}"#,
             br#"{"type":"cancel_turn","data":{"turn_id":"t-1"}}"#,
             br#"{"type":"open_microphone"}"#,
             // v6: confirming a turn left the vocabulary; opening needs exactly an id.
@@ -2447,6 +2606,11 @@ mod tests {
             IpcResponse::Conversation(ConversationView::default()),
             IpcResponse::CaptureStarted,
             IpcResponse::CaptureEnded,
+            IpcResponse::CaptureModeSet,
+            IpcResponse::CaptureLevel(0),
+            IpcResponse::CaptureLevel(255),
+            IpcResponse::Dictated(Dictation::default()),
+            IpcResponse::Dictated(Dictation::new("ñandú «hola»\n".into(), false)),
             IpcResponse::TextAccepted,
             IpcResponse::TurnCancelSent,
             IpcResponse::TurnCancelNotReady,
@@ -2578,6 +2742,21 @@ mod tests {
 
     /// Whatever the content, a pushed conversation always fits one frame (an encode error would
     /// make the watch resend the same oversized view on every change and freeze the app).
+    #[test]
+    fn dictated_always_fits_a_frame_and_debug_hides_the_text() {
+        // Worst escaping: every byte a control character, written `\u0001` (6 bytes).
+        let worst = "\u{1}".repeat(fogar_ports::ipc::SEND_TEXT_MAX_BYTES);
+        let body = encode_response(IpcResponse::Dictated(Dictation::new(worst, true))).unwrap();
+        assert!(body.len() <= MAX_FRAME_BYTES, "{}", body.len());
+        let d = Dictation::new("secreto".into(), false);
+        assert!(!format!("{d:?}").contains("secreto"));
+        let w = WireDictated {
+            text: "secreto".into(),
+            partial: false,
+        };
+        assert!(!format!("{w:?}").contains("secreto"));
+    }
+
     #[test]
     fn conversation_always_fits_a_frame() {
         let quotes = "\"".repeat(60 * 1024); // 2x when escaped
@@ -2988,6 +3167,18 @@ mod tests {
                 r#"{"type":"capture_refused","data":{"reason":"permission_not_determined"}}"#,
             ),
             (IpcResponse::CaptureEnded, r#"{"type":"capture_ended"}"#),
+            (
+                IpcResponse::CaptureModeSet,
+                r#"{"type":"capture_mode_set"}"#,
+            ),
+            (
+                IpcResponse::CaptureLevel(200),
+                r#"{"type":"capture_level","data":{"level":200}}"#,
+            ),
+            (
+                IpcResponse::Dictated(Dictation::new("hola \"Fogar\"".into(), true)),
+                r#"{"type":"dictated","data":{"text":"hola \"Fogar\"","partial":true}}"#,
+            ),
             (IpcResponse::TextAccepted, r#"{"type":"text_accepted"}"#),
             (
                 IpcResponse::TextRefused(TextRefusal::TooLong),
@@ -3027,8 +3218,8 @@ mod tests {
         for (req, json) in v4_requests().iter().zip([
             r#"{"type":"subscribe_conversation"}"#,
             r#"{"type":"send_text","data":{"text":"hola \"Fogar\"\n","interrupt":false}}"#,
-            r#"{"type":"capture_start","data":{"gesture":"hold"}}"#,
-            r#"{"type":"capture_start","data":{"gesture":"toggle"}}"#,
+            r#"{"type":"capture_start","data":{"gesture":"hold","mode":{"type":"hold"},"then":"review"}}"#,
+            r#"{"type":"capture_start","data":{"gesture":"toggle","mode":{"type":"hold"},"then":"review"}}"#,
             r#"{"type":"capture_end","data":{"then":"send"}}"#,
             r#"{"type":"capture_end","data":{"then":"review"}}"#,
             r#"{"type":"capture_end","data":{"then":"discard"}}"#,
@@ -3037,6 +3228,21 @@ mod tests {
             r#"{"type":"list_conversations"}"#,
             r#"{"type":"open_conversation","data":{"id":"0b9d"}}"#,
             r#"{"type":"new_conversation","data":{"agent":null}}"#,
+        ]) {
+            assert_eq!(
+                std::str::from_utf8(&encode_request(req).unwrap()).unwrap(),
+                json
+            );
+        }
+        // v11: dictation from any app.
+        for (req, json) in v11_requests().iter().zip([
+            r#"{"type":"capture_start","data":{"gesture":"hold","mode":{"type":"auto","data":{"silence_ms":1500}},"then":"deliver"}}"#,
+            r#"{"type":"capture_start","data":{"gesture":"hold","mode":{"type":"hands_free"},"then":"send"}}"#,
+            r#"{"type":"capture_end","data":{"then":"deliver"}}"#,
+            r#"{"type":"set_capture_mode","data":{"mode":{"type":"auto","data":{"silence_ms":1000}}}}"#,
+            r#"{"type":"set_capture_mode","data":{"mode":{"type":"auto","data":{"silence_ms":3000}}}}"#,
+            r#"{"type":"set_capture_mode","data":{"mode":{"type":"hands_free"}}}"#,
+            r#"{"type":"set_capture_mode","data":{"mode":{"type":"hold"}}}"#,
         ]) {
             assert_eq!(
                 std::str::from_utf8(&encode_request(req).unwrap()).unwrap(),
