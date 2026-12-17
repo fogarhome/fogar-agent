@@ -9,12 +9,12 @@ extension Textos {
         switch f {
         case .unsupported: "Este gateway todavía no aprende vocabulario."
         case .personRequired: "Entra con tu cuenta para ver tu vocabulario."
-        case .tooManyWrites: "Espera un momento."
+        case .tooManyWrites: "Has hecho muchos cambios seguidos. Espera un minuto y prueba otra vez."
         case .full: "Tu vocabulario está lleno. Borra alguna palabra o regla para añadir más."
         case .conflict: "Ya tienes una regla para esas palabras con otro texto. Bórrala primero."
         case .invalid: "Eso no se puede guardar. Prueba con otro texto."
         case .missingScope: "Tu cuenta no puede cambiar su vocabulario. Pídeselo a quien administra Fogar."
-        case .notReady: "No hay conexión con el gateway."
+        case .notReady: "El gateway no ha contestado. Prueba otra vez en un momento."
         case .busy: rechazo("engine busy")
         }
     }
@@ -34,17 +34,19 @@ extension Textos {
     static let aprendidoListadoMax = 3
 
     /// The notice: «Aprendido: main», «Aprendido: mina → main», «Aprendido: main, mina → main» or,
-    /// past `aprendidoListadoMax`, «Aprendido: 5 palabras y reglas». `nil`: nothing readable to say.
+    /// past `aprendidoListadoMax`, «Aprendido: 5 cambios». `nil`: nothing readable to say.
     static func aprendido(_ entradas: [WireVocabularyEntry]) -> String? {
         let textos = entradas.compactMap(entrada)
         guard !textos.isEmpty else { return nil }
         if textos.count <= aprendidoListadoMax { return "Aprendido: " + textos.joined(separator: ", ") }
-        return "Aprendido: \(textos.count) palabras y reglas"
+        return "Aprendido: \(textos.count) cambios"
     }
 
     static let deshacer = "Deshacer"
     static let deshecho = "Deshecho"
     static let deshacerAyuda = "Borra de tu vocabulario lo que se acaba de aprender"
+    /// What VoiceOver calls the notice.
+    static let aprendidoEtiqueta = "Vocabulario aprendido"
 
     /// «Deshacer» was refused or failed: `motivo` is one of the sentences above.
     static func noSePudoDeshacer(_ motivo: String) -> String { "No se pudo deshacer. \(motivo)" }
