@@ -399,12 +399,86 @@ async fn what_the_gateway_learned_reaches_the_app() {
         ]
     );
 
-    // It leaves the view on its own: an app that connects later never shows an old one.
-    let v = until(&mut app, |v| v.learned.is_none()).await;
-    assert!(v.learned.is_none());
+    // Everything in the notice was deleted: it is gone from the view.
+    eventually(Duration::from_secs(60), || {
+        rig.health.conversation().learned.is_none()
+    })
+    .await;
+
+    // The next one is numbered again, and leaves the view on its own: an app that connects later
+    // never shows an old one.
     rig.hub.learn(&[Learn::Term("fogar")]);
     let v = until(&mut app, |v| v.learned.is_some()).await;
     assert_eq!(v.learned.unwrap().seq, 2);
+    let v = until(&mut app, |v| v.learned.is_none()).await;
+    assert!(v.learned.is_none());
+    assert!(rig.agent.shutdown(Duration::from_secs(5)).await.clean);
+}
+
+/// A row the person undid is dropped from the notice, so a later event that joins the notice does
+/// not bring it back; a delete the gateway refused leaves it; a notice left empty goes.
+#[tokio::test(start_paused = true)]
+async fn an_undone_row_does_not_come_back_in_a_merged_notice() {
+    let mut rig = rig_with(MockConfig::default()).start();
+    wait_ready(&mut rig.health).await;
+    let mut app = app_with_c1(&rig).await;
+    let a = rig.hub.learn(&[Learn::Term("uno")]);
+    let b = rig
+        .hub
+        .learn(&[Learn::Term("dos"), Learn::Rule("tres", "cuatro")]);
+    until(&mut app, |v| v.learned.as_ref().is_some_and(|l| l.seq == 2)).await;
+    let held = |rig: &Rig<FakeGatewayLink>| -> Vec<(VocabularyKind, u64)> {
+        rig.health
+            .conversation()
+            .learned
+            .map_or_else(Vec::new, |l| {
+                l.entries.iter().map(|e| (e.kind(), e.id())).collect()
+            })
+    };
+    let del = |kind, id| IpcRequest::DeleteVocabulary { kind, id };
+
+    // A refused delete changes nothing in the notice.
+    rig.hub.set_config(|h| h.vocabulary_write_limit = Some(0));
+    assert_eq!(
+        ask(&mut app, del(VocabularyKind::Term, a[0])).await,
+        IpcResponse::VocabularyRefused(VocabularyFailure::TooManyWrites)
+    );
+    rig.hub.set_config(|h| h.vocabulary_write_limit = None);
+    assert_eq!(held(&rig).len(), 3);
+
+    // «uno» is undone: gone from the notice, and a later event does not restore it.
+    assert_eq!(
+        ask(&mut app, del(VocabularyKind::Term, a[0])).await,
+        IpcResponse::VocabularyDeleted
+    );
+    let c = rig.hub.learn(&[Learn::Term("cinco")]);
+    until(&mut app, |v| v.learned.as_ref().is_some_and(|l| l.seq == 3)).await;
+    assert_eq!(
+        held(&rig),
+        [
+            (VocabularyKind::Term, b[0]),
+            (VocabularyKind::Rule, b[1]),
+            (VocabularyKind::Term, c[0])
+        ]
+    );
+    // A row the notice does not hold (already gone for the gateway too) changes nothing.
+    assert_eq!(
+        ask(&mut app, del(VocabularyKind::Rule, 999)).await,
+        IpcResponse::VocabularyDeleted
+    );
+    assert_eq!(held(&rig).len(), 3, "nothing else was dropped");
+
+    // Everything undone: the notice goes at once.
+    for (kind, id) in held(&rig) {
+        assert_eq!(
+            ask(&mut app, del(kind, id)).await,
+            IpcResponse::VocabularyDeleted
+        );
+    }
+    eventually(Duration::from_secs(60), || {
+        rig.health.conversation().learned.is_none()
+    })
+    .await;
     assert!(rig.agent.shutdown(Duration::from_secs(5)).await.clean);
 }
 
