@@ -294,13 +294,18 @@ import Testing
         #expect(c.listarVocabulario(.term) == .vocabularyList(WireVocabularyList(kind: .term, entries: [])))
         guard case .vocabularyAdded(let palabra) = c.anadirPalabra("  main  ") else { Issue.record("not added"); return }
         #expect(palabra.term == "main" && palabra.kind == .term && !palabra.learned, "trimmed, by hand")
-        #expect(c.anadirPalabra("main") == .vocabularyAdded(palabra), "already there: the same row")
+        // `#expect` wraps its argument in a closure: mutating calls go first, into constants.
+        let otraVez = c.anadirPalabra("main")
+        #expect(otraVez == .vocabularyAdded(palabra), "already there: the same row")
         guard case .vocabularyAdded(let regla) = c.anadirRegla(from: "mina", to: "main") else { Issue.record("not added"); return }
         #expect(regla.kind == .rule && regla.from == "mina" && regla.to == "main")
-        #expect(c.anadirRegla(from: "mina", to: "otra") == .vocabularyRefused(WireVocabularyRefused(reason: .conflict)))
+        let enConflicto = c.anadirRegla(from: "mina", to: "otra")
+        #expect(enConflicto == .vocabularyRefused(WireVocabularyRefused(reason: .conflict)))
         #expect(c.listarVocabulario(.rule) == .vocabularyList(WireVocabularyList(kind: .rule, entries: [regla])))
-        #expect(c.borrarVocabulario(.term, id: palabra.id) == .vocabularyDeleted)
-        #expect(c.borrarVocabulario(.term, id: palabra.id) == .vocabularyDeleted, "a row already gone is quiet")
+        let borrada = c.borrarVocabulario(.term, id: palabra.id)
+        let yaNoEsta = c.borrarVocabulario(.term, id: palabra.id)
+        #expect(borrada == .vocabularyDeleted)
+        #expect(yaNoEsta == .vocabularyDeleted, "a row already gone is quiet")
         #expect(c.listarVocabulario(.term) == .vocabularyList(WireVocabularyList(kind: .term, entries: [])))
         #expect(c.listarVocabulario(.rule) == .vocabularyList(WireVocabularyList(kind: .rule, entries: [regla])), "the other list is untouched")
     }
@@ -308,20 +313,26 @@ import Testing
     @Test func limitesYRechazos() {
         var c = ConversacionSimulada()
         let invalido = WireResponse.vocabularyRefused(WireVocabularyRefused(reason: .invalid))
-        #expect(c.anadirPalabra("   ") == invalido)
-        #expect(c.anadirPalabra(String(repeating: "a", count: LimitesConversacion.palabraMaxBytes + 1)) == invalido)
-        #expect(c.anadirRegla(from: "", to: "x") == invalido)
-        #expect(c.anadirRegla(from: "x", to: String(repeating: "a", count: LimitesConversacion.reglaMaxBytes + 1)) == invalido)
+        let vacia = c.anadirPalabra("   ")
+        let larga = c.anadirPalabra(String(repeating: "a", count: LimitesConversacion.palabraMaxBytes + 1))
+        let reglaVacia = c.anadirRegla(from: "", to: "x")
+        let reglaLarga = c.anadirRegla(from: "x", to: String(repeating: "a", count: LimitesConversacion.reglaMaxBytes + 1))
+        #expect(vacia == invalido)
+        #expect(larga == invalido)
+        #expect(reglaVacia == invalido)
+        #expect(reglaLarga == invalido)
         c.listo = false
         #expect(c.listarVocabulario(.term) == .vocabularyRefused(WireVocabularyRefused(reason: .notReady)))
         c.listo = true
         c.soloLectura = true
-        #expect(c.anadirPalabra("main") == .vocabularyRefused(WireVocabularyRefused(reason: .missingScope)))
+        let soloLectura = c.anadirPalabra("main")
+        #expect(soloLectura == .vocabularyRefused(WireVocabularyRefused(reason: .missingScope)))
         #expect(c.listarVocabulario(.term) == .vocabularyList(WireVocabularyList(kind: .term, entries: [])), "reading is allowed")
         c.soloLectura = false
         c.vocabularioRechaza = .unsupported
         #expect(c.listarVocabulario(.rule) == .vocabularyRefused(WireVocabularyRefused(reason: .unsupported)))
-        #expect(c.borrarVocabulario(.term, id: 1) == .vocabularyRefused(WireVocabularyRefused(reason: .unsupported)))
+        let sinSoporte = c.borrarVocabulario(.term, id: 1)
+        #expect(sinSoporte == .vocabularyRefused(WireVocabularyRefused(reason: .unsupported)))
     }
 
     @Test func loAprendidoLlegaEnLaVistaYUnSegundoEventoSeUne() {
@@ -341,20 +352,29 @@ import Testing
     /// What the gateway already has is not learned again; a row that was undone leaves the notice, so a
     /// later event does not bring it back (the core's rule), and an empty notice goes.
     @Test func loDeshechoNoVuelveEnElAviso() {
+        // `#expect` wraps its argument in a closure: mutating calls go first, into constants.
         var c = ConversacionSimulada()
-        #expect(c.aprender("main"))
-        #expect(!c.aprender("main"), "already there: no event")
+        let primera = c.aprender("main")
+        let repetida = c.aprender("main")
+        #expect(primera)
+        #expect(!repetida, "already there: no event")
         #expect(c.vista.learned?.seq == 1 && c.palabras.count == 1)
         let main = c.palabras[0]
-        #expect(c.borrarVocabulario(.term, id: main.id) == .vocabularyDeleted)
+        let borrada = c.borrarVocabulario(.term, id: main.id)
+        #expect(borrada == .vocabularyDeleted)
         #expect(c.vista.learned == nil, "an empty notice goes")
-        #expect(c.aprender("main"), "gone, so it can be learned again")
-        #expect(c.aprender("mina", regla: "main"))
-        #expect(!c.aprender("mina", regla: "otra"), "a rule for those words is already there")
+        let otraVez = c.aprender("main")
+        let regla = c.aprender("mina", regla: "main")
+        let reglaRepetida = c.aprender("mina", regla: "otra")
+        #expect(otraVez, "gone, so it can be learned again")
+        #expect(regla)
+        #expect(!reglaRepetida, "a rule for those words is already there")
         let nueva = c.palabras[0]
-        #expect(c.borrarVocabulario(.term, id: nueva.id) == .vocabularyDeleted)
+        let borradaNueva = c.borrarVocabulario(.term, id: nueva.id)
+        #expect(borradaNueva == .vocabularyDeleted)
         #expect(c.vista.learned?.entries.map(\.kind) == [.rule], "only the rule is left in the notice")
-        #expect(c.aprender("otra"))
+        let otra = c.aprender("otra")
+        #expect(otra)
         #expect(c.vista.learned?.entries.count == 2 && c.vista.learned?.entries.contains(nueva) == false)
     }
 }
