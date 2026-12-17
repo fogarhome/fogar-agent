@@ -7,7 +7,7 @@
 mod common;
 use common::*;
 use fogar_ports::ipc::{
-    ActionRefusal, ApprovalOutcome, ApprovalsView, CaptureGesture, CaptureRefusal, CaptureThen,
+    ActionRefusal, ApprovalDecision, ApprovalOutcome, CaptureGesture, CaptureRefusal, CaptureThen,
     ConversationView, IpcRequest, IpcResponse, SEND_TEXT_MAX_BYTES, ServiceState, TextRefusal,
     UserText,
 };
@@ -220,28 +220,83 @@ async fn text_is_refused_while_the_link_is_not_ready() {
     assert!(rig.agent.shutdown(Duration::from_secs(5)).await.clean);
 }
 
-/// IPC v10 before the tray exists (PR 2): watching answers one empty view and answering sends
-/// nothing to the gateway.
+/// The next `Approvals` push (anything else fails the test).
+async fn pushed(c: &mut FakeIpcClient) -> fogar_ports::ipc::ApprovalsView {
+    match c.next().await {
+        Some(IpcResponse::Approvals(v)) => v,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// IPC v10 end to end over the fake gateway: a watcher sees an approval of a conversation that is
+/// not open, approves it, and sees who did; a high-risk one is refused to a member.
 #[tokio::test(start_paused = true)]
-async fn approvals_are_contract_only_for_now() {
+async fn approvals_over_ipc() {
     let mut rig = rig_with(MockConfig::default()).start();
     wait_ready(&mut rig.health).await;
+    rig.hub.seed_conversation("c-1", "Serie");
     let mut c = rig.ipc.as_ref().unwrap().client().await;
     assert_eq!(
         c.request(IpcRequest::WatchApprovals).await,
         Some(IpcResponse::ApprovalsSubscribed)
     );
+    assert!(pushed(&mut c).await.items.is_empty());
+    let id = rig
+        .hub
+        .request_approval("c-1", "plugin", "Enviar correo", "a: ana", "normal")
+        .unwrap();
+    let v = pushed(&mut c).await;
+    assert_eq!(v.items.len(), 1);
     assert_eq!(
-        c.next().await,
-        Some(IpcResponse::Approvals(ApprovalsView::default()))
+        (v.items[0].id.as_str(), v.items[0].conversation.as_str()),
+        (id.as_str(), "c-1")
+    );
+    assert_eq!(v.items[0].summary, "a: ana");
+
+    let mut other = rig.ipc.as_ref().unwrap().client().await;
+    assert_eq!(
+        other
+            .request(IpcRequest::AnswerApproval {
+                id: id.clone(),
+                approve: true,
+            })
+            .await,
+        Some(IpcResponse::ApprovalAnswered(ApprovalOutcome::Done))
+    );
+    // Closed, then named by the gateway's event.
+    let by = loop {
+        match c.next().await {
+            Some(IpcResponse::Approvals(v)) => {
+                let r = v.items[0].resolved.clone().unwrap();
+                assert_eq!(r.decision, ApprovalDecision::Approved);
+                if r.by.is_some() {
+                    break r.by;
+                }
+            }
+            other => panic!("{other:?}"),
+        }
+    };
+    assert_eq!(by.as_deref(), Some("Sito"));
+    assert_eq!(rig.hub.pending_approvals(), 0);
+
+    let high = rig
+        .hub
+        .request_approval("c-1", "exec", "Ejecutar", "rm -rf /tmp/x", "high")
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(
+        other
+            .request(IpcRequest::AnswerApproval {
+                id: high,
+                approve: true,
+            })
+            .await,
+        Some(IpcResponse::ApprovalAnswered(ApprovalOutcome::Forbidden))
     );
     assert_eq!(
-        c.request(IpcRequest::AnswerApproval {
-            id: "a1".into(),
-            approve: true,
-        })
-        .await,
-        Some(IpcResponse::ApprovalAnswered(ApprovalOutcome::NotReady))
+        rig.hub.pending_approvals(),
+        1,
+        "still pending in the gateway"
     );
     assert!(rig.agent.shutdown(Duration::from_secs(5)).await.clean);
 }
