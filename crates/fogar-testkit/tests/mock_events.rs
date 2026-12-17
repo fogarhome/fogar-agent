@@ -3,7 +3,14 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use fogar_ports::gateway_http::{GatewayHttp, HttpCall, PathId, ResponseBody};
+use fogar_proto::account::ApiError;
+use fogar_proto::approvals::{AnswerApproval, ApprovalAnswered, decode_approvals};
+use fogar_proto::events::{
+    ApprovalDecision, ApprovalEv, ApprovalKind, ApprovalResolvedEv, ApprovalRisk, Event,
+    decode_event,
+};
 use fogar_proto::sse::{SseItem, SseReader};
+use fogar_testkit::gateway::APPROVALS_MAX;
 use fogar_testkit::{EventsHub, FakeGatewayHttp, HttpRoutes, MockHttpServer, Scope};
 use secrecy::SecretString;
 use secrecy::zeroize::Zeroizing;
@@ -819,6 +826,225 @@ async fn revoked_is_401_and_scopes_are_403() {
     assert_eq!((st, &b["detail"]), (403, &json!("missing_scope")));
     let (st, _) = call_json(&http, HttpCall::ListConversations, None).await;
     assert_eq!(st, 200, "reads still work without the write scope");
+}
+
+/// `POST /approvals/{id}` with a raw body; `(status, body)`.
+async fn answer_raw(http: &FakeGatewayHttp, approval: &str, body: &[u8]) -> (u16, Vec<u8>) {
+    let r = http
+        .request(
+            &http.addr(),
+            &HttpCall::AnswerApproval { id: id(approval) },
+            Some(&token()),
+            Some(Zeroizing::new(body.to_vec())),
+        )
+        .await
+        .unwrap();
+    (r.status, r.body.to_vec())
+}
+
+fn code(body: &[u8]) -> Option<String> {
+    serde_json::from_slice::<ApiError>(body)
+        .ok()?
+        .code()
+        .map(str::to_owned)
+}
+
+async fn list(http: &FakeGatewayHttp, call: HttpCall) -> (u16, Option<Vec<ApprovalEv>>) {
+    let r = http
+        .request(&http.addr(), &call, Some(&token()), None)
+        .await
+        .unwrap();
+    (r.status, decode_approvals(&r.body))
+}
+
+/// §20 at v5.17.0: requested and resolved go out on `/events` (decoded with the real codec), the
+/// lists show the pending ones oldest first, and answering follows the gateway's order of checks.
+#[tokio::test(start_paused = true)]
+async fn approvals_live_list_and_answer() {
+    let (hub, http) = rig();
+    hub.seed_conversation("c1", "x");
+    hub.seed_conversation("c2", "y");
+    let mut ev = open(&http, None).await;
+    ev.events(1).await; // ready
+    let exec = hub
+        .request_approval("c1", "exec", "Ejecutar un comando", "ls -la /tmp", "high")
+        .unwrap();
+    let plugin = hub
+        .request_approval("c2", "plugin", "Enviar el correo", "", "normal")
+        .unwrap();
+    assert_eq!(hub.request_approval("nope", "exec", "t", "s", "high"), None);
+    let got = ev.events(2).await;
+    let decoded: Vec<Event> = got
+        .iter()
+        .map(|(_, v)| decode_event(&v.to_string()))
+        .collect();
+    let Event::ApprovalRequested(a) = &decoded[0] else {
+        panic!("{decoded:?}")
+    };
+    assert_eq!(
+        (a.id.as_str(), a.conversation.as_str(), a.kind, a.risk),
+        (exec.as_str(), "c1", ApprovalKind::Exec, ApprovalRisk::High)
+    );
+    assert_eq!(
+        (a.title.as_str(), a.summary.as_str()),
+        ("Ejecutar un comando", "ls -la /tmp")
+    );
+    assert!(a.expires_at.is_some());
+    assert!(
+        matches!(&decoded[1], Event::ApprovalRequested(p) if p.id == plugin && p.risk == ApprovalRisk::Normal)
+    );
+
+    // Lists: all of them oldest first; one conversation's; an unknown conversation is 404.
+    let (st, l) = list(&http, HttpCall::ListApprovals).await;
+    let ids: Vec<String> = l.unwrap().into_iter().map(|a| a.id).collect();
+    assert_eq!((st, ids), (200, vec![exec.clone(), plugin.clone()]));
+    let (st, l) = list(&http, HttpCall::ConversationApprovals { id: id("c2") }).await;
+    assert_eq!((st, l.unwrap().len()), (200, 1));
+    let (st, l) = list(&http, HttpCall::ConversationApprovals { id: id("c9") }).await;
+    assert_eq!((st, l), (404, None));
+
+    // 422 first (strict body), whatever the id.
+    for (body, field, error) in [
+        (&b"not json"[..], "body", "type"),
+        (b"[]", "body", "type"),
+        (br#"{"decision":"approve","why":"x"}"#, "body", "unknown"),
+        (b"{}", "decision", "missing"),
+        (br#"{"decision":null}"#, "decision", "missing"),
+        (br#"{"decision":"maybe"}"#, "decision", "choice"),
+        (br#"{"decision":true}"#, "decision", "choice"),
+    ] {
+        let (st, b) = answer_raw(&http, "nope", body).await;
+        let v: Value = serde_json::from_slice(&b).unwrap();
+        assert_eq!(st, 422, "{}", String::from_utf8_lossy(body));
+        assert_eq!(
+            v["detail"],
+            json!({"code": "invalid_params", "field": field, "error": error})
+        );
+    }
+    let approve = serde_json::to_vec(&AnswerApproval::new(true)).unwrap();
+    let deny = serde_json::to_vec(&AnswerApproval::new(false)).unwrap();
+    // 404 for an unknown id.
+    let (st, b) = answer_raw(&http, "nope", &approve).await;
+    assert_eq!((st, code(&b).as_deref()), (404, Some("approval_not_found")));
+    // A high-risk one needs an administrator: 403, still pending.
+    let (st, b) = answer_raw(&http, &exec, &approve).await;
+    assert_eq!((st, code(&b).as_deref()), (403, Some("missing_scope")));
+    // 503s: the audit only guards a high-risk one; the orchestrator any. Still pending after.
+    hub.set_admin(true);
+    hub.fail_answers(Some("audit_unavailable"));
+    let (st, b) = answer_raw(&http, &exec, &approve).await;
+    assert_eq!((st, code(&b).as_deref()), (503, Some("audit_unavailable")));
+    hub.fail_answers(Some("orchestrator_unavailable"));
+    let (st, b) = answer_raw(&http, &plugin, &deny).await;
+    assert_eq!(
+        (st, code(&b).as_deref()),
+        (503, Some("orchestrator_unavailable"))
+    );
+    hub.fail_answers(None);
+    assert_eq!(hub.pending_approvals(), 2);
+    // 200 and `approval_resolved` with who answered; then 409.
+    let (st, b) = answer_raw(&http, &exec, &approve).await;
+    let a: ApprovalAnswered = serde_json::from_slice(&b).unwrap();
+    assert_eq!(
+        (st, a.id.as_str(), a.decision),
+        (200, exec.as_str(), ApprovalDecision::Approved)
+    );
+    let (st, b) = answer_raw(&http, &exec, &deny).await;
+    assert_eq!((st, code(&b).as_deref()), (409, Some("already_resolved")));
+    // OpenClaw or the expiry closes the other one: `by: null`.
+    assert!(hub.close_approval(&plugin, "expired"));
+    assert!(!hub.close_approval(&plugin, "expired"));
+    let got = ev.events(2).await;
+    let resolved: Vec<ApprovalResolvedEv> = got
+        .iter()
+        .map(|(_, v)| match decode_event(&v.to_string()) {
+            Event::ApprovalResolved(r) => r,
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        (
+            resolved[0].id.as_str(),
+            resolved[0].decision,
+            resolved[0].by.as_deref()
+        ),
+        (exec.as_str(), ApprovalDecision::Approved, Some("Sito"))
+    );
+    assert_eq!(
+        (
+            resolved[1].id.as_str(),
+            resolved[1].decision,
+            resolved[1].by.as_deref()
+        ),
+        (plugin.as_str(), ApprovalDecision::Expired, None)
+    );
+    let (_, l) = list(&http, HttpCall::ListApprovals).await;
+    assert_eq!(l, Some(vec![]));
+    // Approved in OpenClaw: `by` is "OpenClaw" (`OPENCLAW_BY`); denied there: null.
+    let a = hub
+        .request_approval("c1", "plugin", "t", "", "normal")
+        .unwrap();
+    let d = hub
+        .request_approval("c1", "plugin", "t", "", "normal")
+        .unwrap();
+    assert!(hub.close_approval(&a, "approved"));
+    assert!(hub.close_approval(&d, "denied"));
+    let got = ev.events(4).await;
+    let by: Vec<(String, Option<String>)> = got
+        .iter()
+        .filter_map(|(_, v)| match decode_event(&v.to_string()) {
+            Event::ApprovalResolved(r) => Some((r.id, r.by)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(by, vec![(a, Some("OpenClaw".into())), (d, None)]);
+    // `/auth/me` shows the administrator.
+    let (_, me) = call_json(&http, HttpCall::Me, None).await;
+    assert!(
+        me["scopes"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("home:admin"))
+    );
+}
+
+/// The gateway's limits: 8 pending per conversation, 64 in all; and the scopes.
+#[tokio::test(start_paused = true)]
+async fn approvals_are_bounded_and_scoped() {
+    let (hub, http) = rig();
+    for c in 0..10 {
+        hub.seed_conversation(&format!("c{c}"), "x");
+    }
+    for _ in 0..8 {
+        assert!(
+            hub.request_approval("c0", "exec", "t", "s", "high")
+                .is_some()
+        );
+    }
+    assert_eq!(hub.request_approval("c0", "exec", "t", "s", "high"), None);
+    for c in 1..10 {
+        for _ in 0..8 {
+            hub.request_approval(&format!("c{c}"), "plugin", "t", "", "normal");
+        }
+    }
+    assert_eq!(hub.pending_approvals(), APPROVALS_MAX);
+    assert_eq!(hub.request_approval("c9", "exec", "t", "s", "high"), None);
+    let (st, l) = list(&http, HttpCall::ListApprovals).await;
+    assert_eq!((st, l.unwrap().len()), (200, APPROVALS_MAX));
+    // Reads need `conversations:read`, answering `conversations:write`; a revoked token is 401.
+    hub.missing_scope(Scope::Read);
+    let (st, _) = list(&http, HttpCall::ListApprovals).await;
+    assert_eq!(st, 403);
+    hub.restore();
+    hub.missing_scope(Scope::Write);
+    let (st, b) = answer_raw(&http, "ap-1", br#"{"decision":"deny"}"#).await;
+    assert_eq!((st, code(&b).as_deref()), (403, Some("missing_scope")));
+    let (st, _) = list(&http, HttpCall::ListApprovals).await;
+    assert_eq!(st, 200);
+    hub.restore();
+    hub.revoke();
+    let (st, _) = list(&http, HttpCall::ConversationApprovals { id: id("c0") }).await;
+    assert_eq!(st, 401);
 }
 
 #[tokio::test]

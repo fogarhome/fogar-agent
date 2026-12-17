@@ -64,6 +64,104 @@ public struct WireAddTerm: Codable, Sendable, Equatable, Hashable {
 	}
 }
 
+/// `answer_approval`: approve (`true`) or deny the approval `id`.
+public struct WireAnswerApproval: Codable, Sendable, Equatable, Hashable {
+	public let id: String
+	public let approve: Bool
+
+	public init(id: String, approve: Bool) {
+		self.id = id
+		self.approve = approve
+	}
+}
+
+public enum WireApprovalKind: String, Codable, Sendable, Equatable, Hashable {
+	case exec
+	case plugin
+	case other
+}
+
+/// `high`: only an administrator may approve it.
+public enum WireApprovalRisk: String, Codable, Sendable, Equatable, Hashable {
+	case normal
+	case high
+}
+
+public enum WireApprovalDecision: String, Codable, Sendable, Equatable, Hashable {
+	case approved
+	case denied
+	case expired
+	case resolved
+}
+
+/// A closed approval: how, and who answered (`"OpenClaw"` when approved there; `null` for a deny
+/// or expiry in OpenClaw, or the machine).
+public struct WireApprovalResolution: Codable, Sendable, Equatable, Hashable {
+	public let decision: WireApprovalDecision
+	public let by: String?
+
+	public init(decision: WireApprovalDecision, by: String?) {
+		self.decision = decision
+		self.by = by
+	}
+}
+
+/// One approval. `title` and `summary` are plain text. `cut`: the agent cut the title or summary
+/// to fit the frame; that flag is the signal, not a trailing «…» (which may also be the
+/// gateway's own cut or genuine text). Never offer «Aprobar» for an `exec` whose `cut` is true or
+/// whose summary ends in «…». `resolved` is `null` while pending.
+public struct WireApproval: Codable, Sendable, Equatable, Hashable {
+	public let id: String
+	public let conversation: String
+	public let kind: WireApprovalKind
+	public let title: String
+	public let summary: String
+	public let risk: WireApprovalRisk
+	public let expires_at: String?
+	public let resolved: WireApprovalResolution?
+	public let cut: Bool
+
+	public init(id: String, conversation: String, kind: WireApprovalKind, title: String, summary: String, risk: WireApprovalRisk, expires_at: String?, resolved: WireApprovalResolution?, cut: Bool) {
+		self.id = id
+		self.conversation = conversation
+		self.kind = kind
+		self.title = title
+		self.summary = summary
+		self.risk = risk
+		self.expires_at = expires_at
+		self.resolved = resolved
+		self.cut = cut
+	}
+}
+
+public enum WireApprovalOutcome: String, Codable, Sendable, Equatable, Hashable {
+	case done
+	case alreadyResolved = "already_resolved"
+	case gone
+	case forbidden
+	case retry
+	case notReady = "not_ready"
+}
+
+public struct WireApprovalAnswered: Codable, Sendable, Equatable, Hashable {
+	public let outcome: WireApprovalOutcome
+
+	public init(outcome: WireApprovalOutcome) {
+		self.outcome = outcome
+	}
+}
+
+/// The approvals, oldest first. `can_approve_high`: `null` while not known.
+public struct WireApprovals: Codable, Sendable, Equatable, Hashable {
+	public let items: [WireApproval]
+	public let can_approve_high: Bool?
+
+	public init(items: [WireApproval], can_approve_high: Bool?) {
+		self.items = items
+		self.can_approve_high = can_approve_high
+	}
+}
+
 public struct WireCandidate: Codable, Sendable, Equatable, Hashable {
 	public let address: String
 	public let name: String
@@ -245,7 +343,7 @@ public struct WireVocabularyEntry: Codable, Sendable, Equatable, Hashable {
 	}
 }
 
-/// What the gateway last learned (v10): `seq` grows with every event, so the app shows each
+/// What the gateway last learned (v11): `seq` grows with every event, so the app shows each
 /// once.
 public struct WireLearned: Codable, Sendable, Equatable, Hashable {
 	public let seq: Int
@@ -274,7 +372,7 @@ public struct WireConversation: Codable, Sendable, Equatable, Hashable {
 	public let older_from: String?
 	/// The reply being listened to (v8), in any conversation (not only `id`); `null` = none.
 	public let listen: WireListenView?
-	/// What the gateway last learned of the person's vocabulary (v10); `null` = nothing yet.
+	/// What the gateway last learned of the person's vocabulary (v11); `null` = nothing yet.
 	public let learned: WireLearned?
 
 	public init(id: String?, activity: WireActivity, live: String, draft: String?, entries: [WireEntry], mic: WireMic, transcriber: WireService, notice: WireNotice?, read_only: Bool, agents: [String], default_agent: String?, notify_device: Bool?, has_older: Bool, older_from: String?, listen: WireListenView?, learned: WireLearned?) {
@@ -738,6 +836,8 @@ public enum WireRequest: Codable, Sendable, Equatable, Hashable {
 	case addVocabularyTerm(WireAddTerm)
 	case addVocabularyRule(WireAddRule)
 	case deleteVocabulary(WireDeleteVocabulary)
+	case watchApprovals
+	case answerApproval(WireAnswerApproval)
 
 	enum CodingKeys: String, CodingKey, Codable {
 		case hello,
@@ -765,7 +865,9 @@ public enum WireRequest: Codable, Sendable, Equatable, Hashable {
 			listVocabulary = "list_vocabulary",
 			addVocabularyTerm = "add_vocabulary_term",
 			addVocabularyRule = "add_vocabulary_rule",
-			deleteVocabulary = "delete_vocabulary"
+			deleteVocabulary = "delete_vocabulary",
+			watchApprovals = "watch_approvals",
+			answerApproval = "answer_approval"
 	}
 
 	private enum ContainerCodingKeys: String, CodingKey {
@@ -886,6 +988,14 @@ public enum WireRequest: Codable, Sendable, Equatable, Hashable {
 					self = .deleteVocabulary(content)
 					return
 				}
+			case .watchApprovals:
+				self = .watchApprovals
+				return
+			case .answerApproval:
+				if let content = try? container.decode(WireAnswerApproval.self, forKey: .data) {
+					self = .answerApproval(content)
+					return
+				}
 			}
 		}
 		throw DecodingError.typeMismatch(WireRequest.self, DecodingError.Context(codingPath: decoder.codingPath, debugDescription: "Wrong type for WireRequest"))
@@ -962,6 +1072,11 @@ public enum WireRequest: Codable, Sendable, Equatable, Hashable {
 		case .deleteVocabulary(let content):
 			try container.encode(CodingKeys.deleteVocabulary, forKey: .type)
 			try container.encode(content, forKey: .data)
+		case .watchApprovals:
+			try container.encode(CodingKeys.watchApprovals, forKey: .type)
+		case .answerApproval(let content):
+			try container.encode(CodingKeys.answerApproval, forKey: .type)
+			try container.encode(content, forKey: .data)
 		}
 	}
 }
@@ -1002,6 +1117,9 @@ public enum WireResponse: Codable, Sendable, Equatable, Hashable {
 	case vocabularyAdded(WireVocabularyEntry)
 	case vocabularyDeleted
 	case vocabularyRefused(WireVocabularyRefused)
+	case approvalsSubscribed
+	case approvals(WireApprovals)
+	case approvalAnswered(WireApprovalAnswered)
 
 	enum CodingKeys: String, CodingKey, Codable {
 		case hello,
@@ -1038,7 +1156,10 @@ public enum WireResponse: Codable, Sendable, Equatable, Hashable {
 			vocabularyList = "vocabulary_list",
 			vocabularyAdded = "vocabulary_added",
 			vocabularyDeleted = "vocabulary_deleted",
-			vocabularyRefused = "vocabulary_refused"
+			vocabularyRefused = "vocabulary_refused",
+			approvalsSubscribed = "approvals_subscribed",
+			approvals,
+			approvalAnswered = "approval_answered"
 	}
 
 	private enum ContainerCodingKeys: String, CodingKey {
@@ -1194,6 +1315,19 @@ public enum WireResponse: Codable, Sendable, Equatable, Hashable {
 					self = .vocabularyRefused(content)
 					return
 				}
+			case .approvalsSubscribed:
+				self = .approvalsSubscribed
+				return
+			case .approvals:
+				if let content = try? container.decode(WireApprovals.self, forKey: .data) {
+					self = .approvals(content)
+					return
+				}
+			case .approvalAnswered:
+				if let content = try? container.decode(WireApprovalAnswered.self, forKey: .data) {
+					self = .approvalAnswered(content)
+					return
+				}
 			}
 		}
 		throw DecodingError.typeMismatch(WireResponse.self, DecodingError.Context(codingPath: decoder.codingPath, debugDescription: "Wrong type for WireResponse"))
@@ -1291,6 +1425,14 @@ public enum WireResponse: Codable, Sendable, Equatable, Hashable {
 			try container.encode(CodingKeys.vocabularyDeleted, forKey: .type)
 		case .vocabularyRefused(let content):
 			try container.encode(CodingKeys.vocabularyRefused, forKey: .type)
+			try container.encode(content, forKey: .data)
+		case .approvalsSubscribed:
+			try container.encode(CodingKeys.approvalsSubscribed, forKey: .type)
+		case .approvals(let content):
+			try container.encode(CodingKeys.approvals, forKey: .type)
+			try container.encode(content, forKey: .data)
+		case .approvalAnswered(let content):
+			try container.encode(CodingKeys.approvalAnswered, forKey: .type)
 			try container.encode(content, forKey: .data)
 		}
 	}

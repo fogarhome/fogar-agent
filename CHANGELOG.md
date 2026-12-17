@@ -1,5 +1,32 @@
 # Changelog
 
+## [1.2.0](https://github.com/fogarhome/fogar-agent/compare/v1.1.0...v1.2.0) (2026-12-17)
+
+### Features
+
+* **app:** approvals tray in Fogar Desktop (PR 3, stacked on [#87](https://github.com/fogarhome/fogar-agent/issues/87)) ([#89](https://github.com/fogarhome/fogar-agent/issues/89)) ([a7d0cf8](https://github.com/fogarhome/fogar-agent/commit/a7d0cf8d0739b3ec5637b86dcaf1ca2e8ff365a7))
+* **app:** approvals tray, first working pass ([9863cf6](https://github.com/fogarhome/fogar-agent/commit/9863cf6128e5fec0c8e6c098edba0ba62a72f625))
+* **core:** approvals tray, answers and IPC push (PR 2) ([#87](https://github.com/fogarhome/fogar-agent/issues/87)) ([d8875e5](https://github.com/fogarhome/fogar-agent/commit/d8875e505031995da6d6dc403c3e1cbe3168b71e)), references [#84](https://github.com/fogarhome/fogar-agent/issues/84)
+* **core:** approvals tray, answers and IPC v10 push ([e0eadb8](https://github.com/fogarhome/fogar-agent/commit/e0eadb8157217ced075ddfaa4b0681cc205dff0b))
+
+### Bug Fixes
+
+* **core:** approvals review fixes: escaped hidden chars, cut flag, retry, bounded replay ([3c9be60](https://github.com/fogarhome/fogar-agent/commit/3c9be60f0b12df146d7f8a50b096af0482bcbfd8))
+
+## [1.1.0](https://github.com/fogarhome/fogar-agent/compare/v1.0.4...v1.1.0) (2026-12-16)
+
+### Features
+
+* **app:** IPC v10 wire types regenerated and golden tests ([2ccc115](https://github.com/fogarhome/fogar-agent/commit/2ccc11543640c6f989011c691455b6908f54c70b))
+* approvals contract (IPC v10, gateway 5.17 §20) ([#84](https://github.com/fogarhome/fogar-agent/issues/84)) ([7baeb68](https://github.com/fogarhome/fogar-agent/commit/7baeb6871d3b7cfa0a2072f85663fa9c56ab13ca))
+* **core:** IPC v10 stubs for approvals and the APPROVALS queue bound (behaviour in PR 2) ([7922095](https://github.com/fogarhome/fogar-agent/commit/7922095da8da9f6c5c548b35f9b0b293b7d29836))
+* **ports:** approval HTTP calls and IPC v10 approvals messages with an always-fit frame ([7b6f851](https://github.com/fogarhome/fogar-agent/commit/7b6f8519b5aa88fb4e40ab3e52af7316bcaeb673))
+* **proto:** approvals events, list decoder and answer bodies (gateway 5.17 §20) ([ec76b41](https://github.com/fogarhome/fogar-agent/commit/ec76b414da89518c709b8998924ffb8aa2c01a7c))
+
+### Bug Fixes
+
+* **ipc:** explicit approval cut flag, OpenClaw as approver, review notes ([de88e98](https://github.com/fogarhome/fogar-agent/commit/de88e9899a9a5476ff68ef9f82cf76c77bd7a98c))
+
 ## [1.0.4](https://github.com/fogarhome/fogar-agent/compare/v1.0.3...v1.0.4) (2026-12-15)
 
 ### Bug Fixes

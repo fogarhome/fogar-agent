@@ -621,3 +621,26 @@ ws:// LAN + wss:// rustls, macOS UDS IPC with peer check, SwiftUI menu-bar app i
 - macOS adapter: MacTailnet parses each peer's DNSName and builds TailnetPeer::new(ip, name);
   shortcut removed. Unit tests cover .ts.net (trailing dot, case), non-.ts.net, "" and missing.
   NOT verified: real Tailscale CLI on this Mac, green-house over the real tailnet/HTTPS, the M2.
+
+## 2026-12-16 · Approvals tray PR 1 (contract only; gateway v5.17.0 §20; IPC v10)
+- Proto: Event::ApprovalRequested / ApprovalResolved (lenient; unknown risk -> high, unknown
+  decision -> resolved; Debug redacts title/summary/by), approvals::decode_approvals (lenient
+  list, <= 64), AnswerApproval body, ApprovalAnswered reply; ApiError::code reads {detail:{code}}.
+  vocabulary_learned stays Unknown; dictation_id / applied_replacements not modelled.
+- Ports: HttpCall ListApprovals / ConversationApprovals (list cap) / AnswerApproval; IPC v10
+  WatchApprovals -> ApprovalsSubscribed + Approvals, AnswerApproval -> ApprovalAnswered(outcome).
+  64 x (120+500) chars does not always fit 64 KiB: the wire encoder drops resolved items, then
+  halves the longest title/summary with «…» (64 ASCII items at the maxima fit untouched).
+- Core: stubs only (empty view, not_ready; approval events dropped before the store; SameSigner
+  only). queues::APPROVALS = 64. Testkit: EventsHub serves the routes; contract clause for every
+  POST row. Pins: SPEC b51a1f0 (blob 5a0c88a), GATEWAY_REF b51a1f0. Wire.swift regenerated.
+- Verified / NOT verified: see features.json approvals-contract.
+
+## 2026-12-16 · Approvals tray PR 2 (the engine; IPC v10)
+- Core approvals.rs: pending approvals (<= 64) + closed ones held 8 s (only timer). Own engine
+  branch for approval_* (never the store). GET /approvals on fresh link and resync REPLACES the
+  pending set; events during the read replayed (<= 128); 404 = pre-5.16, live only.
+- Ingest: bad ids dropped, texts cut 480/2000 bytes; a 65th refused (approvals_refused_full).
+- AnswerApproval: only ids pending in the tray are sent; 200/409/404/403/503 mapped; a 403 never
+  marks the account read-only. WatchApprovals pushes the latest view.
+- Verified / NOT verified: see features.json approvals-core.
