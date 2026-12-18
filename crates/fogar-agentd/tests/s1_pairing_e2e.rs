@@ -18,8 +18,8 @@ use common::*;
 use fogar_core::LinkState;
 use fogar_ports::{
     ipc::{
-        CaptureGesture, CaptureRefusal, CaptureThen, IpcRequest, IpcResponse, LinkPhase,
-        ListenState, MessageState, ServiceState, TurnOutcome, UserText, ViewEntry,
+        CaptureGesture, CaptureMode, CaptureRefusal, CaptureThen, IpcRequest, IpcResponse,
+        LinkPhase, ListenState, MessageState, ServiceState, TurnOutcome, UserText, ViewEntry,
     },
     secrets::SecretKey,
 };
@@ -176,7 +176,9 @@ async fn dictation_against_the_mock_gateway() {
     .await;
     assert_eq!(
         chat.ask(IpcRequest::CaptureStart {
-            gesture: CaptureGesture::Toggle
+            gesture: CaptureGesture::Toggle,
+            mode: CaptureMode::Hold,
+            then: CaptureThen::Review,
         })
         .await,
         IpcResponse::CaptureStarted
@@ -686,7 +688,9 @@ async fn pairing_lifecycle_against_the_real_gateway() {
     // transcriber shows down, and the next take is refused until the cooldown ends.
     assert_eq!(
         chat.ask(IpcRequest::CaptureStart {
-            gesture: CaptureGesture::Toggle
+            gesture: CaptureGesture::Toggle,
+            mode: CaptureMode::Hold,
+            then: CaptureThen::Review,
         })
         .await,
         IpcResponse::CaptureStarted
@@ -697,7 +701,9 @@ async fn pairing_lifecycle_against_the_real_gateway() {
     .await;
     assert_eq!(
         chat.ask(IpcRequest::CaptureStart {
-            gesture: CaptureGesture::Toggle
+            gesture: CaptureGesture::Toggle,
+            mode: CaptureMode::Hold,
+            then: CaptureThen::Review,
         })
         .await,
         IpcResponse::CaptureRefused(CaptureRefusal::NoTranscriber)

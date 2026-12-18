@@ -142,6 +142,14 @@ public struct WireApprovals: Codable, Sendable, Equatable, Hashable {
 	}
 }
 
+public struct WireAutoMode: Codable, Sendable, Equatable, Hashable {
+	public let silence_ms: UInt16
+
+	public init(silence_ms: UInt16) {
+		self.silence_ms = silence_ms
+	}
+}
+
 public struct WireCandidate: Codable, Sendable, Equatable, Hashable {
 	public let address: String
 	public let name: String
@@ -158,6 +166,7 @@ public enum WireThen: String, Codable, Sendable, Equatable, Hashable {
 	case send
 	case review
 	case discard
+	case deliver
 }
 
 public struct WireCaptureEnd: Codable, Sendable, Equatable, Hashable {
@@ -165,6 +174,15 @@ public struct WireCaptureEnd: Codable, Sendable, Equatable, Hashable {
 
 	public init(then: WireThen) {
 		self.then = then
+	}
+}
+
+/// The voice level of the open take, 0-255 (v11).
+public struct WireCaptureLevel: Codable, Sendable, Equatable, Hashable {
+	public let level: UInt8
+
+	public init(level: UInt8) {
+		self.level = level
 	}
 }
 
@@ -191,11 +209,65 @@ public enum WireGesture: String, Codable, Sendable, Equatable, Hashable {
 	case toggle
 }
 
+/// How a take ends (v11). `auto`'s silence is checked against `AUTO_SILENCE_MS`.
+public enum WireCaptureMode: Codable, Sendable, Equatable, Hashable {
+	case hold
+	case auto(WireAutoMode)
+	case handsFree
+
+	enum CodingKeys: String, CodingKey, Codable {
+		case hold,
+			auto,
+			handsFree = "hands_free"
+	}
+
+	private enum ContainerCodingKeys: String, CodingKey {
+		case type, data
+	}
+
+	public init(from decoder: Decoder) throws {
+		let container = try decoder.container(keyedBy: ContainerCodingKeys.self)
+		if let type = try? container.decode(CodingKeys.self, forKey: .type) {
+			switch type {
+			case .hold:
+				self = .hold
+				return
+			case .auto:
+				if let content = try? container.decode(WireAutoMode.self, forKey: .data) {
+					self = .auto(content)
+					return
+				}
+			case .handsFree:
+				self = .handsFree
+				return
+			}
+		}
+		throw DecodingError.typeMismatch(WireCaptureMode.self, DecodingError.Context(codingPath: decoder.codingPath, debugDescription: "Wrong type for WireCaptureMode"))
+	}
+
+	public func encode(to encoder: Encoder) throws {
+		var container = encoder.container(keyedBy: ContainerCodingKeys.self)
+		switch self {
+		case .hold:
+			try container.encode(CodingKeys.hold, forKey: .type)
+		case .auto(let content):
+			try container.encode(CodingKeys.auto, forKey: .type)
+			try container.encode(content, forKey: .data)
+		case .handsFree:
+			try container.encode(CodingKeys.handsFree, forKey: .type)
+		}
+	}
+}
+
 public struct WireCaptureStart: Codable, Sendable, Equatable, Hashable {
 	public let gesture: WireGesture
+	public let mode: WireCaptureMode
+	public let then: WireThen
 
-	public init(gesture: WireGesture) {
+	public init(gesture: WireGesture, mode: WireCaptureMode, then: WireThen) {
 		self.gesture = gesture
+		self.mode = mode
+		self.then = then
 	}
 }
 
@@ -356,6 +428,17 @@ public struct WireConversations: Codable, Sendable, Equatable, Hashable {
 
 	public init(conversations: [WireSummary]) {
 		self.conversations = conversations
+	}
+}
+
+/// A `deliver` take's transcript (v11): user content, never logged.
+public struct WireDictated: Codable, Sendable, Equatable, Hashable {
+	public let text: String
+	public let partial: Bool
+
+	public init(text: String, partial: Bool) {
+		self.text = text
+		self.partial = partial
 	}
 }
 
@@ -542,6 +625,14 @@ public struct WireSendText: Codable, Sendable, Equatable, Hashable {
 	}
 }
 
+public struct WireSetCaptureMode: Codable, Sendable, Equatable, Hashable {
+	public let mode: WireCaptureMode
+
+	public init(mode: WireCaptureMode) {
+		self.mode = mode
+	}
+}
+
 public struct WireSetNotifyDevice: Codable, Sendable, Equatable, Hashable {
 	public let on: Bool
 
@@ -711,6 +802,7 @@ public enum WireRequest: Codable, Sendable, Equatable, Hashable {
 	case sendText(WireSendText)
 	case captureStart(WireCaptureStart)
 	case captureEnd(WireCaptureEnd)
+	case setCaptureMode(WireSetCaptureMode)
 	case cancelTurn
 	case requestMicPermission
 	case listConversations
@@ -737,6 +829,7 @@ public enum WireRequest: Codable, Sendable, Equatable, Hashable {
 			sendText = "send_text",
 			captureStart = "capture_start",
 			captureEnd = "capture_end",
+			setCaptureMode = "set_capture_mode",
 			cancelTurn = "cancel_turn",
 			requestMicPermission = "request_mic_permission",
 			listConversations = "list_conversations",
@@ -801,6 +894,11 @@ public enum WireRequest: Codable, Sendable, Equatable, Hashable {
 			case .captureEnd:
 				if let content = try? container.decode(WireCaptureEnd.self, forKey: .data) {
 					self = .captureEnd(content)
+					return
+				}
+			case .setCaptureMode:
+				if let content = try? container.decode(WireSetCaptureMode.self, forKey: .data) {
+					self = .setCaptureMode(content)
 					return
 				}
 			case .cancelTurn:
@@ -893,6 +991,9 @@ public enum WireRequest: Codable, Sendable, Equatable, Hashable {
 		case .captureEnd(let content):
 			try container.encode(CodingKeys.captureEnd, forKey: .type)
 			try container.encode(content, forKey: .data)
+		case .setCaptureMode(let content):
+			try container.encode(CodingKeys.setCaptureMode, forKey: .type)
+			try container.encode(content, forKey: .data)
 		case .cancelTurn:
 			try container.encode(CodingKeys.cancelTurn, forKey: .type)
 		case .requestMicPermission:
@@ -947,6 +1048,9 @@ public enum WireResponse: Codable, Sendable, Equatable, Hashable {
 	case captureStarted
 	case captureRefused(WireCaptureRefused)
 	case captureEnded
+	case captureModeSet
+	case captureLevel(WireCaptureLevel)
+	case dictated(WireDictated)
 	case textAccepted
 	case textRefused(WireTextRefused)
 	case turnCancelSent
@@ -983,6 +1087,9 @@ public enum WireResponse: Codable, Sendable, Equatable, Hashable {
 			captureStarted = "capture_started",
 			captureRefused = "capture_refused",
 			captureEnded = "capture_ended",
+			captureModeSet = "capture_mode_set",
+			captureLevel = "capture_level",
+			dictated,
 			textAccepted = "text_accepted",
 			textRefused = "text_refused",
 			turnCancelSent = "turn_cancel_sent",
@@ -1077,6 +1184,19 @@ public enum WireResponse: Codable, Sendable, Equatable, Hashable {
 			case .captureEnded:
 				self = .captureEnded
 				return
+			case .captureModeSet:
+				self = .captureModeSet
+				return
+			case .captureLevel:
+				if let content = try? container.decode(WireCaptureLevel.self, forKey: .data) {
+					self = .captureLevel(content)
+					return
+				}
+			case .dictated:
+				if let content = try? container.decode(WireDictated.self, forKey: .data) {
+					self = .dictated(content)
+					return
+				}
 			case .textAccepted:
 				self = .textAccepted
 				return
@@ -1200,6 +1320,14 @@ public enum WireResponse: Codable, Sendable, Equatable, Hashable {
 			try container.encode(content, forKey: .data)
 		case .captureEnded:
 			try container.encode(CodingKeys.captureEnded, forKey: .type)
+		case .captureModeSet:
+			try container.encode(CodingKeys.captureModeSet, forKey: .type)
+		case .captureLevel(let content):
+			try container.encode(CodingKeys.captureLevel, forKey: .type)
+			try container.encode(content, forKey: .data)
+		case .dictated(let content):
+			try container.encode(CodingKeys.dictated, forKey: .type)
+			try container.encode(content, forKey: .data)
 		case .textAccepted:
 			try container.encode(CodingKeys.textAccepted, forKey: .type)
 		case .textRefused(let content):

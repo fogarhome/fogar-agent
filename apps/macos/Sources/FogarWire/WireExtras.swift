@@ -7,8 +7,9 @@ import Foundation
 /// over `/events` (list, open, new; messages and turns as entries; no `turn_visible`), 7 = writing
 /// for real (send now, withdraw, the agent of a new conversation, older pages, notification device), 8 = listening to a reply on demand,
 /// 9 = the account and OpenClaw in the status, the home's state for administrators,
-/// 10 = the approvals (watch them, answer one).
-public let ipcVersion: UInt32 = 10
+/// 10 = the approvals (watch them, answer one), 11 = dictation from any app (the take's mode and
+/// destination, `set_capture_mode`, `deliver`, the voice level and `dictated` pushes).
+public let ipcVersion: UInt32 = 11
 
 public enum WireCodec {
     public static func encode(_ value: some Encodable) throws -> Data {
@@ -28,6 +29,12 @@ public enum WireCodec {
 /// `dump` and `Mirror` still do: never use them on a request.
 extension WireLogin: CustomStringConvertible, CustomDebugStringConvertible {
     public var description: String { "WireLogin(address: \(address), username: \(username), password: <redacted>)" }
+    public var debugDescription: String { description }
+}
+
+/// The dictated words are the person's: never in a log, `print` or `dump`.
+extension WireDictated: CustomStringConvertible, CustomDebugStringConvertible {
+    public var description: String { "WireDictated(\(text.utf8.count) B, partial: \(partial))" }
     public var debugDescription: String { description }
 }
 

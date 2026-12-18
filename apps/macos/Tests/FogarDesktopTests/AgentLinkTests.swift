@@ -81,7 +81,7 @@ func answers(version: UInt32 = ipcVersion, login: WireResponse = .loggedIn(ready
         case .logout: [logout]
         case .reconnect: [.event(ready), .reconnecting]
         case .status: [.status(ready)]
-        case .subscribeConversation, .sendText, .captureStart, .captureEnd, .cancelTurn,
+        case .subscribeConversation, .sendText, .captureStart, .captureEnd, .setCaptureMode, .cancelTurn,
              .requestMicPermission, .listConversations, .openConversation, .newConversation,
              .withdraw, .loadOlder, .setNotifyDevice, .listen, .stopListening, .watchSystemState,
              .watchApprovals, .answerApproval:

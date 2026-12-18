@@ -467,7 +467,7 @@ nonisolated func agenteConversacion(_ registro: Registro, inicial: WireConversat
         defer { link.stop() }
         conv.grabar()
         #expect(await esperar { conv.toma == .abierta && conv.grabando })
-        #expect(registro.pedidos.contains(.captureStart(WireCaptureStart(gesture: .toggle))))
+        #expect(registro.pedidos.contains(.captureStart(WireCaptureStart(gesture: .toggle, mode: .hold, then: .review))))
         conv.parar()
         #expect(await esperar { conv.toma == .ninguna && conv.texto == "enciende la luz" })
         #expect(registro.pedidos.contains(.captureEnd(WireCaptureEnd(then: .review))))
@@ -487,7 +487,7 @@ nonisolated func agenteConversacion(_ registro: Registro, inicial: WireConversat
         conv.grabar() // a second click while recording opens nothing
         conv.enviarToma()
         #expect(await esperar { registro.pedidos.contains(.captureEnd(WireCaptureEnd(then: .send))) && conv.toma == .ninguna })
-        #expect(registro.cuantos(.captureStart(WireCaptureStart(gesture: .toggle))) == 1)
+        #expect(registro.cuantos(.captureStart(WireCaptureStart(gesture: .toggle, mode: .hold, then: .review))) == 1)
         #expect(conv.texto.isEmpty)
     }
 
