@@ -316,7 +316,7 @@ pub(crate) async fn say<L: GatewayLink>(rig: &Rig<L>, text: &str) {
 }
 
 /// Every request but what a signed-in agent makes on its own: the `/events` stream and the
-/// chat reads of a fresh link (`GET /auth/me`, `GET /conversations…`).
+/// chat reads of a fresh link (`GET /auth/me`, `GET /conversations…`, `GET /approvals`).
 pub(crate) fn rest(routes: &HttpRoutes) -> Vec<fogar_testkit::gateway::SeenRequest> {
     routes
         .seen()
@@ -324,7 +324,9 @@ pub(crate) fn rest(routes: &HttpRoutes) -> Vec<fogar_testkit::gateway::SeenReque
         .filter(|r| {
             !(r.path.starts_with("/events")
                 || (r.method == "GET"
-                    && (r.path == "/auth/me" || r.path.starts_with("/conversations"))))
+                    && (r.path == "/auth/me"
+                        || r.path == "/approvals"
+                        || r.path.starts_with("/conversations"))))
         })
         .collect()
 }

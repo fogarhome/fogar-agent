@@ -84,6 +84,22 @@ struct ConversacionView: View {
     }
 }
 
+/// The open conversation's approvals, over its box: what Fogar is waiting on in this chat. The
+/// same tray as the menu bar and the popover, filtered; no shortcuts here (⌘⏎ never approves from
+/// the box).
+private struct PermisosDeLaConversacion: View {
+    @Environment(Conversacion.self) private var conv
+    @Environment(Bandeja.self) private var bandeja
+
+    var body: some View {
+        let lista = bandeja.de(conversacion: conv.vista?.id)
+        if !lista.isEmpty {
+            ListaPermisos(items: lista, alto: 260)
+                .transition(.opacity)
+        }
+    }
+}
+
 // MARK: El hilo
 
 /// The messages and Fogar's turns, newest at the bottom, in a reading column. Follows new text
@@ -475,6 +491,7 @@ private struct Composicion: View {
         let micro = conv.estadoMicro(listo: listo)
         let enToma = conv.enToma
         VStack(alignment: .leading, spacing: 10) {
+            PermisosDeLaConversacion()
             Pendientes()
             if let linea = lineaArriba {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {

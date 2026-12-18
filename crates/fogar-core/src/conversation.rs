@@ -111,7 +111,7 @@ pub(crate) fn cut(s: &str, max: usize) -> &str {
 
 /// A gateway name or title as shown: no control, bidi or invisible characters, cut to `max`
 /// bytes.
-fn clean(s: &str, max: usize) -> String {
+pub(crate) fn clean(s: &str, max: usize) -> String {
     if !s.chars().any(crate::discovery::spoofing) {
         return cut(s, max).to_owned();
     }

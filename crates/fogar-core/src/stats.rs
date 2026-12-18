@@ -160,6 +160,7 @@ counters! {
     captures_refused_unavailable: "takes refused: no capture support, no device, failed open or open backoff",
     captures_refused_not_ready: "takes refused: link not ready or no live transcriber",
     captures_refused_busy: "takes refused: a take (or its device open/release) in progress",
+    approvals_refused_full: "approvals refused: the tray already held `queues::APPROVALS` pending ones",
     captures_silence_cut: "takes cut because nothing new was heard (Review)",
     captures_safety_cut: "takes cut at the safety limit (Review)",
     captures_discarded: "takes ended with Discard (by the person, too short, or their connection left)",

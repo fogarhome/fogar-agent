@@ -6,6 +6,7 @@ struct RootView: View {
     @Environment(AgentLink.self) private var link
     @Environment(Conversacion.self) private var conv
     @Environment(Navegacion.self) private var nav
+    @Environment(Bandeja.self) private var bandeja
     @State private var columnas = NavigationSplitViewVisibility.all
 
     var body: some View {
@@ -32,6 +33,10 @@ struct RootView: View {
             .toolbar {
                 if conv.sonando {
                     ToolbarItem(placement: .primaryAction) { PararVoz() }
+                }
+                // OpenClaw waits on an answer: in sight from any section, until the tray is empty.
+                if !bandeja.pendientes.isEmpty || bandeja.mostrar {
+                    ToolbarItem(placement: .primaryAction) { PildoraPermisos() }
                 }
             }
         }
