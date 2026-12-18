@@ -1,5 +1,16 @@
 # Changelog
 
+## [1.4.0](https://github.com/fogarhome/fogar-agent/compare/v1.3.0...v1.4.0) (2026-12-18)
+
+### Features
+
+* **macos:** S10 · tecla Fn y panel flotante (prueba) ([#92](https://github.com/fogarhome/fogar-agent/issues/92)) ([0b69483](https://github.com/fogarhome/fogar-agent/commit/0b6948328826618a331b1411eb9e24f87c8c5919)), references [#88](https://github.com/fogarhome/fogar-agent/issues/88) [#87](https://github.com/fogarhome/fogar-agent/issues/87)
+* **macos:** S10 tecla Fn y panel flotante (prueba, apagada por defecto) ([faaf2a5](https://github.com/fogarhome/fogar-agent/commit/faaf2a59bf0c878e57ce87e8d2818fe3f0dbcb1b))
+
+### Bug Fixes
+
+* **macos:** S10 revisión de la tecla Fn y el panel ([15c9d05](https://github.com/fogarhome/fogar-agent/commit/15c9d051a9cf816b5db3a93cc891136b72f68dde))
+
 ## [1.3.0](https://github.com/fogarhome/fogar-agent/compare/v1.2.0...v1.3.0) (2026-12-17)
 
 ### Features
