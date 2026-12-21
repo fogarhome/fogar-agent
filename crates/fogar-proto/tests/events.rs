@@ -456,7 +456,7 @@ fn cancel_turn_shape() {
 fn gateway_5_9_to_5_10_extras_are_ignored() {
     // 5.9/5.10 `turn_step` (§5 example plus `/events`' `conversation`), at the gateway spec
     // v5.17.0. Regression guard: this client does not show it, and it must not break the stream.
-    // (5.17 `vocabulary_learned` is decoded since IPC v11; see its own tests.)
+    // (5.17 `vocabulary_learned` is decoded since IPC v12; see its own tests.)
     let data = r#"{ "type": "turn_step", "turn_id": "t-1", "step": 1, "name": "web_search", "state": "running", "ms": null, "detail": "tiempo en Madrid", "input": "{\n  \"query\": \"tiempo en Madrid\"\n}", "output": null, "conversation": "c1" }"#;
     assert_eq!(decode_event(data), Event::Unknown, "{data}");
 }

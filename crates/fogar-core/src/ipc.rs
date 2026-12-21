@@ -36,9 +36,10 @@ use fogar_ports::{
     clock::Clock,
     gateway_http::GatewayHttp,
     ipc::{
-        ActionRefusal, ApprovalOutcome, CaptureGesture, CaptureRefusal, IPC_VERSION, IpcConn,
-        IpcError, IpcRequest, IpcResponse, IpcServer, LoginForm, PeerCheck, SEND_TEXT_MAX_BYTES,
-        ServiceState, StatusReport, SystemStateError, SystemStateUpdate, TextRefusal,
+        ActionRefusal, ApprovalOutcome, CaptureGesture, CaptureMode, CaptureRefusal, CaptureThen,
+        IPC_VERSION, IpcConn, IpcError, IpcRequest, IpcResponse, IpcServer, LoginForm, PeerCheck,
+        SEND_TEXT_MAX_BYTES, ServiceState, StatusReport, SystemStateError, SystemStateUpdate,
+        TextRefusal,
     },
     tailnet::TailnetPeers,
 };
@@ -476,6 +477,7 @@ async fn serve<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers>(mut c: Con
             | IpcRequest::CancelTurn
             | IpcRequest::CaptureStart { .. }
             | IpcRequest::CaptureEnd { .. }
+            | IpcRequest::SetCaptureMode { .. }
             | IpcRequest::RequestMicPermission
             | IpcRequest::ListConversations
             | IpcRequest::OpenConversation { .. }
@@ -704,7 +706,17 @@ async fn serve<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers>(mut c: Con
                 Stats::inc(&c.health.stats.captures_refused_busy);
                 IpcResponse::CaptureRefused(CaptureRefusal::Busy)
             }
-            IpcRequest::CaptureStart { gesture } => {
+            // shortcut: v11 contract only (S10 PR 1): the engine has no `Deliver`, `Auto` or
+            // `HandsFree` yet, so such takes are refused before the microphone opens; the core
+            // PR handles them.
+            IpcRequest::CaptureStart { mode, then, .. }
+                if mode != CaptureMode::Hold || then == CaptureThen::Deliver =>
+            {
+                IpcResponse::Refused {
+                    reason: "dictation from any app is not here yet",
+                }
+            }
+            IpcRequest::CaptureStart { gesture, .. } => {
                 let (owner_tx, owner) = oneshot::channel::<Infallible>();
                 take_owner = Some(owner_tx);
                 let start = Start::UserAct(UserAct { gesture });
@@ -741,6 +753,13 @@ async fn serve<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers>(mut c: Con
             IpcRequest::CaptureEnd { then }
                 if take_owner.as_ref().is_some_and(|o| !o.is_closed()) =>
             {
+                // shortcut: no `Deliver` in the engine yet (S10 core PR): its text must reach
+                // neither the chat nor the draft, so it is discarded.
+                let then = if then == CaptureThen::Deliver {
+                    CaptureThen::Discard
+                } else {
+                    then
+                };
                 match c.ask(|reply| Command::CaptureEnd(then, reply)).await {
                     Some(()) => IpcResponse::CaptureEnded,
                     None => BUSY,
@@ -751,6 +770,20 @@ async fn serve<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers>(mut c: Con
             IpcRequest::CaptureEnd { .. } if take_owner.is_some() => IpcResponse::CaptureEnded,
             // Never had a take: it cannot end someone else's.
             IpcRequest::CaptureEnd { .. } => IpcResponse::Refused {
+                reason: "no take on this connection",
+            },
+            // shortcut: v11 contract only: a take can only be `Hold` today (see `CaptureStart`).
+            IpcRequest::SetCaptureMode {
+                mode: CaptureMode::Hold,
+            } if take_owner.as_ref().is_some_and(|o| !o.is_closed()) => IpcResponse::CaptureModeSet,
+            IpcRequest::SetCaptureMode { .. }
+                if take_owner.as_ref().is_some_and(|o| !o.is_closed()) =>
+            {
+                IpcResponse::Refused {
+                    reason: "dictation from any app is not here yet",
+                }
+            }
+            IpcRequest::SetCaptureMode { .. } => IpcResponse::Refused {
                 reason: "no take on this connection",
             },
             IpcRequest::WatchApprovals => {

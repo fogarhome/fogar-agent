@@ -1,5 +1,15 @@
 fogar-agent — progress log (honest status; update at the end of every agent session)
 ================================================================================
+2026-12-21  Vocabulary A1 moves to IPC v12 (merge of main with S10's v11, branch chore/merge-main-a1)
+------------------------------------------------------------------------------------------
+main brought the dictation contract as IPC v11 (#94); the vocabulary becomes v12 on top of it.
+Conflicts resolved as a union (ports IPC_VERSION doc + CAPTURE_LEVEL_HZ, host and agentd imports,
+WireExtras doc, stand-in's same-signer list); vocabulary comments, goldens (`v12_requests`),
+features.json and `ipcVersion` say 12; Wire.swift regenerated (typeshare 1.13.4, --check clean).
+Two vocabulary tests got the v11 `CaptureStart { mode: Hold, then }` fields.
+Gates on green-house: all PASS except cargo deny / cargo audit / miri NOT RUN (not installed).
+Mac: swift build, swift test (197 tests, 34 suites) pass.
+
 2026-12-16  S5 A1 vocabulary, Swift app (branch feat/vocabulary-a1-app, stacked on PR #85)
 ------------------------------------------------------------------------------------------
 Done: `Vocabulario` model (Model/Vocabulario.swift, copy in TextosVocabulario.swift) and views
@@ -644,3 +654,10 @@ ws:// LAN + wss:// rustls, macOS UDS IPC with peer check, SwiftUI menu-bar app i
 - AnswerApproval: only ids pending in the tray are sent; 200/409/404/403/503 mapped; a 403 never
   marks the account read-only. WatchApprovals pushes the latest view.
 - Verified / NOT verified: see features.json approvals-core.
+
+## 2026-12-17 · S10 PR 1: dictation-from-any-app contract (IPC v11)
+- Ports: CaptureStart{gesture, mode, then}, SetCaptureMode, CaptureThen::Deliver, CaptureMode
+  (hold | auto{silence_ms 1000-3000} | hands_free), CaptureModeSet, CaptureLevel(u8), Dictated.
+- Wire: closed vocabulary, auto silence bounded at decode; Dictated fits a frame worst case.
+- Core: stub (v11-only takes refused before the mic; Deliver end = discard). Swift regenerated.
+- Verified / NOT verified: see features.json s10-dictation-contract.

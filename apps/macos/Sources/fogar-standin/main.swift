@@ -402,7 +402,7 @@ actor StandIn {
                 await self.set(link: "ready")
             }
             return .reconnecting
-        case .subscribeConversation, .sendText, .captureStart, .captureEnd, .cancelTurn,
+        case .subscribeConversation, .sendText, .captureStart, .captureEnd, .setCaptureMode, .cancelTurn,
              .requestMicPermission, .listConversations, .openConversation, .newConversation,
              .withdraw, .loadOlder, .setNotifyDevice, .listen, .stopListening, .watchSystemState,
              .watchApprovals, .answerApproval,
@@ -417,8 +417,8 @@ actor StandIn {
     /// The requests `conversar` answers (strictly for the signed app).
     static func esDeConversacion(_ r: WireRequest) -> Bool {
         switch r {
-        case .subscribeConversation, .sendText, .captureStart, .captureEnd, .cancelTurn, .requestMicPermission,
-             .listConversations, .openConversation, .newConversation, .withdraw, .loadOlder, .setNotifyDevice,
+        case .subscribeConversation, .sendText, .captureStart, .captureEnd, .setCaptureMode, .cancelTurn,
+             .requestMicPermission, .listConversations, .openConversation, .newConversation, .withdraw, .loadOlder, .setNotifyDevice,
              .listen, .stopListening, .listVocabulary, .addVocabularyTerm, .addVocabularyRule, .deleteVocabulary: true
         default: false
         }
@@ -464,6 +464,13 @@ actor StandIn {
         case .setNotifyDevice(let s):
             try? await Task.sleep(for: .milliseconds(400))
             respuesta = sim.avisos(s.on)
+        // Like the agent's v11 contract step: only `hold` takes that go to the chat.
+        case .captureStart(let c) where c.mode != .hold || c.then == .deliver:
+            respuesta = .refused(WireRefused(reason: "dictation from any app is not here yet"))
+        case .setCaptureMode(let m):
+            respuesta = sim.tomaDe != id ? .refused(WireRefused(reason: "no take on this connection"))
+                : m.mode == .hold ? .captureModeSet
+                : .refused(WireRefused(reason: "dictation from any app is not here yet"))
         case .captureStart:
             respuesta = sim.empezarToma(conexion: id, suscrita: suscrita)
             if case .captureStarted = respuesta { escuchar() }

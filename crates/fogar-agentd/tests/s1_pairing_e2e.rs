@@ -18,9 +18,9 @@ use common::*;
 use fogar_core::LinkState;
 use fogar_ports::{
     ipc::{
-        CaptureGesture, CaptureRefusal, CaptureThen, IpcRequest, IpcResponse, LinkPhase,
-        ListenState, MessageState, ServiceState, TurnOutcome, UserText, ViewEntry, VocabularyEntry,
-        VocabularyFailure, VocabularyKind,
+        CaptureGesture, CaptureMode, CaptureRefusal, CaptureThen, IpcRequest, IpcResponse,
+        LinkPhase, ListenState, MessageState, ServiceState, TurnOutcome, UserText, ViewEntry,
+        VocabularyEntry, VocabularyFailure, VocabularyKind,
     },
     secrets::{ExposeSecret as _, SecretKey, SecretStore as _},
 };
@@ -177,7 +177,9 @@ async fn dictation_against_the_mock_gateway() {
     .await;
     assert_eq!(
         chat.ask(IpcRequest::CaptureStart {
-            gesture: CaptureGesture::Toggle
+            gesture: CaptureGesture::Toggle,
+            mode: CaptureMode::Hold,
+            then: CaptureThen::Review,
         })
         .await,
         IpcResponse::CaptureStarted
@@ -264,7 +266,9 @@ async fn vocabulary_against_the_mock_gateway() {
     // A take sent as it was: the message carries the id of its dictation.
     assert_eq!(
         chat.ask(IpcRequest::CaptureStart {
-            gesture: CaptureGesture::Toggle
+            gesture: CaptureGesture::Toggle,
+            mode: CaptureMode::Hold,
+            then: CaptureThen::Send,
         })
         .await,
         IpcResponse::CaptureStarted
@@ -833,7 +837,9 @@ async fn pairing_lifecycle_against_the_real_gateway() {
     // transcriber shows down, and the next take is refused until the cooldown ends.
     assert_eq!(
         chat.ask(IpcRequest::CaptureStart {
-            gesture: CaptureGesture::Toggle
+            gesture: CaptureGesture::Toggle,
+            mode: CaptureMode::Hold,
+            then: CaptureThen::Review,
         })
         .await,
         IpcResponse::CaptureStarted
@@ -844,7 +850,9 @@ async fn pairing_lifecycle_against_the_real_gateway() {
     .await;
     assert_eq!(
         chat.ask(IpcRequest::CaptureStart {
-            gesture: CaptureGesture::Toggle
+            gesture: CaptureGesture::Toggle,
+            mode: CaptureMode::Hold,
+            then: CaptureThen::Review,
         })
         .await,
         IpcResponse::CaptureRefused(CaptureRefusal::NoTranscriber)

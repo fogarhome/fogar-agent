@@ -1,5 +1,34 @@
 # Changelog
 
+## [1.5.0](https://github.com/fogarhome/fogar-agent/compare/v1.4.0...v1.5.0) (2026-12-21)
+
+### Features
+
+* S10 · contrato del dictado en todo el sistema (IPC v11) ([#94](https://github.com/fogarhome/fogar-agent/issues/94)) ([38a9b6e](https://github.com/fogarhome/fogar-agent/commit/38a9b6e9392b92ec78c30b853f2efceadd119f0c)), references [#90](https://github.com/fogarhome/fogar-agent/issues/90)
+* S10 dictation contract (IPC v11) ([67412b6](https://github.com/fogarhome/fogar-agent/commit/67412b63abde17013d76f282843d868ec3254112))
+
+### Bug Fixes
+
+* S10 contract review (IPC v11) ([71d810c](https://github.com/fogarhome/fogar-agent/commit/71d810c40d7e89d40563c8678de4b74b6cccfbb0))
+
+## [1.4.0](https://github.com/fogarhome/fogar-agent/compare/v1.3.0...v1.4.0) (2026-12-18)
+
+### Features
+
+* **macos:** S10 · tecla Fn y panel flotante (prueba) ([#92](https://github.com/fogarhome/fogar-agent/issues/92)) ([0b69483](https://github.com/fogarhome/fogar-agent/commit/0b6948328826618a331b1411eb9e24f87c8c5919)), references [#88](https://github.com/fogarhome/fogar-agent/issues/88) [#87](https://github.com/fogarhome/fogar-agent/issues/87)
+* **macos:** S10 tecla Fn y panel flotante (prueba, apagada por defecto) ([faaf2a5](https://github.com/fogarhome/fogar-agent/commit/faaf2a59bf0c878e57ce87e8d2818fe3f0dbcb1b))
+
+### Bug Fixes
+
+* **macos:** S10 revisión de la tecla Fn y el panel ([15c9d05](https://github.com/fogarhome/fogar-agent/commit/15c9d051a9cf816b5db3a93cc891136b72f68dde))
+
+## [1.3.0](https://github.com/fogarhome/fogar-agent/compare/v1.2.0...v1.3.0) (2026-12-17)
+
+### Features
+
+* **macos:** S10 · gestos de la tecla de dictado ([#88](https://github.com/fogarhome/fogar-agent/issues/88)) ([e71384f](https://github.com/fogarhome/fogar-agent/commit/e71384fabd10414f273a558ea7651d81edcd52aa)), references [#87](https://github.com/fogarhome/fogar-agent/issues/87)
+* **macos:** S10 gestos de la tecla de dictado (mantener, una pulsación, dos) ([69011e9](https://github.com/fogarhome/fogar-agent/commit/69011e99630a1295acce5625b1a78a9ceca16140))
+
 ## [1.2.0](https://github.com/fogarhome/fogar-agent/compare/v1.1.0...v1.2.0) (2026-12-17)
 
 ### Features

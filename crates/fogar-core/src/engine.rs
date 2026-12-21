@@ -47,7 +47,7 @@
 //!   The `/events` stream carries no service `status` (only `/ws/stream` does), so outside these
 //!   reads the orchestrator is `Unknown`.
 //!
-//! - IPC v11, the person's vocabulary (gateway G1/G2): the `dictation_id` of a take's finals waits
+//! - IPC v12, the person's vocabulary (gateway G1/G2): the `dictation_id` of a take's finals waits
 //!   in memory with its text (a `Review` draft, or a `Send` that could not start) and goes in the
 //!   `POST …/messages` that posts it, once; a new take, a sign-out, another account or 10 minutes
 //!   drop it, and `POST /conversations` never carries it. `vocabulary_learned` events (not a
