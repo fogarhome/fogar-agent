@@ -198,11 +198,13 @@ private struct BloqueCuenta: View {
                 .font(.system(size: 22, weight: .regular))
                 .foregroundStyle(Color.huesoSuave)
                 .frame(width: 28, height: 28)
-                // The agent's state: shape and colour, its words in the label and the tooltip.
+                // Only a failure has a mark (status-marks); the state's words are in the label and tooltip.
                 .overlay(alignment: .bottomTrailing) {
-                    EstadoIcono(tono: estado.tono, tam: 11)
-                        .background(Circle().fill(Color.noche).padding(-2))
-                        .offset(x: 3, y: 3)
+                    if estado.tono == .bad {
+                        EstadoIcono(tono: .bad, tam: 11)
+                            .background(Circle().fill(Color.noche).padding(-2))
+                            .offset(x: 3, y: 3)
+                    }
                 }
             VStack(alignment: .leading, spacing: 1) {
                 Text(titulo).font(Tipo.texto(14, peso: 600)).foregroundStyle(Color.hueso).lineLimit(1)

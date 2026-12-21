@@ -69,7 +69,7 @@ struct TarjetaPermiso: View {
                 if a.risk == .high || fin != nil {
                     HStack(alignment: .firstTextBaseline, spacing: 12) {
                         if a.risk == .high {
-                            Estado(tono: .warn, texto: "Riesgo alto")
+                            Text("Riesgo alto")
                                 .font(Tipo.texto(13, peso: 550)).foregroundStyle(Color.hueso)
                         }
                         if let fin { CuentaAtras(fin: fin) }
@@ -93,7 +93,6 @@ struct TarjetaPermiso: View {
 
     private func cerrada(_ r: WireApprovalResolution) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
-            EstadoIcono(tono: r.decision == .approved ? .ok : .off, tam: 12)
             // One text, so a long title and a long name share the room instead of one eating it.
             (Text(permiso.title).foregroundStyle(Color.huesoSuave)
                 + Text("  \(Bandeja.cierre(r))").foregroundStyle(Color.huesoTenue))
