@@ -10,8 +10,8 @@ mod common;
 use common::*;
 use fogar_ports::audio::MicPermission;
 use fogar_ports::ipc::{
-    CaptureGesture, CaptureRefusal, CaptureThen, ConversationView, IpcRequest, IpcResponse, Notice,
-    SEND_TEXT_MAX_BYTES, ServiceState, TextRefusal, UserActivity, UserText,
+    CaptureGesture, CaptureMode, CaptureRefusal, CaptureThen, ConversationView, IpcRequest,
+    IpcResponse, Notice, SEND_TEXT_MAX_BYTES, ServiceState, TextRefusal, UserActivity, UserText,
 };
 use fogar_testkit::{
     FakeGatewayLink, FakeIpcClient, FakeMic, MockConfig, RouteLog, Scope, tone_chunks,
@@ -20,6 +20,8 @@ use std::time::Duration;
 
 const START: IpcRequest = IpcRequest::CaptureStart {
     gesture: CaptureGesture::Toggle,
+    mode: CaptureMode::Hold,
+    then: CaptureThen::Review,
 };
 
 fn end(then: CaptureThen) -> IpcRequest {
@@ -934,4 +936,81 @@ async fn signing_out_or_stopping_while_transcribing_closes_the_dictation() {
         let link = rig.link.clone();
         eventually(Duration::from_secs(5), || link.live_server_tasks() == 0).await;
     }
+}
+
+/// IPC v11 contract step (S10 PR 1): the engine has no `Deliver`, `Auto` or `HandsFree` yet, so
+/// such takes are refused before the microphone opens, and a `Deliver` end never reaches the
+/// chat or the draft.
+#[tokio::test(start_paused = true)]
+async fn v11_takes_wait_for_the_core_and_deliver_never_reaches_the_chat() {
+    let mut rig = rig_with(MockConfig::default()).start();
+    wait_ready(&mut rig.health).await;
+    let (mut sub, _) = subscribe(&rig).await;
+    for (mode, then) in [
+        (CaptureMode::Auto { silence_ms: 1500 }, CaptureThen::Deliver),
+        (CaptureMode::HandsFree, CaptureThen::Review),
+        (CaptureMode::Hold, CaptureThen::Deliver),
+    ] {
+        let start = IpcRequest::CaptureStart {
+            gesture: CaptureGesture::Hold,
+            mode,
+            then,
+        };
+        assert!(
+            matches!(ask(&mut sub, start).await, IpcResponse::Refused { .. }),
+            "{mode:?} {then:?}"
+        );
+    }
+    assert_eq!(rig.mic.opens(), 0);
+    assert!(matches!(
+        ask(
+            &mut sub,
+            IpcRequest::SetCaptureMode {
+                mode: CaptureMode::Hold
+            }
+        )
+        .await,
+        IpcResponse::Refused { .. }
+    ));
+
+    start_take(&mut sub).await;
+    assert_eq!(
+        ask(
+            &mut sub,
+            IpcRequest::SetCaptureMode {
+                mode: CaptureMode::Hold
+            }
+        )
+        .await,
+        IpcResponse::CaptureModeSet
+    );
+    assert!(matches!(
+        ask(
+            &mut sub,
+            IpcRequest::SetCaptureMode {
+                mode: CaptureMode::HandsFree
+            }
+        )
+        .await,
+        IpcResponse::Refused { .. }
+    ));
+    speak(&rig, 1000).await;
+    assert_eq!(
+        ask(&mut sub, end(CaptureThen::Deliver)).await,
+        IpcResponse::CaptureEnded
+    );
+    // Discarded at once: no `end` to the gateway, so it never waits for a transcript.
+    let transcribing = std::cell::Cell::new(false);
+    let v = until(&mut sub, |v| {
+        transcribing.set(transcribing.get() || v.activity == UserActivity::Transcribing);
+        v.activity == UserActivity::Idle
+    })
+    .await;
+    assert!(
+        !transcribing.get(),
+        "a deliver end is a discard in this step"
+    );
+    assert_eq!(v.draft, None);
+    assert!(v.entries.is_empty(), "nothing sent");
+    assert!(rig.agent.shutdown(Duration::from_secs(5)).await.clean);
 }

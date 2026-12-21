@@ -713,7 +713,7 @@ final class Conversacion {
         lanzar { [weak self] in
             guard let self else { return }
             do {
-                let r = try await self.link.pedir(.captureStart(WireCaptureStart(gesture: .toggle)))
+                let r = try await self.link.pedir(.captureStart(WireCaptureStart(gesture: .toggle, mode: .hold, then: .review)))
                 self.alAbrir(r)
             } catch {
                 self.toma = .ninguna

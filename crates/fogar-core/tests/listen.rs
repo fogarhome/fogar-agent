@@ -9,8 +9,8 @@ mod common;
 use common::*;
 use fogar_ports::audio::MicPermission;
 use fogar_ports::ipc::{
-    ActionRefusal, CaptureGesture, CaptureRefusal, CaptureThen, IPC_VERSION, IpcRequest,
-    IpcResponse, ListenState, ListenView, TurnView, UserText, ViewEntry,
+    ActionRefusal, CaptureGesture, CaptureMode, CaptureRefusal, CaptureThen, IPC_VERSION,
+    IpcRequest, IpcResponse, ListenState, ListenView, TurnView, UserText, ViewEntry,
 };
 use fogar_testkit::{FakeIpcClient, FakeSpeaker, MockConfig};
 use std::time::Duration;
@@ -584,7 +584,9 @@ async fn a_take_stops_the_listen_and_refuses_a_new_one() {
         answer(
             &mut c,
             IpcRequest::CaptureStart {
-                gesture: CaptureGesture::Toggle
+                gesture: CaptureGesture::Toggle,
+                mode: CaptureMode::Hold,
+                then: CaptureThen::Review,
             }
         )
         .await,
@@ -619,7 +621,9 @@ async fn a_refused_take_leaves_the_listen_playing() {
         answer(
             &mut c,
             IpcRequest::CaptureStart {
-                gesture: CaptureGesture::Toggle
+                gesture: CaptureGesture::Toggle,
+                mode: CaptureMode::Hold,
+                then: CaptureThen::Review,
             }
         )
         .await,

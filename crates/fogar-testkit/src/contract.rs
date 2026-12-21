@@ -1125,10 +1125,10 @@ pub mod ipc_server {
     //! yields a client speaking the adapter's wire format through [`IpcTestClient`].
     use fogar_ports::audio::MicPermission;
     use fogar_ports::ipc::{
-        ActionRefusal, CaptureGesture, CaptureThen, ConversationSummary, ConversationView,
-        GatewayInfo, IpcConn, IpcRequest, IpcResponse, IpcServer, LinkPhase, LoginFailure,
-        LoginForm, MessageState, MessageView, OlderPage, Password, PeerCheck, StatusReport,
-        TurnOutcome, TurnView, UserText, ViewEntry,
+        ActionRefusal, CaptureGesture, CaptureMode, CaptureThen, ConversationSummary,
+        ConversationView, GatewayInfo, IpcConn, IpcRequest, IpcResponse, IpcServer, LinkPhase,
+        LoginFailure, LoginForm, MessageState, MessageView, OlderPage, Password, PeerCheck,
+        StatusReport, TurnOutcome, TurnView, UserText, ViewEntry,
     };
     use std::{future::Future, time::Duration};
 
@@ -1228,6 +1228,8 @@ pub mod ipc_server {
                 }
                 IpcRequest::CaptureStart {
                     gesture: CaptureGesture::Hold,
+                    mode: CaptureMode::Hold,
+                    then: CaptureThen::Review,
                 } => IpcResponse::CaptureStarted,
                 IpcRequest::CaptureEnd {
                     then: CaptureThen::Review,
@@ -1373,6 +1375,8 @@ pub mod ipc_server {
                 (
                     IpcRequest::CaptureStart {
                         gesture: CaptureGesture::Hold,
+                        mode: CaptureMode::Hold,
+                        then: CaptureThen::Review,
                     },
                     IpcResponse::CaptureStarted,
                 ),
