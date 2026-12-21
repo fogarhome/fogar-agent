@@ -144,6 +144,12 @@ pub struct PostMessage<'a> {
     /// `true`: «send now» (cuts the running turn).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub interrupt: Option<bool>,
+    /// Gateway G2: the `dictation_id` of the `transcription` this text came from, so the gateway
+    /// pairs the dictation with this message without guessing. Only sent when there is one (a
+    /// gateway before G2 refuses unknown fields); the caller passes only a well-formed id
+    /// (`server::dictation_id_ok`). Not accepted by `POST /conversations`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dictation_id: Option<Cow<'a, str>>,
 }
 
 impl fmt::Debug for PostMessage<'_> {
@@ -151,6 +157,10 @@ impl fmt::Debug for PostMessage<'_> {
         f.debug_struct("PostMessage")
             .field("text", &"<redacted>")
             .field("interrupt", &self.interrupt)
+            .field(
+                "dictation_id",
+                &self.dictation_id.as_ref().map(|_| "<redacted>"),
+            )
             .finish()
     }
 }

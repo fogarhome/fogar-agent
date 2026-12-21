@@ -28,6 +28,7 @@ pub mod events;
 pub mod pairing;
 pub mod server;
 pub mod sse;
+pub mod vocabulary;
 
 mod codec;
 

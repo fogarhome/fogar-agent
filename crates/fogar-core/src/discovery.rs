@@ -73,11 +73,17 @@ pub(crate) fn label(s: String) -> String {
         .collect()
 }
 
-/// A control, bidi or invisible format character: never shown from gateway text (UI spoofing).
+/// A control, bidi or invisible character: never shown from gateway text (UI spoofing). Beyond
+/// the bidi and zero-width ranges: soft hyphen, combining grapheme joiner, Hangul and Braille
+/// fillers, Mongolian vowel separator, line/paragraph separators, variation selectors, annotation
+/// anchors and the tag characters.
 pub(crate) fn spoofing(c: char) -> bool {
     c.is_control()
-        || matches!(c, '\u{061C}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}'
-            | '\u{2060}'..='\u{2069}' | '\u{FEFF}')
+        || matches!(c, '\u{00AD}' | '\u{034F}' | '\u{061C}' | '\u{115F}' | '\u{1160}'
+            | '\u{180E}' | '\u{200B}'..='\u{200F}' | '\u{2028}' | '\u{2029}'
+            | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{2800}' | '\u{3164}'
+            | '\u{FE00}'..='\u{FE0F}' | '\u{FEFF}' | '\u{FFA0}' | '\u{FFF9}'..='\u{FFFB}'
+            | '\u{E0000}'..='\u{E007F}' | '\u{E0100}'..='\u{E01EF}')
 }
 
 pub(crate) enum Probe {

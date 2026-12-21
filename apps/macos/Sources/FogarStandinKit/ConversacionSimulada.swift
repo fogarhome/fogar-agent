@@ -14,6 +14,11 @@ public enum LimitesConversacion {
     public static let listaMax = 50
     /// Entries per older page (the core asks the gateway for 50; smaller here to see paging).
     public static let paginaAntiguos = 20
+    /// `VOCABULARY_TERM_MAX_BYTES`, `VOCABULARY_RULE_MAX_BYTES`, `VOCABULARY_LIST_MAX`, `VOCABULARY_LEARNED_MAX`.
+    public static let palabraMaxBytes = 40
+    public static let reglaMaxBytes = 60
+    public static let vocabularioMax = 200
+    public static let aprendidoMax = 20
 }
 
 /// The answer the core gives to a conversation request from a peer that is not the signed app.
@@ -57,6 +62,15 @@ public struct ConversacionSimulada: Sendable {
     public private(set) var escucha: WireListenView?
     private var escuchaDe: Int?
     private var siguiente = 1
+    /// The person's words and rules (v10), as the gateway lists them. Synthetic.
+    public private(set) var palabras: [WireVocabularyEntry] = []
+    public private(set) var reglas: [WireVocabularyEntry] = []
+    /// What the gateway last learned (the view's `learned`); the stand-in clears it after 30 s.
+    public private(set) var aprendido: WireLearned?
+    /// Every vocabulary answer is this refusal (to see each state of the app); `nil` = answer for real.
+    public var vocabularioRechaza: WireVocabularyFailure?
+    private var siguienteFila = 1
+    private var secuenciaAprendido = 0
 
     public init(mic: WireMic = .notDetermined, transcriber: WireService = .up, tts: WireService = .up, listo: Bool = true,
                 ejemplos: Bool = false) {
@@ -109,7 +123,7 @@ public struct ConversacionSimulada: Sendable {
                          transcriber: transcriber, notice: notice, read_only: soloLectura,
                          agents: agentes, default_agent: agentePorDefecto, notify_device: listo ? avisosAqui : nil,
                          has_older: abierta.map { !(antiguos[$0] ?? []).isEmpty } ?? false,
-                         older_from: abierta.flatMap(desde), listen: escucha)
+                         older_from: abierta.flatMap(desde), listen: escucha, learned: aprendido)
 
     }
 
@@ -339,6 +353,93 @@ public struct ConversacionSimulada: Sendable {
         if mic == .notDetermined { mic = concede ? .granted : .denied }
         return .micPermission(WireMicPermission(state: mic))
     }
+
+    // MARK: Vocabulary (v10)
+
+    /// Like the core: a text within the gateway's limits (trimmed, 1...`max` bytes).
+    static func cabe(_ s: String, _ max: Int) -> String? {
+        let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
+        return t.isEmpty || t.utf8.count > max ? nil : t
+    }
+
+    private func rechazo(_ f: WireVocabularyFailure) -> WireResponse {
+        .vocabularyRefused(WireVocabularyRefused(reason: f))
+    }
+
+    /// Why no vocabulary request can be answered now (`nil`: it can).
+    private func vocabularioNoDisponible(escribe: Bool) -> WireResponse? {
+        if let f = vocabularioRechaza { return rechazo(f) }
+        if !listo { return rechazo(.notReady) }
+        if escribe && soloLectura { return rechazo(.missingScope) }
+        return nil
+    }
+
+    /// `list_vocabulary`.
+    public func listarVocabulario(_ kind: WireVocabularyKind) -> WireResponse {
+        if let r = vocabularioNoDisponible(escribe: false) { return r }
+        return .vocabularyList(WireVocabularyList(kind: kind, entries: kind == .term ? palabras : reglas))
+    }
+
+    /// `add_vocabulary_term`: the row that is already there is answered as it is.
+    public mutating func anadirPalabra(_ term: String) -> WireResponse {
+        if let r = vocabularioNoDisponible(escribe: true) { return r }
+        guard let t = Self.cabe(term, LimitesConversacion.palabraMaxBytes) else { return rechazo(.invalid) }
+        if let ya = palabras.first(where: { $0.term == t }) { return .vocabularyAdded(ya) }
+        guard palabras.count < LimitesConversacion.vocabularioMax else { return rechazo(.full) }
+        let e = WireVocabularyEntry(kind: .term, id: nuevaFila(), term: t, from: nil, to: nil, learned: false)
+        palabras.append(e)
+        return .vocabularyAdded(e)
+    }
+
+    /// `add_vocabulary_rule`: the same `from` with another `to` is a conflict.
+    public mutating func anadirRegla(from: String, to: String) -> WireResponse {
+        if let r = vocabularioNoDisponible(escribe: true) { return r }
+        guard let de = Self.cabe(from, LimitesConversacion.reglaMaxBytes),
+              let a = Self.cabe(to, LimitesConversacion.reglaMaxBytes) else { return rechazo(.invalid) }
+        if let ya = reglas.first(where: { $0.from == de }) { return ya.to == a ? .vocabularyAdded(ya) : rechazo(.conflict) }
+        guard reglas.count < LimitesConversacion.vocabularioMax else { return rechazo(.full) }
+        let e = WireVocabularyEntry(kind: .rule, id: nuevaFila(), term: nil, from: de, to: a, learned: false)
+        reglas.append(e)
+        return .vocabularyAdded(e)
+    }
+
+    /// `delete_vocabulary`: a row that is already gone is answered `vocabulary_deleted` all the same.
+    /// Like the core, the notice forgets the row too (an empty notice goes), so a later `aprende`
+    /// that joins it cannot bring it back.
+    public mutating func borrarVocabulario(_ kind: WireVocabularyKind, id: Int) -> WireResponse {
+        if let r = vocabularioNoDisponible(escribe: true) { return r }
+        if kind == .term { palabras.removeAll { $0.id == id } } else { reglas.removeAll { $0.id == id } }
+        if let a = aprendido {
+            let quedan = a.entries.filter { !($0.kind == kind && $0.id == id) }
+            aprendido = quedan.isEmpty ? nil : WireLearned(seq: a.seq, entries: quedan)
+        }
+        return .vocabularyDeleted
+    }
+
+    private mutating func nuevaFila() -> Int {
+        defer { siguienteFila += 1 }
+        return siguienteFila
+    }
+
+    /// The gateway learned a word (`regla == nil`) or a rule (`texto` heard, `regla` written): it
+    /// joins the list and the view's notice, which a second event extends (the core's merge, at
+    /// most `LimitesConversacion.aprendidoMax` entries).
+    /// What the gateway already has is not learned again (no event): `false` then.
+    @discardableResult
+    public mutating func aprender(_ texto: String, regla: String? = nil) -> Bool {
+        if regla == nil, palabras.contains(where: { $0.term == texto }) { return false }
+        if regla != nil, reglas.contains(where: { $0.from == texto }) { return false }
+        let e = regla.map { WireVocabularyEntry(kind: .rule, id: nuevaFila(), term: nil, from: texto, to: $0, learned: true) }
+            ?? WireVocabularyEntry(kind: .term, id: nuevaFila(), term: texto, from: nil, to: nil, learned: true)
+        if e.kind == .term { palabras.append(e) } else { reglas.append(e) }
+        secuenciaAprendido += 1
+        let todas = (aprendido?.entries ?? []) + [e]
+        aprendido = WireLearned(seq: secuenciaAprendido, entries: Array(todas.suffix(LimitesConversacion.aprendidoMax)))
+        return true
+    }
+
+    /// The notice goes (shown long enough).
+    public mutating func olvidarAprendido() { aprendido = nil }
 
     // MARK: The gateway's side (scripted by the stand-in)
 

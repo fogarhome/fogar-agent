@@ -3,29 +3,43 @@ import ServiceManagement
 import SwiftUI
 
 /// Ajustes: only what is real today. Sign out (the agent forgets the account), this Mac as the
-/// notification device, the agent's registration
+/// notification device, the person's vocabulary, the agent's registration
 /// with launchd (SMAppService.agent), appearance, open at login (SMAppService, the system's own
 /// login item), and what this build is. Shown in the main window only (account menu or ⌘,).
 struct AjustesView: View {
     @Environment(AgentLink.self) private var link
+    @Environment(Navegacion.self) private var nav
+    @Environment(\.accessibilityReduceMotion) private var reduce
+
+    /// «Mi vocabulario»'s place in the page: the notice's link scrolls here.
+    private static let vocabulario = "vocabulario"
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 36) {
-                Text("Ajustes").titularFogar()
-                Cuenta()
-                AvisosBloque()
-                AgenteBloque()
-                AparienciaBloque()
-                InicioSesion()
-                AcercaDe(socket: link.socketPath)
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 36) {
+                    Text("Ajustes").titularFogar()
+                    Cuenta()
+                    AvisosBloque()
+                    MiVocabulario().id(Self.vocabulario)
+                    AgenteBloque()
+                    AparienciaBloque()
+                    InicioSesion()
+                    AcercaDe(socket: link.socketPath)
+                }
+                .padding(.horizontal, 40)
+                .padding(.top, 28)
+                .padding(.bottom, 40)
+                .frame(maxWidth: 720, alignment: .leading)
+                // A form keeps its column; centred, so a wide window has no empty band on one side.
+                .frame(maxWidth: .infinity)
             }
-            .padding(.horizontal, 40)
-            .padding(.top, 28)
-            .padding(.bottom, 40)
-            .frame(maxWidth: 720, alignment: .leading)
-            // A form keeps its column; centred, so a wide window has no empty band on one side.
-            .frame(maxWidth: .infinity)
+            // The notice's «Abrir Mi vocabulario»: asked before this page existed, or while it is open.
+            .onChange(of: nav.verVocabulario, initial: true) { _, pedido in
+                guard pedido else { return }
+                nav.verVocabulario = false
+                Task { withAnimation(reduce ? nil : .easeOut(duration: Medida.base)) { proxy.scrollTo(Self.vocabulario, anchor: .top) } }
+            }
         }
         .background(Color.noche)
         .tint(.hueso)
@@ -33,7 +47,7 @@ struct AjustesView: View {
     }
 }
 
-private struct Bloque<Content: View>: View {
+struct Bloque<Content: View>: View {
     let titulo: String
     @ViewBuilder let content: Content
     var body: some View {

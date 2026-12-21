@@ -163,9 +163,12 @@ impl Dictation {
         .await
     }
 
-    fn sentence(&self) -> Transcription {
+    /// A partial never carries the `dictation_id`; a final does when `MockConfig::dictation_id`
+    /// is set (G2: the same one for every final of the take).
+    fn sentence(&self, is_final: bool) -> Transcription {
         Transcription {
             text: self.cfg.transcript.clone(),
+            dictation_id: self.cfg.dictation_id.clone().filter(|_| is_final),
         }
     }
 
@@ -209,7 +212,7 @@ impl Dictation {
                         |n: Option<u64>| n.is_some_and(|n| n > 0 && frames.is_multiple_of(n));
                     if every(self.cfg.partial_every_frames) {
                         if !self
-                            .say(t, &ServerMsg::TranscriptionPartial(self.sentence()))
+                            .say(t, &ServerMsg::TranscriptionPartial(self.sentence(false)))
                             .await
                         {
                             break Ended::Gone;
@@ -218,7 +221,7 @@ impl Dictation {
                     }
                     if every(self.cfg.dictation_final_every_frames) {
                         if !self
-                            .say(t, &ServerMsg::Transcription(self.sentence()))
+                            .say(t, &ServerMsg::Transcription(self.sentence(true)))
                             .await
                         {
                             break Ended::Gone;
@@ -258,10 +261,10 @@ impl Dictation {
         // the end of the take, its partial then its final, unless `dictation_hang_final`.
         if open && !self.cfg.dictation_hang_final {
             if self
-                .say(t, &ServerMsg::TranscriptionPartial(self.sentence()))
+                .say(t, &ServerMsg::TranscriptionPartial(self.sentence(false)))
                 .await
                 && self
-                    .say(t, &ServerMsg::Transcription(self.sentence()))
+                    .say(t, &ServerMsg::Transcription(self.sentence(true)))
                     .await
             {
                 self.close(t, 1000, NORMAL).await;

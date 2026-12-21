@@ -1,5 +1,50 @@
 # Changelog
 
+## [1.7.0](https://github.com/fogarhome/fogar-agent/compare/v1.6.0...v1.7.0) (2026-12-21)
+
+### Features
+
+* **core,proto,ports,host,testkit:** merge learned notices and drop retired end to end ([a10b06a](https://github.com/fogarhome/fogar-agent/commit/a10b06a26a07aa8bfd44254e78ad0833b9e5e096))
+* **core:** send the take's dictation_id with its message, show what was learned, serve the vocabulary list ([40ff659](https://github.com/fogarhome/fogar-agent/commit/40ff6591452da7cfff4165b3b45cc190803ffeac))
+* **core:** vocabulary A1 — dictation_id, vocabulary_learned and /me/vocabulary ([#85](https://github.com/fogarhome/fogar-agent/issues/85)) ([82a4f9d](https://github.com/fogarhome/fogar-agent/commit/82a4f9d2263d1fbe3776942de5b32f60f6cfb192)), references [#570](https://github.com/fogarhome/fogar-agent/issues/570) [#571](https://github.com/fogarhome/fogar-agent/issues/571) [#571](https://github.com/fogarhome/fogar-agent/issues/571)
+* **macos:** the Aprendido notice over the box and Mi vocabulario in Ajustes ([4d41181](https://github.com/fogarhome/fogar-agent/commit/4d4118160012e2307a80a7bf6161393499bf8321))
+* **macos:** the stand-in answers the vocabulary requests and scripts a learned notice ([25789c7](https://github.com/fogarhome/fogar-agent/commit/25789c7521c0ed8808a808449f70405e181e6b50))
+* **macos:** the vocabulary model, its copy and its tests ([f4e28d7](https://github.com/fogarhome/fogar-agent/commit/f4e28d73b9406e4d878d445f980fe5ba6bc485b6))
+* **macos:** vocabulary A1 — «Aprendido · Deshacer» notice and Mi vocabulario ([#86](https://github.com/fogarhome/fogar-agent/issues/86)) ([8a82a89](https://github.com/fogarhome/fogar-agent/commit/8a82a894ea6503126ee975d3800610234409c17b)), references [#85](https://github.com/fogarhome/fogar-agent/issues/85) [#571](https://github.com/fogarhome/fogar-agent/issues/571)
+* **proto,ports,testkit:** vocabulary learning contract (dictation_id, vocabulary_learned, /me/vocabulary, IPC v10) ([9b6a14a](https://github.com/fogarhome/fogar-agent/commit/9b6a14aba1eba95cce129b0eaa39c96136b69624))
+* vocabulary A1 — dictation_id, «Aprendido · Deshacer» and Mi vocabulario ([#90](https://github.com/fogarhome/fogar-agent/issues/90)) ([dee6190](https://github.com/fogarhome/fogar-agent/commit/dee61904d7c8c9acfa6cd80ebcb772ec35e804f9)), references [#85](https://github.com/fogarhome/fogar-agent/issues/85) [#86](https://github.com/fogarhome/fogar-agent/issues/86) [#570](https://github.com/fogarhome/fogar-agent/issues/570) [#571](https://github.com/fogarhome/fogar-agent/issues/571) [#85](https://github.com/fogarhome/fogar-agent/issues/85) [#86](https://github.com/fogarhome/fogar-agent/issues/86) [#86](https://github.com/fogarhome/fogar-agent/issues/86) [#571](https://github.com/fogarhome/fogar-agent/issues/571)
+
+### Bug Fixes
+
+* **core:** an undone row leaves the learned notice, so a merged event cannot bring it back ([ae93862](https://github.com/fogarhome/fogar-agent/commit/ae9386280bfcc6cbb291d41ec0b96db9935d7a80))
+* **core:** answer a dropped vocabulary call NotReady and tidy the vocabulary review nits ([8b72e81](https://github.com/fogarhome/fogar-agent/commit/8b72e811f0bcb18302ebf06bd8b9de6a14e51da1))
+* **core:** drop a take's dictation_id when the person switches conversation ([77e8162](https://github.com/fogarhome/fogar-agent/commit/77e8162fe5e887ca3a0454bd2e4a28748f3c213a))
+* **core:** keep the last dictation_id of a take, not the first ([85cc840](https://github.com/fogarhome/fogar-agent/commit/85cc840bb4f5e22ed50e8217b9b5343bed575830))
+* **core:** read the gateway error code in both forms in classify_http ([bc1301a](https://github.com/fogarhome/fogar-agent/commit/bc1301a10b66711846d9e5e97c9d28b9b85504b8))
+* **core:** treat more invisible characters as spoofing and drop rows with nothing visible ([ec90118](https://github.com/fogarhome/fogar-agent/commit/ec9011847f98e9d52e4007bddd84727f8a630b65))
+* **core:** vocabulary reads are not writes: one in flight, outside the REST write cap ([c0706d2](https://github.com/fogarhome/fogar-agent/commit/c0706d2e12d5957ab53258aca1048e417347abec))
+* **macos:** clearer copy for a busy gateway and a rate limit; a notice of many says «N cambios»; the VoiceOver label lives in Textos ([c41288a](https://github.com/fogarhome/fogar-agent/commit/c41288a73129ec3660d34c312f1dd2b3a5cd10e6))
+* **macos:** Mi vocabulario reloads quietly, undo prunes the lists as it goes, the notice is keyed by seq ([126a224](https://github.com/fogarhome/fogar-agent/commit/126a22426c39f3c1752d32d6013a86bbbf777d90))
+* **macos:** the stand-in forgets an undone row in its notice, does not learn a word twice and says so for an unknown reason ([8fdf7fb](https://github.com/fogarhome/fogar-agent/commit/8fdf7fb666c0ea5dc68b156428d527db022f23fe))
+
+## [1.6.0](https://github.com/fogarhome/fogar-agent/compare/v1.5.0...v1.6.0) (2026-12-21)
+
+### Features
+
+* **macos:** bandeja de permisos rediseñada y caracteres ocultos ([244889e](https://github.com/fogarhome/fogar-agent/commit/244889ec8d1880c199332d5b436c9249faba8a77))
+* **macos:** bandeja de permisos rediseñada y caracteres ocultos ([#95](https://github.com/fogarhome/fogar-agent/issues/95)) ([d485bbd](https://github.com/fogarhome/fogar-agent/commit/d485bbde6bc875e5fd476e9354208e2e45fa0280)), references [#89](https://github.com/fogarhome/fogar-agent/issues/89)
+
+## [1.5.0](https://github.com/fogarhome/fogar-agent/compare/v1.4.0...v1.5.0) (2026-12-21)
+
+### Features
+
+* S10 · contrato del dictado en todo el sistema (IPC v11) ([#94](https://github.com/fogarhome/fogar-agent/issues/94)) ([38a9b6e](https://github.com/fogarhome/fogar-agent/commit/38a9b6e9392b92ec78c30b853f2efceadd119f0c)), references [#90](https://github.com/fogarhome/fogar-agent/issues/90)
+* S10 dictation contract (IPC v11) ([67412b6](https://github.com/fogarhome/fogar-agent/commit/67412b63abde17013d76f282843d868ec3254112))
+
+### Bug Fixes
+
+* S10 contract review (IPC v11) ([71d810c](https://github.com/fogarhome/fogar-agent/commit/71d810c40d7e89d40563c8678de4b74b6cccfbb0))
+
 ## [1.4.0](https://github.com/fogarhome/fogar-agent/compare/v1.3.0...v1.4.0) (2026-12-18)
 
 ### Features

@@ -38,6 +38,13 @@
 // one of «Cocina» waiting), `solo_lectura` / `escritura` (the account's write scope),
 // `mic <state>`, `transcriber <state>`, `tts <state>`, `silencio`, `seguridad`, `frase_perdida`.
 //
+// The vocabulary (IPC v10): `list_vocabulary`, `add_vocabulary_term`, `add_vocabulary_rule` and
+// `delete_vocabulary` work on an in-memory list. `aprende <palabra>` / `aprende <oído> <escrito>`
+// makes the gateway learn a word or a rule: it shows as the «Aprendido · Deshacer» notice for 30 s
+// (a second `aprende` joins it) and in the list as «aprendida». `vocabulario <motivo>` refuses
+// every vocabulary request with that reason (`unsupported`, `person_required`, `too_many_writes`,
+// `full`, `conflict`, `invalid`, `missing_scope`, `not_ready`, `busy`); `vocabulario ok` stops that.
+//
 // The account and the home's state (IPC v9): signed in, the status carries the account «Sito» in
 // «Casa de Sito», owner and administrator (`--cuenta miembro`: member, no home's state). An
 // administrator's `watch_system_state` gets a synthetic `/system/state` every 2.5 s while ready,
@@ -398,9 +405,11 @@ actor StandIn {
         case .subscribeConversation, .sendText, .captureStart, .captureEnd, .setCaptureMode, .cancelTurn,
              .requestMicPermission, .listConversations, .openConversation, .newConversation,
              .withdraw, .loadOlder, .setNotifyDevice, .listen, .stopListening, .watchSystemState,
-             .watchApprovals, .answerApproval:
-            // Like the core: the conversation is strictly for the signed app (no dev opt-in).
-            // The approvals (v10) are served by `serve` before this (signed app only).
+             .watchApprovals, .answerApproval,
+             .listVocabulary, .addVocabularyTerm, .addVocabularyRule, .deleteVocabulary:
+            // Like the core: the conversation is strictly for the signed app (no dev opt-in);
+            // `serve` sends these to `conversar` before they get here. The approvals (v10) are
+            // served by `serve` before this too (signed app only).
             return .refused(WireRefused(reason: "needs the signed Fogar app"))
         }
     }
@@ -410,7 +419,7 @@ actor StandIn {
         switch r {
         case .subscribeConversation, .sendText, .captureStart, .captureEnd, .setCaptureMode, .cancelTurn,
              .requestMicPermission, .listConversations, .openConversation, .newConversation, .withdraw, .loadOlder, .setNotifyDevice,
-             .listen, .stopListening: true
+             .listen, .stopListening, .listVocabulary, .addVocabularyTerm, .addVocabularyRule, .deleteVocabulary: true
         default: false
         }
     }
@@ -480,6 +489,19 @@ actor StandIn {
             respuesta = sim.pararEscucha()
         case .cancelTurn:
             respuesta = sim.cancelar()
+        // The vocabulary: one gateway call each in the core.
+        case .listVocabulary(let l):
+            try? await Task.sleep(for: .milliseconds(400))
+            respuesta = sim.listarVocabulario(l.kind)
+        case .addVocabularyTerm(let t):
+            try? await Task.sleep(for: .milliseconds(300))
+            respuesta = sim.anadirPalabra(t.term)
+        case .addVocabularyRule(let r):
+            try? await Task.sleep(for: .milliseconds(300))
+            respuesta = sim.anadirRegla(from: r.from, to: r.to)
+        case .deleteVocabulary(let d):
+            try? await Task.sleep(for: .milliseconds(300))
+            respuesta = sim.borrarVocabulario(d.kind, id: d.id)
         case .requestMicPermission:
             try? await Task.sleep(for: .seconds(options.micPromptSecs)) // the system prompt
             respuesta = sim.pedirPermiso(concede: !options.micDeny)
@@ -634,6 +656,18 @@ actor StandIn {
         }
     }
 
+    /// Like the core: the learned notice is gone 30 s after the last event (a later one restarts it).
+    private func olvidarAprendidoEn30s() {
+        let n = registrar()
+        let vista = sim.aprendido
+        tareas[n] = Task {
+            defer { olvidar(n) }
+            try? await Task.sleep(for: .seconds(30))
+            guard sim.aprendido == vista else { return }
+            await cambiar { $0.olvidarAprendido() }
+        }
+    }
+
     /// A word typed on the stand-in's stdin. Returns false when it is not a conversation word.
     func orden(_ palabras: [String]) async -> Bool {
         switch (palabras.first ?? "", palabras.dropFirst().first) {
@@ -667,6 +701,20 @@ actor StandIn {
         case ("silencio", _): await cambiar { $0.cortarToma(.silenceCut) }
         case ("seguridad", _): await cambiar { $0.cortarToma(.safetyCut) }
         case ("frase_perdida", _): await cambiar { $0.notice = .phraseLost }
+        case ("aprende", let primera?):
+            // `aprende main` learns a word; `aprende mina main` a rule (heard → written).
+            let resto = palabras.dropFirst(2).joined(separator: " ")
+            var aprendido = false
+            await cambiar { aprendido = $0.aprender(String(primera), regla: resto.isEmpty ? nil : resto) }
+            if aprendido { olvidarAprendidoEn30s() } else { print("fogar-standin: already in the vocabulary, nothing learned") }
+        case ("vocabulario", let e?):
+            // `vocabulario unsupported|person_required|too_many_writes|full|conflict|invalid|missing_scope|not_ready|busy`
+            // refuses every vocabulary request that way; `vocabulario ok` answers for real again.
+            guard e == "ok" || WireVocabularyFailure(rawValue: e) != nil else {
+                FileHandle.standardError.write(Data("fogar-standin: unknown vocabulary reason \(e) (or `vocabulario ok`)\n".utf8))
+                return true
+            }
+            await cambiar { $0.vocabularioRechaza = WireVocabularyFailure(rawValue: e) }
         case ("cuenta", let e?): await cambiarAdmin(e == "admin")
         case ("openclaw", let e?): openclaw = WireService(rawValue: e) ?? openclaw; await broadcast()
         case ("casa", let e?): casa = e

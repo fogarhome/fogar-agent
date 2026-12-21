@@ -444,6 +444,40 @@ pub struct Capabilities {
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Transcription {
     pub text: String,
+    /// Gateway G2 (optional, additive): the opaque id of the dictation a final belongs to (the
+    /// same for every final of a take), to be sent back with the message made from it. Only a
+    /// well-formed id is kept ([`DICTATION_ID_MAX`], `[A-Za-z0-9_-]`); anything else reads as
+    /// absent. Never printed.
+    #[serde(
+        default,
+        deserialize_with = "lenient_dictation_id",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub dictation_id: Option<String>,
+}
+
+/// Longest `dictation_id` the gateway accepts in a `send` frame.
+pub const DICTATION_ID_MAX: usize = 64;
+
+/// Whether `s` is a `dictation_id` the gateway pairs: 1..=[`DICTATION_ID_MAX`] of `[A-Za-z0-9_-]`.
+pub fn dictation_id_ok(s: &str) -> bool {
+    (1..=DICTATION_ID_MAX).contains(&s.len())
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+}
+
+/// A string that is a well-formed `dictation_id`; anything else is skipped without allocating.
+struct DictationIdStr(String);
+
+impl FromJsonStr for DictationIdStr {
+    fn from_json_str<E: de::Error>(s: &str) -> Option<Self> {
+        dictation_id_ok(s).then(|| DictationIdStr(String::from(s)))
+    }
+}
+
+fn lenient_dictation_id<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    Ok(d.deserialize_any(Lenient::<DictationIdStr>(PhantomData))?
+        .map(|s| s.0))
 }
 
 /// `<redacted N bytes>`: user content never reaches `{:?}` (review sec#7, LOG-1).
@@ -459,6 +493,10 @@ impl fmt::Debug for Transcription {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Transcription")
             .field("text", &Redacted(self.text.len()))
+            .field(
+                "dictation_id",
+                &self.dictation_id.as_ref().map(|i| Redacted(i.len())),
+            )
             .finish()
     }
 }

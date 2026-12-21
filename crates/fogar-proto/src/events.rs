@@ -20,6 +20,7 @@ use crate::server::{
     lenient_bool, lenient_end_reason, lenient_opt_string, lenient_origin, lenient_other,
     lenient_phase, lenient_string, lenient_tool, lenient_u32, working,
 };
+use crate::vocabulary::{LearnedBody, VocabularyLearnedEv};
 
 /// One `/events` event.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -45,6 +46,9 @@ pub enum Event {
     ApprovalRequested(ApprovalEv),
     /// §20: that approval was closed (answered, expired, or settled in OpenClaw).
     ApprovalResolved(ApprovalResolvedEv),
+    /// What the gateway learned of the person's vocabulary (G2): bounded and tolerant, `Debug`
+    /// shows sizes only.
+    VocabularyLearned(VocabularyLearnedEv),
     Unknown,
 }
 
@@ -73,6 +77,9 @@ pub fn decode_event(data: &str) -> Event {
         "audio" => Some(Event::Audio),
         "approval_requested" => body(data).map(Event::ApprovalRequested),
         "approval_resolved" => body(data).map(Event::ApprovalResolved),
+        "vocabulary_learned" => {
+            body::<LearnedBody>(data).map(|b| Event::VocabularyLearned(b.into()))
+        }
         _ => None,
     };
     ev.unwrap_or(Event::Unknown)

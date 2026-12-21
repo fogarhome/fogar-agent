@@ -410,17 +410,31 @@ fn post_message_shape() {
     let p = PostMessage {
         text: Cow::Borrowed("hola"),
         interrupt: None,
+        dictation_id: None,
     };
     assert_eq!(serde_json::to_string(&p).unwrap(), r#"{"text":"hola"}"#);
     assert!(!format!("{p:?}").contains("hola"));
     let p = PostMessage {
         text: Cow::Borrowed("ya"),
         interrupt: Some(true),
+        dictation_id: None,
     };
     assert_eq!(
         serde_json::to_string(&p).unwrap(),
         r#"{"text":"ya","interrupt":true}"#
     );
+    // G2: the id of the dictation the text came from goes only when there is one, and never
+    // shows in `Debug`.
+    let p = PostMessage {
+        text: Cow::Borrowed("hola"),
+        interrupt: None,
+        dictation_id: Some(Cow::Borrowed("d-sentinel-9")),
+    };
+    assert_eq!(
+        serde_json::to_string(&p).unwrap(),
+        r#"{"text":"hola","dictation_id":"d-sentinel-9"}"#
+    );
+    assert!(!format!("{p:?}").contains("sentinel"));
     let a: Accepted = serde_json::from_str(r#"{"message_id":"run-9","x":1}"#).unwrap();
     assert_eq!(a.message_id, "run-9");
 }
@@ -439,16 +453,12 @@ fn cancel_turn_shape() {
 }
 
 #[test]
-fn gateway_5_9_to_5_17_extras_are_ignored() {
-    // 5.9/5.10 `turn_step` (§5 example plus `/events`' `conversation`) and 5.17 `vocabulary_learned`
-    // (§16 example), at the gateway spec v5.17.0. Regression guard: this client does not show
-    // them, and they must not break the stream.
-    for data in [
-        r#"{ "type": "turn_step", "turn_id": "t-1", "step": 1, "name": "web_search", "state": "running", "ms": null, "detail": "tiempo en Madrid", "input": "{\n  \"query\": \"tiempo en Madrid\"\n}", "output": null, "conversation": "c1" }"#,
-        r#"{"type":"vocabulary_learned","learned":[{"kind":"term","id":7,"term":"main"},{"kind":"rule","id":9,"from":"mina","to":"main"}],"retired":["r12"]}"#,
-    ] {
-        assert_eq!(decode_event(data), Event::Unknown, "{data}");
-    }
+fn gateway_5_9_to_5_10_extras_are_ignored() {
+    // 5.9/5.10 `turn_step` (§5 example plus `/events`' `conversation`), at the gateway spec
+    // v5.17.0. Regression guard: this client does not show it, and it must not break the stream.
+    // (5.17 `vocabulary_learned` is decoded since IPC v12; see its own tests.)
+    let data = r#"{ "type": "turn_step", "turn_id": "t-1", "step": 1, "name": "web_search", "state": "running", "ms": null, "detail": "tiempo en Madrid", "input": "{\n  \"query\": \"tiempo en Madrid\"\n}", "output": null, "conversation": "c1" }"#;
+    assert_eq!(decode_event(data), Event::Unknown, "{data}");
 }
 
 /// §20 at v5.17.0, the example of `GET /approvals`.

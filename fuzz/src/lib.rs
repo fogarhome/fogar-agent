@@ -11,8 +11,13 @@ use fogar_proto::{
 /// Gateway text frame -> `ServerMsg`. The transport only hands over valid UTF-8. (The 1 MiB
 /// `TooLarge` cut-off is out of libFuzzer's input sizes; only "no panic" is checked here.)
 pub fn decode_server(data: &[u8]) {
-    if let Ok(text) = core::str::from_utf8(data) {
-        let _ = fogar_proto::decode_server(text);
+    use fogar_proto::{ServerMsg, server::dictation_id_ok};
+    if let Ok(text) = core::str::from_utf8(data)
+        && let Ok(ServerMsg::Transcription(t) | ServerMsg::TranscriptionPartial(t)) =
+            fogar_proto::decode_server(text)
+    {
+        // Whatever the gateway says, only a well-formed id is kept.
+        assert!(t.dictation_id.as_deref().is_none_or(dictation_id_ok));
     }
 }
 
@@ -45,9 +50,52 @@ pub fn sse_reader(data: &[u8]) {
 
 /// One `/events` event's `data` -> `Event`. Never panics; `Debug` works on every result.
 pub fn decode_event(data: &[u8]) {
-    if let Ok(text) = core::str::from_utf8(data) {
-        let _ = format!("{:?}", fogar_proto::events::decode_event(text));
+    if let Ok(text) = core::str::from_utf8(data)
+        && let ev = fogar_proto::events::decode_event(text)
+    {
+        // A `vocabulary_learned` is bounded whatever it says.
+        if let fogar_proto::events::Event::VocabularyLearned(l) = &ev {
+            use fogar_proto::vocabulary::{LEARNED_MAX, Learned, RULE_MAX_BYTES, TERM_MAX_BYTES};
+            assert!(l.learned.len() <= LEARNED_MAX);
+            for e in &l.learned {
+                match e {
+                    Learned::Term { id, term } => {
+                        assert!(*id > 0 && term.len() <= TERM_MAX_BYTES);
+                    }
+                    Learned::Rule { id, from, to } => {
+                        assert!(
+                            *id > 0 && from.len() <= RULE_MAX_BYTES && to.len() <= RULE_MAX_BYTES
+                        );
+                    }
+                }
+            }
+        }
+        let _ = format!("{ev:?}");
     }
+}
+
+/// A reply of `/me/vocabulary[/replacements]` (a list or one row) -> rows. Never panics; what
+/// is kept is bounded (count, ids, text lengths) and `Debug` works on every row.
+pub fn vocabulary_rows(data: &[u8]) {
+    use fogar_proto::vocabulary::{
+        LIST_MAX, RULE_MAX_BYTES, TERM_MAX_BYTES, decode_rule, decode_rules, decode_term,
+        decode_terms,
+    };
+    if let Some(rows) = decode_terms(data) {
+        assert!(rows.len() <= LIST_MAX);
+        for r in &rows {
+            assert!(r.id > 0 && r.term.len() <= TERM_MAX_BYTES);
+            let _ = format!("{r:?}");
+        }
+    }
+    if let Some(rows) = decode_rules(data) {
+        assert!(rows.len() <= LIST_MAX);
+        for r in &rows {
+            assert!(r.id > 0 && r.from.len() <= RULE_MAX_BYTES && r.to.len() <= RULE_MAX_BYTES);
+        }
+    }
+    let _ = decode_term(data);
+    let _ = decode_rule(data);
 }
 
 /// Gateway binary frame -> TTS frame. Round-trips through the encoder when the PCM is even.
