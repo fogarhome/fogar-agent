@@ -22,7 +22,7 @@
 //! and `MockHttpServer` serve it alike.
 //! `/speech/dictation` (5.0, §16) is its own server (`dictation.rs`, after gateway 5.0.0's
 //! `dictation_routes.py`): handshake `{protocol, token}` without `ready`, partials and finals,
-//! 1000 after `end`, 4901 with the STT off or a sentence left without its final, the 10 s / 120 s
+//! 1000 after `end`, 4901 with the STT off or a sentence left without its final, the 10 s / 310 s
 //! ends of a take and one dictation per device; both transports pick it by route.
 //! Approvals (§20, 5.11+; `GET /approvals` 5.16) are served by [`EventsHub`] too.
 //! NOT modelled: STT/barge-in from audio partials, conversations, tool calls, pipeline events,
