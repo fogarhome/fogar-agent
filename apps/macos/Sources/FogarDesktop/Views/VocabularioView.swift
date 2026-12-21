@@ -42,7 +42,6 @@ private struct FilaAprendido: View {
         let error = voc.errorDeshacer.flatMap { $0.seq == aviso.seq ? $0.texto : nil }
         VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .firstTextBaseline, spacing: 10) {
-                EstadoIcono(tono: deshecho ? .ok : .off, tam: 12)
                 Text(deshecho ? Textos.deshecho : aviso.texto)
                     .font(Tipo.texto(14))
                     .foregroundStyle(Color.hueso)
@@ -62,8 +61,9 @@ private struct FilaAprendido: View {
             }
             if let error, !deshecho {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    EstadoIcono(tono: .warn, tam: 12)
-                    Text(error).meta().fixedSize(horizontal: false, vertical: true)
+                    EstadoIcono(tono: .bad, tam: 12)
+                    Text(error).font(Tipo.texto(13, peso: 550)).foregroundStyle(Color.error)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 .accessibilityElement(children: .combine)
             }
@@ -129,8 +129,8 @@ struct MiVocabulario: View {
                 .accessibilityElement(children: .combine)
             case .error(let texto):
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    EstadoIcono(tono: .warn, tam: 12)
-                    Text(texto).font(Tipo.cuerpo).foregroundStyle(Color.hueso)
+                    EstadoIcono(tono: .bad, tam: 12)
+                    Text(texto).font(Tipo.texto(15, peso: 550)).foregroundStyle(Color.error)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 .accessibilityElement(children: .combine)
@@ -188,8 +188,8 @@ private struct ListaVocabulario: View {
             }
             if let error {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    EstadoIcono(tono: .warn, tam: 12)
-                    Text(error).font(Tipo.cuerpo).foregroundStyle(Color.hueso)
+                    EstadoIcono(tono: .bad, tam: 12)
+                    Text(error).font(Tipo.texto(15, peso: 550)).foregroundStyle(Color.error)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 .accessibilityElement(children: .combine)
