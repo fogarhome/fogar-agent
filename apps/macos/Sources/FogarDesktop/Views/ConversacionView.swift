@@ -185,10 +185,14 @@ private struct Hilo: View {
         }
     }
 
-    /// A person's message after a reply opens a new exchange: more air above it.
+    /// A person's message after a reply, or Fogar writing on its own, opens a new exchange: more
+    /// air above it.
     static func abre(_ e: WireEntry, tras previa: WireEntry) -> Bool {
-        if case .message = e, case .turn = previa { return true }
-        return false
+        switch (e, previa) {
+        case (.message, .turn): true
+        case (.turn(let t), _): t.source == .push
+        default: false
+        }
     }
 
     /// An entry of the agent's view, with what «Escuchar» needs as plain values (the rows never
@@ -485,7 +489,7 @@ private struct RespuestaTexto: View {
         var a = a
         for r in a.runs where r.link != nil {
             a[r.range].foregroundColor = Color.enlace
-            a[r.range].underlineStyle = Text.LineStyle(pattern: .solid, color: Color.enlace.opacity(0.55))
+            a[r.range].underlineStyle = .single
         }
         return a
     }
@@ -535,7 +539,6 @@ private struct BotonEscuchar: View {
             .accessibilityHint("Respuesta: \(Textos.inicio(RespuestaMarkdown.plano(turno.reply)))")
             if let nota = estado.flatMap(Textos.escucha) {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    EstadoIcono(tono: .off, tam: 11)
                     Text(nota).meta()
                 }
                 .accessibilityElement(children: .combine)

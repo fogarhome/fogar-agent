@@ -22,9 +22,6 @@ extension Color {
     static let sobreAccion = dyn(0x0B1012, 0xF1ECE3)
     static let velo = dyn(0xECE6DC, 0x0B1012, alpha: 0.08, lightAlpha: 0.06, altoAlpha: 0.24)
     static let veloAlto = dyn(0xECE6DC, 0x0B1012, alpha: 0.12, lightAlpha: 0.10, altoAlpha: 0.32)
-    /// The outline of a control whose outline is what identifies it: 3:1 on `noche` and `piedra`
-    /// (WCAG 1.4.11).
-    static let bordeControl = dyn(0x5E6A70, 0x7D776C, alto: (0xB8BEC2, 0x353F43))
     /// Links, and only links (HIG Color: one colour, one meaning): the brand's sky blue, always
     /// underlined (it is under 3:1 against the text around it, WCAG 1.4.1).
     static let enlace = dyn(0x78B8F0, 0x1A5C96)
@@ -34,9 +31,7 @@ extension Color {
     static let hiloCaido = dyn(0x3A4549, 0xA79F90)
 
     // Estados: planos, siempre con su icono y su texto.
-    static let correcto = dyn(0x78B8F0, 0x1D67A8)
     static let degradado = dyn(0xE6DF7A, 0x7A6C00)
-    static let noDisponible = dyn(0x8F99A1, 0x5F6A72)
     /// Only what failed (the dashboard's status-marks): the broken arch and its phrase.
     static let error = dyn(0xFF8DB4, 0xA51F55)
 

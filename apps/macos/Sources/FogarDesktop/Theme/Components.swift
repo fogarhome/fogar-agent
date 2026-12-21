@@ -84,8 +84,9 @@ struct EstadoIcono: View {
         Canvas { ctx, size in
             guard tono == .bad else { return }
             // status-marks §2, a 16-unit box: the arch stopping short, its right side fallen, the floor.
-            let s = size.width / 16
-            func p(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: x * s, y: y * s) }
+            // Half a unit of margin each side, so the round caps of the floor are not clipped.
+            let s = size.width / 17
+            func p(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: (x + 0.5) * s, y: (y + 0.5) * s) }
             var arco = Path()
             arco.move(to: p(2.6, 13.4)); arco.addLine(to: p(2.6, 8.6))
             arco.addArc(center: p(8, 8.6), radius: 5.4 * s, startAngle: .degrees(180), endAngle: .degrees(256.1), clockwise: false)
@@ -106,7 +107,12 @@ struct Estado: View {
     var body: some View {
         HStack(spacing: 8) {
             EstadoIcono(tono: tono)
-            Text(texto).foregroundStyle(tono.colorTexto).fontWeight(tono == .bad ? .semibold : nil)
+            // A failure's and an off phrase's colour win; otherwise the caller's style stays.
+            if tono == .bad || tono == .off {
+                Text(texto).foregroundStyle(tono.colorTexto).fontWeight(tono == .bad ? .semibold : nil)
+            } else {
+                Text(texto)
+            }
         }
         .accessibilityElement(children: .combine)
     }

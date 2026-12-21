@@ -25,7 +25,6 @@ not yet voted in fogar-brand.
 | `piedra` | #12191B | #E7E1D6 | box, code, table header |
 | `piedraAlta` | #1A2325 | #DDD6C9 | person's bubble, selected row |
 | `veta` | #252F32 | #CBC3B4 | decorative lines |
-| `bordeControl` | #5E6A70 | #7D776C | outline of a control whose outline identifies it (≥3:1) |
 | `hueso` / `huesoSuave` / `huesoTenue` | #ECE6DC / #B8BEC2 / #8B969F | #0B1012 / #353F43 / #4E5961 | text, secondary, meta |
 | `enlace` | #78B8F0 | #1A5C96 | links, and only links |
 | `error` | #FF8DB4 | #A51F55 | only what failed |
@@ -39,15 +38,17 @@ Rules:
   - blue is a link;
   - pink is a failure;
   - flame is work happening now.
-- **High contrast.** Every colour has a high-contrast variant. Under Increase Contrast, `dyn(…, alto:)`
-  thickens `veta`, `velo` and `bordeControl` [Plataforma, HIG Color].
+- **High contrast.** HIG Color asks for a high-contrast variant of each custom colour. Today
+  `dyn(…, alto:)` strengthens `veta`, `velo` and `veloAlto` under Increase Contrast, and the
+  control outline token comes with PR B [Plataforma].
 
 ## State marks (`Theme/Components.swift`, the dashboard's status-marks)
 
 - **What is fine draws nothing** [Plataforma, HIG Feedback; Sito's rule of 2026-12-09].
 - **The odd thing is said in words.**
 - **Only a failure has a mark:** the hearth's broken arch in `error`. Its phrase is `error`, weight 550.
-- **The slot stays.** The mark keeps its space, so a row never moves when its state changes.
+- **The slot stays** where a row can turn into a failure, so it never moves. Where a phrase can
+  never fail, there is no slot at all.
 - **The flame dot means «happening now»:** a running conversation, a running step. A push message
   does not get it.
 
