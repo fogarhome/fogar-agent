@@ -18,7 +18,7 @@ struct FogarDesktopApp: App {
     /// The agent's LaunchAgent (registered once at first launch; S2 PR 6).
     @State private var servicio = ServicioAgente()
     @AppStorage("apariencia") private var apariencia = Apariencia.sistema
-    /// The 🌐 Fn key and its panel (S10; a trial, off by default).
+    /// The dictation shortcuts and their panel (S10; a trial, off by default).
     @State private var dictado: DictadoSistema
 
     init() {
@@ -49,6 +49,7 @@ struct FogarDesktopApp: App {
                 .environment(nav)
                 .environment(servicio)
                 .environment(bandeja)
+                .environment(dictado)
         }
         .defaultSize(width: 1100, height: 740)
         .windowStyle(.hiddenTitleBar)
