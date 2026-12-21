@@ -856,10 +856,12 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
 
     /// Forgets the account shown (sign-out, another account): it is unknown until `/auth/me`.
     fn forget_account(&self, st: &mut State) {
-        // What belongs to the person: a take's id waiting for its message, and what was learned.
+        // What belongs to the person: a take's id waiting for its message, what was learned, and
+        // what the last take left in the view (live line, notice, draft).
         st.dictation_id = None;
         st.learned_until = None;
-        self.conv.send_if_modified(conversation::clear_learned);
+        self.conv
+            .send_if_modified(|v| conversation::clear_learned(v) | conversation::take_started(v));
         st.admin = None;
         self.stop_system_state(st);
         st.tray.clear();

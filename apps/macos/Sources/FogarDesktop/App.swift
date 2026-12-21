@@ -29,6 +29,7 @@ struct FogarDesktopApp: App {
         let c = ConversationLink()
         c.start()
         let conv = Conversacion(link: c)
+        l.alCambiarCuenta = { [weak conv] in conv?.olvidarCuenta() }
         // ⌘. (and Esc / Return in a take) handled by the app itself, not by a button (#33).
         conv.escucharTeclado()
         // Started here, not from a view: a hidden menu bar item must not leave the key deaf.
