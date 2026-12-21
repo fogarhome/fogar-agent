@@ -280,6 +280,63 @@ pub enum IpcRequest {
     /// blocks that pair for 60 days). Answered with `VocabularyDeleted` (also when the row was
     /// already gone: `NotFound` is not sent for it) or `VocabularyRefused`.
     DeleteVocabulary { kind: VocabularyKind, id: u64 },
+    // ---- conversation groups (v15, gateway 5.18 §14). Same-signer only: group names are
+    // people's words and the catalogue is shared by the whole home. Each is answered with
+    // `GroupDone` or `GroupRefused`; the list and the catalogue follow in their pushes. A name
+    // is trimmed, 1..=`GROUP_NAME_MAX_BYTES` and free of control, bidi and invisible characters
+    // (else `Invalid`, no call). ----
+    /// «Nuevo grupo»: an empty group (`POST /conversations/groups`); one that exists is no error.
+    CreateGroup { name: UserText },
+    /// Put a conversation of the list in `group` (one not in the catalogue joins it), or take it
+    /// out of any with `None` (`PUT /conversations/{id}/group`). A conversation with no message
+    /// yet has no OpenClaw session: the gateway refuses it (`Unavailable`), so the app does not
+    /// offer it.
+    MoveToGroup { id: String, group: Option<UserText> },
+    /// Rename a group for everyone (`PATCH /conversations/groups/{name}`): only an administrator
+    /// (`AccountInfo::admin`), else `Forbidden`.
+    RenameGroup { name: UserText, to: UserText },
+    /// Delete a group for everyone; its conversations stay, with no group
+    /// (`DELETE /conversations/groups/{name}`). Administrator only, like `RenameGroup`.
+    DeleteGroup { name: UserText },
+}
+
+/// Longest group name the agent shows or sends, in UTF-8 bytes. The gateway takes up to 512
+/// UTF-16 units; this keeps the list and the catalogue inside one IPC frame. A longer name, or one
+/// with control, bidi or invisible characters, is not shown (its conversations show with no
+/// group). shortcut: names over 128 bytes are hidden, raise it with a frame-fit pass if people
+/// hit it.
+pub const GROUP_NAME_MAX_BYTES: usize = 128;
+/// Most groups in the catalogue (the gateway's cap).
+pub const GROUPS_MAX: usize = 100;
+
+/// The group catalogue, in OpenClaw's order. People's words: `Debug` shows the count.
+#[derive(Clone, PartialEq, Eq, Default)]
+pub struct GroupNames(pub Vec<String>);
+
+impl std::fmt::Debug for GroupNames {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "GroupNames({})", self.0.len())
+    }
+}
+
+/// Why a group request gave nothing. One sentence each in the UI.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum GroupFailure {
+    /// The name was not accepted (blank, too long, odd characters; also the gateway's `422`).
+    Invalid,
+    /// `404`: that group, or that conversation, is not there (any more).
+    NotFound,
+    /// `409 group_exists`: a group with the new name already exists.
+    Exists,
+    /// `409 too_many_groups`: the catalogue is full (100).
+    TooMany,
+    /// `403`: renaming and deleting are for administrators; or the account cannot write.
+    Forbidden,
+    /// OpenClaw is not answering or refused it (`502`/`503`): try again later.
+    Unavailable,
+    /// No link, no answer in time, a reply that could not be read, or the agent is busy.
+    NotReady,
 }
 
 /// Which of the two vocabulary lists.
@@ -781,6 +838,14 @@ pub enum IpcResponse {
     VocabularyDeleted,
     /// A vocabulary request gave nothing.
     VocabularyRefused(VocabularyFailure),
+    /// Pushed WITHOUT a request after `ListConversations` (v15), next to `Conversations`: the
+    /// group catalogue in OpenClaw's order (≤ `GROUPS_MAX`), latest only. `None`: this gateway
+    /// has no groups (before 5.18) or it is not known yet; the app hides groups.
+    ConversationGroups(Option<GroupNames>),
+    /// A group request was done (v15).
+    GroupDone,
+    /// A group request gave nothing (v15).
+    GroupRefused(GroupFailure),
 }
 
 /// IPC protocol version spoken by this build. 2 = S1 (subscribe, discover, pair, unpair);
@@ -798,8 +863,10 @@ pub enum IpcResponse {
 /// `CaptureLevel`, `Dictated`); 12 = the person's speech vocabulary (`ListVocabulary`,
 /// `AddVocabularyTerm`, `AddVocabularyRule`, `DeleteVocabulary` and their answers) and what the
 /// gateway learned of it (`ConversationView::learned`); 13 = the turn steps (`TurnView::steps`,
-/// `StepIo`).
-pub const IPC_VERSION: u32 = 13;
+/// `StepIo`); 14 = S10 (#101); 15 = the conversation groups (`ConversationSummary::group`,
+/// `ConversationGroups`, `CreateGroup`, `MoveToGroup`, `RenameGroup`, `DeleteGroup`,
+/// `GroupDone`, `GroupRefused`).
+pub const IPC_VERSION: u32 = 15;
 
 /// The most `CaptureLevel` pushes a second (v11): enough for a wave, cheap for the app.
 pub const CAPTURE_LEVEL_HZ: u32 = 15;
@@ -1427,6 +1494,9 @@ pub struct ConversationSummary {
     pub last_turn_at: Option<String>,
     /// A turn runs in it now (any device): «en marcha».
     pub running: bool,
+    /// Its group (v15), exactly as the gateway names it; `None` = none, or a name the agent does
+    /// not show (see `GROUP_NAME_MAX_BYTES`).
+    pub group: Option<String>,
 }
 
 impl std::fmt::Debug for ConversationSummary {
@@ -1436,6 +1506,7 @@ impl std::fmt::Debug for ConversationSummary {
             .field("title_bytes", &self.title.as_ref().map(String::len))
             .field("private", &self.private)
             .field("running", &self.running)
+            .field("grouped", &self.group.is_some())
             .finish_non_exhaustive()
     }
 }

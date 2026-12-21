@@ -51,6 +51,9 @@ pub enum Event {
     /// What the gateway learned of the person's vocabulary (G2): bounded and tolerant, `Debug`
     /// shows sizes only.
     VocabularyLearned(VocabularyLearnedEv),
+    /// §14 (gateway ≥ 5.19): the conversation groups changed (here or in OpenClaw). No data:
+    /// read `GET /conversations/groups` and `GET /conversations` again.
+    ConversationGroups,
     Unknown,
 }
 
@@ -83,6 +86,7 @@ pub fn decode_event(data: &str) -> Event {
         "vocabulary_learned" => {
             body::<LearnedBody>(data).map(|b| Event::VocabularyLearned(b.into()))
         }
+        "conversation_groups" => Some(Event::ConversationGroups),
         _ => None,
     };
     ev.unwrap_or(Event::Unknown)

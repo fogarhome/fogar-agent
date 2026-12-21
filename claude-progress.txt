@@ -661,3 +661,11 @@ ws:// LAN + wss:// rustls, macOS UDS IPC with peer check, SwiftUI menu-bar app i
 - Wire: closed vocabulary, auto silence bounded at decode; Dictated fits a frame worst case.
 - Core: stub (v11-only takes refused before the mic; Deliver end = discard). Swift regenerated.
 - Verified / NOT verified: see features.json s10-dictation-contract.
+
+## 2026-12-22 · Conversation groups in the Mac sidebar (IPC v15, after S10 #101 = v14)
+- Gateway §14 (5.18 routes, 5.19 event): list items carry `group`; catalogue GET/POST; PATCH/
+  DELETE by name (manage only); PUT /conversations/{id}/group. Groups live only in OpenClaw.
+- Core groups.rs + engine: catalogue pushed apart from the list; both re-read on Up, on the
+  event and after each write; one retry after a failed read; 404 = old gateway, hidden.
+- App: sections, create, move in/out; rename/delete for admins; nothing for read-only accounts.
+- Verified / NOT verified: see features.json conversation-groups-mac.

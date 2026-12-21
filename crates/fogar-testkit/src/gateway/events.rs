@@ -144,6 +144,10 @@ pub struct HubConfig {
     pub person: bool,
     /// `429 too_many_writes` once this many vocabulary writes were made (`None`: never).
     pub vocabulary_write_limit: Option<usize>,
+    /// The conversation groups (5.18, §14); `false`: a gateway before them (404).
+    pub groups: bool,
+    /// `conversation_groups` on `/events` after each change (5.19); `false`: a 5.18 gateway.
+    pub group_events: bool,
 }
 
 /// `/speech` audio: 24 kHz mono PCM16 LE.
@@ -204,6 +208,8 @@ impl Default for HubConfig {
             vocabulary: true,
             person: true,
             vocabulary_write_limit: None,
+            groups: true,
+            group_events: true,
         }
     }
 }
@@ -260,6 +266,8 @@ struct Conv {
     agent: String,
     /// `None`: OpenClaw has no title yet (a new conversation).
     title: Option<String>,
+    /// Its OpenClaw `category` (5.18).
+    group: Option<String>,
     /// Ordering of the list: the last to talk goes first.
     talked_seq: u64,
     turn_count: u32,
@@ -378,6 +386,40 @@ struct State {
     admin: bool,
     /// `fail_answers`: the 503 code the next answers get.
     answer_failure: Option<&'static str>,
+    /// OpenClaw's group catalogue, in its order (≤ `GROUPS_CAP`).
+    groups: Vec<String>,
+}
+
+/// The gateway's cap on the catalogue (`too_many_groups`).
+const GROUPS_CAP: usize = 100;
+
+/// `GroupNameBody` (5.18): trimmed, 1..=512 UTF-16 units, no control/format/separator
+/// characters (this fake checks the controls and the bidi/zero-width ones).
+fn group_name(v: &Value) -> Option<String> {
+    let n = v.as_str()?.trim();
+    let units = n.encode_utf16().count();
+    let odd = n.chars().any(|c| {
+        c.is_control() || matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2028}' | '\u{2029}' | '\u{2066}'..='\u{2069}')
+    });
+    ((1..=512).contains(&units) && !odd).then(|| n.to_owned())
+}
+
+/// A path segment as the gateway's router decodes it (`%XX` only).
+fn percent_decode(s: &str) -> Option<String> {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' {
+            let hex = std::str::from_utf8(b.get(i + 1..i + 3)?).ok()?;
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
 }
 
 #[derive(Debug)]
@@ -516,7 +558,15 @@ impl State {
             "title": c.title,
             "owner_user_id": null,
             "message_id": null,
+            "group": c.group,
         })
+    }
+
+    /// A groups change: `conversation_groups` (no data) when this gateway sends it.
+    fn groups_changed(&mut self) {
+        if self.cfg.group_events {
+            self.publish(&json!({"type": "conversation_groups"}));
+        }
     }
 
     fn new_conv(&mut self, id: String, agent: &str, title: Option<&str>) -> usize {
@@ -526,6 +576,7 @@ impl State {
             id,
             agent: agent.into(),
             title: title.map(Into::into),
+            group: None,
             talked_seq: seq,
             turn_count: 0,
             history: VecDeque::new(),
@@ -807,6 +858,7 @@ impl EventsHub {
             resolved: VecDeque::new(),
             admin: false,
             answer_failure: None,
+            groups: Vec::new(),
         };
         Self {
             shared: Arc::new(Shared {
@@ -1061,6 +1113,23 @@ impl EventsHub {
         self.st().admin = admin;
     }
 
+    /// OpenClaw's catalogue now (a change made elsewhere publishes nothing: see
+    /// [`EventsHub::publish_raw`]).
+    pub fn groups(&self) -> Vec<String> {
+        self.st().groups.clone()
+    }
+
+    /// The catalogue as OpenClaw would have it after a change made in its own UI (no event).
+    pub fn set_groups(&self, names: &[&str]) {
+        self.st().groups = names.iter().map(|n| (*n).to_owned()).collect();
+    }
+
+    /// A conversation's group now.
+    pub fn group_of(&self, conv: &str) -> Option<String> {
+        let st = self.st();
+        st.conv_ix(conv).and_then(|ix| st.convs[ix].group.clone())
+    }
+
     /// The next answers fail with 503 `code` (`audit_unavailable` or `orchestrator_unavailable`)
     /// until `None`.
     pub fn fail_answers(&self, code: Option<&'static str>) {
@@ -1139,6 +1208,11 @@ enum Route<'a> {
     UpdateMe,
     Speech(&'a str, &'a str),
     Vocab(Call<'a>),
+    ListGroups,
+    CreateGroup,
+    RenameGroup(&'a str),
+    DeleteGroup(&'a str),
+    SetGroup(&'a str),
 }
 
 impl Route<'_> {
@@ -1153,6 +1227,10 @@ impl Route<'_> {
                     | Route::Cancel(_)
                     | Route::Speech(..)
                     | Route::Answer(_)
+                    | Route::CreateGroup
+                    | Route::RenameGroup(_)
+                    | Route::DeleteGroup(_)
+                    | Route::SetGroup(_)
             ),
         }
     }
@@ -1354,6 +1432,11 @@ impl RouteHook for Hook {
             ("GET", ["conversations", id, "approvals"]) => Route::ConvApprovals(id),
             ("POST", ["approvals", id]) => Route::Answer(id),
             ("GET", ["conversations"]) => Route::List,
+            ("GET", ["conversations", "groups"]) => Route::ListGroups,
+            ("POST", ["conversations", "groups"]) => Route::CreateGroup,
+            ("PATCH", ["conversations", "groups", name]) => Route::RenameGroup(name),
+            ("DELETE", ["conversations", "groups", name]) => Route::DeleteGroup(name),
+            ("PUT", ["conversations", id, "group"]) => Route::SetGroup(id),
             ("GET", ["conversations", "agents"]) => Route::Agents,
             ("POST", ["conversations"]) => Route::Create,
             ("GET", ["conversations", id]) => Route::Get(id),
@@ -1377,6 +1460,18 @@ impl RouteHook for Hook {
         let mut st = shared.state.lock().unwrap();
         // A gateway before G1 has no such path: 404 before anything asks who you are.
         if matches!(route, Route::Vocab(_)) && !st.cfg.vocabulary {
+            return Some(detail(404, "Not Found"));
+        }
+        // A gateway before 5.18 has no group routes.
+        if matches!(
+            route,
+            Route::ListGroups
+                | Route::CreateGroup
+                | Route::RenameGroup(_)
+                | Route::DeleteGroup(_)
+                | Route::SetGroup(_)
+        ) && !st.cfg.groups
+        {
             return Some(detail(404, "Not Found"));
         }
         // Order as the gateway's dependencies: who are you (401), then the scope (403).
@@ -1420,6 +1515,92 @@ impl RouteHook for Hook {
                 let agents: Vec<&String> = a.roster.iter().filter(|x| a.permitted(x)).collect();
                 let default = a.permitted(&a.cascade).then_some(&a.cascade);
                 ok(200, &json!({"agents": agents, "default": default}))
+            }
+            Route::ListGroups => ok(200, &json!({ "groups": st.groups })),
+            Route::CreateGroup => {
+                let body: Value = serde_json::from_slice(&req.body).unwrap_or(Value::Null);
+                let Some(name) = group_name(&body["name"]) else {
+                    return Some(detail(422, "invalid_group_name"));
+                };
+                if !st.groups.contains(&name) {
+                    if st.groups.len() >= GROUPS_CAP {
+                        return Some(detail(409, "too_many_groups"));
+                    }
+                    st.groups.push(name);
+                    st.groups_changed();
+                }
+                ok(201, &json!({ "groups": st.groups }))
+            }
+            Route::RenameGroup(_) | Route::DeleteGroup(_) if !st.admin => {
+                detail(403, "missing_scope")
+            }
+            Route::RenameGroup(raw) => {
+                let body: Value = serde_json::from_slice(&req.body).unwrap_or(Value::Null);
+                let (Some(name), Some(to)) = (percent_decode(raw), group_name(&body["name"]))
+                else {
+                    return Some(detail(422, "invalid_group_name"));
+                };
+                let Some(ix) = st.groups.iter().position(|g| *g == name) else {
+                    return Some(detail(404, "group_not_found"));
+                };
+                if to != name && st.groups.contains(&to) {
+                    return Some(detail(409, "group_exists"));
+                }
+                st.groups[ix] = to.clone();
+                for c in &mut st.convs {
+                    if c.group.as_deref() == Some(name.as_str()) {
+                        c.group = Some(to.clone());
+                    }
+                }
+                st.groups_changed();
+                ok(200, &json!({ "groups": st.groups }))
+            }
+            Route::DeleteGroup(raw) => {
+                let Some(name) = percent_decode(raw) else {
+                    return Some(detail(422, "invalid_group_name"));
+                };
+                let Some(ix) = st.groups.iter().position(|g| *g == name) else {
+                    return Some(detail(404, "group_not_found"));
+                };
+                st.groups.remove(ix);
+                for c in &mut st.convs {
+                    if c.group.as_deref() == Some(name.as_str()) {
+                        c.group = None;
+                    }
+                }
+                st.groups_changed();
+                ok(200, &json!({ "groups": st.groups }))
+            }
+            Route::SetGroup(id) => {
+                let body: Value = serde_json::from_slice(&req.body).unwrap_or(Value::Null);
+                if let Some(r) = body_error(&body, &["group"]) {
+                    return Some(r);
+                }
+                let group = match &body["group"] {
+                    Value::Null if body.get("group").is_some() => None,
+                    v => match group_name(v) {
+                        Some(g) => Some(g),
+                        None => return Some(detail(422, "invalid_group_name")),
+                    },
+                };
+                let Some(ix) = st.conv_ix(id) else {
+                    return Some(detail(404, "Conversation not found"));
+                };
+                // No message yet: no OpenClaw session to patch.
+                if st.convs[ix].turn_count == 0 && st.convs[ix].history.is_empty() {
+                    return Some(detail(502, "orchestrator_error"));
+                }
+                if let Some(g) = &group
+                    && !st.groups.contains(g)
+                {
+                    if st.groups.len() >= GROUPS_CAP {
+                        return Some(detail(409, "too_many_groups"));
+                    }
+                    st.groups.push(g.clone());
+                }
+                st.convs[ix].group = group.clone();
+                st.groups_changed();
+                ok(200, &json!({ "group": group }))
             }
             Route::Create => {
                 let body: Value = serde_json::from_slice(&req.body).unwrap_or(Value::Null);
