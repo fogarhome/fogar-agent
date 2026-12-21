@@ -46,7 +46,7 @@ async fn ask(c: &mut FakeIpcClient, req: IpcRequest) -> IpcResponse {
         tx(c, &req).await;
         loop {
             match c.next().await {
-                Some(IpcResponse::Conversation(_)) => {}
+                Some(IpcResponse::Conversation(_) | IpcResponse::CaptureLevel(_)) => {}
                 Some(r) => return r,
                 None => panic!("connection closed"),
             }

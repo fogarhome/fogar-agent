@@ -65,10 +65,10 @@ private struct OndaDictado: View {
         }
     }
 
-    private static func etiqueta(_ modo: GestoDictado.Modo) -> String {
+    private static func etiqueta(_ modo: ModoDictado) -> String {
         switch modo {
-        case .mantener: "Dictando mientras mantienes 🌐"
-        case .auto: "Dictando, termina al callarte"
+        case .mantener: "Dictando mientras mantienes el atajo"
+        case .hastaCallar: "Dictando, termina al callarte"
         case .manosLibres: "Dictando, manos libres"
         }
     }

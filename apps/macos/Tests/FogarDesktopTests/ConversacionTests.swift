@@ -315,6 +315,18 @@ nonisolated func agenteConversacion(_ registro: Registro, inicial: WireConversat
         #expect(registro.cuantos(.openConversation(WireOpen(id: "c2"))) == 1)
     }
 
+    /// The voice level and a system take's text (v14) are pushes: neither answers a request.
+    @Test func elNivelYLoDictadoNoSonRespuestas() async throws {
+        let base = agenteConversacion(Registro())
+        let agent = try FakeAgent { req in
+            guard case .captureEnd = req else { return base(req) }
+            return [.captureLevel(WireCaptureLevel(level: 90)), .dictated(WireDictated(text: "hola", partial: false)), .captureEnded]
+        }
+        let (link, _) = try await conectar(agent)
+        defer { link.stop() }
+        #expect(try await link.pedir(.captureEnd(WireCaptureEnd(then: .send))) == .captureEnded)
+    }
+
     /// ADR-0002 mirrored: a server of the same user that is not the signed agent gets nothing.
     @Test func unServidorSinFirmarNoRecibeNada() async throws {
         let registro = Registro()

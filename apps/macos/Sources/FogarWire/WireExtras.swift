@@ -10,8 +10,9 @@ import Foundation
 /// 10 = the approvals (watch them, answer one), 11 = dictation from any app (the take's mode and
 /// destination, `set_capture_mode`, `deliver`, the voice level and `dictated` pushes),
 /// 12 = the person's speech vocabulary (list/add/delete) and what the gateway learned of it
-/// (`WireConversation.learned`); 13 = the turn steps (`WireTurn.steps`, `step_io`).
-public let ipcVersion: UInt32 = 13
+/// (`WireConversation.learned`); 13 = the turn steps (`WireTurn.steps`, `step_io`),
+/// 14 = the core of 11: `capture_level` is pushed during every take, `dictated` ends a system one.
+public let ipcVersion: UInt32 = 14
 
 public enum WireCodec {
     public static func encode(_ value: some Encodable) throws -> Data {
