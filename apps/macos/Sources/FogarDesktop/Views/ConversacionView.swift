@@ -121,7 +121,8 @@ private struct Hilo: View {
         let visibles = entradas.enumerated().filter { !Conversacion.esPendiente($0.element) }
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 26) {
+                // Rhythm: a reply sits 14 under its question; the next question opens 36 below.
+                LazyVStack(alignment: .leading, spacing: 14) {
                     if visibles.isEmpty && anteriores.isEmpty {
                         Vacio().padding(.top, 96)
                     }
@@ -144,9 +145,13 @@ private struct Hilo: View {
                     // Older pages: the agent only plays replies of its own view (no «Escuchar»).
                     ForEach(Array(anteriores.enumerated()), id: \.offset) { i, e in
                         Entrada(entrada: e).id(i - anteriores.count)
+                            .padding(.top, i > 0 && Self.abre(e, tras: anteriores[i - 1]) ? 22 : 0)
                     }
-                    ForEach(visibles, id: \.offset) { i, e in
+                    ForEach(Array(visibles.enumerated()), id: \.element.offset) { k, par in
+                        let (i, e) = par
+                        let previa = k > 0 ? visibles[k - 1].element : anteriores.last
                         fila(e, en: i, de: entradas).id(i)
+                            .padding(.top, previa.map { Self.abre(e, tras: $0) } ?? false ? 22 : 0)
                             .transition(reduce ? .opacity : .opacity.combined(with: .offset(y: 10)))
                     }
                     Color.clear.frame(height: 1).id("fin")
@@ -177,6 +182,16 @@ private struct Hilo: View {
             .onChange(of: firma(visibles.map(\.element))) {
                 if alFinal { proxy.scrollTo("fin", anchor: .bottom) }
             }
+        }
+    }
+
+    /// A person's message after a reply, or Fogar writing on its own, opens a new exchange: more
+    /// air above it.
+    static func abre(_ e: WireEntry, tras previa: WireEntry) -> Bool {
+        switch (e, previa) {
+        case (.message, .turn): true
+        case (.turn(let t), _): t.source == .push
+        default: false
         }
     }
 
@@ -247,8 +262,12 @@ private struct MensajeVista: View {
                 .background(RoundedRectangle(cornerRadius: Medida.radioVidrio).fill(Color.piedraAlta))
             if let nota {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    if mensaje.state == .failed { EstadoIcono(tono: .warn, tam: 11) }
-                    Text(nota).meta()
+                    if mensaje.state == .failed {
+                        EstadoIcono(tono: .bad, tam: 12)
+                        Text(nota).font(Tipo.texto(13, peso: 550)).foregroundStyle(Color.error)
+                    } else {
+                        Text(nota).meta()
+                    }
                 }
             }
         }
@@ -382,11 +401,8 @@ private struct TurnoVista: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             if turno.source == .push {
-                HStack(spacing: 8) {
-                    Circle().fill(Color.llama).frame(width: 6, height: 6)
-                    Text(Textos.pushEtiqueta).font(Tipo.texto(13, peso: 550)).foregroundStyle(Color.huesoSuave)
-                }
-                .accessibilityElement(children: .combine)
+                // No ember: the flame dot means «happening now», and a push is a message, not work.
+                Text(Textos.pushEtiqueta).font(Tipo.texto(13, peso: 550)).foregroundStyle(Color.huesoSuave)
             }
             VStack(alignment: .leading, spacing: 10) {
                 // The reply cut where its steps fold in (v13); by position: pieces have no id.
@@ -402,8 +418,10 @@ private struct TurnoVista: View {
                     RespuestaTexto(md: md)
                         .font(Tipo.texto(16))
                         .foregroundStyle(Color.hueso)
-                        .lineSpacing(4)
+                        .lineSpacing(6)
                         .textSelection(.enabled)
+                        // About 72 characters a line (WCAG 1.4.8 asks for at most 80).
+                        .frame(maxWidth: 640, alignment: .leading)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .contentTransition(.opacity)
                         .animation(.easeOut(duration: Medida.base), value: terminado)
@@ -424,9 +442,12 @@ private struct TurnoVista: View {
                     .accessibilityAddTraits(.updatesFrequently)
                 }
                 if let f = Textos.desenlace(turno) {
+                    // Stopped on purpose is said quietly; anything else failed: the arch, in `error`.
+                    let tono: Tono = turno.outcome == .cancelled || turno.outcome == .replaced ? .off : .bad
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        EstadoIcono(tono: turno.outcome == .cancelled || turno.outcome == .replaced ? .off : .warn, tam: 12)
-                        Text(f).meta()
+                        if tono == .bad { EstadoIcono(tono: .bad, tam: 12) }
+                        Text(f).font(Tipo.texto(13, peso: tono == .bad ? 550 : 400)).foregroundStyle(tono.colorTexto)
+                            .textSelection(.enabled)
                     }
                     .accessibilityElement(children: .combine)
                 }
@@ -446,20 +467,31 @@ private struct RespuestaTexto: View {
             let trozo = AttributedString(md[r])
             switch pieza {
             case nil:
-                return Text("\(t)\(Text(trozo))")
+                return Text("\(t)\(Text(Self.conEnlace(trozo)))")
             case .anfitrion:
                 return Text("\(t)\(Text(trozo).font(Tipo.texto(13)).foregroundStyle(Color.huesoTenue))")
             case .github(let g):
-                // In ink, not link blue (no GitHub colours either: the dashboard's status-marks), and
-                // neutral until the agent can say its state: the glyph says only what it is. Kept on
-                // one line like the dashboard's: no break after the glyph or at a hyphen.
+                // A link like any other (blue, underlined; no GitHub colours: the dashboard's
+                // status-marks), neutral until the agent can say its state: the glyph says only what
+                // it is. Kept on one line: no break after the glyph or at a hyphen.
                 var nombre = AttributedString(String(trozo.characters).replacingOccurrences(of: "-", with: "\u{2011}"),
                                               attributes: trozo.runs.first?.attributes ?? AttributeContainer())
-                nombre.foregroundColor = Color.hueso
-                let glifo = Text(Image(systemName: Self.glifo(g.tipo))).foregroundStyle(Color.huesoSuave)
-                return Text("\(t)\(glifo)\u{202F}\(Text(nombre).fontWeight(.semibold).monospacedDigit())")
+                nombre = Self.conEnlace(nombre)
+                let glifo = Text(Image(systemName: Self.glifo(g.tipo))).foregroundStyle(Color.enlace)
+                return Text("\(t)\(glifo)\u{202F}\(Text(nombre).fontWeight(.medium).monospacedDigit())")
             }
         }
+    }
+
+    /// A link looks like one: the link colour and an underline (it is under 3:1 against the text
+    /// around it, so colour alone fails WCAG 1.4.1; AppKit draws links the same way).
+    static func conEnlace(_ a: AttributedString) -> AttributedString {
+        var a = a
+        for r in a.runs where r.link != nil {
+            a[r.range].foregroundColor = Color.enlace
+            a[r.range].underlineStyle = .single
+        }
+        return a
     }
 
     static func glifo(_ t: RefGithub.Tipo) -> String {
@@ -507,7 +539,6 @@ private struct BotonEscuchar: View {
             .accessibilityHint("Respuesta: \(Textos.inicio(RespuestaMarkdown.plano(turno.reply)))")
             if let nota = estado.flatMap(Textos.escucha) {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    EstadoIcono(tono: .off, tam: 11)
                     Text(nota).meta()
                 }
                 .accessibilityElement(children: .combine)
@@ -547,7 +578,8 @@ private struct Composicion: View {
                     // the content (`.windowResizability(.contentSize)`), and a vertically fixed long
                     // line made that minimum taller than the window, pushing the sidebar and the box
                     // out of it (S4 PR 7).
-                    Text(linea.texto).font(Tipo.texto(14)).foregroundStyle(Color.hueso)
+                    Text(linea.texto).font(Tipo.texto(14, peso: linea.tono == .bad ? 550 : 400))
+                        .foregroundStyle(linea.tono.colorTexto)
                 }
                 .padding(.horizontal, 6)
                 .transition(.opacity)

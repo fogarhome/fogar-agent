@@ -111,6 +111,13 @@ impl AccountRecord {
     pub fn token(&self) -> &SecretString {
         &self.token
     }
+    pub(crate) fn gateway_version(&self) -> &str {
+        &self.gateway_version
+    }
+    /// The link's newer reading (never stored: see `LinkCtx::gateway_version`).
+    pub(crate) fn set_gateway_version(&mut self, version: String) {
+        self.gateway_version = version;
+    }
     /// This device's id at the gateway (empty for the development key).
     pub(crate) fn client_id(&self) -> &str {
         &self.client_id
