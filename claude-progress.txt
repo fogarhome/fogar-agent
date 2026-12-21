@@ -661,3 +661,11 @@ ws:// LAN + wss:// rustls, macOS UDS IPC with peer check, SwiftUI menu-bar app i
 - Wire: closed vocabulary, auto silence bounded at decode; Dictated fits a frame worst case.
 - Core: stub (v11-only takes refused before the mic; Deliver end = discard). Swift regenerated.
 - Verified / NOT verified: see features.json s10-dictation-contract.
+
+## 2026-12-21 · S10 PR 2: dictation from any app, the core (IPC v14)
+- System takes: per-take channels made by the owner's IPC connection (watch for the level, oneshot
+  for Dictated); the engine dropping the oneshot = failed, so no path leaves the owner waiting.
+- Dictated is sent before the view that ends the take is published; the shared view of a system
+  take changes only activity. Auto end, SetCaptureMode, level (dB, <= 15 Hz) in capture.rs.
+- v14: every take pushes CaptureLevel; the app's link now skips both pushes.
+- Verified / NOT verified: see features.json s10-dictation-core.
