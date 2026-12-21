@@ -170,9 +170,14 @@ final class AgentLink {
         accesoRetirado = Self.retirado(antes: state, despues: new, cerrandoSesion: cerrandoSesion, yaRetirado: accesoRetirado)
         if new.status?.phase == .notPaired { cerrandoSesion = false }
         if new.phaseKey != state.phaseKey { since = Date() }
-        let sinSesion = state.status?.phase == .notPaired || new.status?.phase == .notPaired
+        let sinSesion = Self.sinSesion(state) || Self.sinSesion(new)
         state = new
         if sinSesion { alCambiarCuenta() }
+    }
+
+    /// Nobody signed in, or a credential the gateway refused that could not be deleted.
+    static func sinSesion(_ s: AgentState) -> Bool {
+        s.status?.phase == .notPaired || s.status?.link == "parked_repair"
     }
 
     /// Whether the notice «se retiró el acceso» holds after `antes` → `despues`.

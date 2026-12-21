@@ -78,6 +78,9 @@ final class Conversacion {
     let link: ConversationLink
     /// The text box.
     var texto = ""
+    /// Bumped when the account changes: the box is a new field, or ⌘Z would bring back the text of
+    /// the person before.
+    private(set) var cuenta = 0
     private(set) var toma: Toma = .ninguna
     /// One sentence about the last thing that went wrong (cleared by the next action).
     private(set) var aviso: String?
@@ -273,9 +276,12 @@ final class Conversacion {
     /// Signed out, or another account: the text of whoever was here goes. `ultimoBorrador` stays:
     /// a late view still carrying their draft must not copy it again.
     func olvidarCuenta() {
+        cuenta += 1
         texto = ""
         reenvios = [:]
         aviso = nil
+        link.olvidarCuenta()
+        empezarAnteriores()
     }
 
     // MARK: Older entries
@@ -471,7 +477,7 @@ final class Conversacion {
             case .nada: reenvios[id] = nil
             case .enviar:
                 reenvios[id] = nil
-                lanzar { [weak self] in await self?.reenviar(r) }
+                lanzar { [weak self, cuenta] in await self?.reenviar(r, de: cuenta) }
             case .caja:
                 reenvios[id] = nil
                 aCaja(r.texto)
@@ -496,8 +502,9 @@ final class Conversacion {
     }
 
     /// `send_text` names no conversation and this runs in its own task: only while the one it
-    /// came from is still open, else it goes to the box.
-    private func reenviar(_ r: Reenvio) async {
+    /// came from is still open, else it goes to the box. Never to the box of the next account.
+    private func reenviar(_ r: Reenvio, de quien: Int) async {
+        guard cuenta == quien else { return }
         let t = r.texto
         guard Self.reenviable(r, vivo: vivo, abierta: vista?.id) else {
             aCaja(t)
@@ -517,6 +524,7 @@ final class Conversacion {
             aviso = Textos.fallo(error)
         }
         // Withdrawn and not sent: never lost, it waits in the box.
+        guard cuenta == quien else { return }
         aCaja(t)
     }
 

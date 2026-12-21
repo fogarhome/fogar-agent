@@ -116,6 +116,7 @@ private struct FilaAprendido: View {
 /// marked, a delete per row, and a way to add by hand. Read from the gateway each time it is shown.
 struct MiVocabulario: View {
     @Environment(Vocabulario.self) private var voc
+    @Environment(AgentLink.self) private var link
 
     var body: some View {
         Bloque(titulo: Textos.vocabularioTitulo) {
@@ -137,11 +138,17 @@ struct MiVocabulario: View {
                 Button(Textos.vocabularioReintentar) { Task { await voc.cargar() } }
                     .buttonStyle(Pildora(pequena: true))
             case .listo:
-                contenido
+                // Another account: new fields, without what was half typed in them (⌘Z included).
+                Group { contenido }.id(voc.cuenta)
             }
         }
-        // Again when the connection comes back (what was shown may be another account's)...
-        .task(id: voc.vivo) { await voc.cargar() }
+        // Again when the connection comes back or the account changes (what was shown may be
+        // another account's)...
+        .task(id: "\(voc.vivo)|\(voc.cuenta)") { await voc.cargar() }
+        // ...and when the gateway can answer, if it could not before (signing in takes a moment)...
+        .onChange(of: link.state.status?.phase == .ready) { _, lista in
+            if lista, voc.estado != .listo { Task { await voc.cargar() } }
+        }
         // ...and, without clearing the lists or the fields, when the gateway learns something new.
         .onChange(of: voc.seqAprendido) { _, s in
             if s != nil { Task { await voc.cargar(limpiando: false) } }

@@ -206,12 +206,14 @@ extension AgentLinkOverASocket {
         #expect(cambios == 0, "same person: what they were writing stays")
     }
 
-    /// Told when the signed-out state begins and when it ends, never by other changes.
-    @Test func elCambioDeCuentaSeDice() async throws {
+    /// Told when the signed-out state begins and when it ends, never by other changes. A refused
+    /// credential that could not be deleted is signed out too.
+    @Test(arguments: [notPaired, porRevocar])
+    func elCambioDeCuentaSeDice(_ fuera: WireStatus) async throws {
         let agent = try FakeAgent { req in
             switch req {
             case .hello: [.hello(WireHello(version: ipcVersion))]
-            case .subscribe: [.subscribed, .event(ready), .event(notPaired), .event(ready)]
+            case .subscribe: [.subscribed, .event(ready), .event(fuera), .event(ready)]
             default: [.refused(WireRefused(reason: "x"))]
             }
         }
@@ -222,7 +224,7 @@ extension AgentLinkOverASocket {
         link.start()
         defer { link.stop() }
         #expect(await waitFor(link) { _ in fases.count == 2 })
-        #expect(fases == [.notPaired, .ready])
+        #expect(fases == [fuera.phase, .ready])
     }
 
     @Test func undecodableEventIsSaidNotAgentDown() async throws {
@@ -302,6 +304,9 @@ extension AgentLinkOverASocket {
 
 nonisolated let notPaired = WireStatus(link: "not_paired", phase: .notPaired, gateway: nil, sessions: 1,
                                        turns_completed: 2, boot_mode: "normal", peer_check: .sameSigner, transcriber: .unknown, tts: .unknown, read_only: false, account: nil, orchestrator: .unknown)
+
+nonisolated let porRevocar = WireStatus(link: "parked_repair", phase: .parked, gateway: nil, sessions: 1,
+                                        turns_completed: 2, boot_mode: "normal", peer_check: .sameSigner, transcriber: .unknown, tts: .unknown, read_only: false, account: nil, orchestrator: .unknown)
 
 /// Revocation (gateway 4200/4010): the agent goes from signed in to `not_paired` by itself.
 @Suite struct AccesoRetirado {

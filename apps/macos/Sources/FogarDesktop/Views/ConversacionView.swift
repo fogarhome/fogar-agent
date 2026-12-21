@@ -679,6 +679,7 @@ private struct CampoTexto: View {
             .padding(.horizontal, 6)
             .padding(.vertical, 7)
             .focused(cajaEnfocada)
+            .id(conv.cuenta)
             .onSubmit { conv.enviarAhora() }
             .accessibilityLabel("Mensaje para Fogar")
             .accessibilityHint("Intro envía. Opción e Intro añade una línea.")
