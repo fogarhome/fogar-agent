@@ -1,6 +1,6 @@
 # Shared fogarhome release (fogarhome/.github): version, CHANGELOG, tag and GitHub Release with the Linux
 # agent (fogar-agentd-<version>-x86_64-linux.tar.gz), SHA256SUMS and a provenance attestation.
-# The macOS app (Fogar Desktop.app) needs a signing identity: not released yet.
+# The macOS app is added to the published release by macos-app.yml.
 name: release
 
 on:
