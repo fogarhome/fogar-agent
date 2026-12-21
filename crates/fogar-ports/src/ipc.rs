@@ -170,8 +170,9 @@ pub enum IpcRequest {
     /// Fogar» key. A cut (silence 5 s, safety 115 s, the gateway's own) never sends: `Send`
     /// falls back to `Review`, `Deliver` delivers marked `partial`. An `Auto` silence end is the
     /// person's own end, like `CaptureEnd { then }` (with `Send`: only a clean, non-empty take is
-    /// sent, as for `CaptureEnd { Send }`). It counts from the last voice, so it never ends a
-    /// take in which nobody has spoken yet (the 5 s cut does).
+    /// sent, as for `CaptureEnd { Send }`). It counts the audio
+    /// since the last voice or new words, so it never ends a take in which nobody has spoken yet
+    /// (the 5 s cut does), nor one whose microphone stalled.
     ///
     /// A take started with `then: Deliver` is a *system take*, whatever ends it:
     /// - its words never reach the shared `ConversationView`: no `live` partials, no `draft`, no
@@ -181,8 +182,10 @@ pub enum IpcRequest {
     ///   minimum, a failure, a sign-out or the agent stopping (empty text when nothing usable);
     ///   `CaptureEnd { Discard }` delivers an empty text; `CaptureEnd { Send }` sends instead (the
     ///   person switched to «send to Fogar»), with no `Dictated`. A take that could not be sent
-    ///   (not clean, empty, refused) gets its `Dictated` after all: the words are never lost nor
-    ///   shown in the chat. When the agent stops it is best effort.
+    ///   (not clean, empty, no link, a read-only account, busy) gets its `Dictated` after all;
+    ///   otherwise it is a message like a typed one, and shows as failed in the chat if the
+    ///   gateway does not take it or the agent chosen for a new conversation is gone. When the
+    ///   agent stops, the `Dictated` is best effort.
     ///
     /// A take started with any other `then` never produces a `Dictated`; its `CaptureEnd { Deliver }`
     /// is handled as `Discard`. The connection must still be conversation-subscribed to start
@@ -192,7 +195,9 @@ pub enum IpcRequest {
         mode: CaptureMode,
         then: CaptureThen,
     },
-    /// The person ended the take. Answered with `CaptureEnded`.
+    /// The person ended the take. Answered with `CaptureEnded`. `Discard` also throws away a
+    /// take that ended already while its words are on their way (`Transcribing`; v14): with
+    /// `Auto` the core ends it, and the person may still change their mind.
     CaptureEnd { then: CaptureThen },
     /// v11: the take's gesture became known (one tap = `Auto`, two = `HandsFree`). Only the
     /// connection that owns the open take; answered with `CaptureModeSet`, or `Refused` when it

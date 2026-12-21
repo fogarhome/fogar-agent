@@ -70,6 +70,9 @@ const PERMISSION_WAITERS: usize = queues::IPC_MAX_CONNS;
 // shortcut: a fixed level, GUESSED; calibrate it with the M2's microphone (a noisy room above it
 // never ends by itself and falls back to the silence cut, which looks at the partials).
 const VOICE_RMS: f32 = 0.01;
+/// This much voice in a row means the person speaks (a key's click or a pop is shorter): only
+/// then may silence end an `Auto` take. GUESSED, like the level.
+const SPOKE_AFTER: Duration = Duration::from_millis(100);
 /// The least time between two `CaptureLevel` of a take.
 const LEVEL_EVERY: Duration = Duration::from_nanos(1_000_000_000 / CAPTURE_LEVEL_HZ as u64 + 1);
 
@@ -108,8 +111,9 @@ pub(crate) type Dictated = oneshot::Sender<Option<Dictation>>;
 #[derive(Debug)]
 pub(crate) struct Outlet {
     pub(crate) level: watch::Sender<u8>,
-    /// `Some` for a system take (`then: Deliver`) only.
-    pub(crate) dictated: Option<Dictated>,
+    /// Held until the take's words are where they go; a value only for a system take (`then:
+    /// Deliver`).
+    pub(crate) dictated: Dictated,
 }
 
 /// What the gate needs from outside, read when the request arrives.
@@ -225,7 +229,8 @@ pub(crate) enum Cut {
     Safety,
     /// The dictation could not keep up with the audio.
     Backlog,
-    /// `CaptureMode::Auto` heard its silence: the person's own end, not a cut with a notice.
+    /// `CaptureMode::Auto` heard its silence ([`CaptureGate::on_chunk`]): the person's own end,
+    /// not a cut with a notice.
     Auto,
 }
 
@@ -267,7 +272,7 @@ pub(crate) enum GateEvent {
     Opened {
         reply: Reply,
         then: CaptureThen,
-        dictated: Option<Dictated>,
+        dictated: Dictated,
     },
     /// The open failed or timed out: answer the request.
     Refused { reply: Reply, why: CaptureRefusal },
@@ -340,9 +345,13 @@ struct OpenTake {
     /// Last non-empty partial (only to tell a new one from a repeat).
     last_partial: String,
     mode: CaptureMode,
-    /// Last voiced chunk or new partial; `None` until the first: an `Auto` take does not end
-    /// before the person says something.
-    voiced_at: Option<Mono>,
+    /// The person said something ([`SPOKE_AFTER`] of voice, or a partial).
+    spoke: bool,
+    /// Voice heard in a row.
+    voice: Duration,
+    /// Audio without voice since the last voice or new partial. Measured in audio, not in time:
+    /// a microphone that stalls or an engine that lags is not the person's silence.
+    quiet: Duration,
     meter: Meter,
 }
 
@@ -547,19 +556,34 @@ impl CaptureGate {
                 t.last_partial.clear();
                 t.last_partial.push_str(text);
                 t.heard_at = now;
-                t.voiced_at = Some(now);
+                t.spoke = true;
+                t.quiet = Duration::ZERO;
             }
         }
     }
 
-    /// A chunk of the open take: its level for the owner, and whether it was voice.
-    pub(crate) fn on_chunk(&mut self, samples: &[f32], now: Mono) {
-        if let Take::Open(t) = &mut self.take {
-            let rms = rms(samples);
-            if rms >= VOICE_RMS {
-                t.voiced_at = Some(now);
+    /// A chunk of the open take: its level for the owner. `true`: an `Auto` take heard its
+    /// silence and must end.
+    pub(crate) fn on_chunk(&mut self, samples: &[f32], now: Mono) -> bool {
+        let Take::Open(t) = &mut self.take else {
+            return false;
+        };
+        let rms = rms(samples);
+        t.meter.heard(rms, now);
+        let length = Duration::from_secs(samples.len() as u64) / self.format.sample_rate_hz.max(1);
+        if rms >= VOICE_RMS {
+            t.quiet = Duration::ZERO;
+            t.voice = t.voice.saturating_add(length);
+            t.spoke |= t.voice >= SPOKE_AFTER;
+        } else {
+            t.quiet = t.quiet.saturating_add(length);
+            t.voice = Duration::ZERO;
+        }
+        match t.mode {
+            CaptureMode::Auto { silence_ms } => {
+                t.spoke && t.quiet >= Duration::from_millis(silence_ms.into())
             }
-            t.meter.heard(rms, now);
+            _ => false,
         }
     }
 
@@ -635,22 +659,11 @@ impl CaptureGate {
             Take::Open(t) => {
                 let silence = t.heard_at.saturating_add(self.silence_cut);
                 let safety = t.started.saturating_add(self.safety_cut);
-                let auto = match (t.mode, t.voiced_at) {
-                    (CaptureMode::Auto { silence_ms }, Some(at)) => Some((
-                        at.saturating_add(Duration::from_millis(silence_ms.into())),
-                        Cut::Auto,
-                    )),
-                    _ => None,
-                };
-                // On a tie the first wins: a cut before the person's own end.
-                [
-                    Some((safety, Cut::Safety)),
-                    Some((silence, Cut::Silence)),
-                    auto,
-                ]
-                .into_iter()
-                .flatten()
-                .min_by_key(|(at, _)| *at)
+                Some(if safety <= silence {
+                    (safety, Cut::Safety)
+                } else {
+                    (silence, Cut::Silence)
+                })
             }
         }
     }
@@ -880,7 +893,9 @@ impl CaptureGate {
             heard_at: now,
             last_partial: String::new(),
             mode: start.mode(),
-            voiced_at: None,
+            spoke: false,
+            voice: Duration::ZERO,
+            quiet: Duration::ZERO,
             meter: Meter {
                 tx: outlet.level,
                 peak: 0.0,
@@ -936,7 +951,7 @@ mod tests {
     fn outlet() -> Outlet {
         Outlet {
             level: watch::channel(0).0,
-            dictated: None,
+            dictated: oneshot::channel().0,
         }
     }
 

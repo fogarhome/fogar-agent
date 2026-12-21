@@ -618,7 +618,7 @@ async fn a_take_opens_once_the_link_is_up() {
             owner,
             outlet: Outlet {
                 level: tokio::sync::watch::channel(0).0,
-                dictated: None,
+                dictated: oneshot::channel().0,
             },
             reply,
         })

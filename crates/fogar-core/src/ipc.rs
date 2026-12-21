@@ -167,24 +167,28 @@ struct Conn<K, C, H, T> {
     cancel: CancellationToken,
     /// The voice level of the take this connection opened (its sender goes with the microphone).
     level: Option<watch::Receiver<u8>>,
-    /// The one `Dictated` a system take of this connection still owes it.
-    dictated: Option<oneshot::Receiver<Option<Dictation>>>,
+    /// This connection's take until its words are where they go (closed: they are).
+    dictated: Option<Owed>,
 }
 
-/// What a system take owes its owner; the engine dropping it = the take failed.
-fn owed(r: Result<Option<Dictation>, oneshot::error::RecvError>) -> Option<Dictation> {
-    r.unwrap_or_else(|_| Some(Dictation::new(String::new(), true)))
+/// The end of a take, for its owner. Only a system one (`true`) is owed a `Dictated`.
+type Owed = (bool, oneshot::Receiver<Option<Dictation>>);
+
+/// The `Dictated` of a take the engine dropped: a system one failed.
+fn failed(system: bool) -> Option<Dictation> {
+    system.then(|| Dictation::new(String::new(), true))
 }
 
 /// Waits for what is owed (nothing owed: for ever). Cancel-safe (a oneshot polled by `&mut`).
-async fn next_dictated(
-    slot: &mut Option<oneshot::Receiver<Option<Dictation>>>,
-) -> Option<Dictation> {
+async fn next_dictated(slot: &mut Option<Owed>) -> Option<Dictation> {
     match slot {
-        Some(rx) => {
-            let r = rx.await;
+        Some((system, rx)) => {
+            let d = match rx.await {
+                Ok(d) => d,
+                Err(_) => failed(*system),
+            };
             *slot = None;
-            owed(r)
+            d
         }
         None => std::future::pending().await,
     }
@@ -249,10 +253,13 @@ impl<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers> Conn<K, C, H, T> {
     /// may show the take ended (the engine answers it before it publishes that view).
     async fn push_dictated(&mut self) -> bool {
         use oneshot::error::TryRecvError;
-        let d = match self.dictated.as_mut().map(oneshot::Receiver::try_recv) {
-            None | Some(Err(TryRecvError::Empty)) => return true,
-            Some(Ok(d)) => d,
-            Some(Err(TryRecvError::Closed)) => Some(Dictation::new(String::new(), true)),
+        let Some((system, rx)) = &mut self.dictated else {
+            return true;
+        };
+        let d = match rx.try_recv() {
+            Err(TryRecvError::Empty) => return true,
+            Ok(d) => d,
+            Err(TryRecvError::Closed) => failed(*system),
         };
         self.dictated = None;
         match d {
@@ -386,8 +393,7 @@ async fn serve<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers>(mut c: Con
         if !c.push_dictated().await {
             return;
         }
-        if c.dictated.take().is_some() {
-            let gone = Dictation::new(String::new(), true);
+        if let Some(gone) = c.dictated.take().and_then(|(system, _)| failed(system)) {
             c.send(IpcResponse::Dictated(gone)).await;
         }
     }
@@ -835,9 +841,7 @@ async fn serve_requests<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers>(
                     then,
                 });
                 let (level_tx, level) = watch::channel(0);
-                let (dictated_tx, dictated) = (then == CaptureThen::Deliver)
-                    .then(oneshot::channel)
-                    .unzip();
+                let (dictated_tx, dictated) = oneshot::channel();
                 let outlet = Outlet {
                     level: level_tx,
                     dictated: dictated_tx,
@@ -876,7 +880,7 @@ async fn serve_requests<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers>(
                             return;
                         }
                         c.level = Some(level);
-                        c.dictated = dictated;
+                        c.dictated = Some((then == CaptureThen::Deliver, dictated));
                         IpcResponse::CaptureStarted
                     }
                     Some(Err(r)) => IpcResponse::CaptureRefused(r),
@@ -888,6 +892,19 @@ async fn serve_requests<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers>(
                 if take_owner.as_ref().is_some_and(|o| !o.is_closed()) =>
             {
                 match c.ask(|reply| Command::CaptureEnd(then, reply)).await {
+                    Some(()) => IpcResponse::CaptureEnded,
+                    None => BUSY,
+                }
+            }
+            // The core ended it (`Auto`) or the person did, and its words are on their way: they
+            // can still be thrown away.
+            IpcRequest::CaptureEnd {
+                then: CaptureThen::Discard,
+            } if c.dictated.is_some() => {
+                match c
+                    .ask(|reply| Command::CaptureEnd(CaptureThen::Discard, reply))
+                    .await
+                {
                     Some(()) => IpcResponse::CaptureEnded,
                     None => BUSY,
                 }
