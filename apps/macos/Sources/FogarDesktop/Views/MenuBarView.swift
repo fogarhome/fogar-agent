@@ -7,6 +7,7 @@ struct MenuBarView: View {
     @Environment(AgentLink.self) private var link
     @Environment(Conversacion.self) private var conversacion
     @Environment(Navegacion.self) private var nav
+    @Environment(Bandeja.self) private var bandeja
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
@@ -27,6 +28,14 @@ struct MenuBarView: View {
                 if let g = link.state.status?.gateway, link.state.status?.phase != .notPaired {
                     Text("\(Textos.cuenta(g)) · versión \(g.version)").meta()
                         .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+
+            if !bandeja.items.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Fogar pide permiso").font(Tipo.texto(14, peso: 600)).foregroundStyle(Color.hueso)
+                        .accessibilityAddTraits(.isHeader)
+                    ListaPermisos(items: bandeja.items, alto: 360, atajos: true)
                 }
             }
 
@@ -120,16 +129,23 @@ enum IconoModo: Equatable {
 struct MenuBarIcono: View {
     let modo: IconoModo
     let titular: String
+    /// Pending approvals: a filled badge on the F (the count is in the label and the tooltip).
+    var permisos = 0
 
     var body: some View {
-        Image(nsImage: Self.icono(modo))
-            .accessibilityLabel("Fogar: \(modo.texto.map { $0.prefix(1).uppercased() + $0.dropFirst() } ?? titular)")
+        let estado = modo.texto.map { $0.prefix(1).uppercased() + $0.dropFirst() } ?? titular
+        let pide = permisos == 0 ? "" : permisos == 1 ? ". 1 permiso pendiente" : ". \(permisos) permisos pendientes"
+        Image(nsImage: Self.icono(modo, aviso: permisos > 0))
+            .accessibilityLabel("Fogar: \(estado)\(pide)")
+            .help("Fogar: \(estado)\(pide)")
     }
 
-    private static var cache: [IconoModo: NSImage] = [:]
+    private struct Clave: Hashable { let modo: IconoModo; let aviso: Bool }
+    private static var cache: [Clave: NSImage] = [:]
 
-    static func icono(_ modo: IconoModo) -> NSImage {
-        if let img = cache[modo] { return img }
+    static func icono(_ modo: IconoModo, aviso: Bool = false) -> NSImage {
+        let clave = Clave(modo: modo, aviso: aviso)
+        if let img = cache[clave] { return img }
         let geo = LineaGeometry.shared
         let end = geo.idx["bar"]?.1 ?? 0
         let pts = Array(geo.word[0...end])
@@ -153,6 +169,16 @@ struct MenuBarIcono: View {
             NSColor.black.setStroke()
             NSColor.black.setFill()
             path.stroke()
+            // A template image: the badge takes the menu bar's own colour, like the rest (no amber).
+            if aviso {
+                NSColor.clear.setFill()
+                let halo = NSBezierPath(ovalIn: NSRect(x: 11, y: 0, width: 7.5, height: 7.5))
+                NSGraphicsContext.current?.compositingOperation = .clear
+                halo.fill()
+                NSGraphicsContext.current?.compositingOperation = .sourceOver
+                NSColor.black.setFill()
+                NSBezierPath(ovalIn: NSRect(x: 12, y: 1, width: 5.5, height: 5.5)).fill()
+            }
             switch modo {
             case .reposo:
                 break
@@ -172,7 +198,7 @@ struct MenuBarIcono: View {
             return true
         }
         img.isTemplate = true
-        cache[modo] = img
+        cache[clave] = img
         return img
     }
 }

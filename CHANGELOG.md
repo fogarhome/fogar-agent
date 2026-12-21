@@ -1,5 +1,68 @@
 # Changelog
 
+## [1.6.0](https://github.com/fogarhome/fogar-agent/compare/v1.5.0...v1.6.0) (2026-12-21)
+
+### Features
+
+* **macos:** bandeja de permisos rediseñada y caracteres ocultos ([244889e](https://github.com/fogarhome/fogar-agent/commit/244889ec8d1880c199332d5b436c9249faba8a77))
+* **macos:** bandeja de permisos rediseñada y caracteres ocultos ([#95](https://github.com/fogarhome/fogar-agent/issues/95)) ([d485bbd](https://github.com/fogarhome/fogar-agent/commit/d485bbde6bc875e5fd476e9354208e2e45fa0280)), references [#89](https://github.com/fogarhome/fogar-agent/issues/89)
+
+## [1.5.0](https://github.com/fogarhome/fogar-agent/compare/v1.4.0...v1.5.0) (2026-12-21)
+
+### Features
+
+* S10 · contrato del dictado en todo el sistema (IPC v11) ([#94](https://github.com/fogarhome/fogar-agent/issues/94)) ([38a9b6e](https://github.com/fogarhome/fogar-agent/commit/38a9b6e9392b92ec78c30b853f2efceadd119f0c)), references [#90](https://github.com/fogarhome/fogar-agent/issues/90)
+* S10 dictation contract (IPC v11) ([67412b6](https://github.com/fogarhome/fogar-agent/commit/67412b63abde17013d76f282843d868ec3254112))
+
+### Bug Fixes
+
+* S10 contract review (IPC v11) ([71d810c](https://github.com/fogarhome/fogar-agent/commit/71d810c40d7e89d40563c8678de4b74b6cccfbb0))
+
+## [1.4.0](https://github.com/fogarhome/fogar-agent/compare/v1.3.0...v1.4.0) (2026-12-18)
+
+### Features
+
+* **macos:** S10 · tecla Fn y panel flotante (prueba) ([#92](https://github.com/fogarhome/fogar-agent/issues/92)) ([0b69483](https://github.com/fogarhome/fogar-agent/commit/0b6948328826618a331b1411eb9e24f87c8c5919)), references [#88](https://github.com/fogarhome/fogar-agent/issues/88) [#87](https://github.com/fogarhome/fogar-agent/issues/87)
+* **macos:** S10 tecla Fn y panel flotante (prueba, apagada por defecto) ([faaf2a5](https://github.com/fogarhome/fogar-agent/commit/faaf2a59bf0c878e57ce87e8d2818fe3f0dbcb1b))
+
+### Bug Fixes
+
+* **macos:** S10 revisión de la tecla Fn y el panel ([15c9d05](https://github.com/fogarhome/fogar-agent/commit/15c9d051a9cf816b5db3a93cc891136b72f68dde))
+
+## [1.3.0](https://github.com/fogarhome/fogar-agent/compare/v1.2.0...v1.3.0) (2026-12-17)
+
+### Features
+
+* **macos:** S10 · gestos de la tecla de dictado ([#88](https://github.com/fogarhome/fogar-agent/issues/88)) ([e71384f](https://github.com/fogarhome/fogar-agent/commit/e71384fabd10414f273a558ea7651d81edcd52aa)), references [#87](https://github.com/fogarhome/fogar-agent/issues/87)
+* **macos:** S10 gestos de la tecla de dictado (mantener, una pulsación, dos) ([69011e9](https://github.com/fogarhome/fogar-agent/commit/69011e99630a1295acce5625b1a78a9ceca16140))
+
+## [1.2.0](https://github.com/fogarhome/fogar-agent/compare/v1.1.0...v1.2.0) (2026-12-17)
+
+### Features
+
+* **app:** approvals tray in Fogar Desktop (PR 3, stacked on [#87](https://github.com/fogarhome/fogar-agent/issues/87)) ([#89](https://github.com/fogarhome/fogar-agent/issues/89)) ([a7d0cf8](https://github.com/fogarhome/fogar-agent/commit/a7d0cf8d0739b3ec5637b86dcaf1ca2e8ff365a7))
+* **app:** approvals tray, first working pass ([9863cf6](https://github.com/fogarhome/fogar-agent/commit/9863cf6128e5fec0c8e6c098edba0ba62a72f625))
+* **core:** approvals tray, answers and IPC push (PR 2) ([#87](https://github.com/fogarhome/fogar-agent/issues/87)) ([d8875e5](https://github.com/fogarhome/fogar-agent/commit/d8875e505031995da6d6dc403c3e1cbe3168b71e)), references [#84](https://github.com/fogarhome/fogar-agent/issues/84)
+* **core:** approvals tray, answers and IPC v10 push ([e0eadb8](https://github.com/fogarhome/fogar-agent/commit/e0eadb8157217ced075ddfaa4b0681cc205dff0b))
+
+### Bug Fixes
+
+* **core:** approvals review fixes: escaped hidden chars, cut flag, retry, bounded replay ([3c9be60](https://github.com/fogarhome/fogar-agent/commit/3c9be60f0b12df146d7f8a50b096af0482bcbfd8))
+
+## [1.1.0](https://github.com/fogarhome/fogar-agent/compare/v1.0.4...v1.1.0) (2026-12-16)
+
+### Features
+
+* **app:** IPC v10 wire types regenerated and golden tests ([2ccc115](https://github.com/fogarhome/fogar-agent/commit/2ccc11543640c6f989011c691455b6908f54c70b))
+* approvals contract (IPC v10, gateway 5.17 §20) ([#84](https://github.com/fogarhome/fogar-agent/issues/84)) ([7baeb68](https://github.com/fogarhome/fogar-agent/commit/7baeb6871d3b7cfa0a2072f85663fa9c56ab13ca))
+* **core:** IPC v10 stubs for approvals and the APPROVALS queue bound (behaviour in PR 2) ([7922095](https://github.com/fogarhome/fogar-agent/commit/7922095da8da9f6c5c548b35f9b0b293b7d29836))
+* **ports:** approval HTTP calls and IPC v10 approvals messages with an always-fit frame ([7b6f851](https://github.com/fogarhome/fogar-agent/commit/7b6f8519b5aa88fb4e40ab3e52af7316bcaeb673))
+* **proto:** approvals events, list decoder and answer bodies (gateway 5.17 §20) ([ec76b41](https://github.com/fogarhome/fogar-agent/commit/ec76b414da89518c709b8998924ffb8aa2c01a7c))
+
+### Bug Fixes
+
+* **ipc:** explicit approval cut flag, OpenClaw as approver, review notes ([de88e98](https://github.com/fogarhome/fogar-agent/commit/de88e9899a9a5476ff68ef9f82cf76c77bd7a98c))
+
 ## [1.0.4](https://github.com/fogarhome/fogar-agent/compare/v1.0.3...v1.0.4) (2026-12-15)
 
 ### Bug Fixes

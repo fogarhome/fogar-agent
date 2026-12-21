@@ -125,6 +125,56 @@ import Testing
         #expect(c.agents.isEmpty && c.default_agent == nil && c.notify_device == nil && !c.has_older)
     }
 
+    /// IPC v10: the approvals (the Rust golden JSON).
+    @Test func v10ApprovalsDecode() throws {
+        let json = #"{"type":"approvals","data":{"items":[{"id":"9f2c","conversation":"c-1","kind":"exec","title":"Ejecutar un comando","summary":"ls -la \"/tmp\"","risk":"high","expires_at":"2026-12-15T18:02:00+00:00","resolved":null,"cut":false},{"id":"41ab","conversation":"c-7","kind":"plugin","title":"Enviar el correo","summary":"","risk":"normal","expires_at":null,"resolved":{"decision":"approved","by":"Sito"},"cut":false}],"can_approve_high":true}}"#
+        let want = WireApprovals(items: [
+            WireApproval(id: "9f2c", conversation: "c-1", kind: .exec, title: "Ejecutar un comando",
+                         summary: "ls -la \"/tmp\"", risk: .high,
+                         expires_at: "2026-12-15T18:02:00+00:00", resolved: nil, cut: false),
+            WireApproval(id: "41ab", conversation: "c-7", kind: .plugin, title: "Enviar el correo",
+                         summary: "", risk: .normal, expires_at: nil,
+                         resolved: WireApprovalResolution(decision: .approved, by: "Sito"), cut: false),
+        ], can_approve_high: true)
+        #expect(try WireCodec.decodeResponse(Data(json.utf8)) == .approvals(want))
+        for (json, ok) in [
+            (#"{"type":"approvals_subscribed"}"#, WireResponse.approvalsSubscribed),
+            (#"{"type":"approvals","data":{"items":[],"can_approve_high":null}}"#,
+             .approvals(WireApprovals(items: [], can_approve_high: nil))),
+            (#"{"type":"approval_answered","data":{"outcome":"already_resolved"}}"#,
+             .approvalAnswered(WireApprovalAnswered(outcome: .alreadyResolved))),
+            (#"{"type":"approval_answered","data":{"outcome":"not_ready"}}"#,
+             .approvalAnswered(WireApprovalAnswered(outcome: .notReady))),
+        ] {
+            #expect(try WireCodec.decodeResponse(Data(json.utf8)) == ok)
+        }
+        for (raw, outcome) in [("done", WireApprovalOutcome.done), ("gone", .gone),
+                               ("forbidden", .forbidden), ("retry", .retry)] {
+            let json = #"{"type":"approval_answered","data":{"outcome":"\#(raw)"}}"#
+            #expect(try WireCodec.decodeResponse(Data(json.utf8))
+                    == .approvalAnswered(WireApprovalAnswered(outcome: outcome)))
+        }
+        for (raw, d) in [("denied", WireApprovalDecision.denied), ("expired", .expired),
+                         ("resolved", .resolved)] {
+            #expect(WireApprovalDecision(rawValue: raw) == d)
+        }
+        #expect(WireApprovalKind(rawValue: "other") == .other)
+    }
+
+    /// v11 (S10): the agent's dictation pushes, as the Rust golden JSON.
+    @Test func dictationPushesDecode() throws {
+        for (json, ok) in [
+            (#"{"type":"capture_mode_set"}"#, WireResponse.captureModeSet),
+            (#"{"type":"capture_level","data":{"level":200}}"#, .captureLevel(WireCaptureLevel(level: 200))),
+            (#"{"type":"dictated","data":{"text":"hola \"Fogar\"","partial":true}}"#,
+             .dictated(WireDictated(text: "hola \"Fogar\"", partial: true))),
+        ] {
+            #expect(try WireCodec.decodeResponse(Data(json.utf8)) == ok)
+        }
+        let d = WireDictated(text: "secreto", partial: false)
+        #expect(!"\(d)".contains("secreto") && !String(reflecting: d).contains("secreto"))
+    }
+
     /// Requests are compared as JSON objects: JSONEncoder's key order is not stable.
     @Test(arguments: [
         // Fixed test credentials only: a failing expectation prints both sides.
@@ -139,7 +189,8 @@ import Testing
          #"{"type":"send_text","data":{"text":"hola \"Fogar\"\n","interrupt":false}}"#),
         // `nil` is left out (Rust reads it as false).
         (.sendText(WireSendText(text: "x", interrupt: nil)), #"{"type":"send_text","data":{"text":"x"}}"#),
-        (.captureStart(WireCaptureStart(gesture: .hold)), #"{"type":"capture_start","data":{"gesture":"hold"}}"#),
+        (.captureStart(WireCaptureStart(gesture: .hold, mode: .hold, then: .review)),
+         #"{"type":"capture_start","data":{"gesture":"hold","mode":{"type":"hold"},"then":"review"}}"#),
         (.captureEnd(WireCaptureEnd(then: .review)), #"{"type":"capture_end","data":{"then":"review"}}"#),
         (.cancelTurn, #"{"type":"cancel_turn"}"#),
         (.requestMicPermission, #"{"type":"request_mic_permission"}"#),
@@ -155,6 +206,22 @@ import Testing
         // Swift leaves a nil `before` out (`{}`): Rust reads it as the view's start.
         (.loadOlder(WireLoadOlder(before: nil)), #"{"type":"load_older","data":{}}"#),
         (.setNotifyDevice(WireSetNotifyDevice(on: true)), #"{"type":"set_notify_device","data":{"on":true}}"#),
+        // v10, as the Rust golden JSON.
+        (.watchApprovals, #"{"type":"watch_approvals"}"#),
+        (.answerApproval(WireAnswerApproval(id: "9f2c", approve: true)),
+         #"{"type":"answer_approval","data":{"id":"9f2c","approve":true}}"#),
+        (.answerApproval(WireAnswerApproval(id: "41ab", approve: false)),
+         #"{"type":"answer_approval","data":{"id":"41ab","approve":false}}"#),
+        // v11, as the Rust golden JSON.
+        (.captureStart(WireCaptureStart(gesture: .hold, mode: .auto(WireAutoMode(silence_ms: 1500)), then: .deliver)),
+         #"{"type":"capture_start","data":{"gesture":"hold","mode":{"type":"auto","data":{"silence_ms":1500}},"then":"deliver"}}"#),
+        (.captureStart(WireCaptureStart(gesture: .hold, mode: .handsFree, then: .send)),
+         #"{"type":"capture_start","data":{"gesture":"hold","mode":{"type":"hands_free"},"then":"send"}}"#),
+        (.captureEnd(WireCaptureEnd(then: .deliver)), #"{"type":"capture_end","data":{"then":"deliver"}}"#),
+        (.setCaptureMode(WireSetCaptureMode(mode: .handsFree)),
+         #"{"type":"set_capture_mode","data":{"mode":{"type":"hands_free"}}}"#),
+        (.setCaptureMode(WireSetCaptureMode(mode: .auto(WireAutoMode(silence_ms: 1000)))),
+         #"{"type":"set_capture_mode","data":{"mode":{"type":"auto","data":{"silence_ms":1000}}}}"#),
     ])
     func requestsMatchRust(request: WireRequest, golden: String) throws {
         let ours = try JSONSerialization.jsonObject(with: WireCodec.encode(request)) as? NSDictionary

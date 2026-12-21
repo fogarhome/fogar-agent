@@ -13,10 +13,13 @@ struct FogarDesktopApp: App {
     @State private var conversacion: Conversacion
     /// The person's vocabulary (the learned notice and «Mi vocabulario»), on the same connection.
     @State private var vocabulario: Vocabulario
+    @State private var bandeja: Bandeja
     @State private var nav = Navegacion()
     /// The agent's LaunchAgent (registered once at first launch; S2 PR 6).
     @State private var servicio = ServicioAgente()
     @AppStorage("apariencia") private var apariencia = Apariencia.sistema
+    /// The 🌐 Fn key and its panel (S10; a trial, off by default).
+    @State private var dictado: DictadoSistema
 
     init() {
         Tipo.registrar()
@@ -28,8 +31,13 @@ struct FogarDesktopApp: App {
         let conv = Conversacion(link: c)
         // ⌘. (and Esc / Return in a take) handled by the app itself, not by a button (#33).
         conv.escucharTeclado()
+        // Started here, not from a view: a hidden menu bar item must not leave the key deaf.
+        let d = DictadoSistema()
+        d.arrancar()
+        _dictado = State(initialValue: d)
         _conversacion = State(initialValue: conv)
         _vocabulario = State(initialValue: Vocabulario(link: c))
+        _bandeja = State(initialValue: Bandeja(link: c))
     }
 
     var body: some Scene {
@@ -40,20 +48,29 @@ struct FogarDesktopApp: App {
                 .environment(vocabulario)
                 .environment(nav)
                 .environment(servicio)
+                .environment(bandeja)
         }
         .defaultSize(width: 1100, height: 740)
         .windowStyle(.hiddenTitleBar)
-        .commands { FogarCommands(link: link, nav: nav) }
+        .commands { FogarCommands(link: link, nav: nav, bandeja: bandeja) }
 
         MenuBarExtra {
             MenuBarView()
                 .environment(link)
                 .environment(conversacion)
                 .environment(nav)
+                .environment(bandeja)
         } label: {
             // The label lives as long as the app: it applies the appearance to every window,
             // the menu bar panel included (preferredColorScheme does not reach that panel).
-            MenuBarIcono(modo: IconoModo(link.state, conversacion), titular: Textos.titular(link.state, retirado: link.accesoRetirado).titulo)
+            MenuBarIcono(modo: IconoModo(link.state, conversacion), titular: Textos.titular(link.state, retirado: link.accesoRetirado).titulo,
+                         permisos: bandeja.pendientes.count)
+                // Every new request is heard, wherever the person is (the label lives with the app).
+                .onChange(of: bandeja.items.map(\.id)) {
+                    for a in bandeja.porAnunciar() {
+                        AccessibilityNotification.Announcement("Fogar pide permiso: \(a.title)").post()
+                    }
+                }
                 .onChange(of: apariencia, initial: true) { _, a in NSApp.appearance = a.nsAppearance }
                 // The agent came back: the conversation connects at once, not at its next backoff.
                 .onChange(of: link.state.status != nil) { _, vivo in if vivo { conversacion.link.retryNow() } }
@@ -164,10 +181,13 @@ enum Apariencia: String, CaseIterable, Identifiable {
 struct FogarCommands: Commands {
     let link: AgentLink
     let nav: Navegacion
+    let bandeja: Bandeja
     @Environment(\.openWindow) private var openWindow
 
     var body: some Commands {
         CommandGroup(replacing: .newItem) {}
+        // Nothing to print; and ⌘⇧P (Ajustar página) opens the permissions instead.
+        CommandGroup(replacing: .printItem) {}
         // ⌘, opens Ajustes in the main window: there is no separate Settings window.
         CommandGroup(replacing: .appSettings) {
             Button("Ajustes…") {
@@ -187,6 +207,13 @@ struct FogarCommands: Commands {
             Divider()
             Button("Volver a llamar al agente") { link.retryNow() }
                 .keyboardShortcut("r", modifiers: .command)
+            Button("Permisos pendientes") {
+                nav.seccion = nav.seccion == .iniciarSesion ? .estado : nav.seccion
+                openWindow(id: "main")
+                bandeja.mostrar = true
+            }
+            .keyboardShortcut("p", modifiers: [.command, .shift])
+            .disabled(bandeja.items.isEmpty)
             Divider()
         }
     }

@@ -10,8 +10,8 @@ mod common;
 use common::*;
 use fogar_core::LinkState;
 use fogar_ports::ipc::{
-    CaptureGesture, CaptureThen, ConversationView, IpcRequest, IpcResponse, Password, UserText,
-    VocabularyEntry, VocabularyFailure, VocabularyKind,
+    CaptureGesture, CaptureMode, CaptureThen, ConversationView, IpcRequest, IpcResponse, Password,
+    UserText, VocabularyEntry, VocabularyFailure, VocabularyKind,
 };
 use fogar_testkit::{FakeGatewayLink, FakeIpcClient, Learn, MockConfig, Scope, tone_chunks};
 use std::time::Duration;
@@ -93,6 +93,8 @@ async fn take(rig: &Rig, c: &mut FakeIpcClient, then: CaptureThen) {
         c,
         &IpcRequest::CaptureStart {
             gesture: CaptureGesture::Toggle,
+            mode: CaptureMode::Hold,
+            then,
         },
     )
     .await;

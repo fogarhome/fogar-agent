@@ -163,9 +163,38 @@ pub enum IpcRequest {
     /// take with the microphone still open. This is a core obligation (the IPC adapter only
     /// frames what the core sends, in order); it is tested in fogar-core, not in the
     /// `ipc_server` contract suite.
-    CaptureStart { gesture: CaptureGesture },
+    ///
+    /// v11: `mode` says how the take ends (it may change with `SetCaptureMode`); `then` is where
+    /// the transcript goes when the core ends the take itself (an `Auto` silence or a cut). The
+    /// chat sends `Review`; system dictation (S10) sends `Deliver`, or `Send` for its «send to
+    /// Fogar» key. A cut (silence 5 s, safety 115 s, the gateway's own) never sends: `Send`
+    /// falls back to `Review`, `Deliver` delivers marked `partial`. An `Auto` silence end is the
+    /// person's own end, like `CaptureEnd { then }` (with `Send`: only a clean, non-empty take is
+    /// sent, as for `CaptureEnd { Send }`).
+    ///
+    /// A take started with `then: Deliver` is a *system take*, whatever ends it:
+    /// - its words never reach the shared `ConversationView`: no `live` partials, no `draft`, no
+    ///   entries; only `activity` changes;
+    /// - while its owner is connected, it gets exactly one `Dictated` per take, for every end:
+    ///   `CaptureEnd { Deliver | Review }`, an `Auto` silence, a cut, a take shorter than the
+    ///   minimum, a failure, a sign-out or the agent stopping (empty text when nothing usable);
+    ///   `CaptureEnd { Discard }` delivers an empty text; `CaptureEnd { Send }` sends instead (the
+    ///   person switched to «send to Fogar»), with no `Dictated`.
+    ///
+    /// A take started with any other `then` never produces a `Dictated`; its `CaptureEnd { Deliver }`
+    /// is handled as `Discard`. The connection must still be conversation-subscribed to start
+    /// either kind.
+    CaptureStart {
+        gesture: CaptureGesture,
+        mode: CaptureMode,
+        then: CaptureThen,
+    },
     /// The person ended the take. Answered with `CaptureEnded`.
     CaptureEnd { then: CaptureThen },
+    /// v11: the take's gesture became known (one tap = `Auto`, two = `HandsFree`). Only the
+    /// connection that owns the open take; answered with `CaptureModeSet`, or `Refused` when it
+    /// owns none.
+    SetCaptureMode { mode: CaptureMode },
     /// Cancel button. Answered with `TurnCancelSent`.
     CancelTurn,
     // ---- the conversations (v6). Same-signer only, like the conversation above. ----
@@ -224,7 +253,15 @@ pub enum IpcRequest {
     /// `ActionRefused(NotReady)` while that is not known yet. It stops with `on: false`, when
     /// this connection closes, when the agent stops, and at a `Failed(Forbidden)`.
     WatchSystemState { on: bool },
-    // ---- the person's speech vocabulary (v10). Same-signer only: it is the person's words. ----
+    // ---- approvals (v10, gateway §20). Same-signer only: they show the commands OpenClaw wants
+    // to run and answering one lets it run. ----
+    /// From now on the agent pushes `IpcResponse::Approvals` (latest view only, every
+    /// conversation the account sees). Answered with `ApprovalsSubscribed` + one `Approvals`.
+    WatchApprovals,
+    /// «Aprobar» (`approve`) or «Denegar» an approval of the view by its `id`. Answered with
+    /// `ApprovalAnswered`; the view follows the gateway's `approval_resolved`.
+    AnswerApproval { id: String, approve: bool },
+    // ---- the person's speech vocabulary (v12). Same-signer only: it is the person's words. ----
     /// «Mi vocabulario»: the person's words (`kind: Term`) or rules (`kind: Rule`) from the
     /// gateway (`GET /me/vocabulary[/replacements]`). Answered with `VocabularyList` or
     /// `VocabularyRefused`.
@@ -674,8 +711,21 @@ pub enum IpcResponse {
     CaptureStarted,
     CaptureRefused(CaptureRefusal),
     /// `CaptureEnd` handled (also when no take was open: ending is idempotent). What happens
-    /// to the transcript shows in the next `Conversation`.
+    /// to the transcript shows in the next `Conversation` (or, for `Deliver`, in `Dictated`).
     CaptureEnded,
+    /// `SetCaptureMode` handled (v11).
+    CaptureModeSet,
+    /// Pushed WITHOUT a request to the take's owner only, while its take records (v11): the
+    /// voice level, latest only, at most `CAPTURE_LEVEL_HZ` a second, over that connection only
+    /// (never the shared view). Nothing at rest; it stops when the microphone closes.
+    CaptureLevel(u8),
+    /// Pushed WITHOUT a request to the take's owner only (v11), for a system take (see
+    /// `IpcRequest::CaptureStart`): exactly one per take, bound to it (never delivered for a
+    /// later take or to another connection; dropped if the owner went away). Ordering (like
+    /// issue #26): it comes BEFORE the `Conversation` push whose activity leaves
+    /// `Recording`/`Transcribing`. The core cuts the text to `SEND_TEXT_MAX_BYTES` on a char
+    /// boundary (`partial` set) before pushing it.
+    Dictated(Dictation),
     TextAccepted,
     TextRefused(TextRefusal),
     /// `CancelTurn` handled: `cancel` sent if a turn of the open conversation may run.
@@ -710,7 +760,13 @@ pub enum IpcResponse {
     },
     /// Pushed WITHOUT a request while this connection watches the state (v9): each read.
     SystemState(SystemStateUpdate),
-    /// Answer to `ListVocabulary` (v10). Boxed: it can be large.
+    /// `WatchApprovals` accepted; one `Approvals` follows, then one per change.
+    ApprovalsSubscribed,
+    /// Pushed WITHOUT a request after `WatchApprovals`: the latest view (watch, no backlog).
+    Approvals(ApprovalsView),
+    /// Answer to `AnswerApproval`.
+    ApprovalAnswered(ApprovalOutcome),
+    /// Answer to `ListVocabulary` (v12). Boxed: it can be large.
     VocabularyList(Box<VocabularyList>),
     /// Answer to `AddVocabularyTerm` / `AddVocabularyRule`: the row as the gateway keeps it.
     VocabularyAdded(Box<VocabularyEntry>),
@@ -729,10 +785,167 @@ pub enum IpcResponse {
 /// demand (`Listen`, `StopListening`, `ConversationView::listen`); 9 = the account in the
 /// status (`StatusReport::account`), the orchestrator (`StatusReport::orchestrator`,
 /// `ServiceState::Reconnecting`) and the home's state for administrators (`WatchSystemState`,
-/// `SystemStateWatch`, `SystemState`); 10 = the person's speech vocabulary (`ListVocabulary`,
-/// `AddVocabularyTerm`, `AddVocabularyRule`, `DeleteVocabulary` and their answers) and
-/// what the gateway learned of it (`ConversationView::learned`).
-pub const IPC_VERSION: u32 = 10;
+/// `SystemStateWatch`, `SystemState`); 10 = the approvals (`WatchApprovals`, `AnswerApproval`,
+/// `ApprovalsSubscribed`, `Approvals`, `ApprovalAnswered`); 11 = dictation from any app (S10:
+/// `CaptureStart { mode, then }`, `SetCaptureMode`, `CaptureThen::Deliver`, `CaptureModeSet`,
+/// `CaptureLevel`, `Dictated`); 12 = the person's speech vocabulary (`ListVocabulary`,
+/// `AddVocabularyTerm`, `AddVocabularyRule`, `DeleteVocabulary` and their answers) and what the
+/// gateway learned of it (`ConversationView::learned`).
+pub const IPC_VERSION: u32 = 12;
+
+/// The most `CaptureLevel` pushes a second (v11): enough for a wave, cheap for the app.
+pub const CAPTURE_LEVEL_HZ: u32 = 15;
+
+// ---- approvals (IPC v10, gateway §20) ---------------------------------------------------
+//
+// The commands OpenClaw asks to run: user content. `Debug` prints sizes, never `title`,
+// `summary` or `by`.
+
+/// Most approvals in the view: the gateway keeps at most 64 pending (fogar-core `queues::APPROVALS`).
+pub const APPROVALS_MAX: usize = 64;
+/// Longest `ApprovalView::title` the core keeps (UTF-8 bytes): the gateway's 120 characters at 4
+/// bytes each, so only a gateway breaking its own limit is cut.
+pub const APPROVAL_TITLE_MAX_BYTES: usize = 480;
+/// Longest `ApprovalView::summary` the core keeps (UTF-8 bytes): the gateway's 500 characters.
+pub const APPROVAL_SUMMARY_MAX_BYTES: usize = 2000;
+// Frame budget: `APPROVALS_MAX` items at these caps (~160 KB of text, more once JSON-escaped)
+// do NOT fit one `MAX_FRAME_BYTES` frame; 64 ASCII items at the gateway's 120 + 500 characters
+// with 64-byte ids do (~57 KB, tested in fogar-host `ipc_wire`). The wire encoder therefore
+// guarantees the fit: it drops resolved items first, then halves the longest title or summary,
+// appends «…» and sets that item's `ApprovalView::cut`; a pending item goes only when nothing
+// else is left to cut. `cut` is the signal, not the «…»: a trailing «…» may also be the
+// gateway's own cut (`clean_display`) or genuine text. The app must not offer «Aprobar» for an
+// `exec` whose `cut` is true or whose summary ends in «…» (the whole command is in OpenClaw's
+// Control UI).
+
+/// `approval_requested.kind`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum ApprovalKind {
+    /// A command on OpenClaw's machine (`summary` is the command).
+    Exec,
+    Plugin,
+    /// A kind this agent does not know.
+    #[default]
+    Other,
+}
+
+/// `approval_requested.risk`. Only an administrator (`ApprovalsView::can_approve_high`) may
+/// approve `High`; an unknown risk is `High`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum ApprovalRisk {
+    Normal,
+    #[default]
+    High,
+}
+
+/// How an approval was closed (`approval_resolved.decision`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ApprovalDecision {
+    Approved,
+    Denied,
+    /// OpenClaw's deadline passed (the gateway says so; no timer here).
+    Expired,
+    /// Settled another way (OpenClaw's Control UI), or a decision this agent does not know.
+    Resolved,
+}
+
+/// A closed approval, kept briefly so the app can say «Aprobado por …».
+#[derive(Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ApprovalResolution {
+    pub decision: ApprovalDecision,
+    /// Who answered as the gateway names them: a person, a household device, or `"OpenClaw"`
+    /// when approved there; `None` for a deny or expiry in OpenClaw, or the machine.
+    pub by: Option<String>,
+}
+
+impl ApprovalResolution {
+    pub fn new(decision: ApprovalDecision, by: Option<String>) -> Self {
+        Self { decision, by }
+    }
+}
+
+impl std::fmt::Debug for ApprovalResolution {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ApprovalResolution")
+            .field("decision", &self.decision)
+            .field("by_bytes", &self.by.as_ref().map(String::len))
+            .finish()
+    }
+}
+
+/// One approval. Built by the core; fields are public so it can fill a `default()` value.
+/// `title` and `summary` are plain text (render as text, never markup).
+#[derive(Clone, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub struct ApprovalView {
+    /// The gateway's id: what `AnswerApproval` names.
+    pub id: String,
+    pub conversation: String,
+    pub kind: ApprovalKind,
+    /// ≤ `APPROVAL_TITLE_MAX_BYTES`.
+    pub title: String,
+    /// ≤ `APPROVAL_SUMMARY_MAX_BYTES`.
+    pub summary: String,
+    pub risk: ApprovalRisk,
+    /// As the gateway sent it (ISO 8601); `None` when it did not.
+    pub expires_at: Option<String>,
+    /// `None` while pending.
+    pub resolved: Option<ApprovalResolution>,
+    /// `title` or `summary` is not exactly what the gateway sent: cut or escaped at ingest by
+    /// the core (a gateway past its own limits, or hidden characters shown as `<U+XXXX>`), or
+    /// cut by fogar-host's wire encoder to fit one frame. Never approve an `exec` shown cut.
+    pub cut: bool,
+}
+
+impl std::fmt::Debug for ApprovalView {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ApprovalView")
+            .field("id", &self.id)
+            .field("conversation", &self.conversation)
+            .field("kind", &self.kind)
+            .field("title_bytes", &self.title.len())
+            .field("summary_bytes", &self.summary.len())
+            .field("risk", &self.risk)
+            .field("expires_at", &self.expires_at)
+            .field("resolved", &self.resolved)
+            .field("cut", &self.cut)
+            .finish()
+    }
+}
+
+/// The approvals as the app draws them, oldest first, ≤ `APPROVALS_MAX` items.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub struct ApprovalsView {
+    pub items: Vec<ApprovalView>,
+    /// The account may approve high-risk ones (`/auth/me`: admin or owner with `home:admin`);
+    /// `None` = not known yet.
+    pub can_approve_high: Option<bool>,
+}
+
+/// What came of an `AnswerApproval`. One sentence each in the app.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ApprovalOutcome {
+    /// Answered in OpenClaw (`200`).
+    Done,
+    /// Someone else, OpenClaw or the expiry answered first (`409 already_resolved`).
+    AlreadyResolved,
+    /// It no longer exists or is not visible (`404 approval_not_found`).
+    Gone,
+    /// This account may not answer it (`403 missing_scope`: a high-risk one needs an
+    /// administrator).
+    Forbidden,
+    /// Not answered, still pending: try again (`503 audit_unavailable` or
+    /// `orchestrator_unavailable`).
+    Retry,
+    /// No link, no answer in time, or the agent could not ask.
+    NotReady,
+}
 
 /// Why a v7 action was not done. One sentence each in the UI.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -856,6 +1069,51 @@ pub enum CaptureThen {
     Review,
     /// Thrown away.
     Discard,
+    /// v11: back to the take's owner only, in `Dictated` (it pastes it where the person was
+    /// typing); never to the chat or the draft.
+    Deliver,
+}
+
+/// How a take ends (v11; spec S10).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum CaptureMode {
+    /// The person ends it (`CaptureEnd`): a held key released, or the chat's buttons.
+    Hold,
+    /// The core ends it after this much silence (`AUTO_SILENCE_MS`), as the person's own end.
+    Auto { silence_ms: u16 },
+    /// The person ends it with the key again; only the cuts end it otherwise.
+    HandsFree,
+}
+
+/// `CaptureMode::Auto`'s silence, checked at the IPC boundary (outside: refused).
+pub const AUTO_SILENCE_MS: std::ops::RangeInclusive<u16> = 1000..=3000;
+
+/// A `Deliver` take's transcript (v11). `Debug` prints sizes only.
+#[derive(Clone, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub struct Dictation {
+    /// At most `SEND_TEXT_MAX_BYTES`; empty when nothing was heard or the take failed.
+    pub text: String,
+    /// The take did not end cleanly (a cut, a failure, a sentence left without its final).
+    pub partial: bool,
+}
+
+impl Dictation {
+    pub fn new(text: String, partial: bool) -> Self {
+        Self { text, partial }
+    }
+}
+
+impl std::fmt::Debug for Dictation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "Dictation({} B, partial: {})",
+            self.text.len(),
+            self.partial
+        )
+    }
 }
 
 /// Why a take did not open. One sentence each in the UI.
@@ -1119,7 +1377,7 @@ pub struct ConversationView {
     pub older_from: Option<String>,
     /// The reply being listened to (v8), in any conversation (not only `id`); `None` = none.
     pub listen: Option<ListenView>,
-    /// What the gateway last learned of the person's vocabulary (v10); `None` = nothing yet.
+    /// What the gateway last learned of the person's vocabulary (v12); `None` = nothing yet.
     pub learned: Option<Box<LearnedView>>,
 }
 

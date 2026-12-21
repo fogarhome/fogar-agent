@@ -1125,10 +1125,10 @@ pub mod ipc_server {
     //! yields a client speaking the adapter's wire format through [`IpcTestClient`].
     use fogar_ports::audio::MicPermission;
     use fogar_ports::ipc::{
-        ActionRefusal, CaptureGesture, CaptureThen, ConversationSummary, ConversationView,
-        GatewayInfo, IpcConn, IpcRequest, IpcResponse, IpcServer, LinkPhase, LoginFailure,
-        LoginForm, MessageState, MessageView, OlderPage, Password, PeerCheck, StatusReport,
-        TurnOutcome, TurnView, UserText, ViewEntry,
+        ActionRefusal, CaptureGesture, CaptureMode, CaptureThen, ConversationSummary,
+        ConversationView, GatewayInfo, IpcConn, IpcRequest, IpcResponse, IpcServer, LinkPhase,
+        LoginFailure, LoginForm, MessageState, MessageView, OlderPage, Password, PeerCheck,
+        StatusReport, TurnOutcome, TurnView, UserText, ViewEntry,
     };
     use std::{future::Future, time::Duration};
 
@@ -1228,6 +1228,8 @@ pub mod ipc_server {
                 }
                 IpcRequest::CaptureStart {
                     gesture: CaptureGesture::Hold,
+                    mode: CaptureMode::Hold,
+                    then: CaptureThen::Review,
                 } => IpcResponse::CaptureStarted,
                 IpcRequest::CaptureEnd {
                     then: CaptureThen::Review,
@@ -1373,6 +1375,8 @@ pub mod ipc_server {
                 (
                     IpcRequest::CaptureStart {
                         gesture: CaptureGesture::Hold,
+                        mode: CaptureMode::Hold,
+                        then: CaptureThen::Review,
                     },
                     IpcResponse::CaptureStarted,
                 ),
@@ -2033,6 +2037,45 @@ pub mod gateway_http {
             bounded(h.request(addr, &HttpCall::Me, Some(&tok), None)).await,
             Err(HttpError::TooLarge { .. })
         ));
+        // §20: both approval lists take the list cap; answering one the default cap.
+        for (call, path) in [
+            (HttpCall::ListApprovals, "/approvals"),
+            (
+                HttpCall::ConversationApprovals {
+                    id: PathId::new("c-1").expect("id"),
+                },
+                "/conversations/c-1/approvals",
+            ),
+        ] {
+            routes.set("GET", path, 200, vec![b' '; MAX_LIST_BODY_BYTES]);
+            assert!(
+                bounded(h.request(addr, &call, Some(&tok), None))
+                    .await
+                    .is_ok(),
+                "{path}"
+            );
+            routes.set("GET", path, 200, vec![b' '; MAX_LIST_BODY_BYTES + 1]);
+            assert!(
+                matches!(
+                    bounded(h.request(addr, &call, Some(&tok), None)).await,
+                    Err(HttpError::TooLarge { .. })
+                ),
+                "{path}"
+            );
+        }
+        let answer = HttpCall::AnswerApproval {
+            id: PathId::new("a-1").expect("id"),
+        };
+        routes.set(
+            "POST",
+            "/approvals/a-1",
+            200,
+            vec![b' '; MAX_BODY_BYTES + 1],
+        );
+        assert!(matches!(
+            bounded(h.request(addr, &answer, Some(&tok), None)).await,
+            Err(HttpError::TooLarge { .. })
+        ));
         // `/system/state` rides in one IPC frame: its cap is below the list cap.
         routes.set(
             "GET",
@@ -2094,6 +2137,88 @@ pub mod gateway_http {
         .await;
         assert!(matches!(r, Err(HttpError::Refused)));
         assert!(routes.seen().is_empty(), "nothing reached the wire");
+    }
+
+    /// §20 (gateway 5.11 / 5.16): the three approval calls reach their route with their method,
+    /// the answer's body goes out as is, and every documented reply of `POST /approvals/{id}` comes
+    /// back as a reply (status and body intact), never a transport error.
+    pub async fn approval_calls_and_replies<H: GatewayHttp>(
+        h: &H,
+        addr: &GatewayAddr,
+        routes: &HttpRoutes,
+    ) {
+        let tok = SecretString::from("t");
+        let list = r#"[{"type":"approval_requested","id":"9f2c","conversation":"c-1","kind":"exec","title":"Ejecutar un comando","summary":"ls -la /tmp","risk":"high","expires_at":"2026-12-15T18:02:00+00:00"}]"#;
+        routes.set("GET", "/approvals", 200, list);
+        routes.set("GET", "/conversations/c-1/approvals", 200, "[]");
+        let r = bounded(h.request(addr, &HttpCall::ListApprovals, Some(&tok), None))
+            .await
+            .expect("list");
+        assert_eq!((r.status, &r.body[..]), (200, list.as_bytes()));
+        let conv = HttpCall::ConversationApprovals {
+            id: PathId::new("c-1").expect("id"),
+        };
+        let r = bounded(h.request(addr, &conv, Some(&tok), None))
+            .await
+            .expect("conversation list");
+        assert_eq!((r.status, &r.body[..]), (200, &b"[]"[..]));
+        // An older gateway: 404 is a reply.
+        routes.set("GET", "/approvals", 404, r#"{"detail":"Not Found"}"#);
+        let r = bounded(h.request(addr, &HttpCall::ListApprovals, Some(&tok), None))
+            .await
+            .expect("404 reply");
+        assert_eq!(r.status, 404);
+        let answer = HttpCall::AnswerApproval {
+            id: PathId::new("9f2c").expect("id"),
+        };
+        for (status, body) in [
+            (200, r#"{"id":"9f2c","decision":"approved"}"#),
+            (
+                422,
+                r#"{"detail":{"code":"invalid_params","field":"decision","error":"choice"}}"#,
+            ),
+            (404, r#"{"detail":{"code":"approval_not_found"}}"#),
+            (409, r#"{"detail":{"code":"already_resolved"}}"#),
+            (403, r#"{"detail":"missing_scope"}"#),
+            (503, r#"{"detail":{"code":"audit_unavailable"}}"#),
+            (503, r#"{"detail":{"code":"orchestrator_unavailable"}}"#),
+        ] {
+            routes.set("POST", "/approvals/9f2c", status, body);
+            let r = bounded(h.request(
+                addr,
+                &answer,
+                Some(&tok),
+                Some(Zeroizing::new(br#"{"decision":"approve"}"#.to_vec())),
+            ))
+            .await
+            .expect("every row is a reply");
+            assert_eq!((r.status, &r.body[..]), (status, body.as_bytes()));
+        }
+        let seen = routes.seen();
+        let paths: Vec<(&str, &str)> = seen
+            .iter()
+            .map(|s| (s.method.as_str(), s.path.as_str()))
+            .collect();
+        assert_eq!(
+            paths[..3],
+            [
+                ("GET", "/approvals"),
+                ("GET", "/conversations/c-1/approvals"),
+                ("GET", "/approvals")
+            ]
+        );
+        let post = seen.last().expect("the answers");
+        assert_eq!(
+            (post.method.as_str(), post.path.as_str()),
+            ("POST", "/approvals/9f2c")
+        );
+        assert_eq!(&post.body[..], br#"{"decision":"approve"}"#);
+        assert!(
+            post.content_type
+                .as_deref()
+                .is_some_and(|c| c.starts_with("application/json"))
+        );
+        assert_eq!(post.authorization.as_deref(), Some("Bearer t"));
     }
 
     /// A query string goes out with the path (`?limit=&before=`).
@@ -2220,6 +2345,13 @@ pub mod gateway_http {
                     $crate::run_async(async {
                         let (h, s) = $make;
                         c::stream_calls_are_refused_here(&h, &s.addr(), &s.routes()).await
+                    })
+                }
+                #[test]
+                fn approval_calls_and_replies() {
+                    $crate::run_async(async {
+                        let (h, s) = $make;
+                        c::approval_calls_and_replies(&h, &s.addr(), &s.routes()).await
                     })
                 }
                 #[test]

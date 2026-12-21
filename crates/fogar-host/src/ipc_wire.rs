@@ -14,8 +14,10 @@
 use fogar_ports::{
     audio::MicPermission,
     ipc::{
-        AccountInfo, ActionRefusal, CaptureGesture, CaptureRefusal, CaptureThen,
-        ConversationSummary, ConversationView, GatewayCandidate, GatewayInfo, IpcError, IpcRequest,
+        AUTO_SILENCE_MS, AccountInfo, ActionRefusal, ApprovalDecision, ApprovalKind,
+        ApprovalOutcome, ApprovalResolution, ApprovalRisk, ApprovalView, ApprovalsView,
+        CaptureGesture, CaptureMode, CaptureRefusal, CaptureThen, ConversationSummary,
+        ConversationView, Dictation, GatewayCandidate, GatewayInfo, IpcError, IpcRequest,
         IpcResponse, LearnedView, LinkPhase, ListenState, ListenView, LoginFailure, LoginForm,
         MAX_FRAME_BYTES, MessageState, MessageView, Notice, OlderPage, Password, PeerCheck,
         ProgressKind, ServiceState, StatusReport, SystemStateError, SystemStateUpdate, TextRefusal,
@@ -87,6 +89,7 @@ pub enum WireRequest {
     SendText(WireSendText),
     CaptureStart(WireCaptureStart),
     CaptureEnd(WireCaptureEnd),
+    SetCaptureMode(WireSetCaptureMode),
     CancelTurn,
     RequestMicPermission,
     ListConversations,
@@ -102,9 +105,134 @@ pub enum WireRequest {
     AddVocabularyTerm(WireAddTerm),
     AddVocabularyRule(WireAddRule),
     DeleteVocabulary(WireDeleteVocabulary),
+    WatchApprovals,
+    AnswerApproval(WireAnswerApproval),
 }
 
-// ---- the person's speech vocabulary (v10) ----
+// ---- approvals (v10): user content (the commands OpenClaw asks to run). ----
+
+/// `answer_approval`: approve (`true`) or deny the approval `id`.
+#[cfg_attr(typeshare, typeshare)]
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WireAnswerApproval {
+    pub id: String,
+    pub approve: bool,
+}
+
+#[cfg_attr(typeshare, typeshare)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WireApprovalKind {
+    Exec,
+    Plugin,
+    Other,
+}
+
+/// `high`: only an administrator may approve it.
+#[cfg_attr(typeshare, typeshare)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WireApprovalRisk {
+    Normal,
+    High,
+}
+
+#[cfg_attr(typeshare, typeshare)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WireApprovalDecision {
+    Approved,
+    Denied,
+    Expired,
+    Resolved,
+}
+
+/// A closed approval: how, and who answered (`"OpenClaw"` when approved there; `null` for a deny
+/// or expiry in OpenClaw, or the machine).
+#[cfg_attr(typeshare, typeshare)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WireApprovalResolution {
+    pub decision: WireApprovalDecision,
+    pub by: Option<String>,
+}
+
+impl std::fmt::Debug for WireApprovalResolution {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let by = self.by.as_ref().map(String::len);
+        write!(
+            f,
+            "WireApprovalResolution({:?}, by {by:?} B)",
+            self.decision
+        )
+    }
+}
+
+/// One approval. `title` and `summary` are plain text. `cut`: the agent cut the title or summary
+/// to fit the frame; that flag is the signal, not a trailing «…» (which may also be the
+/// gateway's own cut or genuine text). Never offer «Aprobar» for an `exec` whose `cut` is true or
+/// whose summary ends in «…». `resolved` is `null` while pending.
+#[cfg_attr(typeshare, typeshare)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WireApproval {
+    pub id: String,
+    pub conversation: String,
+    pub kind: WireApprovalKind,
+    pub title: String,
+    pub summary: String,
+    pub risk: WireApprovalRisk,
+    pub expires_at: Option<String>,
+    pub resolved: Option<WireApprovalResolution>,
+    pub cut: bool,
+}
+
+impl std::fmt::Debug for WireApproval {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "WireApproval({}, {:?}, {:?}, title {} B, summary {} B, {:?}, cut {})",
+            self.id,
+            self.kind,
+            self.risk,
+            self.title.len(),
+            self.summary.len(),
+            self.resolved,
+            self.cut
+        )
+    }
+}
+
+/// The approvals, oldest first. `can_approve_high`: `null` while not known.
+#[cfg_attr(typeshare, typeshare)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WireApprovals {
+    pub items: Vec<WireApproval>,
+    pub can_approve_high: Option<bool>,
+}
+
+#[cfg_attr(typeshare, typeshare)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WireApprovalOutcome {
+    Done,
+    AlreadyResolved,
+    Gone,
+    Forbidden,
+    Retry,
+    NotReady,
+}
+
+#[cfg_attr(typeshare, typeshare)]
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WireApprovalAnswered {
+    pub outcome: WireApprovalOutcome,
+}
+
+// ---- the person's speech vocabulary (v12) ----
 
 #[cfg_attr(typeshare, typeshare)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -223,7 +351,7 @@ pub struct WireVocabularyRefused {
     pub reason: WireVocabularyFailure,
 }
 
-/// What the gateway last learned (v10): `seq` grows with every event, so the app shows each
+/// What the gateway last learned (v12): `seq` grows with every event, so the app shows each
 /// once.
 #[cfg_attr(typeshare, typeshare)]
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -404,6 +532,65 @@ pub enum WireGesture {
 #[serde(deny_unknown_fields)]
 pub struct WireCaptureStart {
     pub gesture: WireGesture,
+    pub mode: WireCaptureMode,
+    pub then: WireThen,
+}
+
+/// How a take ends (v11). `auto`'s silence is checked against `AUTO_SILENCE_MS`.
+#[cfg_attr(typeshare, typeshare)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "type",
+    content = "data",
+    rename_all = "snake_case",
+    deny_unknown_fields
+)]
+pub enum WireCaptureMode {
+    Hold,
+    Auto(WireAutoMode),
+    HandsFree,
+}
+
+#[cfg_attr(typeshare, typeshare)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WireAutoMode {
+    pub silence_ms: u16,
+}
+
+#[cfg_attr(typeshare, typeshare)]
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WireSetCaptureMode {
+    pub mode: WireCaptureMode,
+}
+
+/// The voice level of the open take, 0-255 (v11).
+#[cfg_attr(typeshare, typeshare)]
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WireCaptureLevel {
+    pub level: u8,
+}
+
+/// A `deliver` take's transcript (v11): user content, never logged.
+#[cfg_attr(typeshare, typeshare)]
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WireDictated {
+    pub text: String,
+    pub partial: bool,
+}
+
+impl std::fmt::Debug for WireDictated {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "WireDictated({} B, partial: {})",
+            self.text.len(),
+            self.partial
+        )
+    }
 }
 
 #[cfg_attr(typeshare, typeshare)]
@@ -413,6 +600,7 @@ pub enum WireThen {
     Send,
     Review,
     Discard,
+    Deliver,
 }
 
 #[cfg_attr(typeshare, typeshare)]
@@ -656,7 +844,7 @@ pub struct WireConversation {
     pub older_from: Option<String>,
     /// The reply being listened to (v8), in any conversation (not only `id`); `null` = none.
     pub listen: Option<WireListenView>,
-    /// What the gateway last learned of the person's vocabulary (v10); `null` = nothing yet.
+    /// What the gateway last learned of the person's vocabulary (v12); `null` = nothing yet.
     pub learned: Option<WireLearned>,
 }
 
@@ -850,6 +1038,9 @@ pub enum WireResponse {
     CaptureStarted,
     CaptureRefused(WireCaptureRefused),
     CaptureEnded,
+    CaptureModeSet,
+    CaptureLevel(WireCaptureLevel),
+    Dictated(WireDictated),
     TextAccepted,
     TextRefused(WireTextRefused),
     TurnCancelSent,
@@ -870,6 +1061,9 @@ pub enum WireResponse {
     VocabularyAdded(WireVocabularyEntry),
     VocabularyDeleted,
     VocabularyRefused(WireVocabularyRefused),
+    ApprovalsSubscribed,
+    Approvals(WireApprovals),
+    ApprovalAnswered(WireApprovalAnswered),
 }
 
 // ---- framing -----------------------------------------------------------------------------
@@ -914,6 +1108,46 @@ pub fn frame(body: &[u8]) -> Result<Zeroizing<Vec<u8>>, IpcError> {
 
 // ---- requests ----------------------------------------------------------------------------
 
+fn then_from_wire(t: WireThen) -> CaptureThen {
+    match t {
+        WireThen::Send => CaptureThen::Send,
+        WireThen::Review => CaptureThen::Review,
+        WireThen::Discard => CaptureThen::Discard,
+        WireThen::Deliver => CaptureThen::Deliver,
+    }
+}
+
+fn then_to_wire(t: CaptureThen) -> WireThen {
+    match t {
+        CaptureThen::Send => WireThen::Send,
+        CaptureThen::Review => WireThen::Review,
+        CaptureThen::Deliver => WireThen::Deliver,
+        // Discard and any future ending: the safe one (nothing is sent).
+        _ => WireThen::Discard,
+    }
+}
+
+/// An `auto` silence outside `AUTO_SILENCE_MS` is `Malformed`: the core never sees it.
+fn mode_from_wire(m: WireCaptureMode) -> Result<CaptureMode, IpcError> {
+    Ok(match m {
+        WireCaptureMode::Hold => CaptureMode::Hold,
+        WireCaptureMode::HandsFree => CaptureMode::HandsFree,
+        WireCaptureMode::Auto(a) if AUTO_SILENCE_MS.contains(&a.silence_ms) => CaptureMode::Auto {
+            silence_ms: a.silence_ms,
+        },
+        WireCaptureMode::Auto(_) => return Err(IpcError::Malformed),
+    })
+}
+
+fn mode_to_wire(m: CaptureMode) -> WireCaptureMode {
+    match m {
+        CaptureMode::Auto { silence_ms } => WireCaptureMode::Auto(WireAutoMode { silence_ms }),
+        CaptureMode::HandsFree => WireCaptureMode::HandsFree,
+        // Hold and any future mode: the person ends it.
+        _ => WireCaptureMode::Hold,
+    }
+}
+
 /// Server side: frame body -> port request. Anything outside the vocabulary is `Malformed`.
 pub fn decode_request(body: &[u8]) -> Result<IpcRequest, IpcError> {
     Ok(
@@ -939,13 +1173,14 @@ pub fn decode_request(body: &[u8]) -> Result<IpcRequest, IpcError> {
                     WireGesture::Hold => CaptureGesture::Hold,
                     WireGesture::Toggle => CaptureGesture::Toggle,
                 },
+                mode: mode_from_wire(c.mode)?,
+                then: then_from_wire(c.then),
             },
             WireRequest::CaptureEnd(c) => IpcRequest::CaptureEnd {
-                then: match c.then {
-                    WireThen::Send => CaptureThen::Send,
-                    WireThen::Review => CaptureThen::Review,
-                    WireThen::Discard => CaptureThen::Discard,
-                },
+                then: then_from_wire(c.then),
+            },
+            WireRequest::SetCaptureMode(m) => IpcRequest::SetCaptureMode {
+                mode: mode_from_wire(m.mode)?,
             },
             WireRequest::CancelTurn => IpcRequest::CancelTurn,
             WireRequest::RequestMicPermission => IpcRequest::RequestMicPermission,
@@ -978,6 +1213,11 @@ pub fn decode_request(body: &[u8]) -> Result<IpcRequest, IpcError> {
                 kind: vocab_kind_from_wire(d.kind),
                 id: d.id,
             },
+            WireRequest::WatchApprovals => IpcRequest::WatchApprovals,
+            WireRequest::AnswerApproval(a) => IpcRequest::AnswerApproval {
+                id: a.id,
+                approve: a.approve,
+            },
         },
     )
 }
@@ -1006,19 +1246,23 @@ pub fn encode_request(r: &IpcRequest) -> Result<Zeroizing<Vec<u8>>, IpcError> {
             text: text.0.clone(),
             interrupt: *interrupt,
         }),
-        IpcRequest::CaptureStart { gesture } => WireRequest::CaptureStart(WireCaptureStart {
+        IpcRequest::CaptureStart {
+            gesture,
+            mode,
+            then,
+        } => WireRequest::CaptureStart(WireCaptureStart {
             gesture: match gesture {
                 CaptureGesture::Hold => WireGesture::Hold,
                 _ => WireGesture::Toggle,
             },
+            mode: mode_to_wire(*mode),
+            then: then_to_wire(*then),
         }),
         IpcRequest::CaptureEnd { then } => WireRequest::CaptureEnd(WireCaptureEnd {
-            then: match then {
-                CaptureThen::Send => WireThen::Send,
-                CaptureThen::Review => WireThen::Review,
-                // Discard and any future ending: the safe one (nothing is sent).
-                _ => WireThen::Discard,
-            },
+            then: then_to_wire(*then),
+        }),
+        IpcRequest::SetCaptureMode { mode } => WireRequest::SetCaptureMode(WireSetCaptureMode {
+            mode: mode_to_wire(*mode),
         }),
         IpcRequest::CancelTurn => WireRequest::CancelTurn,
         IpcRequest::RequestMicPermission => WireRequest::RequestMicPermission,
@@ -1067,6 +1311,13 @@ pub fn encode_request(r: &IpcRequest) -> Result<Zeroizing<Vec<u8>>, IpcError> {
             WireRequest::DeleteVocabulary(WireDeleteVocabulary {
                 kind: vocab_kind_to_wire(*kind),
                 id: *id,
+            })
+        }
+        IpcRequest::WatchApprovals => WireRequest::WatchApprovals,
+        IpcRequest::AnswerApproval { id, approve } => {
+            WireRequest::AnswerApproval(WireAnswerApproval {
+                id: id.clone(),
+                approve: *approve,
             })
         }
         _ => return Err(IpcError::Unsupported("request not in the wire vocabulary")),
@@ -1897,6 +2148,147 @@ fn status_from_wire(s: WireStatus) -> StatusReport {
     .with_orchestrator(service_from_wire(s.orchestrator))
 }
 
+fn approval_to_wire(a: ApprovalView) -> WireApproval {
+    WireApproval {
+        id: a.id,
+        conversation: a.conversation,
+        kind: match a.kind {
+            ApprovalKind::Exec => WireApprovalKind::Exec,
+            ApprovalKind::Plugin => WireApprovalKind::Plugin,
+            _ => WireApprovalKind::Other,
+        },
+        title: a.title,
+        summary: a.summary,
+        risk: match a.risk {
+            ApprovalRisk::Normal => WireApprovalRisk::Normal,
+            // High and any future risk: the safe side.
+            _ => WireApprovalRisk::High,
+        },
+        expires_at: a.expires_at,
+        resolved: a.resolved.map(|r| WireApprovalResolution {
+            decision: match r.decision {
+                ApprovalDecision::Approved => WireApprovalDecision::Approved,
+                ApprovalDecision::Denied => WireApprovalDecision::Denied,
+                ApprovalDecision::Expired => WireApprovalDecision::Expired,
+                _ => WireApprovalDecision::Resolved,
+            },
+            by: r.by,
+        }),
+        cut: a.cut,
+    }
+}
+
+fn approval_from_wire(a: WireApproval) -> ApprovalView {
+    let mut v = ApprovalView::default();
+    v.id = a.id;
+    v.conversation = a.conversation;
+    v.kind = match a.kind {
+        WireApprovalKind::Exec => ApprovalKind::Exec,
+        WireApprovalKind::Plugin => ApprovalKind::Plugin,
+        WireApprovalKind::Other => ApprovalKind::Other,
+    };
+    v.title = a.title;
+    v.summary = a.summary;
+    v.risk = match a.risk {
+        WireApprovalRisk::Normal => ApprovalRisk::Normal,
+        WireApprovalRisk::High => ApprovalRisk::High,
+    };
+    v.expires_at = a.expires_at;
+    v.cut = a.cut;
+    v.resolved = a.resolved.map(|r| {
+        ApprovalResolution::new(
+            match r.decision {
+                WireApprovalDecision::Approved => ApprovalDecision::Approved,
+                WireApprovalDecision::Denied => ApprovalDecision::Denied,
+                WireApprovalDecision::Expired => ApprovalDecision::Expired,
+                WireApprovalDecision::Resolved => ApprovalDecision::Resolved,
+            },
+            r.by,
+        )
+    });
+    v
+}
+
+fn approvals_to_wire(v: ApprovalsView) -> WireApprovals {
+    WireApprovals {
+        items: v.items.into_iter().map(approval_to_wire).collect(),
+        can_approve_high: v.can_approve_high,
+    }
+}
+
+fn approvals_from_wire(w: WireApprovals) -> ApprovalsView {
+    let mut v = ApprovalsView::default();
+    v.items = w.items.into_iter().map(approval_from_wire).collect();
+    v.can_approve_high = w.can_approve_high;
+    v
+}
+
+fn outcome_to_wire(o: ApprovalOutcome) -> WireApprovalOutcome {
+    match o {
+        ApprovalOutcome::Done => WireApprovalOutcome::Done,
+        ApprovalOutcome::AlreadyResolved => WireApprovalOutcome::AlreadyResolved,
+        ApprovalOutcome::Gone => WireApprovalOutcome::Gone,
+        ApprovalOutcome::Forbidden => WireApprovalOutcome::Forbidden,
+        ApprovalOutcome::Retry => WireApprovalOutcome::Retry,
+        _ => WireApprovalOutcome::NotReady,
+    }
+}
+
+fn outcome_from_wire(o: WireApprovalOutcome) -> ApprovalOutcome {
+    match o {
+        WireApprovalOutcome::Done => ApprovalOutcome::Done,
+        WireApprovalOutcome::AlreadyResolved => ApprovalOutcome::AlreadyResolved,
+        WireApprovalOutcome::Gone => ApprovalOutcome::Gone,
+        WireApprovalOutcome::Forbidden => ApprovalOutcome::Forbidden,
+        WireApprovalOutcome::Retry => ApprovalOutcome::Retry,
+        WireApprovalOutcome::NotReady => ApprovalOutcome::NotReady,
+    }
+}
+
+/// Shortest text `encode_approvals` still halves («…» is 3 bytes, so it always shrinks).
+const CUT_MIN_BYTES: usize = 8;
+
+/// Encodes the approvals so the frame ALWAYS fits (`ports::ipc` documents the budget): resolved
+/// items go first (they only show «Aprobado por …» for a moment), then the longest title or
+/// summary is halved, gets «…» and its item `cut = true` (the app's signal, not the «…»); a
+/// pending item is dropped (the newest) only when no text is left to cut.
+fn encode_approvals(mut v: WireApprovals) -> Result<Vec<u8>, IpcError> {
+    // shortcut: re-clones and re-serialises the view on every pass, cap title/summary at ingest in PR 2
+    loop {
+        let body = serde_json::to_vec(&WireResponse::Approvals(v.clone()))
+            .map_err(|_| IpcError::Malformed)?;
+        if body.len() <= MAX_FRAME_BYTES {
+            return Ok(body);
+        }
+        if let Some(i) = v.items.iter().rposition(|a| a.resolved.is_some()) {
+            v.items.remove(i);
+            continue;
+        }
+        if let Some(a) = v
+            .items
+            .iter_mut()
+            .filter(|a| a.title.len().max(a.summary.len()) > CUT_MIN_BYTES)
+            .max_by_key(|a| a.title.len().max(a.summary.len()))
+        {
+            let s = if a.summary.len() >= a.title.len() {
+                &mut a.summary
+            } else {
+                &mut a.title
+            };
+            halve(s);
+            s.push('…');
+            a.cut = true;
+            continue;
+        }
+        if v.items.pop().is_none() {
+            return Err(IpcError::TooLarge {
+                len: body.len(),
+                max: MAX_FRAME_BYTES,
+            });
+        }
+    }
+}
+
 /// Server side: port response -> frame body.
 pub fn encode_response(r: IpcResponse) -> Result<Vec<u8>, IpcError> {
     let w = match r {
@@ -1932,6 +2324,12 @@ pub fn encode_response(r: IpcResponse) -> Result<Vec<u8>, IpcError> {
             reason: capture_refusal_to_wire(r),
         }),
         IpcResponse::CaptureEnded => WireResponse::CaptureEnded,
+        IpcResponse::CaptureModeSet => WireResponse::CaptureModeSet,
+        IpcResponse::CaptureLevel(level) => WireResponse::CaptureLevel(WireCaptureLevel { level }),
+        IpcResponse::Dictated(d) => WireResponse::Dictated(WireDictated {
+            text: d.text,
+            partial: d.partial,
+        }),
         IpcResponse::TextAccepted => WireResponse::TextAccepted,
         IpcResponse::TextRefused(r) => WireResponse::TextRefused(WireTextRefused {
             reason: text_refusal_to_wire(r),
@@ -1996,6 +2394,11 @@ pub fn encode_response(r: IpcResponse) -> Result<Vec<u8>, IpcError> {
                 reason: vocab_failure_to_wire(f),
             })
         }
+        IpcResponse::ApprovalsSubscribed => WireResponse::ApprovalsSubscribed,
+        IpcResponse::Approvals(v) => return encode_approvals(approvals_to_wire(v)),
+        IpcResponse::ApprovalAnswered(o) => WireResponse::ApprovalAnswered(WireApprovalAnswered {
+            outcome: outcome_to_wire(o),
+        }),
         _ => WireResponse::Refused(WireRefused {
             reason: "unsupported response".to_owned(),
         }),
@@ -2034,6 +2437,9 @@ pub fn decode_response(body: &[u8]) -> Result<IpcResponse, IpcError> {
                 IpcResponse::CaptureRefused(capture_refusal_from_wire(r.reason))
             }
             WireResponse::CaptureEnded => IpcResponse::CaptureEnded,
+            WireResponse::CaptureModeSet => IpcResponse::CaptureModeSet,
+            WireResponse::CaptureLevel(l) => IpcResponse::CaptureLevel(l.level),
+            WireResponse::Dictated(d) => IpcResponse::Dictated(Dictation::new(d.text, d.partial)),
             WireResponse::TextAccepted => IpcResponse::TextAccepted,
             WireResponse::TextRefused(r) => {
                 IpcResponse::TextRefused(text_refusal_from_wire(r.reason))
@@ -2073,6 +2479,11 @@ pub fn decode_response(body: &[u8]) -> Result<IpcResponse, IpcError> {
             WireResponse::VocabularyRefused(r) => {
                 IpcResponse::VocabularyRefused(vocab_failure_from_wire(r.reason))
             }
+            WireResponse::ApprovalsSubscribed => IpcResponse::ApprovalsSubscribed,
+            WireResponse::Approvals(v) => IpcResponse::Approvals(approvals_from_wire(v)),
+            WireResponse::ApprovalAnswered(a) => {
+                IpcResponse::ApprovalAnswered(outcome_from_wire(a.outcome))
+            }
         },
     )
 }
@@ -2080,6 +2491,7 @@ pub fn decode_response(body: &[u8]) -> Result<IpcResponse, IpcError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fogar_ports::ipc::{APPROVAL_SUMMARY_MAX_BYTES, APPROVAL_TITLE_MAX_BYTES, APPROVALS_MAX};
 
     fn report() -> StatusReport {
         StatusReport::new(
@@ -2117,7 +2529,7 @@ mod tests {
             .with_orchestrator(ServiceState::Reconnecting)
     }
 
-    fn v10_requests() -> Vec<IpcRequest> {
+    fn v12_requests() -> Vec<IpcRequest> {
         vec![
             IpcRequest::ListVocabulary {
                 kind: VocabularyKind::Term,
@@ -2209,6 +2621,46 @@ mod tests {
             IpcRequest::WatchSystemState { on: true },
             IpcRequest::WatchSystemState { on: false },
         ]
+    }
+
+    fn v10_requests() -> Vec<IpcRequest> {
+        vec![
+            IpcRequest::WatchApprovals,
+            IpcRequest::AnswerApproval {
+                id: "9f2c".into(),
+                approve: true,
+            },
+            IpcRequest::AnswerApproval {
+                id: "41ab".into(),
+                approve: false,
+            },
+        ]
+    }
+
+    /// v10: one pending exec, one resolved plugin.
+    fn approvals() -> ApprovalsView {
+        let mut exec = ApprovalView::default();
+        exec.id = "9f2c".into();
+        exec.conversation = "c-1".into();
+        exec.kind = ApprovalKind::Exec;
+        exec.title = "Ejecutar un comando".into();
+        exec.summary = "ls -la \"/tmp\"".into();
+        exec.risk = ApprovalRisk::High;
+        exec.expires_at = Some("2026-12-15T18:02:00+00:00".into());
+        let mut plugin = ApprovalView::default();
+        plugin.id = "41ab".into();
+        plugin.conversation = "c-7".into();
+        plugin.kind = ApprovalKind::Plugin;
+        plugin.title = "Enviar el correo".into();
+        plugin.risk = ApprovalRisk::Normal;
+        plugin.resolved = Some(ApprovalResolution::new(
+            ApprovalDecision::Approved,
+            Some("Sito".into()),
+        ));
+        let mut v = ApprovalsView::default();
+        v.items = vec![exec, plugin];
+        v.can_approve_high = Some(true);
+        v
     }
 
     fn conversation() -> ConversationView {
@@ -2330,6 +2782,36 @@ mod tests {
         vec![a, b]
     }
 
+    fn v11_requests() -> Vec<IpcRequest> {
+        vec![
+            IpcRequest::CaptureStart {
+                gesture: CaptureGesture::Hold,
+                mode: CaptureMode::Auto { silence_ms: 1500 },
+                then: CaptureThen::Deliver,
+            },
+            IpcRequest::CaptureStart {
+                gesture: CaptureGesture::Hold,
+                mode: CaptureMode::HandsFree,
+                then: CaptureThen::Send,
+            },
+            IpcRequest::CaptureEnd {
+                then: CaptureThen::Deliver,
+            },
+            IpcRequest::SetCaptureMode {
+                mode: CaptureMode::Auto { silence_ms: 1000 },
+            },
+            IpcRequest::SetCaptureMode {
+                mode: CaptureMode::Auto { silence_ms: 3000 },
+            },
+            IpcRequest::SetCaptureMode {
+                mode: CaptureMode::HandsFree,
+            },
+            IpcRequest::SetCaptureMode {
+                mode: CaptureMode::Hold,
+            },
+        ]
+    }
+
     fn v4_requests() -> Vec<IpcRequest> {
         vec![
             IpcRequest::SubscribeConversation,
@@ -2339,9 +2821,13 @@ mod tests {
             },
             IpcRequest::CaptureStart {
                 gesture: CaptureGesture::Hold,
+                mode: CaptureMode::Hold,
+                then: CaptureThen::Review,
             },
             IpcRequest::CaptureStart {
                 gesture: CaptureGesture::Toggle,
+                mode: CaptureMode::Hold,
+                then: CaptureThen::Review,
             },
             IpcRequest::CaptureEnd {
                 then: CaptureThen::Send,
@@ -2406,8 +2892,26 @@ mod tests {
         .chain(v8_requests())
         .chain(v9_requests())
         .chain(v10_requests())
+        .chain(v11_requests())
+        .chain(v12_requests())
         {
             assert_eq!(decode_request(&encode_request(&r).unwrap()).unwrap(), r);
+        }
+        // v10: closed too.
+        for bad in [
+            &br#"{"type":"watch_approvals","data":{}}"#[..],
+            br#"{"type":"answer_approval"}"#,
+            br#"{"type":"answer_approval","data":{"id":"a"}}"#,
+            br#"{"type":"answer_approval","data":{"approve":true}}"#,
+            br#"{"type":"answer_approval","data":{"id":"a","approve":"yes"}}"#,
+            br#"{"type":"answer_approval","data":{"id":"a","approve":true,"risk":"normal"}}"#,
+            br#"{"type":"answer_approval","data":{"id":"a","decision":"approve"}}"#,
+        ] {
+            assert!(
+                decode_request(bad).is_err(),
+                "{}",
+                String::from_utf8_lossy(bad)
+            );
         }
         // v9: closed too.
         for bad in [
@@ -2466,6 +2970,12 @@ mod tests {
             br#"{"type":"capture_start","data":{"gesture":"wake_word"}}"#,
             br#"{"type":"capture_end","data":{"then":"upload"}}"#,
             br#"{"type":"capture_start"}"#,
+            // v11: mode and then are required; the auto silence is bounded.
+            br#"{"type":"capture_start","data":{"gesture":"hold"}}"#,
+            br#"{"type":"capture_start","data":{"gesture":"hold","mode":{"type":"auto","data":{"silence_ms":999}},"then":"deliver"}}"#,
+            br#"{"type":"capture_start","data":{"gesture":"hold","mode":{"type":"auto","data":{"silence_ms":3001}},"then":"deliver"}}"#,
+            br#"{"type":"set_capture_mode","data":{"mode":{"type":"auto"}}}"#,
+            br#"{"type":"set_capture_mode","data":{"mode":{"type":"push_to_talk"}}}"#,
             br#"{"type":"cancel_turn","data":{"turn_id":"t-1"}}"#,
             br#"{"type":"open_microphone"}"#,
             // v6: confirming a turn left the vocabulary; opening needs exactly an id.
@@ -2531,6 +3041,11 @@ mod tests {
             IpcResponse::Conversation(ConversationView::default()),
             IpcResponse::CaptureStarted,
             IpcResponse::CaptureEnded,
+            IpcResponse::CaptureModeSet,
+            IpcResponse::CaptureLevel(0),
+            IpcResponse::CaptureLevel(255),
+            IpcResponse::Dictated(Dictation::default()),
+            IpcResponse::Dictated(Dictation::new("ñandú «hola»\n".into(), false)),
             IpcResponse::TextAccepted,
             IpcResponse::TurnCancelSent,
             IpcResponse::TurnCancelNotReady,
@@ -2552,9 +3067,23 @@ mod tests {
             IpcResponse::SystemState(SystemStateUpdate::Failed(SystemStateError::TooLarge)),
             IpcResponse::SystemState(SystemStateUpdate::Failed(SystemStateError::Unavailable)),
             IpcResponse::SystemState(SystemStateUpdate::Failed(SystemStateError::Forbidden)),
+            IpcResponse::ApprovalsSubscribed,
+            IpcResponse::Approvals(approvals()),
+            IpcResponse::Approvals(ApprovalsView::default()),
         ]
         .into_iter()
         .chain(v10_responses())
+        .chain(
+            [
+                ApprovalOutcome::Done,
+                ApprovalOutcome::AlreadyResolved,
+                ApprovalOutcome::Gone,
+                ApprovalOutcome::Forbidden,
+                ApprovalOutcome::Retry,
+                ApprovalOutcome::NotReady,
+            ]
+            .map(IpcResponse::ApprovalAnswered),
+        )
         .chain(
             [
                 ActionRefusal::AgentNotAllowed,
@@ -2645,6 +3174,22 @@ mod tests {
                 IpcResponse::SystemState(SystemStateUpdate::Failed(SystemStateError::TooLarge))
             );
         }
+    }
+
+    /// A `Dictated` at its cap always fits one frame, and its `Debug` never shows the words.
+    #[test]
+    fn dictated_always_fits_a_frame_and_debug_hides_the_text() {
+        // Worst escaping: every byte a control character, written `\u0001` (6 bytes).
+        let worst = "\u{1}".repeat(fogar_ports::ipc::SEND_TEXT_MAX_BYTES);
+        let body = encode_response(IpcResponse::Dictated(Dictation::new(worst, true))).unwrap();
+        assert!(body.len() <= MAX_FRAME_BYTES, "{}", body.len());
+        let d = Dictation::new("secreto".into(), false);
+        assert!(!format!("{d:?}").contains("secreto"));
+        let w = WireDictated {
+            text: "secreto".into(),
+            partial: false,
+        };
+        assert!(!format!("{w:?}").contains("secreto"));
     }
 
     /// Whatever the content, a pushed conversation always fits one frame (an encode error would
@@ -2875,6 +3420,112 @@ mod tests {
         assert_eq!(back[..], big[..back.len()], "the newest kept, untouched");
     }
 
+    /// v10: every kind, risk and decision crosses intact.
+    #[test]
+    fn approval_values_round_trip() {
+        let decisions = [
+            None,
+            Some(ApprovalDecision::Approved),
+            Some(ApprovalDecision::Denied),
+            Some(ApprovalDecision::Expired),
+            Some(ApprovalDecision::Resolved),
+        ];
+        for kind in [
+            ApprovalKind::Exec,
+            ApprovalKind::Plugin,
+            ApprovalKind::Other,
+        ] {
+            for risk in [ApprovalRisk::Normal, ApprovalRisk::High] {
+                for (i, d) in decisions.iter().enumerate() {
+                    let mut a = ApprovalView::default();
+                    a.id = format!("a{i}");
+                    a.kind = kind;
+                    a.risk = risk;
+                    a.resolved = d.map(|d| ApprovalResolution::new(d, None));
+                    a.cut = i % 2 == 1;
+                    let mut v = ApprovalsView::default();
+                    v.items = vec![a];
+                    v.can_approve_high = if i % 2 == 0 { Some(false) } else { None };
+                    let r = IpcResponse::Approvals(v);
+                    assert_eq!(
+                        decode_response(&encode_response(r.clone()).unwrap()).unwrap(),
+                        r
+                    );
+                }
+            }
+        }
+    }
+
+    fn big_approval(i: usize, title: &str, summary: &str) -> ApprovalView {
+        let mut a = ApprovalView::default();
+        a.id = format!("{i:0>64}");
+        a.conversation = format!("c{i:0>63}");
+        a.kind = ApprovalKind::Exec;
+        a.title = title.into();
+        a.summary = summary.into();
+        a.risk = ApprovalRisk::High;
+        a.expires_at = Some("2026-12-15T18:02:00.123456+00:00".into());
+        a
+    }
+
+    /// The budget in `ports::ipc`: 64 ASCII approvals at the gateway's limits (120 + 500
+    /// characters, 64-byte ids) fit one frame untouched.
+    #[test]
+    fn sixty_four_ascii_approvals_fit_untouched() {
+        let mut v = ApprovalsView::default();
+        v.items = (0..APPROVALS_MAX)
+            .map(|i| big_approval(i, &"t".repeat(120), &"s".repeat(500)))
+            .collect();
+        v.can_approve_high = Some(false);
+        let body = encode_response(IpcResponse::Approvals(v.clone())).unwrap();
+        assert!(body.len() <= MAX_FRAME_BYTES, "{} B", body.len());
+        // Equal to the input, so every `cut` is still false.
+        assert_eq!(decode_response(&body).unwrap(), IpcResponse::Approvals(v));
+    }
+
+    /// Worst case (4-byte characters, quotes and control characters that escape 6x, at the
+    /// core's byte caps): still one frame, resolved items go first, every pending one is kept and
+    /// an item whose text was cut says so in `cut`.
+    #[test]
+    fn approvals_always_fit_a_frame_and_keep_every_pending_one() {
+        let nasty_title: String = "\u{1F600}\"\u{1}".repeat(APPROVAL_TITLE_MAX_BYTES / 6);
+        let nasty_summary: String = "\u{1F600}\"\u{1}".repeat(APPROVAL_SUMMARY_MAX_BYTES / 6);
+        let mut v = ApprovalsView::default();
+        v.items = (0..APPROVALS_MAX)
+            .map(|i| {
+                let mut a = big_approval(i, &nasty_title, &nasty_summary);
+                if i % 4 == 0 {
+                    a.resolved = Some(ApprovalResolution::new(
+                        ApprovalDecision::Denied,
+                        Some("Sito".into()),
+                    ));
+                }
+                a
+            })
+            .collect();
+        let body = encode_response(IpcResponse::Approvals(v.clone())).unwrap();
+        assert!(body.len() <= MAX_FRAME_BYTES, "{} B", body.len());
+        let IpcResponse::Approvals(back) = decode_response(&body).unwrap() else {
+            panic!()
+        };
+        let pending: Vec<&String> = v
+            .items
+            .iter()
+            .filter(|a| a.resolved.is_none())
+            .map(|a| &a.id)
+            .collect();
+        let kept: Vec<&String> = back.items.iter().map(|a| &a.id).collect();
+        assert_eq!(
+            kept, pending,
+            "resolved went first, every pending one stayed, in order"
+        );
+        for a in &back.items {
+            assert!(a.title.len() <= nasty_title.len());
+            assert!(a.cut, "every kept item was cut, and says so");
+            assert!(a.summary.ends_with('…'));
+        }
+    }
+
     #[test]
     fn user_content_never_prints() {
         let secret = "mi cita con el médico";
@@ -2912,6 +3563,19 @@ mod tests {
         assert!(!format!("{w:?}").contains(secret));
         let w: WireRequest = serde_json::from_slice(&encode_request(&r).unwrap()).unwrap();
         assert!(!format!("{w:?}").contains(secret));
+        // v10: an approval's title, summary and who answered.
+        let mut v = approvals();
+        v.items[0].title = secret.into();
+        v.items[0].summary = secret.into();
+        v.items[1].resolved = Some(ApprovalResolution::new(
+            ApprovalDecision::Approved,
+            Some(secret.into()),
+        ));
+        let resp = IpcResponse::Approvals(v.clone());
+        assert!(!format!("{resp:?}").contains(secret));
+        let w: WireResponse = serde_json::from_slice(&encode_response(resp).unwrap()).unwrap();
+        assert!(!format!("{w:?}").contains(secret));
+        assert!(!format!("{:?}", approvals_to_wire(v)).contains(secret));
     }
 
     /// Every list fits one frame whatever the texts (JSON escapes a control character to 6
@@ -3019,6 +3683,18 @@ mod tests {
                 r#"{"type":"capture_refused","data":{"reason":"permission_not_determined"}}"#,
             ),
             (IpcResponse::CaptureEnded, r#"{"type":"capture_ended"}"#),
+            (
+                IpcResponse::CaptureModeSet,
+                r#"{"type":"capture_mode_set"}"#,
+            ),
+            (
+                IpcResponse::CaptureLevel(200),
+                r#"{"type":"capture_level","data":{"level":200}}"#,
+            ),
+            (
+                IpcResponse::Dictated(Dictation::new("hola \"Fogar\"".into(), true)),
+                r#"{"type":"dictated","data":{"text":"hola \"Fogar\"","partial":true}}"#,
+            ),
             (IpcResponse::TextAccepted, r#"{"type":"text_accepted"}"#),
             (
                 IpcResponse::TextRefused(TextRefusal::TooLong),
@@ -3058,8 +3734,8 @@ mod tests {
         for (req, json) in v4_requests().iter().zip([
             r#"{"type":"subscribe_conversation"}"#,
             r#"{"type":"send_text","data":{"text":"hola \"Fogar\"\n","interrupt":false}}"#,
-            r#"{"type":"capture_start","data":{"gesture":"hold"}}"#,
-            r#"{"type":"capture_start","data":{"gesture":"toggle"}}"#,
+            r#"{"type":"capture_start","data":{"gesture":"hold","mode":{"type":"hold"},"then":"review"}}"#,
+            r#"{"type":"capture_start","data":{"gesture":"toggle","mode":{"type":"hold"},"then":"review"}}"#,
             r#"{"type":"capture_end","data":{"then":"send"}}"#,
             r#"{"type":"capture_end","data":{"then":"review"}}"#,
             r#"{"type":"capture_end","data":{"then":"discard"}}"#,
@@ -3068,6 +3744,21 @@ mod tests {
             r#"{"type":"list_conversations"}"#,
             r#"{"type":"open_conversation","data":{"id":"0b9d"}}"#,
             r#"{"type":"new_conversation","data":{"agent":null}}"#,
+        ]) {
+            assert_eq!(
+                std::str::from_utf8(&encode_request(req).unwrap()).unwrap(),
+                json
+            );
+        }
+        // v11: dictation from any app.
+        for (req, json) in v11_requests().iter().zip([
+            r#"{"type":"capture_start","data":{"gesture":"hold","mode":{"type":"auto","data":{"silence_ms":1500}},"then":"deliver"}}"#,
+            r#"{"type":"capture_start","data":{"gesture":"hold","mode":{"type":"hands_free"},"then":"send"}}"#,
+            r#"{"type":"capture_end","data":{"then":"deliver"}}"#,
+            r#"{"type":"set_capture_mode","data":{"mode":{"type":"auto","data":{"silence_ms":1000}}}}"#,
+            r#"{"type":"set_capture_mode","data":{"mode":{"type":"auto","data":{"silence_ms":3000}}}}"#,
+            r#"{"type":"set_capture_mode","data":{"mode":{"type":"hands_free"}}}"#,
+            r#"{"type":"set_capture_mode","data":{"mode":{"type":"hold"}}}"#,
         ]) {
             assert_eq!(
                 std::str::from_utf8(&encode_request(req).unwrap()).unwrap(),
@@ -3116,6 +3807,44 @@ mod tests {
                 json
             );
         }
+        // v10: the approvals.
+        for (resp, json) in [
+            (
+                IpcResponse::ApprovalsSubscribed,
+                r#"{"type":"approvals_subscribed"}"#,
+            ),
+            (
+                IpcResponse::Approvals(approvals()),
+                r#"{"type":"approvals","data":{"items":[{"id":"9f2c","conversation":"c-1","kind":"exec","title":"Ejecutar un comando","summary":"ls -la \"/tmp\"","risk":"high","expires_at":"2026-12-15T18:02:00+00:00","resolved":null,"cut":false},{"id":"41ab","conversation":"c-7","kind":"plugin","title":"Enviar el correo","summary":"","risk":"normal","expires_at":null,"resolved":{"decision":"approved","by":"Sito"},"cut":false}],"can_approve_high":true}}"#,
+            ),
+            (
+                IpcResponse::Approvals(ApprovalsView::default()),
+                r#"{"type":"approvals","data":{"items":[],"can_approve_high":null}}"#,
+            ),
+            (
+                IpcResponse::ApprovalAnswered(ApprovalOutcome::AlreadyResolved),
+                r#"{"type":"approval_answered","data":{"outcome":"already_resolved"}}"#,
+            ),
+            (
+                IpcResponse::ApprovalAnswered(ApprovalOutcome::NotReady),
+                r#"{"type":"approval_answered","data":{"outcome":"not_ready"}}"#,
+            ),
+        ] {
+            assert_eq!(
+                String::from_utf8(encode_response(resp).unwrap()).unwrap(),
+                json
+            );
+        }
+        for (req, json) in v10_requests().iter().zip([
+            r#"{"type":"watch_approvals"}"#,
+            r#"{"type":"answer_approval","data":{"id":"9f2c","approve":true}}"#,
+            r#"{"type":"answer_approval","data":{"id":"41ab","approve":false}}"#,
+        ]) {
+            assert_eq!(
+                std::str::from_utf8(&encode_request(req).unwrap()).unwrap(),
+                json
+            );
+        }
         for (req, json) in v9_requests().iter().zip([
             r#"{"type":"watch_system_state","data":{"on":true}}"#,
             r#"{"type":"watch_system_state","data":{"on":false}}"#,
@@ -3125,8 +3854,8 @@ mod tests {
                 json
             );
         }
-        // v10: the person's vocabulary.
-        for (req, json) in v10_requests().iter().zip([
+        // v12: the person's vocabulary.
+        for (req, json) in v12_requests().iter().zip([
             r#"{"type":"list_vocabulary","data":{"kind":"term"}}"#,
             r#"{"type":"list_vocabulary","data":{"kind":"rule"}}"#,
             r#"{"type":"add_vocabulary_term","data":{"term":"main"}}"#,

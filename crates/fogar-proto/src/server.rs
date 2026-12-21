@@ -142,7 +142,7 @@ pub(crate) fn drain_seq<'de, A: SeqAccess<'de>>(mut a: A) -> Result<(), A::Error
     Ok(())
 }
 
-fn drain_map<'de, A: MapAccess<'de>>(mut a: A) -> Result<(), A::Error> {
+pub(crate) fn drain_map<'de, A: MapAccess<'de>>(mut a: A) -> Result<(), A::Error> {
     while a.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
     Ok(())
 }

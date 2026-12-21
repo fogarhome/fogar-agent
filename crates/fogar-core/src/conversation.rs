@@ -382,11 +382,15 @@ fn conv_of(ev: &Event) -> Option<&str> {
         Event::TurnProgress(p) => p.conversation.as_deref(),
         Event::Error(e) => e.conversation.as_deref(),
         Event::TurnEnd(t) => t.conversation.as_deref(),
+        // Approvals never reach the store: the engine takes them first (PR 2); neither does what
+        // the gateway learned of the vocabulary.
         Event::Ready { .. }
         | Event::Resync
         | Event::ToolCall
         | Event::Audio
         | Event::VocabularyLearned(_)
+        | Event::ApprovalRequested(_)
+        | Event::ApprovalResolved(_)
         | Event::Unknown => None,
     }
 }

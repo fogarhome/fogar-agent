@@ -24,19 +24,22 @@
 //! `dictation_routes.py`): handshake `{protocol, token}` without `ready`, partials and finals,
 //! 1000 after `end`, 4901 with the STT off or a sentence left without its final, the 10 s / 120 s
 //! ends of a take and one dictation per device; both transports pick it by route.
+//! Approvals (§20, 5.11+; `GET /approvals` 5.16) are served by [`EventsHub`] too.
 //! NOT modelled: STT/barge-in from audio partials, conversations, tool calls, pipeline events,
 //! `phrase_interrupted`, `turn_step` (5.9; the turn's and the history's `steps` are always
-//! empty: the mock runs no tools) and approvals (§20, 5.11+).
+//! empty: the mock runs no tools), `vocabulary_learned` (5.17, §16 «Learning»), the optional
+//! `dictation_id` of `transcription` / `send` / `POST …/messages` and `applied_replacements` of
+//! `transcription` (5.17).
 //!
 //! The spec this mock follows is pinned below; `tests/spec_pin.rs` fails when a gateway checkout
 //! (`FOGAR_GATEWAY_DIR`) has a different `docs/client-protocol.md`: review the diff, update the
 //! mock, then bump both constants.
 
-/// fogar-gateway commit (tag `v5.13.1`) whose `docs/client-protocol.md` this mock
+/// fogar-gateway commit (tag `v5.17.0`) whose `docs/client-protocol.md` this mock
 /// was last checked against.
-pub const SPEC_GATEWAY_COMMIT: &str = "b94cc10466f13e701c64f1e2c5193c9cc2483683";
+pub const SPEC_GATEWAY_COMMIT: &str = "b51a1f0fab86aba16e8f33f59bb11af6805f657d";
 /// `git hash-object docs/client-protocol.md` at [`SPEC_GATEWAY_COMMIT`].
-pub const SPEC_BLOB: &str = "1cfd26b0f6381f565b4a1d53e942d2e6f3b16b28";
+pub const SPEC_BLOB: &str = "5a0c88a6360b39788f8ff00e4feebb4f1d55fe91";
 
 mod dictation;
 mod driver;
@@ -50,7 +53,7 @@ pub use driver::{
     Ctl, GatewayLog, MockConfig, REASON_BAD_JSON, REASON_BAD_KEY, REASON_NOT_TEXT, REASON_PROTOCOL,
     REASON_TIMEOUT, REASON_TOO_LARGE,
 };
-pub use events::{EventsHub, HubConfig, Learn, QUEUE_MAX, RING_MAX, Scope};
+pub use events::{APPROVALS_MAX, EventsHub, HubConfig, Learn, QUEUE_MAX, RING_MAX, Scope};
 pub use http::{
     FakeGatewayHttp, FakeStreamBody, HttpRoutes, MockHttpServer, SeenRequest, StreamStep,
 };
