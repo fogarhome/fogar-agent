@@ -1,5 +1,16 @@
 # Changelog
 
+## [1.5.0](https://github.com/fogarhome/fogar-agent/compare/v1.4.0...v1.5.0) (2026-12-21)
+
+### Features
+
+* S10 · contrato del dictado en todo el sistema (IPC v11) ([#94](https://github.com/fogarhome/fogar-agent/issues/94)) ([38a9b6e](https://github.com/fogarhome/fogar-agent/commit/38a9b6e9392b92ec78c30b853f2efceadd119f0c)), references [#90](https://github.com/fogarhome/fogar-agent/issues/90)
+* S10 dictation contract (IPC v11) ([67412b6](https://github.com/fogarhome/fogar-agent/commit/67412b63abde17013d76f282843d868ec3254112))
+
+### Bug Fixes
+
+* S10 contract review (IPC v11) ([71d810c](https://github.com/fogarhome/fogar-agent/commit/71d810c40d7e89d40563c8678de4b74b6cccfbb0))
+
 ## [1.4.0](https://github.com/fogarhome/fogar-agent/compare/v1.3.0...v1.4.0) (2026-12-18)
 
 ### Features
