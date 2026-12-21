@@ -362,15 +362,13 @@ private struct FilaPendiente: View {
             }
             if mensaje.mine && conId {
                 Button("Enviar ya") { conv.enviarYaAhora(pendiente: mensaje) }
-                    .buttonStyle(.link)
-                    .font(Tipo.texto(13))
+                    .buttonStyle(AccionTexto())
                     .disabled(!enviable)
                     .help("Enviar ya: corta la respuesta y Fogar pasa a este mensaje")
             }
             if conId {
                 Button("Quitar") { conv.quitarAhora(mensaje.id) }
-                    .buttonStyle(.link)
-                    .font(Tipo.texto(13))
+                    .buttonStyle(AccionTexto())
                     .disabled(!quitable)
                     .help("Quitar este mensaje antes de que Fogar lo lea")
             }
@@ -509,7 +507,6 @@ private struct BotonEscuchar: View {
     let turno: WireTurn
     let estado: WireListenState?
     @Environment(Conversacion.self) private var conv
-    @State private var hover = false
 
     var body: some View {
         let sonando = estado == .loading || estado == .playing
@@ -526,14 +523,13 @@ private struct BotonEscuchar: View {
                         }
                     }
                     .frame(width: 14, height: 14)
-                    Text(sonando ? "Parar" : "Escuchar").font(Tipo.texto(13, peso: 550))
+                    Text(sonando ? "Parar" : "Escuchar")
                 }
-                .foregroundStyle(hover ? Color.hueso : Color.huesoSuave)
-                .contentShape(Rectangle())
             }
-            .buttonStyle(Pulsable())
+            .buttonStyle(AccionTexto(fondoEnReposo: false))
+            // The pill's inset pulled back, so the icon stays on the prose's edge.
+            .padding(.leading, -8)
             .disabled(conv.pidiendoEscucha)
-            .onHover { hover = $0 }
             .help(sonando ? "Parar la voz" : "Escuchar esta respuesta")
             .accessibilityLabel(estado == .loading ? "Preparando la voz. Parar" : sonando ? "Parar la voz" : "Escuchar esta respuesta")
             .accessibilityHint("Respuesta: \(Textos.inicio(RespuestaMarkdown.plano(turno.reply)))")
@@ -599,8 +595,11 @@ private struct Composicion: View {
             .padding(12)
             .background(RoundedRectangle(cornerRadius: Medida.radioVidrio).fill(Color.piedra))
             .overlay {
+                // Recording wins over focus; the focus ring is 2 pt (WCAG 2.4.13), not animated.
+                let foco = cajaEnfocada.wrappedValue && !conv.grabando
                 RoundedRectangle(cornerRadius: Medida.radioVidrio)
-                    .strokeBorder(conv.grabando ? Color.llama.opacity(0.55) : Color.veta, lineWidth: 1)
+                    .strokeBorder(conv.grabando ? Color.llama.opacity(0.55) : foco ? Color.huesoSuave : Color.bordeControl,
+                                  lineWidth: foco ? 2 : 1)
             }
             .animation(reduce ? .easeOut(duration: Medida.rapido) : .spring(response: 0.32, dampingFraction: 0.86), value: enToma)
             .animation(.easeOut(duration: Medida.base), value: conv.grabando)
@@ -766,7 +765,7 @@ private struct SalidasDeLaToma: View {
     var body: some View {
         let cerrando = conv.toma == .cerrando
         HStack(spacing: 8) {
-            BotonRedondo(icono: "stop.fill", etiqueta: "Parar y revisar") { conv.parar() }
+            BotonRedondo(icono: "checkmark", etiqueta: "Parar y revisar") { conv.parar() }
                 .help("Parar: el texto se queda en la caja")
             BotonRedondo(icono: "arrow.up", etiqueta: "Enviar", principal: true) { conv.enviarToma() }
                 .focused(enviarEnfocado)
@@ -792,12 +791,11 @@ private struct BotonMicro: View {
                 .frame(width: 34, height: 34)
                 .background(Circle().fill(hover && usable ? Color.velo : .clear))
                 .contentShape(Circle())
-                .opacity(usable ? 1 : 0.42)
+                .opacity(usable ? 1 : Medida.apagado)
         }
         .buttonStyle(Pulsable())
         .disabled(!usable)
         .onHover { hover = $0 }
-        .animation(.easeOut(duration: Medida.rapido), value: hover)
         .help(Textos.micro(estado))
         .accessibilityLabel(estado == .pedirPermiso ? "Permitir el micrófono"
                             : estado == .denegado ? "Micrófono denegado: abrir Ajustes del Sistema" : "Hablar")
@@ -822,6 +820,7 @@ private struct BotonRedondo: View {
     var ocupado = false
     let accion: () -> Void
     @Environment(\.isEnabled) private var isEnabled
+    @State private var hover = false
 
     var body: some View {
         Button(action: accion) {
@@ -834,21 +833,31 @@ private struct BotonRedondo: View {
             }
             .foregroundStyle(principal ? Color.sobreAccion : Color.hueso)
             .frame(width: 34, height: 34)
-            .background(Circle().fill(principal ? Color.accion : Color.velo))
+            .background(Circle().fill(Self.fondo(principal: principal, hover: hover && isEnabled)))
             .contentShape(Circle())
-            .opacity(isEnabled ? 1 : 0.32)
+            .opacity(isEnabled ? 1 : Medida.apagado)
         }
         .buttonStyle(Pulsable())
+        .onHover { hover = $0 }
         .accessibilityLabel(etiqueta)
+    }
+
+    static func fondo(principal: Bool, hover: Bool) -> Color {
+        principal ? (hover ? .accionAlta : .accion) : (hover ? .veloAlto : .velo)
     }
 }
 
-/// Presses to 94 % in 120 ms, like the pills.
+/// The round discs: down to 97 % the moment they are pressed, back in 120 ms. Still under reduce
+/// motion and when disabled (DESIGN.md, Controls).
 private struct Pulsable: ButtonStyle {
+    @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.accessibilityReduceMotion) private var reduce
+
     func makeBody(configuration: Configuration) -> some View {
+        let abajo = configuration.isPressed && isEnabled && !reduce
         configuration.label
-            .scaleEffect(configuration.isPressed ? 0.94 : 1)
-            .animation(.timingCurve(0.23, 1, 0.32, 1, duration: Medida.pulsar), value: configuration.isPressed)
+            .scaleEffect(abajo ? 0.97 : 1)
+            .animation(abajo ? nil : .easeOut(duration: Medida.pulsar), value: abajo)
     }
 }
 

@@ -26,6 +26,7 @@ private struct FilaPaso: View {
     @Environment(Conversacion.self) private var conv
     @Environment(\.accessibilityReduceMotion) private var reduce
     @State private var abierto = false
+    @State private var hover = false
     /// `nil` while asking.
     @State private var textos: TextosPaso?
 
@@ -40,20 +41,27 @@ private struct FilaPaso: View {
                 Button {
                     withAnimation(reduce ? nil : .easeOut(duration: Medida.rapido)) { abierto.toggle() }
                 } label: {
-                    linea(estado: estado, duracion: duracion).contentShape(Rectangle())
+                    linea(estado: estado, duracion: duracion)
+                        .background(RoundedRectangle(cornerRadius: 6).fill(hover ? Color.velo : .clear))
+                        .contentShape(Rectangle())
+                        .padding(.horizontal, -6)
                 }
                 .buttonStyle(.plain)
+                .onHover { hover = $0 }
+                .help(abierto ? "Ocultar la entrada y la salida" : "Ver la entrada y la salida")
                 .accessibilityLabel(Text(verbatim: etiqueta))
                 .accessibilityHint(abierto ? "Oculta la entrada y la salida" : "Muestra la entrada y la salida")
                 .accessibilityValue(abierto ? "desplegado" : "plegado")
             } else {
                 linea(estado: estado, duracion: duracion)
+                    .padding(.horizontal, -6)
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel(Text(verbatim: etiqueta))
             }
             if abierto {
+                // Under the name: the mark's slot plus its gap.
                 Detalle(textos: textos, cabecera: paso.detail)
-                    .padding(.leading, 17)
+                    .padding(.leading, 19)
                     .transition(.opacity)
                     // Asked again when the step moves on (a running step gets its output).
                     .task(id: "\(paso.state.rawValue)#\(paso.ms ?? 0)#\(paso.io)") {
@@ -65,10 +73,6 @@ private struct FilaPaso: View {
 
     private func linea(estado: String, duracion: String?) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Image(systemName: "chevron.right")
-                .font(.system(size: 9, weight: .semibold))
-                .rotationEffect(.degrees(abierto ? 90 : 0))
-                .opacity(paso.io || abierto ? 1 : 0)
             icono
             Text(Pasos.nombre(paso)).font(Tipo.texto(13, peso: 550)).foregroundStyle(Color.huesoSuave)
             if let d = paso.detail, !d.isEmpty {
@@ -77,7 +81,19 @@ private struct FilaPaso: View {
             Spacer(minLength: 8)
             if paso.state != .done { Text(estado).meta() }
             if let duracion { Text(duracion).meta().monospacedDigit() }
+            // On the right, in a slot every row keeps, so the durations line up; only rows that
+            // unfold draw it.
+            Image(systemName: "chevron.right")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(Color.huesoSuave)
+                .rotationEffect(.degrees(abierto ? 90 : 0))
+                .frame(width: 12)
+                .opacity(paso.io || abierto ? 1 : 0)
+                .accessibilityHidden(true)
         }
+        // A 24 pt target, with an inset for the hover fill that the callers pull back.
+        .frame(minHeight: 24)
+        .padding(.horizontal, 6)
     }
 
     @ViewBuilder private var icono: some View {
