@@ -27,6 +27,7 @@
 use crate::{
     account::{self, AccountRecord},
     config::Config,
+    discovery::{FOGAR_SERVICES, label},
     queues::{ByteBudget, Charge},
     stats::{LinkState, Stats},
     time::{deadline, sleep_until_opt},
@@ -44,6 +45,7 @@ use fogar_proto::{
     account::ApiError,
     client::PROTOCOL_VERSION,
     events::{Event, decode_event},
+    pairing::WellKnown,
     sse::{SseItem, SseReader},
 };
 use std::{sync::Arc, time::Duration};
@@ -270,6 +272,38 @@ impl<C: Clock, H: GatewayHttp> LinkCtx<C, H> {
         }
     }
 
+    /// `/.well-known/fogar-gateway`'s version, in memory only (the stored account keeps the one
+    /// from sign-in). `None`: no usable answer within `probe_timeout`, shutdown, or the account
+    /// changed. shortcut: one more request per connect attempt (up to `probe_timeout` before
+    /// `/events` when the gateway accepts TCP but never answers); read it only after
+    /// `ConnectFailed` if that ever shows.
+    async fn gateway_version(
+        &self,
+        addr: &GatewayAddr,
+        egress: &CancellationToken,
+    ) -> Option<String> {
+        let read = async {
+            let r = self
+                .http
+                .request(addr, &HttpCall::WellKnown, None, None)
+                .await
+                .ok()
+                .filter(|r| r.status == 200)?;
+            let wk = serde_json::from_slice::<WellKnown>(&r.body)
+                .ok()
+                .filter(|wk| FOGAR_SERVICES.contains(&wk.service.as_str()))?;
+            Some(label(wk.version)).filter(|v| !v.is_empty())
+        };
+        let mut account = self.account.clone();
+        tokio::select! {
+            biased;
+            () = egress.cancelled() => None,
+            // A sign-in or sign-out meanwhile: `open` sees it at once.
+            _ = account.changed() => None,
+            v = deadline(&*self.clock, self.cfg.probe_timeout, read) => v.flatten(),
+        }
+    }
+
     fn backoff(&self, attempt: &mut u32) -> Duration {
         let d = self.cfg.backoff.delay(*attempt, &*self.random);
         *attempt = attempt.saturating_add(1);
@@ -365,7 +399,19 @@ impl<C: Clock, H: GatewayHttp> LinkCtx<C, H> {
                 }
                 signed_out_owed = false;
             }
-            if !owner.as_ref().is_some_and(|o| o.same_as(&record)) {
+            let mut record = record;
+            let same = owner.as_ref().filter(|o| o.same_as(&record));
+            // The gateway may have been upgraded since sign-in: show the version it answers now,
+            // else the last one this link heard for the account.
+            match self.gateway_version(record.address(), &egress).await {
+                Some(v) => record.set_gateway_version(v),
+                None => {
+                    if let Some(o) = same {
+                        record.set_gateway_version(o.gateway_version().to_owned());
+                    }
+                }
+            }
+            if same.is_none() {
                 last_id = None;
             }
             let record = owner.insert(record);
@@ -933,6 +979,60 @@ mod tests {
             audio: audio_tx,
             routes,
         }
+    }
+
+    /// The account keeps the gateway version from sign-in; the view shows the one the gateway
+    /// answers on each connect, and keeps the last heard while it does not answer.
+    #[tokio::test(start_paused = true)]
+    async fn the_view_shows_the_gateway_version_it_answers_now() {
+        let store = Arc::new(MemorySecretStore::default());
+        let mut r = start(8, 0, store.clone());
+        let wk = "/.well-known/fogar-gateway";
+        r.routes.set(
+            "GET",
+            wk,
+            200,
+            r#"{"service":"fogar-gateway","version":"5.18.0"}"#,
+        );
+        let record = AccountRecord::new(
+            GatewayAddr::parse("127.0.0.1:8004").unwrap(),
+            "dev".into(),
+            "k".to_owned().into(),
+        );
+        account::store_for_test(&*store, &record);
+        r.account.send_replace(());
+        while !matches!(r.in_rx.recv().await, Some(Inbound::Up { .. })) {}
+        let version = |r: &Run| {
+            r.view_rx
+                .borrow()
+                .gateway
+                .as_ref()
+                .map(|g| g.version.clone())
+        };
+        assert_eq!(version(&r).as_deref(), Some("5.18.0"));
+        // Never stored: the token's item is written only by sign-in.
+        let stored = account::load(&*store).unwrap().unwrap();
+        assert_eq!(stored.gateway_version(), "");
+        // It stops answering: the next connect keeps what it last heard.
+        r.routes.set("GET", wk, 404, "");
+        r.hub.drop_streams();
+        while !matches!(r.in_rx.recv().await, Some(Inbound::Up { .. })) {}
+        assert_eq!(version(&r).as_deref(), Some("5.18.0"));
+        // Another account: never the previous account's version, only its own stored one.
+        let other = AccountRecord::new(
+            GatewayAddr::parse("127.0.0.1:8004").unwrap(),
+            "dev-2".into(),
+            "k2".to_owned().into(),
+        );
+        account::store_for_test(&*store, &other);
+        r.account.send_replace(());
+        loop {
+            let up = matches!(r.in_rx.recv().await, Some(Inbound::Up { .. }));
+            if up && version(&r).as_deref() != Some("5.18.0") {
+                break;
+            }
+        }
+        assert_eq!(version(&r).as_deref(), Some(""));
     }
 
     /// PR 4c: push audio is asked for the device the engine names, never another: a choice
