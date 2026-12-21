@@ -44,10 +44,10 @@ private struct FilaPaso: View {
                     linea(estado: estado, duracion: duracion)
                         .background(RoundedRectangle(cornerRadius: 6).fill(hover ? Color.velo : .clear))
                         .contentShape(Rectangle())
+                        .onHover { hover = $0 }
                         .padding(.horizontal, -6)
                 }
                 .buttonStyle(.plain)
-                .onHover { hover = $0 }
                 .help(abierto ? "Ocultar la entrada y la salida" : "Ver la entrada y la salida")
                 .accessibilityLabel(Text(verbatim: etiqueta))
                 .accessibilityHint(abierto ? "Oculta la entrada y la salida" : "Muestra la entrada y la salida")

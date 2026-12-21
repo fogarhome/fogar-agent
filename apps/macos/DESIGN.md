@@ -74,7 +74,7 @@ Three kinds, one look each:
 
 | State | Text action | Disc |
 |---|---|---|
-| Rest | `velo` pill (8 % dark / 6 % light), `huesoSuave` text. Escuchar has no pill: its icon already signals it | `accion` or `velo` |
+| Rest | `velo` pill (8 % dark / 6 % light), `huesoSuave` text. Escuchar has no pill: its icon already signals it | `accion` or `velo`; the mic has no fill at rest |
 | Hover | `veloAlto` (12 / 10 %), text to `hueso` | `accionAlta` or `veloAlto` |
 | Pressed | `veloPulsado` (18 / 15 %) **at once** | scale 0.97 **at once** |
 | Disabled | its shape at 42 %, no reaction | at 42 % |

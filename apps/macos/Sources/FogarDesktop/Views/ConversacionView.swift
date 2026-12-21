@@ -688,6 +688,7 @@ private struct CampoTexto: View {
 /// answer and sends it (Return still sends it to wait its turn).
 private struct BotonDerecho: View {
     @Environment(Conversacion.self) private var conv
+    @Environment(\.accessibilityReduceMotion) private var reduce
 
     var body: some View {
         Group {
@@ -698,25 +699,28 @@ private struct BotonDerecho: View {
                     }
                     .help("Enviar ya: corta la respuesta y Fogar pasa a tu mensaje")
                     .accessibilityHint("Corta la respuesta de Fogar y envía tu mensaje ahora. Intro lo deja esperando su turno.")
-                    .transition(.scale(scale: 0.8).combined(with: .opacity))
+                    .transition(entra)
                 }
                 BotonRedondo(icono: "stop.fill", etiqueta: "Cancelar", principal: true) {
                     conv.cancelarAhora()
                 }
                 // ⌘. is handled by the app itself (`Conversacion.tecla`), wherever the focus is.
                 .help("Cancelar la respuesta (⌘.)")
-                .transition(.scale(scale: 0.8).combined(with: .opacity))
+                .transition(entra)
             } else {
                 BotonRedondo(icono: "arrow.up", etiqueta: "Enviar", principal: true, ocupado: conv.enviando) {
                     conv.enviarAhora()
                 }
                 .disabled(!conv.puedeEnviar)
                 .help("Enviar (Intro)")
-                .transition(.scale(scale: 0.8).combined(with: .opacity))
+                .transition(entra)
             }
         }
-        .animation(.spring(response: 0.3, dampingFraction: 0.8), value: conv.cancelable)
+        .animation(reduce ? .easeOut(duration: Medida.rapido) : .spring(duration: 0.3, bounce: 0), value: conv.cancelable)
     }
+
+    /// A disc comes in from 95 %, or only fades under reduce motion.
+    private var entra: AnyTransition { reduce ? .opacity : .scale(scale: 0.95).combined(with: .opacity) }
 }
 
 /// The take: «Grabando» only once the agent says the microphone is open (before that, «Abriendo
@@ -789,7 +793,7 @@ private struct BotonMicro: View {
                 .font(.system(size: 15, weight: .medium))
                 .foregroundStyle(Color.hueso)
                 .frame(width: 34, height: 34)
-                .background(Circle().fill(hover && usable ? Color.velo : .clear))
+                .background(Circle().fill(hover && usable ? Color.veloAlto : .clear))
                 .contentShape(Circle())
                 .opacity(usable ? 1 : Medida.apagado)
         }

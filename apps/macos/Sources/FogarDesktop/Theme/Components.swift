@@ -67,13 +67,14 @@ struct AccionTexto: ButtonStyle {
         return fondoEnReposo ? .velo : .clear
     }
 
-    /// The look for given states, apart from the pointer, so every state can be drawn and tested.
+    /// The look for given states, apart from the pointer.
     static func aspecto(_ label: some View, hover: Bool, pulsado: Bool, activo: Bool,
                         fondoEnReposo: Bool = true) -> some View {
         label
             .font(Tipo.texto(13, peso: 550))
             .foregroundStyle(activo && (hover || pulsado) ? Color.hueso : Color.huesoSuave)
             .lineLimit(1)
+            .fixedSize()
             .padding(.horizontal, 8)
             .frame(minHeight: 24)
             .background(RoundedRectangle(cornerRadius: 6)
@@ -86,12 +87,16 @@ struct AccionTexto: ButtonStyle {
 /// A button that goes somewhere (System Settings, another screen) inside a sentence: drawn as a
 /// link, with the hand.
 struct EnlaceBoton: ButtonStyle {
+    @State private var dentro = false
+
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .foregroundStyle(Color.enlace)
             .underline()
             .opacity(configuration.isPressed ? 0.7 : 1)
-            .onHover { dentro in (dentro ? NSCursor.pointingHand : NSCursor.arrow).set() }
+            .onHover { dentro = $0; ($0 ? NSCursor.pointingHand : NSCursor.arrow).set() }
+            // It often takes the pointer elsewhere: no exit comes then, so the hand would stay.
+            .onDisappear { if dentro { NSCursor.arrow.set() } }
     }
 }
 
