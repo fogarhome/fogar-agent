@@ -3380,11 +3380,8 @@ async fn turn_steps_are_capped_cut_and_never_in_debug() {
             _ => None,
         })
         .collect();
-    assert_eq!(
-        steps,
-        [1, queues::TURN_STEPS],
-        "history's and the live turn's"
-    );
+    // The live turn's newest headers within `STEPS_VIEW_BYTES` (124 B each: 198 of 200).
+    assert_eq!(steps, [1, 198], "history's and the live turn's");
     // The newest step keeps its texts, cut; the oldest were shed by the budget.
     let chat = a.chat.borrow().clone();
     let io = chat.step_io("t-9", 200).unwrap();

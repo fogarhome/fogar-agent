@@ -146,10 +146,11 @@ impl StepEntry {
             .sum()
     }
 
-    /// What its header costs the view's text budget (name, short detail, the fields' JSON).
+    /// What its header costs the view's text budget: the fields' JSON, the name and the short
+    /// detail as escaped (written-out characters leave at most `"`, `\`, `\n`, `\t`: 2x).
     pub(crate) fn view_bytes(&self) -> usize {
-        64 + self.name.as_ref().map_or(0, String::len)
-            + self
+        96 + self.name.as_ref().map_or(0, String::len)
+            + 2 * self
                 .detail
                 .as_ref()
                 .map_or(0, |d| d.len().min(STEP_DETAIL_VIEW_MAX_BYTES))
@@ -188,6 +189,22 @@ impl StepEntry {
             *d = short(d);
         }
     }
+}
+
+/// The headers the view shows: the newest within [`queues::STEPS_VIEW_BYTES`] (the reply keeps
+/// the rest of the text budget), and what they cost.
+pub(crate) fn shown(steps: &[StepEntry]) -> (&[StepEntry], usize) {
+    let mut used = 0;
+    let mut first = steps.len();
+    for (i, s) in steps.iter().enumerate().rev() {
+        let n = s.view_bytes();
+        if used + n > queues::STEPS_VIEW_BYTES {
+            break;
+        }
+        used += n;
+        first = i;
+    }
+    (&steps[first..], used)
 }
 
 /// One line cut to `STEP_DETAIL_VIEW_MAX_BYTES` with «…» when it was longer.
@@ -295,6 +312,8 @@ pub(crate) fn shed<'a>(turns: impl DoubleEndedIterator<Item = &'a mut Vec<StepEn
             let n = s.text_bytes();
             if used + n > queues::STEPS_TEXT_BYTES {
                 s.shed();
+                // What it keeps (the short detail) still counts.
+                used += s.text_bytes();
             } else {
                 used += n;
             }
@@ -430,6 +449,45 @@ mod tests {
         let s = from_history(h);
         let got: Vec<(u32, u32, StepState)> = s.iter().map(|s| (s.step, s.at, s.state)).collect();
         assert_eq!(got, [(1, 0, StepState::Done), (3, 9, StepState::Failed)]);
+    }
+
+    /// Review M2: a turn's headers never take more than their half of the text budget; the
+    /// newest stay. Shed steps' short details still count (L1).
+    #[test]
+    fn the_view_shows_the_newest_headers_within_their_budget() {
+        let steps: Vec<StepEntry> = (1..=200)
+            .map(|n| StepEntry {
+                step: n,
+                name: Some("n".repeat(128)),
+                detail: Some("\"".repeat(STEP_DETAIL_MAX_BYTES)),
+                ..StepEntry::default()
+            })
+            .collect();
+        let (seen, cost) = shown(&steps);
+        assert!(
+            cost <= queues::STEPS_VIEW_BYTES && !seen.is_empty(),
+            "{cost}"
+        );
+        assert_eq!(seen.last().map(|s| s.step), Some(200));
+        assert!(seen.len() < steps.len());
+        let few = &steps[..3];
+        assert_eq!(shown(few).0.len(), 3);
+
+        let mut turns = [steps];
+        for s in &mut turns[0] {
+            s.input = Some("x".repeat(STEP_IO_MAX_BYTES));
+            s.output = Some("x".repeat(STEP_IO_MAX_BYTES));
+        }
+        shed(turns.iter_mut());
+        let total: usize = turns.iter().flatten().map(StepEntry::text_bytes).sum();
+        assert!(
+            total <= queues::STEPS_TEXT_BYTES + 200 * STEP_DETAIL_VIEW_MAX_BYTES,
+            "{total}"
+        );
+        assert!(
+            total > queues::STEPS_TEXT_BYTES,
+            "the short details kept are counted"
+        );
     }
 
     #[test]

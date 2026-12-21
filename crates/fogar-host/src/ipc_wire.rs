@@ -1825,6 +1825,9 @@ fn encode_older(mut p: WireOlderPage) -> Result<Vec<u8>, IpcError> {
             p.next = oldest_history_id(&p.entries);
             continue;
         }
+        if drop_older_steps(&mut p.entries) {
+            continue;
+        }
         if let Some(longest) = longest_text(&mut p.entries) {
             halve(longest);
             continue;
@@ -1843,6 +1846,24 @@ fn encode_older(mut p: WireOlderPage) -> Result<Vec<u8>, IpcError> {
             });
         }
     }
+}
+
+/// Drops the older half of the steps of the turn with the most (headers go before any text).
+/// `false`: no steps left.
+fn drop_older_steps(entries: &mut [WireEntry]) -> bool {
+    let Some(steps) = entries
+        .iter_mut()
+        .filter_map(|e| match e {
+            WireEntry::Turn(t) => Some(&mut t.steps),
+            WireEntry::Message(_) => None,
+        })
+        .max_by_key(|s| s.len())
+        .filter(|s| !s.is_empty())
+    else {
+        return false;
+    };
+    steps.drain(..steps.len().div_ceil(2));
+    true
 }
 
 /// Halves `s` at a char boundary (never empty -> never loops on an empty string).
@@ -1876,18 +1897,19 @@ fn encode_conversation(mut c: WireConversation) -> Result<Vec<u8>, IpcError> {
             }
             continue;
         }
+        // The step headers go before any text (the core keeps them to half the text budget).
+        if drop_older_steps(&mut c.entries) {
+            continue;
+        }
         let mut fields: Vec<&mut String> = vec![&mut c.live];
         if let Some(d) = c.draft.as_mut() {
             fields.push(d);
         }
         for e in &mut c.entries {
-            match e {
-                WireEntry::Message(m) => fields.push(&mut m.text),
-                WireEntry::Turn(t) => {
-                    fields.push(&mut t.reply);
-                    fields.extend(t.steps.iter_mut().filter_map(|s| s.detail.as_mut()));
-                }
-            }
+            fields.push(match e {
+                WireEntry::Message(m) => &mut m.text,
+                WireEntry::Turn(t) => &mut t.reply,
+            });
         }
         if let Some(longest) = fields
             .into_iter()
@@ -1895,20 +1917,6 @@ fn encode_conversation(mut c: WireConversation) -> Result<Vec<u8>, IpcError> {
             .filter(|s| !s.is_empty())
         {
             halve(longest);
-            continue;
-        }
-        // Then the newest half of the steps of the turn with the most (their headers alone).
-        if let Some(steps) = c
-            .entries
-            .iter_mut()
-            .filter_map(|e| match e {
-                WireEntry::Turn(t) => Some(&mut t.steps),
-                WireEntry::Message(_) => None,
-            })
-            .max_by_key(|s| s.len())
-            .filter(|s| !s.is_empty())
-        {
-            steps.truncate(steps.len() / 2);
             continue;
         }
         // Only gateway-controlled ids, names and codes left: drop them rather than fail the push
@@ -3079,6 +3087,36 @@ mod tests {
             panic!()
         };
         assert_eq!(back.entries.len(), 1, "the turn survives");
+        // Review M3/ML1: headers go before the reply, in the view and in an older page.
+        let mut t = TurnView::default();
+        t.reply = "r".repeat(20 * 1024);
+        t.history_id = Some("h-1".into());
+        t.steps = steps(
+            &"n".repeat(128),
+            &"\"".repeat(STEP_DETAIL_VIEW_MAX_BYTES * 4),
+        );
+        let mut page = OlderPage::default();
+        page.entries = vec![ViewEntry::Turn(t.clone())];
+        let mut c = ConversationView::default();
+        c.entries = vec![ViewEntry::Turn(t)];
+        let back = [
+            decode_response(&encode_response(IpcResponse::Conversation(c)).unwrap()).unwrap(),
+            decode_response(&encode_response(IpcResponse::OlderPage(Box::new(page))).unwrap())
+                .unwrap(),
+        ];
+        for b in back {
+            let entries = match b {
+                IpcResponse::Conversation(c) => c.entries,
+                IpcResponse::OlderPage(p) => p.entries,
+                _ => panic!(),
+            };
+            let [ViewEntry::Turn(t)] = entries.as_slice() else {
+                panic!("the turn survives")
+            };
+            assert_eq!(t.reply.len(), 20 * 1024, "the reply is whole");
+            assert!(!t.steps.is_empty() && t.steps.len() < TURN_STEPS_MAX);
+            assert_eq!(t.steps.last().map(|s| s.step), Some(200), "the newest stay");
+        }
     }
 
     /// An older page always fits one frame too: the oldest entries go first (and `has_more`

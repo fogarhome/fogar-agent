@@ -249,9 +249,7 @@ impl Entry {
     fn text_len(&self) -> usize {
         match self {
             Entry::Msg(m) => m.text.len(),
-            Entry::Turn(t) => {
-                t.reply.len() + t.steps.iter().map(StepEntry::view_bytes).sum::<usize>()
-            }
+            Entry::Turn(t) => t.reply.len() + steps::shown(&t.steps).1,
         }
     }
     /// Its text, and what its steps leave of the text budget.
@@ -259,7 +257,7 @@ impl Entry {
         match self {
             Entry::Msg(m) => (&mut m.text, CONVERSATION_MAX_TEXT_BYTES),
             Entry::Turn(t) => {
-                let s: usize = t.steps.iter().map(StepEntry::view_bytes).sum();
+                let s = steps::shown(&t.steps).1;
                 (&mut t.reply, CONVERSATION_MAX_TEXT_BYTES.saturating_sub(s))
             }
         }
@@ -299,11 +297,13 @@ fn ev_bytes(ev: &Event) -> usize {
     }
 }
 
+/// Its texts and ids (the ids are not cut at ingest: a long one is charged what it holds).
 fn step_ev_bytes(s: &TurnStepEv) -> usize {
-    [&s.detail, &s.input, &s.output]
+    [&s.detail, &s.input, &s.output, &s.conversation]
         .into_iter()
         .map(|t| t.as_ref().map_or(0, String::len))
-        .sum()
+        .sum::<usize>()
+        + s.turn_id.len()
 }
 
 impl Buffer {
@@ -592,12 +592,14 @@ fn older_steps_bytes(m: &HistoryMessage) -> usize {
         .iter()
         .take(crate::queues::TURN_STEPS)
         .map(|s| {
-            64 + s.name.as_ref().map_or(0, String::len)
+            96 + s.name.as_ref().map_or(0, String::len)
                 + s.detail.as_ref().map_or(0, |d| {
                     json_len(d).min(6 * fogar_ports::ipc::STEP_DETAIL_VIEW_MAX_BYTES)
                 })
         })
-        .sum()
+        .sum::<usize>()
+        // The view shows at most this much of one turn's headers.
+        .min(crate::queues::STEPS_VIEW_BYTES)
 }
 
 fn outcome(r: Option<TurnEndReason>) -> TurnOutcome {
@@ -878,9 +880,6 @@ fn apply(entries: &mut Vec<Entry>, ev: &Event) -> bool {
                 Some(t) => steps::apply(&mut t.steps, s, &t.reply),
                 None => false,
             };
-            if changed {
-                shed_step_texts(entries);
-            }
             split | changed
         }
         Event::TurnEnd(te) => {
@@ -897,6 +896,8 @@ fn apply(entries: &mut Vec<Entry>, ev: &Event) -> bool {
     };
     if changed {
         trim(entries);
+        // Every path that adds steps (a live turn_start's too) stays within the text budget.
+        shed_step_texts(entries);
     }
     changed
 }
@@ -1509,7 +1510,11 @@ fn view_entry(e: &Entry) -> ViewEntry {
             v.outcome = t.outcome;
             v.error_code = t.error_code.clone();
             v.history_id = t.hist_id.clone();
-            v.steps = t.steps.iter().map(StepEntry::view).collect();
+            v.steps = steps::shown(&t.steps)
+                .0
+                .iter()
+                .map(StepEntry::view)
+                .collect();
             ViewEntry::Turn(v)
         }
     }
@@ -1852,6 +1857,56 @@ mod tests {
         assert_eq!(steps_shown(&c), [vec![], vec![(1, 0, Running)]]);
         c.on_event(Some(15), start("c-1", "t-2"));
         assert_eq!(steps_shown(&c), [vec![(1, 3, Running)], vec![]]);
+    }
+
+    /// Review F1/M2/M1: a live `turn_start` full of heavy steps stays within the text budget, its
+    /// headers within theirs, and the reply keeps its half of the view.
+    #[test]
+    fn heavy_steps_never_eat_the_reply_or_the_budget() {
+        let mut c = opened(10, &[]);
+        let full = "\u{1}".repeat(fogar_ports::ipc::STEP_IO_MAX_BYTES);
+        let steps: Vec<_> = (1..=200)
+            .map(|n| {
+                json!({"type":"turn_step","turn_id":"t-1","step":n,"name":"n".repeat(128),
+                "state":"done","detail":"d".repeat(600),"input":full,"output":full})
+            })
+            .collect();
+        c.on_event(
+            Some(11),
+            ev(
+                json!({"type":"turn_start","turn_id":"t-1","conversation":"c-1",
+                "origin":"user","by":null,"steps":steps}),
+            ),
+        );
+        let reply = "r".repeat(CONVERSATION_MAX_TEXT_BYTES / 2 - 64);
+        c.on_event(Some(12), token("c-1", "t-1", &reply));
+        let o = c.open.as_ref().unwrap();
+        let held: usize = o
+            .entries
+            .iter()
+            .filter_map(|e| match e {
+                Entry::Turn(t) => Some(t.steps.iter().map(StepEntry::text_bytes).sum::<usize>()),
+                Entry::Msg(_) => None,
+            })
+            .sum();
+        let shed_details = crate::queues::TURN_STEPS * fogar_ports::ipc::STEP_DETAIL_VIEW_MAX_BYTES;
+        assert!(
+            held <= crate::queues::STEPS_TEXT_BYTES + shed_details,
+            "{held}"
+        );
+        let t = &turns(&c)[0];
+        assert_eq!(
+            t.reply.len(),
+            reply.len(),
+            "the reply is never cut for headers"
+        );
+        assert_eq!(t.steps.last().map(|s| s.step), Some(200));
+        // A long id is charged what it holds (the buffer stays bounded while opening).
+        let long = ev(
+            json!({"type":"turn_step","turn_id":"t".repeat(100_000),"conversation":"c-1",
+            "step":1,"state":"running"}),
+        );
+        assert!(ev_bytes(&long) > 100_000);
     }
 
     /// A state's running turn brings its steps (no `at`): placed after the text it has; a step
