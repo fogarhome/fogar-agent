@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.6.0](https://github.com/fogarhome/fogar-agent/compare/v1.5.0...v1.6.0) (2026-12-21)
+
+### Features
+
+* **macos:** bandeja de permisos rediseñada y caracteres ocultos ([244889e](https://github.com/fogarhome/fogar-agent/commit/244889ec8d1880c199332d5b436c9249faba8a77))
+* **macos:** bandeja de permisos rediseñada y caracteres ocultos ([#95](https://github.com/fogarhome/fogar-agent/issues/95)) ([d485bbd](https://github.com/fogarhome/fogar-agent/commit/d485bbde6bc875e5fd476e9354208e2e45fa0280)), references [#89](https://github.com/fogarhome/fogar-agent/issues/89)
+
 ## [1.5.0](https://github.com/fogarhome/fogar-agent/compare/v1.4.0...v1.5.0) (2026-12-21)
 
 ### Features

@@ -20,6 +20,31 @@ import Testing
         #expect(Bandeja.permite(Self.permiso(.plugin, cut: true), puedeAlto: true) == .contestar)
     }
 
+    /// A command whose text reads differently from what runs (bidi override, zero-width, controls)
+    /// is not approved from the app; a plugin's description with one still is.
+    @Test func losCaracteresOcultosNoSeApruebanDesdeLaApp() {
+        for oculto in ["\u{202E}", "\u{2066}", "\u{200B}", "\u{FEFF}", "\u{1B}", "\u{AD}"] {
+            #expect(Bandeja.permite(Self.permiso(.exec, summary: "echo \(oculto)hecho"), puedeAlto: true) == .verEntero)
+        }
+        #expect(Bandeja.permite(Self.permiso(.exec, summary: "ls\n\tcat ñ → «x»"), puedeAlto: true) == .contestar)
+        #expect(Bandeja.permite(Self.permiso(.plugin, summary: "a\u{202E}b"), puedeAlto: true) == .contestar)
+    }
+
+    @Test func seplieganLosResumenesLargos() {
+        #expect(!Bandeja.plegable("du -sh ~/Library/Caches/*"))
+        #expect(Bandeja.plegable(String(repeating: "x", count: 321)))
+        #expect(Bandeja.plegable("1\n2\n3\n4\n5\n6\n7"))
+    }
+
+    @Test func lasCerradasVanAlFinal() {
+        let hecha = WireApprovalResolution(decision: .approved, by: nil)
+        func p(_ id: String, _ r: WireApprovalResolution?) -> WireApproval {
+            WireApproval(id: id, conversation: "c", kind: .plugin, title: id, summary: "", risk: .normal,
+                         expires_at: nil, resolved: r, cut: false)
+        }
+        #expect(Bandeja.ordenar([p("a", hecha), p("b", nil), p("c", hecha), p("d", nil)]).map(\.id) == ["b", "d", "a", "c"])
+    }
+
     @Test func elRiesgoAltoEsDeAdmins() {
         #expect(Bandeja.permite(Self.permiso(risk: .high), puedeAlto: false) == .soloAdmin)
         #expect(Bandeja.permite(Self.permiso(risk: .high), puedeAlto: true) == .contestar)

@@ -9,8 +9,9 @@ enum Permite: Equatable {
     case contestar
     /// High risk and this account is not an administrator: only Denegar.
     case soloAdmin
-    /// A command the agent had to cut or the gateway sent cut: what would run is not all on
-    /// screen, so it is approved where it is shown whole (OpenClaw's Control UI). Denegar stays.
+    /// A command the agent had to cut or the gateway sent cut, or one with invisible or bidi
+    /// characters (`ocultos`): what would run is not what reads on screen, so it is approved
+    /// where it is shown whole (OpenClaw's Control UI). Denegar stays.
     case verEntero
     /// Closed (approved, denied, expired or answered elsewhere): nothing left to do.
     case cerrada
@@ -52,10 +53,35 @@ final class Bandeja {
 
     static func permite(_ a: WireApproval, puedeAlto: Bool?) -> Permite {
         if a.resolved != nil { return .cerrada }
-        if a.kind == .exec && (a.cut || a.summary.hasSuffix("…")) { return .verEntero }
+        if a.kind == .exec && (a.cut || a.summary.hasSuffix("…") || tieneOcultos(a.summary)) { return .verEntero }
         // `nil` (not known yet): the gateway decides and a refusal says so.
         if a.risk == .high && puedeAlto == false { return .soloAdmin }
         return .contestar
+    }
+
+    /// Characters that change how a text reads without showing themselves: controls (but line
+    /// breaks and tabs), bidi overrides and isolates, zero-width marks, soft hyphen, BOM. A
+    /// command with one does not run what it seems to say (U+202E turns «hecho» into «ohceh»).
+    nonisolated static func esOculto(_ u: Unicode.Scalar) -> Bool {
+        switch u.value {
+        case 0x0A, 0x09: false
+        case 0x00...0x1F, 0x7F...0x9F, 0xAD, 0x200B...0x200F, 0x202A...0x202E, 0x2060...0x2064,
+             0x2066...0x2069, 0xFEFF: true
+        default: false
+        }
+    }
+
+    nonisolated static func tieneOcultos(_ s: String) -> Bool { s.unicodeScalars.contains(where: esOculto) }
+
+    /// A summary long enough to be folded to its first lines (the card offers «Ver entero»).
+    /// shortcut: counts characters and line breaks, not laid-out lines; measure if it misjudges.
+    nonisolated static func plegable(_ s: String) -> Bool {
+        s.count > 320 || s.reduce(0) { $1 == "\n" ? $0 + 1 : $0 } >= 6
+    }
+
+    /// Pending first, oldest first; the closed ones after them, in the order they came.
+    nonisolated static func ordenar(_ x: [WireApproval]) -> [WireApproval] {
+        x.filter { $0.resolved == nil } + x.filter { $0.resolved != nil }
     }
 
     /// The requests not announced yet (and forgets the ones that left the tray).
