@@ -42,7 +42,7 @@ import Testing
 
     @Test func soloEnlacesWeb() {
         let a = RespuestaMarkdown.texto("[web](https://fogar.example/a) y [mal](javascript:alert(1)) y [fichero](file:///etc/hosts)")
-        #expect(String(a.characters) == "web y mal y fichero")
+        #expect(String(a.characters) == "web (fogar.example) y mal y fichero")
         #expect(a.runs.compactMap { $0.link } == [URL(string: "https://fogar.example/a")!])
         #expect(RespuestaMarkdown.esWeb(URL(string: "HTTP://x.example")!))
         #expect(!RespuestaMarkdown.esWeb(URL(string: "mailto:a@b.example")!))
@@ -56,7 +56,7 @@ import Testing
         #expect(a.runs.compactMap { $0.link } == [URL(string: "https://otra.example/login")!])
         #expect(plano("[www.banco.example](https://otra.example)") == "https://otra.example")
         #expect(plano("[banco.example/acceso](https://otra.example)") == "https://otra.example")
-        #expect(plano("[la web](https://otra.example)") == "la web", "a word is not an address")
+        #expect(plano("[la web](https://otra.example)") == "la web (otra.example)", "a word is not an address")
         #expect(plano("[www.fogar.example](https://fogar.example/a)") == "www.fogar.example", "same host")
         #expect(plano("[**https://banco.example**](https://otra.example)") == "https://otra.example")
     }
