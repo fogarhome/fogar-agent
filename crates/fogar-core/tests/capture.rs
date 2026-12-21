@@ -8,10 +8,12 @@
 
 mod common;
 use common::*;
+use fogar_core::LinkState;
 use fogar_ports::audio::MicPermission;
 use fogar_ports::ipc::{
     CaptureGesture, CaptureMode, CaptureRefusal, CaptureThen, ConversationView, IpcRequest,
-    IpcResponse, Notice, SEND_TEXT_MAX_BYTES, ServiceState, TextRefusal, UserActivity, UserText,
+    IpcResponse, LoginForm, Notice, Password, SEND_TEXT_MAX_BYTES, ServiceState, TextRefusal,
+    UserActivity, UserText,
 };
 use fogar_testkit::{
     FakeGatewayLink, FakeIpcClient, FakeMic, MockConfig, RouteLog, Scope, tone_chunks,
@@ -562,6 +564,49 @@ async fn signing_out_closes_the_take() {
     assert!(!rig.mic.is_open());
     assert!(posted(&rig).is_empty());
     no_dictation_left(&rig).await;
+    assert!(rig.agent.shutdown(Duration::from_secs(5)).await.clean);
+}
+
+/// Review of #101 (security): a draft nobody sent belongs to the account that dictated it. The
+/// next person to sign in gets none of it in their first view.
+#[tokio::test(start_paused = true)]
+async fn the_draft_does_not_outlive_the_account() {
+    let b = rig_with(MockConfig::default());
+    b.routes.set(
+        "POST",
+        "/auth/login",
+        201,
+        r#"{"client_id":"c-b","token":"token-b","scopes":["conversations:read","conversations:write"],"user":{"id":"u-b","username":"joan","display_name":"Joan","role":"member"},"home":{"id":"home","name":"green-house"}}"#,
+    );
+    b.routes.set("POST", "/auth/logout", 204, "");
+    let mut rig = b.start();
+    wait_ready(&mut rig.health).await;
+    let (mut sub, _) = subscribe(&rig).await;
+    start_take(&mut sub).await;
+    speak(&rig, 1000).await;
+    // Nothing more is heard: the silence cut leaves both a draft and its notice.
+    let v = until(&mut sub, |v| v.draft.is_some()).await;
+    assert_eq!(v.draft.as_deref(), Some("pon la serie"));
+    assert_eq!(v.notice, Some(Notice::SilenceCut));
+
+    let mut c = rig.ipc.as_ref().unwrap().client().await;
+    assert!(matches!(
+        c.request(IpcRequest::Logout).await,
+        Some(IpcResponse::LoggedOut { .. })
+    ));
+    wait_state(&mut rig.health, |v| v.state == LinkState::NotPaired).await;
+    let login = IpcRequest::Login(Box::new(LoginForm {
+        address: "127.0.0.1".into(),
+        username: "joan".into(),
+        password: Password::parse("la-de-joan"),
+    }));
+    let r = c.request(login).await;
+    assert!(matches!(r, Some(IpcResponse::LoggedIn(_))), "{r:?}");
+    wait_ready(&mut rig.health).await;
+
+    let (_sub, v) = subscribe(&rig).await;
+    assert_eq!((v.draft, v.notice, v.live.as_str()), (None, None, ""));
+    assert!(posted(&rig).is_empty());
     assert!(rig.agent.shutdown(Duration::from_secs(5)).await.clean);
 }
 

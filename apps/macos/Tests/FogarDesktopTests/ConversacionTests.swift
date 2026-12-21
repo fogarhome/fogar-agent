@@ -1228,6 +1228,30 @@ nonisolated func agenteConversacion(_ registro: Registro, inicial: WireConversat
         #expect(!registro.pedidos.contains { if case .sendText = $0 { true } else { false } })
     }
 
+    /// Another person signs in: neither the draft in the box nor an «Enviar ya» on its way is
+    /// theirs, and a late view that still carries the draft does not bring it back.
+    @Test func laCajaNoSobreviveALaCuenta() async throws {
+        let mio = mensaje("luego", .pending)
+        let base = agenteConversacion(Registro(), inicial: vista([turno("t1")], entradas: [.message(mio)]))
+        let agent = try FakeAgent { req in if case .withdraw = req { [.withdrawn] } else { base(req) } }
+        let (link, conv) = try await conectar(agent)
+        defer { link.stop() }
+        #expect(await esperar { conv.puedeEnviarYa(pendiente: mio) })
+        await conv.enviarYa(pendiente: mio)
+        let deA = vista([turno("t1")], entradas: [.message(mio)], draft: "enciende la luz")
+        link.alCambiar(deA)
+        #expect(conv.texto == "enciende la luz" && conv.reenvios[mio.id] != nil)
+
+        conv.olvidarCuenta()
+        #expect(conv.texto.isEmpty)
+        link.alCambiar(deA)
+        link.alCambiar(vista(id: nil))
+        #expect(conv.texto.isEmpty && conv.reenvios.isEmpty && conv.aviso == nil)
+        // The next person's own draft still lands, even with the same words.
+        link.alCambiar(vista(id: nil, draft: "enciende la luz"))
+        #expect(conv.texto == "enciende la luz")
+    }
+
     func enviado(_ r: Registro) -> Bool { r.pedidos.contains { if case .sendText = $0 { true } else { false } } }
 
     /// A view read again (resync, overflow, a turn taken from history) carries its history without
