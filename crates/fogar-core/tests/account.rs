@@ -544,13 +544,15 @@ async fn already_signed_in_and_busy() {
     b.with_ipc = true;
     let mut rig = b.start();
     wait_ready(&mut rig.health).await;
+    // The link's own reads (its well-known included) are done once it is ready.
+    let before = rest(&rig.routes).len();
     let mut c = client(&rig).await;
     let r = c.request(login_ok("127.0.0.1")).await;
     assert_eq!(
         r,
         Some(IpcResponse::LoginFailed(LoginFailure::AlreadySignedIn))
     );
-    assert!(rest(&rig.routes).is_empty());
+    assert_eq!(rest(&rig.routes).len(), before);
     assert!(rig.agent.shutdown(Duration::from_secs(4)).await.clean);
 
     // One sign-in at a time.
@@ -809,6 +811,7 @@ async fn uid_only_peers_cannot_login_or_logout() {
     b.signed_peer = false;
     let mut rig = b.start();
     wait_ready(&mut rig.health).await;
+    let before = rest(&rig.routes).len();
     let mut c = client(&rig).await;
     for req in [IpcRequest::Logout, login_ok("127.0.0.1")] {
         let r = c.request(req.clone()).await;
@@ -817,7 +820,7 @@ async fn uid_only_peers_cannot_login_or_logout() {
             "{req:?}: {r:?}"
         );
     }
-    assert!(rest(&rig.routes).is_empty());
+    assert_eq!(rest(&rig.routes).len(), before);
     assert!(rig.secrets.contains(SecretKey::GatewayAccount));
     let s = c.request(IpcRequest::Status).await;
     assert!(
@@ -1123,12 +1126,22 @@ async fn discover_tries_the_saved_address_then_this_machine() {
     // Signed in at the same address: probed once, not twice.
     let mut b = RigBuilder::fake(MockConfig::default());
     b.with_ipc = true;
-    let rig = b.start();
+    let mut rig = b.start();
+    wait_ready(&mut rig.health).await;
+    // The link reads the well-known on each connect; discovery adds exactly one more.
+    let probes = |rig: &Rig| {
+        rig.routes
+            .seen()
+            .iter()
+            .filter(|r| r.path.starts_with("/.well-known"))
+            .count()
+    };
+    let before = probes(&rig);
     let mut c = client(&rig).await;
     assert!(
         matches!(c.request(IpcRequest::Discover).await, Some(IpcResponse::Discovered(f)) if f.len() == 1)
     );
-    assert_eq!(rest(&rig.routes).len(), 1);
+    assert_eq!(probes(&rig), before + 1);
     assert!(rig.agent.shutdown(Duration::from_secs(4)).await.clean);
 
     // Nothing Fogar anywhere: empty, both well-known paths asked, within the probe deadline.

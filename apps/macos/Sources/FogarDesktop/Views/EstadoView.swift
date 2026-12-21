@@ -155,7 +155,8 @@ private struct Cabecera: View {
 private struct ModoSeguro: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Estado(tono: .warn, texto: "El agente arrancó en modo seguro").font(Tipo.texto(15, peso: 600))
+            // Odd, not failed: said in words, no mark (status-marks).
+            Text("El agente arrancó en modo seguro").font(Tipo.texto(15, peso: 600)).foregroundStyle(Color.hueso)
             Text("Se ha caído varias veces seguidas, así que espera un rato antes de cada arranque. Si sigue pasando, hay un fallo que corregir en el agente.")
                 .font(Tipo.cuerpo).suave()
                 .fixedSize(horizontal: false, vertical: true)
@@ -459,8 +460,9 @@ private struct TuGateway: View {
             if let aviso = rechazo.map(Textos.rechazoCasa) ?? error.map(Textos.falloCasa) {
                 // Discreet: the last read (if any) stays below it.
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    EstadoIcono(tono: error == .forbidden ? .bad : .warn, tam: 12)
-                    Text(aviso).meta().fixedSize(horizontal: false, vertical: true)
+                    EstadoIcono(tono: .bad, tam: 12)
+                    Text(aviso).font(Tipo.texto(13, peso: 550)).foregroundStyle(Color.error)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 .accessibilityElement(children: .combine)
             }

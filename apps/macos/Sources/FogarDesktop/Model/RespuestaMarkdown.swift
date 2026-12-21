@@ -97,7 +97,9 @@ enum RespuestaMarkdown {
                 if suelto || dicho.wholeMatch(of: #/\s*#?\d+\s*/#) != nil {
                     a.replaceSubrange(r, with: badge)
                 } else {
-                    a.insert(AttributedString(" ") + badge, at: r.upperBound)
+                    // The space is part of the link: words and badge read as one piece.
+                    let espacio = AttributedString(" ", attributes: a[r].runs.first?.attributes ?? AttributeContainer())
+                    a.insert(espacio + badge, at: r.upperBound)
                 }
             } else if !suelto, let host = link.host?.lowercased(), !nombraAnfitrion(dicho, host) {
                 var h = AttributedString(" (\(host))")
