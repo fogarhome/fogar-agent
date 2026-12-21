@@ -70,6 +70,8 @@ import Testing
         let a = RespuestaMarkdown.texto("[el fallo del micro](\(u))", tarjetas: true)
         #expect(String(a.characters) == "el fallo del micro fogar-agent#9")
         #expect(RespuestaMarkdown.hablado(a) == "el fallo del micro Issue fogar-agent#9")
+        // One piece: the space between the words and the badge is part of the same link.
+        #expect(a.runs.allSatisfy { $0.link == URL(string: u) })
     }
 
     /// Mid-stream (no `tarjetas`) a GitHub link is a plain link: the URL may still be cut.
