@@ -17,7 +17,7 @@ pub use fakes::{
 };
 pub use gateway::{
     EventsHub, FakeGatewayHttp, FakeGatewayLink, FakeStreamBody, GatewayLog, HttpRoutes, HubConfig,
-    MockConfig, MockGateway, MockHttpServer, RouteLog, Scope, StreamStep,
+    Learn, MockConfig, MockGateway, MockHttpServer, RouteLog, Scope, StreamStep,
 };
 
 /// Runs an async contract clause on a fresh current-thread runtime with time and I/O enabled.

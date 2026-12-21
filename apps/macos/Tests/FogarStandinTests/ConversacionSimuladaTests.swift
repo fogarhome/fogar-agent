@@ -285,3 +285,96 @@ import Testing
         #expect(c.vista.listen?.state == .playing)
     }
 }
+
+/// The vocabulary (IPC v10): the four requests answer like the core, and what is learned reaches the
+/// view as one notice that a second event extends.
+@Suite struct VocabularioSimulado {
+    @Test func listarAnadirYBorrar() {
+        var c = ConversacionSimulada()
+        #expect(c.listarVocabulario(.term) == .vocabularyList(WireVocabularyList(kind: .term, entries: [])))
+        guard case .vocabularyAdded(let palabra) = c.anadirPalabra("  main  ") else { Issue.record("not added"); return }
+        #expect(palabra.term == "main" && palabra.kind == .term && !palabra.learned, "trimmed, by hand")
+        // `#expect` wraps its argument in a closure: mutating calls go first, into constants.
+        let otraVez = c.anadirPalabra("main")
+        #expect(otraVez == .vocabularyAdded(palabra), "already there: the same row")
+        guard case .vocabularyAdded(let regla) = c.anadirRegla(from: "mina", to: "main") else { Issue.record("not added"); return }
+        #expect(regla.kind == .rule && regla.from == "mina" && regla.to == "main")
+        let enConflicto = c.anadirRegla(from: "mina", to: "otra")
+        #expect(enConflicto == .vocabularyRefused(WireVocabularyRefused(reason: .conflict)))
+        #expect(c.listarVocabulario(.rule) == .vocabularyList(WireVocabularyList(kind: .rule, entries: [regla])))
+        let borrada = c.borrarVocabulario(.term, id: palabra.id)
+        let yaNoEsta = c.borrarVocabulario(.term, id: palabra.id)
+        #expect(borrada == .vocabularyDeleted)
+        #expect(yaNoEsta == .vocabularyDeleted, "a row already gone is quiet")
+        #expect(c.listarVocabulario(.term) == .vocabularyList(WireVocabularyList(kind: .term, entries: [])))
+        #expect(c.listarVocabulario(.rule) == .vocabularyList(WireVocabularyList(kind: .rule, entries: [regla])), "the other list is untouched")
+    }
+
+    @Test func limitesYRechazos() {
+        var c = ConversacionSimulada()
+        let invalido = WireResponse.vocabularyRefused(WireVocabularyRefused(reason: .invalid))
+        let vacia = c.anadirPalabra("   ")
+        let larga = c.anadirPalabra(String(repeating: "a", count: LimitesConversacion.palabraMaxBytes + 1))
+        let reglaVacia = c.anadirRegla(from: "", to: "x")
+        let reglaLarga = c.anadirRegla(from: "x", to: String(repeating: "a", count: LimitesConversacion.reglaMaxBytes + 1))
+        #expect(vacia == invalido)
+        #expect(larga == invalido)
+        #expect(reglaVacia == invalido)
+        #expect(reglaLarga == invalido)
+        c.listo = false
+        #expect(c.listarVocabulario(.term) == .vocabularyRefused(WireVocabularyRefused(reason: .notReady)))
+        c.listo = true
+        c.soloLectura = true
+        let soloLectura = c.anadirPalabra("main")
+        #expect(soloLectura == .vocabularyRefused(WireVocabularyRefused(reason: .missingScope)))
+        #expect(c.listarVocabulario(.term) == .vocabularyList(WireVocabularyList(kind: .term, entries: [])), "reading is allowed")
+        c.soloLectura = false
+        c.vocabularioRechaza = .unsupported
+        #expect(c.listarVocabulario(.rule) == .vocabularyRefused(WireVocabularyRefused(reason: .unsupported)))
+        let sinSoporte = c.borrarVocabulario(.term, id: 1)
+        #expect(sinSoporte == .vocabularyRefused(WireVocabularyRefused(reason: .unsupported)))
+    }
+
+    @Test func loAprendidoLlegaEnLaVistaYUnSegundoEventoSeUne() {
+        var c = ConversacionSimulada()
+        #expect(c.vista.learned == nil)
+        c.aprender("main")
+        #expect(c.vista.learned?.seq == 1 && c.vista.learned?.entries.count == 1)
+        c.aprender("mina", regla: "main")
+        let aviso = c.vista.learned
+        #expect(aviso?.seq == 2 && aviso?.entries.count == 2, "a later seq carries the earlier entries too")
+        #expect(aviso?.entries.allSatisfy(\.learned) == true)
+        #expect(c.palabras.count == 1 && c.reglas.count == 1, "what is learned is in the lists")
+        c.olvidarAprendido()
+        #expect(c.vista.learned == nil)
+    }
+
+    /// What the gateway already has is not learned again; a row that was undone leaves the notice, so a
+    /// later event does not bring it back (the core's rule), and an empty notice goes.
+    @Test func loDeshechoNoVuelveEnElAviso() {
+        // `#expect` wraps its argument in a closure: mutating calls go first, into constants.
+        var c = ConversacionSimulada()
+        let primera = c.aprender("main")
+        let repetida = c.aprender("main")
+        #expect(primera)
+        #expect(!repetida, "already there: no event")
+        #expect(c.vista.learned?.seq == 1 && c.palabras.count == 1)
+        let main = c.palabras[0]
+        let borrada = c.borrarVocabulario(.term, id: main.id)
+        #expect(borrada == .vocabularyDeleted)
+        #expect(c.vista.learned == nil, "an empty notice goes")
+        let otraVez = c.aprender("main")
+        let regla = c.aprender("mina", regla: "main")
+        let reglaRepetida = c.aprender("mina", regla: "otra")
+        #expect(otraVez, "gone, so it can be learned again")
+        #expect(regla)
+        #expect(!reglaRepetida, "a rule for those words is already there")
+        let nueva = c.palabras[0]
+        let borradaNueva = c.borrarVocabulario(.term, id: nueva.id)
+        #expect(borradaNueva == .vocabularyDeleted)
+        #expect(c.vista.learned?.entries.map(\.kind) == [.rule], "only the rule is left in the notice")
+        let otra = c.aprender("otra")
+        #expect(otra)
+        #expect(c.vista.learned?.entries.count == 2 && c.vista.learned?.entries.contains(nueva) == false)
+    }
+}

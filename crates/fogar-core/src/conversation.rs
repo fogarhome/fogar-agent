@@ -406,11 +406,13 @@ fn conv_of(ev: &Event) -> Option<&str> {
         Event::TurnStep(s) => s.conversation.as_deref(),
         Event::Error(e) => e.conversation.as_deref(),
         Event::TurnEnd(t) => t.conversation.as_deref(),
-        // Approvals never reach the store: the engine takes them first (PR 2).
+        // Approvals never reach the store: the engine takes them first (PR 2); neither does what
+        // the gateway learned of the vocabulary.
         Event::Ready { .. }
         | Event::Resync
         | Event::ToolCall
         | Event::Audio
+        | Event::VocabularyLearned(_)
         | Event::ApprovalRequested(_)
         | Event::ApprovalResolved(_)
         | Event::Unknown => None,
@@ -1629,6 +1631,50 @@ pub fn partial(v: &mut ConversationView, text: &str) -> bool {
 pub fn draft(v: &mut ConversationView, text: &str) -> bool {
     let text = cut(text, fogar_ports::ipc::SEND_TEXT_MAX_BYTES);
     set(&mut v.draft, Some(text.to_owned()))
+}
+
+/// What the gateway just learned (`vocabulary_learned`): the view carries it. A notice still in
+/// the view takes the new entries after its own (the newest
+/// `VOCABULARY_LEARNED_MAX` stay), so two events within one push interval lose nothing.
+pub fn learned(
+    v: &mut ConversationView,
+    seq: u64,
+    entries: Vec<fogar_ports::ipc::VocabularyEntry>,
+) -> bool {
+    let mut all = v.learned.take().map_or_else(Vec::new, |l| l.entries);
+    all.extend(entries);
+    let over = all
+        .len()
+        .saturating_sub(fogar_ports::ipc::VOCABULARY_LEARNED_MAX);
+    all.drain(..over);
+    set(
+        &mut v.learned,
+        Some(Box::new(fogar_ports::ipc::LearnedView::new(seq, all))),
+    )
+}
+
+/// The person deleted a row (or it was already gone): the notice no longer holds it, so a later
+/// event that joins the notice cannot bring it back; an empty notice goes.
+pub fn forget_learned(
+    v: &mut ConversationView,
+    kind: fogar_ports::ipc::VocabularyKind,
+    id: u64,
+) -> bool {
+    let Some(l) = v.learned.as_mut() else {
+        return false;
+    };
+    let before = l.entries.len();
+    l.entries.retain(|e| (e.kind(), e.id()) != (kind, id));
+    if l.entries.is_empty() {
+        v.learned = None;
+        return true;
+    }
+    l.entries.len() != before
+}
+
+/// The notice goes (it was shown long enough, or the account changed).
+pub fn clear_learned(v: &mut ConversationView) -> bool {
+    set(&mut v.learned, None)
 }
 
 /// The take ended: no live line; `notice` says why when it was cut automatically.

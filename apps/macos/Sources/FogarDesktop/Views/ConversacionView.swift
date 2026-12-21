@@ -493,6 +493,7 @@ private struct Composicion: View {
         VStack(alignment: .leading, spacing: 10) {
             PermisosDeLaConversacion()
             Pendientes()
+            AvisoAprendido()
             if let linea = lineaArriba {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     EstadoIcono(tono: linea.tono, tam: 12)

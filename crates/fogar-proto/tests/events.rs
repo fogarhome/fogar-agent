@@ -410,17 +410,31 @@ fn post_message_shape() {
     let p = PostMessage {
         text: Cow::Borrowed("hola"),
         interrupt: None,
+        dictation_id: None,
     };
     assert_eq!(serde_json::to_string(&p).unwrap(), r#"{"text":"hola"}"#);
     assert!(!format!("{p:?}").contains("hola"));
     let p = PostMessage {
         text: Cow::Borrowed("ya"),
         interrupt: Some(true),
+        dictation_id: None,
     };
     assert_eq!(
         serde_json::to_string(&p).unwrap(),
         r#"{"text":"ya","interrupt":true}"#
     );
+    // G2: the id of the dictation the text came from goes only when there is one, and never
+    // shows in `Debug`.
+    let p = PostMessage {
+        text: Cow::Borrowed("hola"),
+        interrupt: None,
+        dictation_id: Some(Cow::Borrowed("d-sentinel-9")),
+    };
+    assert_eq!(
+        serde_json::to_string(&p).unwrap(),
+        r#"{"text":"hola","dictation_id":"d-sentinel-9"}"#
+    );
+    assert!(!format!("{p:?}").contains("sentinel"));
     let a: Accepted = serde_json::from_str(r#"{"message_id":"run-9","x":1}"#).unwrap();
     assert_eq!(a.message_id, "run-9");
 }
@@ -436,14 +450,6 @@ fn cancel_turn_shape() {
     assert!(CancelTurn::new("").is_none());
     assert!(CancelTurn::new(&"ñ".repeat(CANCEL_TURN_ID_MAX)).is_some());
     assert!(CancelTurn::new(&"a".repeat(CANCEL_TURN_ID_MAX + 1)).is_none());
-}
-
-#[test]
-fn gateway_5_17_extras_are_ignored() {
-    // 5.17 `vocabulary_learned` (§16 example, gateway spec v5.17.0): not shown by this client, and
-    // it must not break the stream.
-    let data = r#"{"type":"vocabulary_learned","learned":[{"kind":"term","id":7,"term":"main"},{"kind":"rule","id":9,"from":"mina","to":"main"}],"retired":["r12"]}"#;
-    assert_eq!(decode_event(data), Event::Unknown);
 }
 
 #[test]
