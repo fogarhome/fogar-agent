@@ -191,7 +191,7 @@ private struct Hilo: View {
     /// Changes whenever the last entry grows (a token, a progress step, its end, a state).
     private func firma(_ e: [WireEntry]) -> String {
         switch e.last {
-        case .turn(let u)?: "\(u.turn_id).\(u.reply.utf8.count).\(u.progress?.rawValue ?? "").\(u.outcome?.rawValue ?? "")"
+        case .turn(let u)?: "\(u.turn_id).\(u.reply.utf8.count).\(u.steps.count).\(u.progress?.rawValue ?? "").\(u.outcome?.rawValue ?? "")"
         case .message(let m)?: "\(m.id).\(m.state.rawValue)"
         case nil: ""
         }
@@ -389,9 +389,13 @@ private struct TurnoVista: View {
                 .accessibilityElement(children: .combine)
             }
             VStack(alignment: .leading, spacing: 10) {
-                if !turno.reply.isEmpty {
+                // The reply cut where its steps fold in (v13); by position: pieces have no id.
+                ForEach(Array(Pasos.piezas(turno.reply, turno.steps).enumerated()), id: \.offset) { _, pieza in
+                    switch pieza {
+                    case .pasos(let p): PasosTurno(turno: turno, pasos: p)
+                    case .texto(let reply):
                     // Markdown read, never trusted: plain text when it does not parse, web links only.
-                    let md = RespuestaMarkdown.texto(turno.reply)
+                    let md = RespuestaMarkdown.texto(reply)
                     Text(md)
                         .font(Tipo.texto(16))
                         .foregroundStyle(Color.hueso)
@@ -399,6 +403,7 @@ private struct TurnoVista: View {
                         .textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .accessibilityLabel("Fogar: \(String(md.characters))")
+                    }
                 }
                 if escuchar {
                     BotonEscuchar(turno: turno, estado: escucha)
