@@ -1,5 +1,16 @@
 # Changelog
 
+## [1.10.0](https://github.com/fogarhome/fogar-agent/compare/v1.9.0...v1.10.0) (2026-12-21)
+
+### Features
+
+* **core:** S10 · dictado en todo el sistema, el núcleo (IPC v14) ([#101](https://github.com/fogarhome/fogar-agent/issues/101)) ([26d208c](https://github.com/fogarhome/fogar-agent/commit/26d208cb993b40bfb1ba45feae75e3f28c4510b7))
+* **core:** S10 dictation from any app: system takes, auto end, level (IPC v14) ([7784000](https://github.com/fogarhome/fogar-agent/commit/77840003f3622d500100fcc125e9e7b0fb0e4c43))
+
+### Bug Fixes
+
+* **core:** S10 core review: silence measured in audio, discard while transcribing ([affb983](https://github.com/fogarhome/fogar-agent/commit/affb983fa42b62524ada00dcd06b7740d95f50e4))
+
 ## [1.9.0](https://github.com/fogarhome/fogar-agent/compare/v1.8.0...v1.9.0) (2026-12-21)
 
 ### Features
