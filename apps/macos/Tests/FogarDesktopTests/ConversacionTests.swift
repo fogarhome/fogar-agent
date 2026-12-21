@@ -20,11 +20,11 @@ nonisolated func vista(_ turns: [WireTurn] = [], entradas: [WireEntry] = [], id:
                        mic: WireMic = .granted, transcriber: WireService = .up, notice: WireNotice? = nil,
                        soloLectura: Bool = false, agentes: [String] = [], porDefecto: String? = nil,
                        avisos: Bool? = nil, masAntiguos: Bool = false, desde: String? = nil,
-                       escucha: WireListenView? = nil) -> WireConversation {
+                       escucha: WireListenView? = nil, aprendido: WireLearned? = nil) -> WireConversation {
     WireConversation(id: id, activity: activity, live: live, draft: draft, entries: entradas + turns.map { .turn($0) },
                      mic: mic, transcriber: transcriber, notice: notice, read_only: soloLectura,
                      agents: agentes, default_agent: porDefecto, notify_device: avisos, has_older: masAntiguos,
-                     older_from: desde, listen: escucha)
+                     older_from: desde, listen: escucha, learned: aprendido)
 
 }
 

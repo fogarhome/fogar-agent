@@ -136,6 +136,18 @@ pub enum HttpCall {
     /// `GET /system/state` (the home's live state; the gateway asks `home:read`). CERTAIN
     /// (gateway `api/system_routes.py`, 5.x)
     SystemState,
+    /// `GET /me/vocabulary`: the person's own words. CERTAIN (gateway `vocabulary_routes.py`, G1)
+    ListTerms,
+    /// `POST /me/vocabulary {"term"}`.
+    AddTerm,
+    /// `DELETE /me/vocabulary/{id}`: `id` is a row id of the list, never text.
+    DeleteTerm { id: u64 },
+    /// `GET /me/vocabulary/replacements`: the person's own rules.
+    ListRules,
+    /// `POST /me/vocabulary/replacements {"from", "to"}`.
+    AddRule,
+    /// `DELETE /me/vocabulary/replacements/{id}`.
+    DeleteRule { id: u64 },
     /// `GET /approvals`: every pending approval the caller sees, oldest first, ≤ 64. CERTAIN
     /// (gateway 5.16, §20; older gateways answer 404)
     ListApprovals,
@@ -159,16 +171,20 @@ impl HttpCall {
             | GetMessages { .. }
             | Events { .. }
             | SystemState
+            | ListTerms
+            | ListRules
             | ListApprovals
             | ConversationApprovals { .. } => "GET",
             UpdateMe => "PATCH",
-            Withdraw { .. } => "DELETE",
+            Withdraw { .. } | DeleteTerm { .. } | DeleteRule { .. } => "DELETE",
             Login
             | Logout
             | CreateConversation
             | PostMessage { .. }
             | Cancel { .. }
             | Speech { .. }
+            | AddTerm
+            | AddRule
             | AnswerApproval { .. } => "POST",
         }
     }
@@ -215,6 +231,10 @@ impl HttpCall {
                 message.as_str()
             ),
             SystemState => "/system/state".into(),
+            ListTerms | AddTerm => "/me/vocabulary".into(),
+            DeleteTerm { id } => format!("/me/vocabulary/{id}"),
+            ListRules | AddRule => "/me/vocabulary/replacements".into(),
+            DeleteRule { id } => format!("/me/vocabulary/replacements/{id}"),
             ListApprovals => "/approvals".into(),
             ConversationApprovals { id } => format!("/conversations/{}/approvals", id.as_str()),
             AnswerApproval { id } => format!("/approvals/{}", id.as_str()),
@@ -228,6 +248,8 @@ impl HttpCall {
             | ListAgents
             | GetConversation { .. }
             | GetMessages { .. }
+            | ListTerms
+            | ListRules
             | ListApprovals
             | ConversationApprovals { .. } => MAX_LIST_BODY_BYTES,
             SystemState => SYSTEM_STATE_MAX_BODY_BYTES,
@@ -587,6 +609,36 @@ mod tests {
                 true,
             ),
             (HttpCall::SystemState, "GET", "/system/state", true, false),
+            (HttpCall::ListTerms, "GET", "/me/vocabulary", true, false),
+            (HttpCall::AddTerm, "POST", "/me/vocabulary", true, false),
+            (
+                HttpCall::DeleteTerm { id: 7 },
+                "DELETE",
+                "/me/vocabulary/7",
+                true,
+                false,
+            ),
+            (
+                HttpCall::ListRules,
+                "GET",
+                "/me/vocabulary/replacements",
+                true,
+                false,
+            ),
+            (
+                HttpCall::AddRule,
+                "POST",
+                "/me/vocabulary/replacements",
+                true,
+                false,
+            ),
+            (
+                HttpCall::DeleteRule { id: 9 },
+                "DELETE",
+                "/me/vocabulary/replacements/9",
+                true,
+                false,
+            ),
             (HttpCall::ListApprovals, "GET", "/approvals", true, false),
             (
                 HttpCall::ConversationApprovals { id: id() },
@@ -619,6 +671,8 @@ mod tests {
                 | HttpCall::ListAgents
                 | HttpCall::GetConversation { .. }
                 | HttpCall::GetMessages { .. }
+                | HttpCall::ListTerms
+                | HttpCall::ListRules
                 | HttpCall::ListApprovals
                 | HttpCall::ConversationApprovals { .. } => MAX_LIST_BODY_BYTES,
                 HttpCall::SystemState => SYSTEM_STATE_MAX_BODY_BYTES,

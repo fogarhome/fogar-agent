@@ -1,5 +1,68 @@
 fogar-agent — progress log (honest status; update at the end of every agent session)
 ================================================================================
+2026-12-21  Vocabulary A1 moves to IPC v12 (merge of main with S10's v11, branch chore/merge-main-a1)
+------------------------------------------------------------------------------------------
+main brought the dictation contract as IPC v11 (#94); the vocabulary becomes v12 on top of it.
+Conflicts resolved as a union (ports IPC_VERSION doc + CAPTURE_LEVEL_HZ, host and agentd imports,
+WireExtras doc, stand-in's same-signer list); vocabulary comments, goldens (`v12_requests`),
+features.json and `ipcVersion` say 12; Wire.swift regenerated (typeshare 1.13.4, --check clean).
+Two vocabulary tests got the v11 `CaptureStart { mode: Hold, then }` fields.
+Gates on green-house: all PASS except cargo deny / cargo audit / miri NOT RUN (not installed).
+Mac: swift build, swift test (197 tests, 34 suites) pass.
+
+2026-12-16  S5 A1 vocabulary, Swift app (branch feat/vocabulary-a1-app, stacked on PR #85)
+------------------------------------------------------------------------------------------
+Done: `Vocabulario` model (Model/Vocabulario.swift, copy in TextosVocabulario.swift) and views
+(Views/VocabularioView.swift): the grouped «Aprendido · Deshacer» notice over the box (each `seq`
+once, «Deshecho» 3 s, refusal keeps it and says why, first one ever explains itself with a link to
+Ajustes → Mi vocabulario) and the «Mi vocabulario» block in Ajustes (words, rules «oído → escrito»,
+«aprendida», delete, add by hand, loading/empty/error, one sentence per refusal reason). Requests
+go on `pedirAparte` (own connection, one at a time). Stand-in answers the four requests; stdin
+`aprende …` and `vocabulario <motivo>`. Tests: FogarDesktopTests/VocabularioTests.swift,
+FogarStandinTests VocabularioSimulado. No «Aprender de mis correcciones» switch existed (D-A7).
+Decisions: one model for the notice and the list (same connection, same refusal copy); the notice
+is hidden by equality with the last closed `seq` (shortcut: see Vocabulario.descartada); the link
+is a link-style button, not an inline Markdown link (no OpenURLAction needed).
+Review round 1 (2026-12-17): the core drops an undone row from the live learned notice (and the
+notice when empty: `conversation::forget_learned`, test an_undone_row_does_not_come_back_in_a_merged_notice),
+so the app keeps the notice it undoes in `Vocabulario.retenida` for «Deshecho»; a learned event
+reloads Ajustes quietly (`cargar(limpiando: false)`: state and rows stay, both lists swap when both
+answered, forms keep their text) and a read asked mid-read runs after it (`otraVez`); rows go out of
+the lists one by one as they are deleted; new rows go last (the gateway lists by id); a refused
+delete is shown under its list and announced; `descartada` is forgotten when the view holds no notice;
+copy for notReady / tooManyWrites; the stand-in forgets undone rows and does not learn a word twice.
+NOT verified: no Mac and no Swift toolchain on the host that wrote this: NOTHING of it was
+compiled or run. Only the CI `macos` job can say it builds and its tests pass; nobody has seen the
+screens (VoiceOver, Reduce Motion, keyboard) on a Mac. Rust gates: green after round 1 (core touched).
+
+2026-12-16  S5 A1 vocabulary, Rust core (branch feat/vocabulary-a1-core, IPC v10, PR #85)
+------------------------------------------------------------------------------------------
+Spec: FGA Tarea 2026-12-15 (gateway G1/G2: the gateway pairs a dictation with the message and
+learns by itself; the client only sends `dictation_id` back and shows/undoes what was learned).
+Done: fogar-proto (`Transcription.dictation_id`, `vocabulary_learned`, `/me/vocabulary` bodies and
+rows: bounded, tolerant, Debug sizes only), fogar-ports (6 HttpCall variants; IPC v10: list/add/
+delete requests and answers, `ConversationView::learned`), fogar-testkit (fake gateway: ids in
+finals, `dictation_id` on POST messages, `vocabulary_learned`, `/me/vocabulary*` with 404/403/429/
+409/422), fogar-host wire + goldens, fogar-core (id kept in memory with its text, sent once, cleared
+by a new take / sign-out / another account / 10 min; learned notice in the view; vocabulary calls
+through the REST writes), fuzz seeds + a `vocabulary_rows` target, agentd E2E against the mock.
+Decisions: the id waits in `State` (not in the view); `POST /conversations` refuses unknown
+fields so a new conversation's first message carries none; a take's id is the LAST final's and
+dies with a conversation switch; the learned notice takes new entries while it is up (newest 20
+stay, 30 s restart) and leaves the view after 30 s (an app that connects later never shows an old
+one); `retired` is not carried (IPC v10 unreleased); vocabulary writes share the REST write cap,
+list reads do not (one at a time); CHANGELOG.md is written by release-please from the commits.
+Review round 1 (code + security): spoofing() widened (fillers, selectors, tags), error codes read
+the same in classify_http and vocabulary::answer, mock fidelity at the cap (see the testkit).
+A typed text that merely follows a draft carries its id too: equivalent to the gateway's
+same-device pairing.
+Gates: see the PR (scripts/gates.sh output pasted there).
+Wire.swift is regenerated (typeshare-cli 1.13.4) and `ipcVersion` is 10; the app compiles against
+them by construction but was not built here (macOS CI runs `gen-wire.sh --check` and swift test).
+NOT done / not verified: the Swift app screens (notice «Aprendido · Deshacer», «Mi vocabulario»),
+the real gateway (PR #571 not in main: GATEWAY_REF and the mock's spec pin stay at v5.13.1),
+the 429 Retry-After (the HTTP port returns no headers), anything on the M2.
+
 2026-12-14  Mock and E2E pinned to gateway v5.13.1
 -----------------------------------------------
 The daily real-gateway E2E was red since 2026-12-07 only on spec_pin (drift from v5.4.0). Drift

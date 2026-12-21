@@ -49,3 +49,8 @@ fn sse_reader() {
 fn decode_event() {
     run("decode_event", fogar_fuzz::decode_event);
 }
+
+#[test]
+fn vocabulary_rows() {
+    run("vocabulary_rows", fogar_fuzz::vocabulary_rows);
+}

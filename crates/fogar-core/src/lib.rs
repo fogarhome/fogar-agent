@@ -31,6 +31,7 @@ mod listen;
 mod playback;
 mod steps;
 mod time;
+mod vocabulary;
 
 pub use account::AccountRecord;
 pub use agent::{Agent, AgentPorts, HealthProbe, NoHttp, NoIpc, NoTailnet, ShutdownReport};
