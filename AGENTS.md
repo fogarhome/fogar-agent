@@ -30,6 +30,8 @@ there. This repo's own skills are edited in `.claude/skills/` and mirrored to `.
 - **Rust: unsafe, async, FFI, parsing untrusted input** → rust-review; cargo-fuzz for parsers and protocol code
 - **Writing or reviewing Swift / SwiftUI** → write-swift while writing; swiftui-expert-skill or swiftui-pro for review; swift-concurrency-expert; swiftui-performance-audit
 - **Any code change (always on)** → Ponytail rules below: smallest complete change; ponytail-review on diffs, ponytail-audit / ponytail-debt for bloat
+- **Writing anything in the repo (always on)** → English rule below: docs, comments, logs, errors, commits, PRs and issues in English; only i18n translations stay in other languages
+- **Designing a new UI piece or a visible change to one** → design-flow: diverge into real prototypes, critique with fixed lenses, the human chooses in a review room, then distil and build
 - **Building or reshaping UI** → impeccable (shape → craft → polish) with no-ui-slop; uxkin-research for real-app references; learn-taste to capture what the user likes
 - **macOS app UI** → apple-design + macos-design-guidelines
 - **Motion, transitions, gestures** → emil-design-eng for principles; animate / choreograph to build; review-animations and animation-performance to check; remove-animations for reduced motion
@@ -56,6 +58,7 @@ and have them challenge each other's findings before reporting.
 | `cargo-fuzz` | shared | Sets up and runs cargo-fuzz, the standard fuzzing tool for Cargo-based Rust projects. Covers cargo fuzz init, the nightly toolchain requirement, fuzz_target! harnesses, Arbitrary-derived structured inputs, sanitizer… |
 | `choreograph` | shared | Coordinate several elements that animate together — decide what moves, in what order, how much they overlap, and what stays still — so a group reads as one intentional motion instead of a pile of separate animations.… |
 | `code-review` | shared | Review code changes for security, performance, and correctness. Trigger with a PR URL or diff, "review this before I merge", "is this code safe?", or when checking a change for N+1 queries, injection risks, missing… |
+| `design-flow` | shared | The one flow for designing any Fogar interface (web panel, TV, Mac, phone), for a new piece or a visible change to an existing one. Diverge into real prototypes, critique them with fixed lenses (taste and anti-AI… |
 | `differential-review` | shared | Performs security-focused differential review of code changes. Adapts analysis depth to codebase size, uses git blame for context, calculates blast radius by counting callers, checks test coverage of modified code,… |
 | `emil-design-eng` | shared | Emil Kowalski's design-engineering philosophy for UI polish, component design, animation decisions, and the invisible details that make software feel great. Use when building or reviewing a UI component's… |
 | `entry-point-analyzer` | shared | Analyzes smart contract codebases to identify state-changing entry points for security auditing. Detects externally callable functions that modify state, categorizes them by access level (public, admin,… |
@@ -137,4 +140,14 @@ Take the first option that fully works:
 - A shortcut with a known limit gets a code comment in this form: `shortcut: <the limit>, <when to upgrade>`.
 
 Never cut: validation at trust boundaries, error handling that prevents data loss, security, accessibility, the calibration real hardware needs, anything the user asked for.
+
+### English only
+
+Everything written in a fogarhome repository is in English:
+
+- README, `docs/`, CHANGELOG, AGENTS.md / CLAUDE.md and any other documentation.
+- Code comments, docstrings, log messages and error messages.
+- Commit messages, branch names, pull request and issue titles and bodies, review comments.
+
+The only exception is end-user text that goes through translation (i18n): the source strings are English and other languages, such as `translations/es.json` or the `es` locale of a website, stay as translations. When you touch existing text in another language, write the new or changed part in English.
 <!-- END:fogar-skills -->
