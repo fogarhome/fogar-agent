@@ -60,7 +60,7 @@ async fn ask(c: &mut FakeIpcClient, req: IpcRequest) -> IpcResponse {
         tx(c, &req).await;
         loop {
             match c.next().await {
-                Some(IpcResponse::Conversation(_)) => {}
+                Some(IpcResponse::Conversation(_) | IpcResponse::CaptureLevel(_)) => {}
                 Some(r) => return r,
                 None => panic!("connection closed"),
             }
@@ -78,7 +78,7 @@ async fn until(
         loop {
             match sub.next().await {
                 Some(IpcResponse::Conversation(v)) if pred(&v) => return v,
-                Some(IpcResponse::Conversation(_)) => {}
+                Some(IpcResponse::Conversation(_) | IpcResponse::CaptureLevel(_)) => {}
                 other => panic!("{other:?}"),
             }
         }
@@ -824,6 +824,7 @@ async fn the_recording_view_is_published_before_capture_started() {
                     assert_eq!(v.activity, UserActivity::Recording);
                     pushes += 1;
                 }
+                IpcResponse::CaptureLevel(_) => {}
                 other => panic!("{other:?}"),
             }
         }
@@ -938,79 +939,497 @@ async fn signing_out_or_stopping_while_transcribing_closes_the_dictation() {
     }
 }
 
-/// IPC v11 contract step (S10 PR 1): the engine has no `Deliver`, `Auto` or `HandsFree` yet, so
-/// such takes are refused before the microphone opens, and a `Deliver` end never reaches the
-/// chat or the draft.
+// ---- S10: system takes, modes and the level (spec «FGA Spec S10», R1-R9) ------------------
+
+fn start(mode: CaptureMode, then: CaptureThen) -> IpcRequest {
+    IpcRequest::CaptureStart {
+        gesture: CaptureGesture::Hold,
+        mode,
+        then,
+    }
+}
+
+/// Everything pushed to `c` while `f` runs and `after` more.
+async fn heard<T>(
+    c: &mut FakeIpcClient,
+    after: Duration,
+    f: impl Future<Output = T>,
+) -> (Vec<IpcResponse>, T) {
+    let mut got = Vec::new();
+    let f = async {
+        let r = f.await;
+        tokio::time::sleep(after).await;
+        r
+    };
+    tokio::pin!(f);
+    loop {
+        tokio::select! {
+            biased;
+            r = c.next() => match r {
+                Some(r) => got.push(r),
+                None => return (got, f.await),
+            },
+            r = &mut f => return (got, r),
+        }
+    }
+}
+
+/// Silence for `ms` milliseconds (the device keeps delivering quiet chunks).
+async fn hush(rig: &Rig, ms: u64) {
+    for _ in 0..ms / 20 {
+        rig.mic.push_all(tone_chunks(1, 0.0));
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// The takes' `Dictated`s in `got`, as `(text, partial)`.
+fn dictated(got: &[IpcResponse]) -> Vec<(&str, bool)> {
+    got.iter()
+        .filter_map(|r| match r {
+            IpcResponse::Dictated(d) => Some((d.text.as_str(), d.partial)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn levels(got: &[IpcResponse]) -> usize {
+    got.iter()
+        .filter(|r| matches!(r, IpcResponse::CaptureLevel(_)))
+        .count()
+}
+
+fn place(got: &[IpcResponse], pred: impl Fn(&IpcResponse) -> bool) -> usize {
+    got.iter().position(pred).unwrap()
+}
+
+fn shows(r: &IpcResponse, a: UserActivity) -> bool {
+    matches!(r, IpcResponse::Conversation(v) if v.activity == a)
+}
+
+/// R2, R3, R5, R7: the words and the level reach only the connection that dictates, once and
+/// before the view leaves the take; the chat (its draft included) never notices.
 #[tokio::test(start_paused = true)]
-async fn v11_takes_wait_for_the_core_and_deliver_never_reaches_the_chat() {
+async fn a_system_take_answers_its_owner_only_and_leaves_the_chat_alone() {
+    let mut rig = rig_with(MockConfig {
+        partial_every_frames: Some(5),
+        ..MockConfig::default()
+    })
+    .start();
+    wait_ready(&mut rig.health).await;
+    let (mut chat, _) = subscribe(&rig).await;
+    // A draft waits in the chat's box.
+    start_take(&mut chat).await;
+    speak(&rig, 500).await;
+    ask(&mut chat, end(CaptureThen::Review)).await;
+    until(&mut chat, |v| v.draft.is_some()).await;
+
+    let (mut app, _) = subscribe(&rig).await;
+    let take = async {
+        assert_eq!(
+            ask(&mut app, start(CaptureMode::Hold, CaptureThen::Deliver)).await,
+            IpcResponse::CaptureStarted
+        );
+        // A voice that moves: an unchanged level is not pushed again.
+        let voice = async {
+            for i in 1..=50u8 {
+                rig.mic.push_all(tone_chunks(1, f32::from(i) / 100.0));
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        };
+        let (got, ()) = heard(&mut app, Duration::ZERO, voice).await;
+        assert!((5..=15).contains(&levels(&got)), "{}", levels(&got));
+        assert_eq!(dictated(&got), []);
+        // A last loud chunk right before the end: its level must not follow the closed mic.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        rig.mic.push_all(tone_chunks(1, 1.0));
+        tx(&mut app, &end(CaptureThen::Deliver)).await;
+        heard(&mut app, Duration::from_secs(20), async {}).await.0
+    };
+    let (seen, mine) = heard(&mut chat, Duration::ZERO, take).await;
+
+    assert_eq!(dictated(&mine), [("pon la serie", false)]);
+    let ended = place(&mine, |r| *r == IpcResponse::CaptureEnded);
+    assert_eq!(
+        levels(&mine[ended..]),
+        0,
+        "no level once the microphone closed"
+    );
+    assert!(
+        place(&mine, |r| matches!(r, IpcResponse::Dictated(_)))
+            < place(&mine, |r| shows(r, UserActivity::Idle)),
+        "{mine:?}"
+    );
+    assert!(seen.iter().any(|r| shows(r, UserActivity::Recording)));
+    for r in seen.iter().chain(&mine) {
+        match r {
+            IpcResponse::Conversation(v) => {
+                assert_eq!(v.live, "");
+                assert_eq!(v.draft.as_deref(), Some("pon la serie"), "the chat's own");
+                assert_eq!(v.notice, None);
+                assert!(v.entries.is_empty());
+            }
+            _ => assert!(!seen.contains(r), "{r:?}"),
+        }
+    }
+    assert!(posted(&rig).is_empty());
+    no_dictation_left(&rig).await;
+    assert!(rig.agent.shutdown(Duration::from_secs(5)).await.clean);
+}
+
+/// `Auto` ends by itself, as the person's own end, `silence_ms` after the last voice; with
+/// `Send` it sends (Sito, 2026-12-17).
+#[tokio::test(start_paused = true)]
+async fn auto_ends_on_silence_as_the_persons_own_end() {
     let mut rig = rig_with(MockConfig::default()).start();
     wait_ready(&mut rig.health).await;
-    let (mut sub, _) = subscribe(&rig).await;
-    for (mode, then) in [
-        (CaptureMode::Auto { silence_ms: 1500 }, CaptureThen::Deliver),
-        (CaptureMode::HandsFree, CaptureThen::Review),
-        (CaptureMode::Hold, CaptureThen::Deliver),
-    ] {
-        let start = IpcRequest::CaptureStart {
-            gesture: CaptureGesture::Hold,
-            mode,
-            then,
-        };
-        assert!(
-            matches!(ask(&mut sub, start).await, IpcResponse::Refused { .. }),
-            "{mode:?} {then:?}"
+    let (mut app, _) = subscribe(&rig).await;
+    let auto = CaptureMode::Auto { silence_ms: 1500 };
+    for then in [CaptureThen::Deliver, CaptureThen::Send] {
+        assert_eq!(
+            ask(&mut app, start(auto, then)).await,
+            IpcResponse::CaptureStarted
         );
+        // Not before the person says something: the key's click is no voice.
+        let (_, ()) = heard(&mut app, Duration::ZERO, speak(&rig, 40)).await;
+        let (_, ()) = heard(&mut app, Duration::ZERO, hush(&rig, 2000)).await;
+        assert!(rig.mic.is_open());
+        let (_, ()) = heard(&mut app, Duration::ZERO, speak(&rig, 600)).await;
+        let (_, ()) = heard(&mut app, Duration::ZERO, hush(&rig, 1300)).await;
+        assert!(
+            rig.mic.is_open(),
+            "{then:?}: a pause shorter than its silence"
+        );
+        let (got, ()) = heard(&mut app, Duration::from_secs(5), hush(&rig, 300)).await;
+        assert!(!rig.mic.is_open(), "{then:?}");
+        for r in &got {
+            assert!(!matches!(r, IpcResponse::Conversation(v) if v.notice.is_some()));
+        }
+        if then == CaptureThen::Deliver {
+            assert_eq!(dictated(&got), [("pon la serie", false)]);
+            assert!(posted(&rig).is_empty());
+        } else {
+            assert_eq!(dictated(&got), []);
+            assert_eq!(posted(&rig), ["pon la serie"]);
+        }
+        no_dictation_left(&rig).await;
     }
-    assert_eq!(rig.mic.opens(), 0);
-    assert!(matches!(
-        ask(
-            &mut sub,
-            IpcRequest::SetCaptureMode {
-                mode: CaptureMode::Hold
-            }
-        )
-        .await,
-        IpcResponse::Refused { .. }
-    ));
+    assert!(rig.agent.shutdown(Duration::from_secs(5)).await.clean);
+}
 
-    start_take(&mut sub).await;
+/// R6, R8: the 5 s cut still ends every mode; a cut never sends, and it marks the words partial.
+#[tokio::test(start_paused = true)]
+async fn the_cuts_still_end_every_mode_and_never_send() {
+    let mut rig = rig_with(MockConfig::default()).start();
+    wait_ready(&mut rig.health).await;
+    let (mut app, _) = subscribe(&rig).await;
+    for (mode, then) in [
+        (CaptureMode::HandsFree, CaptureThen::Deliver),
+        (CaptureMode::Auto { silence_ms: 1000 }, CaptureThen::Deliver),
+        (CaptureMode::HandsFree, CaptureThen::Send),
+    ] {
+        assert_eq!(
+            ask(&mut app, start(mode, then)).await,
+            IpcResponse::CaptureStarted
+        );
+        let (got, ()) = heard(&mut app, Duration::from_secs(20), hush(&rig, 5500)).await;
+        assert!(!rig.mic.is_open(), "{mode:?}");
+        if then == CaptureThen::Deliver {
+            assert_eq!(dictated(&got), [("pon la serie", true)], "{mode:?}");
+        } else {
+            assert_eq!(dictated(&got), []);
+            let v = rig.health.conversation();
+            assert_eq!(v.draft.as_deref(), Some("pon la serie"));
+        }
+        no_dictation_left(&rig).await;
+    }
+    assert!(posted(&rig).is_empty());
+    assert_eq!(rig.health.snapshot().stats.captures_silence_cut, 3);
+    assert!(rig.agent.shutdown(Duration::from_secs(5)).await.clean);
+}
+
+/// R1: `SetCaptureMode` changes the owner's open take and never opens one.
+#[tokio::test(start_paused = true)]
+async fn the_mode_changes_only_on_the_owners_open_take() {
+    let mut rig = rig_with(MockConfig::default()).start();
+    wait_ready(&mut rig.health).await;
+    let (mut app, _) = subscribe(&rig).await;
+    let (mut other, _) = subscribe(&rig).await;
+    let set = |mode| IpcRequest::SetCaptureMode { mode };
+    let auto = CaptureMode::Auto { silence_ms: 1000 };
+    let refused = |r| matches!(r, IpcResponse::Refused { .. });
+    assert!(refused(ask(&mut app, set(auto)).await));
+    assert_eq!(rig.mic.opens(), 0);
+
+    ask(&mut app, start(CaptureMode::Hold, CaptureThen::Deliver)).await;
+    assert!(refused(ask(&mut other, set(auto)).await));
+    let (_, ()) = heard(&mut app, Duration::ZERO, speak(&rig, 200)).await;
+    assert_eq!(ask(&mut app, set(auto)).await, IpcResponse::CaptureModeSet);
     assert_eq!(
-        ask(
-            &mut sub,
-            IpcRequest::SetCaptureMode {
-                mode: CaptureMode::Hold
-            }
-        )
-        .await,
+        ask(&mut app, set(CaptureMode::HandsFree)).await,
         IpcResponse::CaptureModeSet
     );
-    assert!(matches!(
-        ask(
-            &mut sub,
-            IpcRequest::SetCaptureMode {
-                mode: CaptureMode::HandsFree
+    let (_, ()) = heard(&mut app, Duration::ZERO, hush(&rig, 2000)).await;
+    assert!(rig.mic.is_open(), "hands free: a pause does not end it");
+    assert_eq!(ask(&mut app, set(auto)).await, IpcResponse::CaptureModeSet);
+    let (got, ()) = heard(&mut app, Duration::from_secs(5), hush(&rig, 100)).await;
+    assert_eq!(dictated(&got), [("pon la serie", false)]);
+    assert!(refused(ask(&mut app, set(auto)).await), "the take is over");
+    assert_eq!(rig.mic.opens(), 1);
+    assert!(rig.agent.shutdown(Duration::from_secs(5)).await.clean);
+}
+
+/// R5: one `Dictated`, and only one, for the ends that leave no words.
+#[tokio::test(start_paused = true)]
+async fn every_end_without_words_answers_once() {
+    for case in ["short", "discard", "link", "failed", "stop"] {
+        let mut b = rig_with(MockConfig::default());
+        b.cfg.capture_silence_cut = Duration::from_secs(600);
+        let mut rig = b.start();
+        wait_ready(&mut rig.health).await;
+        let (mut app, _) = subscribe(&rig).await;
+        ask(&mut app, start(CaptureMode::Hold, CaptureThen::Deliver)).await;
+        let ms = if case == "short" { 100 } else { 500 };
+        let (_, ()) = heard(&mut app, Duration::ZERO, speak(&rig, ms)).await;
+        let wait = Duration::from_secs(20);
+        let (got, partial) = match case {
+            "short" => {
+                tx(&mut app, &end(CaptureThen::Deliver)).await;
+                (heard(&mut app, wait, async {}).await.0, false)
             }
-        )
-        .await,
-        IpcResponse::Refused { .. }
-    ));
-    speak(&rig, 1000).await;
+            "discard" => {
+                tx(&mut app, &end(CaptureThen::Discard)).await;
+                (heard(&mut app, wait, async {}).await.0, false)
+            }
+            "link" => {
+                rig.hub.go_silent();
+                let got = heard(&mut app, wait, speak(&rig, 60_000)).await.0;
+                (got, true)
+            }
+            "failed" => {
+                assert_eq!(rig.link.close_all(4200, "credential revoked"), 1);
+                (heard(&mut app, wait, speak(&rig, 200)).await.0, true)
+            }
+            _ => {
+                let stop = rig.agent.shutdown(Duration::from_secs(5));
+                let (got, report) = heard(&mut app, Duration::ZERO, stop).await;
+                assert!(report.clean);
+                assert_eq!(dictated(&got), [("", true)], "{case}");
+                continue;
+            }
+        };
+        assert_eq!(dictated(&got), [("", partial)], "{case}");
+        assert!(
+            place(&got, |r| matches!(r, IpcResponse::Dictated(_)))
+                < place(&got, |r| shows(r, UserActivity::Idle)),
+            "{case}"
+        );
+        assert!(!rig.mic.is_open() && posted(&rig).is_empty());
+        assert!(rig.agent.shutdown(Duration::from_secs(5)).await.clean);
+    }
+}
+
+/// A system take the person ends with `Send` goes to Fogar; one that cannot be sent goes back to
+/// its owner, never to the chat's box.
+#[tokio::test(start_paused = true)]
+async fn a_system_take_sent_to_fogar_or_given_back() {
+    for hang in [false, true] {
+        let mut rig = rig_with(MockConfig {
+            partial_every_frames: Some(5),
+            dictation_hang_final: hang,
+            ..MockConfig::default()
+        })
+        .start();
+        wait_ready(&mut rig.health).await;
+        let (mut app, _) = subscribe(&rig).await;
+        ask(&mut app, start(CaptureMode::Hold, CaptureThen::Deliver)).await;
+        let (_, ()) = heard(&mut app, Duration::ZERO, speak(&rig, 1000)).await;
+        tx(&mut app, &end(CaptureThen::Send)).await;
+        let (got, ()) = heard(&mut app, Duration::from_secs(20), async {}).await;
+        if hang {
+            assert_eq!(dictated(&got), [("pon la serie", true)]);
+            assert!(posted(&rig).is_empty());
+        } else {
+            assert_eq!(dictated(&got), []);
+            assert_eq!(posted(&rig), ["pon la serie"]);
+        }
+        assert_eq!(rig.health.conversation().draft, None);
+        assert!(rig.agent.shutdown(Duration::from_secs(5)).await.clean);
+    }
+}
+
+/// R4: more than `SEND_TEXT_MAX_BYTES` is cut on a char boundary and marked partial.
+#[tokio::test(start_paused = true)]
+async fn a_long_dictation_is_cut_and_marked_partial() {
+    let mut rig = rig_with(MockConfig {
+        transcript: "ñ".repeat(3000),
+        dictation_final_every_frames: Some(20),
+        ..MockConfig::default()
+    })
+    .start();
+    wait_ready(&mut rig.health).await;
+    let (mut app, _) = subscribe(&rig).await;
+    ask(&mut app, start(CaptureMode::Hold, CaptureThen::Deliver)).await;
+    let (_, ()) = heard(&mut app, Duration::ZERO, speak(&rig, 1500)).await;
+    tx(&mut app, &end(CaptureThen::Deliver)).await;
+    let (got, ()) = heard(&mut app, Duration::from_secs(20), async {}).await;
+    let [(text, true)] = dictated(&got)[..] else {
+        panic!("not one partial Dictated");
+    };
+    assert!(text.len() <= SEND_TEXT_MAX_BYTES && text.len() > SEND_TEXT_MAX_BYTES - 4);
+    assert!(rig.agent.shutdown(Duration::from_secs(5)).await.clean);
+}
+
+/// R2: the owner gone while the words were on their way: nobody gets them, now or later.
+#[tokio::test(start_paused = true)]
+async fn the_words_of_a_gone_owner_are_dropped() {
+    let mut rig = rig_with(MockConfig::default()).start();
+    wait_ready(&mut rig.health).await;
+    let (mut app, _) = subscribe(&rig).await;
+    let (mut other, _) = subscribe(&rig).await;
+    ask(&mut app, start(CaptureMode::Hold, CaptureThen::Deliver)).await;
+    let (_, ()) = heard(&mut app, Duration::ZERO, speak(&rig, 1000)).await;
     assert_eq!(
-        ask(&mut sub, end(CaptureThen::Deliver)).await,
+        ask(&mut app, end(CaptureThen::Deliver)).await,
         IpcResponse::CaptureEnded
     );
-    // Discarded at once: no `end` to the gateway, so it never waits for a transcript.
-    let transcribing = std::cell::Cell::new(false);
-    let v = until(&mut sub, |v| {
-        transcribing.set(transcribing.get() || v.activity == UserActivity::Transcribing);
-        v.activity == UserActivity::Idle
-    })
-    .await;
-    assert!(
-        !transcribing.get(),
-        "a deliver end is a discard in this step"
+    drop(app);
+    let (got, ()) = heard(&mut other, Duration::from_secs(20), async {}).await;
+    let (mut back, v) = subscribe(&rig).await;
+    let (later, ()) = heard(&mut back, Duration::from_secs(5), async {}).await;
+    assert_eq!(dictated(&got), []);
+    assert_eq!(dictated(&later), []);
+    assert_eq!(
+        (v.activity, v.draft, v.live.as_str()),
+        (UserActivity::Idle, None, "")
     );
-    assert_eq!(v.draft, None);
-    assert!(v.entries.is_empty(), "nothing sent");
+    assert!(v.entries.is_empty() && posted(&rig).is_empty());
+    assert!(rig.agent.shutdown(Duration::from_secs(5)).await.clean);
+}
+
+/// A microphone that stalls is not the person's silence: `Auto` waits, and the cut that ends the
+/// take does not send half a sentence.
+#[tokio::test(start_paused = true)]
+async fn a_stalled_microphone_never_sends() {
+    let mut rig = rig_with(MockConfig::default()).start();
+    wait_ready(&mut rig.health).await;
+    let (mut app, _) = subscribe(&rig).await;
+    let auto = CaptureMode::Auto { silence_ms: 1000 };
+    ask(&mut app, start(auto, CaptureThen::Send)).await;
+    let (_, ()) = heard(&mut app, Duration::ZERO, speak(&rig, 600)).await;
+    let (_, ()) = heard(&mut app, Duration::from_secs(4), async {}).await;
+    assert!(rig.mic.is_open());
+    let (_, ()) = heard(&mut app, Duration::from_secs(10), async {}).await;
+    assert!(!rig.mic.is_open());
+    assert!(posted(&rig).is_empty());
+    let v = rig.health.conversation();
+    assert_eq!(v.draft.as_deref(), Some("pon la serie"));
+    assert!(rig.agent.shutdown(Duration::from_secs(5)).await.clean);
+}
+
+/// Esc after `Auto` ended the take, while its words are on their way: neither sent nor given.
+#[tokio::test(start_paused = true)]
+async fn a_take_can_be_thrown_away_while_transcribing() {
+    for then in [CaptureThen::Send, CaptureThen::Deliver] {
+        let mut rig = rig_with(MockConfig {
+            // The gateway takes its time with the last sentence.
+            partial_every_frames: Some(5),
+            dictation_hang_final: true,
+            ..MockConfig::default()
+        })
+        .start();
+        wait_ready(&mut rig.health).await;
+        let (mut app, _) = subscribe(&rig).await;
+        let (mut other, _) = subscribe(&rig).await;
+        let auto = CaptureMode::Auto { silence_ms: 1000 };
+        ask(&mut app, start(auto, then)).await;
+        let (_, ()) = heard(&mut app, Duration::ZERO, speak(&rig, 600)).await;
+        let quiet = async {
+            while rig.mic.is_open() {
+                hush(&rig, 20).await;
+            }
+        };
+        let (got, ()) = heard(&mut app, Duration::ZERO, quiet).await;
+        assert_eq!(dictated(&got), []);
+        assert_eq!(
+            rig.health.conversation().activity,
+            UserActivity::Transcribing
+        );
+        // Only its owner.
+        ask(&mut other, end(CaptureThen::Discard)).await;
+        assert_eq!(
+            rig.health.conversation().activity,
+            UserActivity::Transcribing
+        );
+        tx(&mut app, &end(CaptureThen::Discard)).await;
+        let (got, ()) = heard(&mut app, Duration::from_secs(20), async {}).await;
+        assert!(got.contains(&IpcResponse::CaptureEnded));
+        let none: &[(&str, bool)] = if then == CaptureThen::Deliver {
+            &[("", false)]
+        } else {
+            &[]
+        };
+        assert_eq!(dictated(&got), none);
+        assert!(posted(&rig).is_empty());
+        let v = rig.health.conversation();
+        assert_eq!((v.activity, v.draft), (UserActivity::Idle, None));
+        no_dictation_left(&rig).await;
+        assert!(rig.agent.shutdown(Duration::from_secs(5)).await.clean);
+    }
+}
+
+/// R6: the safety cut ends a hands-free system take that keeps hearing.
+#[tokio::test(start_paused = true)]
+async fn the_safety_cut_ends_a_hands_free_take() {
+    let mut b = rig_with(MockConfig {
+        partial_every_frames: Some(1),
+        ..MockConfig::default()
+    });
+    b.cfg.capture_safety_cut = Duration::from_secs(3);
+    let mut rig = b.start();
+    wait_ready(&mut rig.health).await;
+    let (mut app, _) = subscribe(&rig).await;
+    ask(
+        &mut app,
+        start(CaptureMode::HandsFree, CaptureThen::Deliver),
+    )
+    .await;
+    let (got, ()) = heard(&mut app, Duration::from_secs(20), speak(&rig, 3500)).await;
+    assert_eq!(dictated(&got), [("pon la serie", true)]);
+    assert!(!rig.mic.is_open());
+    assert_eq!(rig.health.snapshot().stats.captures_safety_cut, 1);
+    assert!(rig.agent.shutdown(Duration::from_secs(5)).await.clean);
+}
+
+/// The chat's draft keeps its `dictation_id` across a system take.
+#[tokio::test(start_paused = true)]
+async fn a_system_take_leaves_the_drafts_dictation_id() {
+    let mut rig = rig_with(MockConfig {
+        dictation_id: Some("d-SENTINEL-ID-7".into()),
+        ..MockConfig::default()
+    })
+    .start();
+    rig.hub.seed_conversation("c-1", "La serie");
+    wait_ready(&mut rig.health).await;
+    let (mut app, _) = subscribe(&rig).await;
+    let open = IpcRequest::OpenConversation { id: "c-1".into() };
+    assert_eq!(ask(&mut app, open).await, IpcResponse::ConversationOpened);
+    start_take(&mut app).await;
+    let (_, ()) = heard(&mut app, Duration::ZERO, speak(&rig, 500)).await;
+    ask(&mut app, end(CaptureThen::Review)).await;
+    until(&mut app, |v| v.draft.is_some()).await;
+    ask(&mut app, start(CaptureMode::Hold, CaptureThen::Deliver)).await;
+    let (_, ()) = heard(&mut app, Duration::ZERO, speak(&rig, 500)).await;
+    ask(&mut app, end(CaptureThen::Deliver)).await;
+    let (_, ()) = heard(&mut app, Duration::from_secs(20), async {}).await;
+    let send = IpcRequest::SendText {
+        text: UserText("pon la serie".into()),
+        interrupt: false,
+    };
+    assert_eq!(ask(&mut app, send).await, IpcResponse::TextAccepted);
+    settle().await;
+    assert_eq!(
+        rig.hub.posted_dictation_ids(),
+        [Some("d-SENTINEL-ID-7".to_owned())]
+    );
     assert!(rig.agent.shutdown(Duration::from_secs(5)).await.clean);
 }

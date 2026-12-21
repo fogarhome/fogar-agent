@@ -69,6 +69,8 @@ pub(crate) struct Outcome {
     pub(crate) sent_end: bool,
     /// The finals in order, joined by a space; at most `SEND_TEXT_MAX_BYTES`.
     pub(crate) text: String,
+    /// Some finals did not fit in `text`.
+    pub(crate) truncated: bool,
     /// The last partial not followed by its final (a sentence left hanging).
     pub(crate) hanging: String,
     /// The gateway's `dictation_id` of the take (G2): the last final that carried one (the one
@@ -84,6 +86,7 @@ impl std::fmt::Debug for Outcome {
             .field("ending", &self.ending)
             .field("sent_end", &self.sent_end)
             .field("text_bytes", &self.text.len())
+            .field("truncated", &self.truncated)
             .field("hanging_bytes", &self.hanging.len())
             .field(
                 "dictation_id_bytes",
@@ -94,19 +97,19 @@ impl std::fmt::Debug for Outcome {
 }
 
 /// Appends `s` (trimmed) to `text` after a space, never past `SEND_TEXT_MAX_BYTES` (cut at a
-/// char boundary; once full it stays as it is).
-pub(crate) fn join(text: &mut String, s: &str) {
+/// char boundary; once full it stays as it is). `false`: some of it did not fit.
+pub(crate) fn join(text: &mut String, s: &str) -> bool {
     let s = s.trim();
     let sep = usize::from(!text.is_empty());
     let room = SEND_TEXT_MAX_BYTES.saturating_sub(text.len() + sep);
     let piece = cut(s, room);
-    if piece.is_empty() {
-        return;
+    if !piece.is_empty() {
+        if sep == 1 {
+            text.push(' ');
+        }
+        text.push_str(piece);
     }
-    if sep == 1 {
-        text.push(' ');
-    }
-    text.push_str(piece);
+    piece.len() == s.len()
 }
 
 /// The deadlines of one dictation (from `Config`).
@@ -145,6 +148,7 @@ impl<C: Clock, L: GatewayLink> Task<C, L> {
             ending: Ending::Failed,
             sent_end: false,
             text: String::new(),
+            truncated: false,
             hanging: String::new(),
             dictation_id: None,
         };
@@ -240,7 +244,7 @@ impl<C: Clock, L: GatewayLink> Task<C, L> {
                 }
             }
             Ok(ServerMsg::Transcription(t)) => {
-                join(&mut out.text, &t.text);
+                out.truncated |= !join(&mut out.text, &t.text);
                 out.hanging.clear();
                 // The last one is kept: it is the newest the gateway has (the proto reader
                 // already dropped anything that is not a well-formed id).
@@ -384,16 +388,16 @@ mod tests {
     #[test]
     fn finals_are_joined_and_capped_at_a_char_boundary() {
         let mut t = String::new();
-        join(&mut t, " pon la serie ");
-        join(&mut t, "");
-        join(&mut t, "y la luz");
+        assert!(join(&mut t, " pon la serie "));
+        assert!(join(&mut t, ""));
+        assert!(join(&mut t, "y la luz"));
         assert_eq!(t, "pon la serie y la luz");
         let long = "é".repeat(SEND_TEXT_MAX_BYTES);
-        join(&mut t, &long);
+        assert!(!join(&mut t, &long), "cut");
         assert!(t.len() <= SEND_TEXT_MAX_BYTES, "{}", t.len());
         assert!(t.starts_with("pon la serie y la luz é"));
         let full = t.clone();
-        join(&mut t, "más");
+        assert!(!join(&mut t, "más"));
         assert_eq!(t, full, "never grows past the cap");
     }
 
@@ -446,6 +450,7 @@ mod tests {
             ending: Ending::Failed,
             sent_end: false,
             text: String::new(),
+            truncated: false,
             hanging: String::new(),
             dictation_id: None,
         };

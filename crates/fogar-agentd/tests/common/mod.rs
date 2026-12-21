@@ -189,7 +189,7 @@ impl App {
         match r {
             IpcResponse::Conversation(v) => self.view = v,
             IpcResponse::Conversations(l) => self.list = l,
-            IpcResponse::Event(_) => {}
+            IpcResponse::Event(_) | IpcResponse::CaptureLevel(_) => {}
             other => return Some(other),
         }
         None

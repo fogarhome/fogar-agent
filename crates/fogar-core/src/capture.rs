@@ -33,7 +33,7 @@
 //! **Logging without content.** The core has no logger: every open, refusal (by reason) and cut
 //! is counted in `Stats`; nothing about the audio or the transcript is kept here.
 
-use crate::{config::Config, ipc::UserAct, queues, stats::Stats, time::sleep_until_opt};
+use crate::{config::Config, ipc::UserAct, queues, stats::Stats, time::sleep_until_opt, vad::rms};
 use fogar_ports::{
     Support,
     audio::{
@@ -42,11 +42,14 @@ use fogar_ports::{
     },
     clock::{Clock, Mono},
     events::EventStream,
-    ipc::{CaptureGesture, CaptureRefusal, CaptureThen, Notice, ServiceState},
+    ipc::{
+        CAPTURE_LEVEL_HZ, CaptureGesture, CaptureMode, CaptureRefusal, CaptureThen, Dictation,
+        Notice, ServiceState,
+    },
 };
 use std::{convert::Infallible, sync::Arc, time::Duration};
 use tokio::{
-    sync::oneshot,
+    sync::{oneshot, watch},
     task::{AbortHandle, JoinSet},
 };
 
@@ -63,6 +66,15 @@ const OPEN_BACKOFF_BASE: Duration = Duration::from_millis(500);
 const OPEN_BACKOFF_CAP: Duration = Duration::from_secs(8);
 /// Concurrent `RequestMicPermission` waiters on one pending prompt (one per IPC connection).
 const PERMISSION_WAITERS: usize = queues::IPC_MAX_CONNS;
+/// A chunk at or above this RMS (-40 dBFS) is voice, for an `Auto` take's silence.
+// shortcut: a fixed level, GUESSED; calibrate it with the M2's microphone (a noisy room above it
+// never ends by itself and falls back to the silence cut, which looks at the partials).
+const VOICE_RMS: f32 = 0.01;
+/// This much voice in a row means the person speaks (a key's click or a pop is shorter): only
+/// then may silence end an `Auto` take. GUESSED, like the level.
+const SPOKE_AFTER: Duration = Duration::from_millis(100);
+/// The least time between two `CaptureLevel` of a take.
+const LEVEL_EVERY: Duration = Duration::from_nanos(1_000_000_000 / CAPTURE_LEVEL_HZ as u64 + 1);
 
 /// What may open a take. S2 has exactly one: the person's explicit act (S5 adds the wake word,
 /// with its own condition).
@@ -77,6 +89,31 @@ impl Start {
             Start::UserAct(a) => a.gesture(),
         }
     }
+    fn mode(&self) -> CaptureMode {
+        match self {
+            Start::UserAct(a) => a.mode(),
+        }
+    }
+    fn then(&self) -> CaptureThen {
+        match self {
+            Start::UserAct(a) => a.then(),
+        }
+    }
+}
+
+/// How a system take ended, for its owner: its one `Dictated`, or `None` (the words were sent to
+/// Fogar instead). Dropped without a value = the take failed: the IPC delivers an empty one, so
+/// no path of the engine can leave the owner without its answer.
+pub(crate) type Dictated = oneshot::Sender<Option<Dictation>>;
+
+/// What only the take's owner hears (S10): made by its IPC connection, one per take, so nothing
+/// of a take can reach another connection or a later take.
+#[derive(Debug)]
+pub(crate) struct Outlet {
+    pub(crate) level: watch::Sender<u8>,
+    /// Held until the take's words are where they go; a value only for a system take (`then:
+    /// Deliver`).
+    pub(crate) dictated: Dictated,
 }
 
 /// What the gate needs from outside, read when the request arrives.
@@ -190,21 +227,34 @@ pub(crate) enum Cut {
     Silence,
     /// `capture_safety_cut` reached.
     Safety,
+    /// The dictation could not keep up with the audio.
+    Backlog,
+    /// `CaptureMode::Auto` heard its silence ([`CaptureGate::on_chunk`]): the person's own end,
+    /// not a cut with a notice.
+    Auto,
 }
 
 impl Cut {
-    /// What happens to the transcript: an automatic cut never sends.
-    pub(crate) fn then(self) -> CaptureThen {
+    /// What happens to the transcript of a take started with `asked`: an automatic cut never
+    /// sends.
+    pub(crate) fn then(self, asked: CaptureThen) -> CaptureThen {
         match self {
             Cut::OwnerGone => CaptureThen::Discard,
-            Cut::DeviceEnded | Cut::Silence | Cut::Safety => CaptureThen::Review,
+            Cut::Auto => asked,
+            Cut::DeviceEnded | Cut::Silence | Cut::Safety | Cut::Backlog => {
+                if asked == CaptureThen::Send {
+                    CaptureThen::Review
+                } else {
+                    asked
+                }
+            }
         }
     }
     pub(crate) fn notice(self) -> Option<Notice> {
         match self {
             Cut::Silence => Some(Notice::SilenceCut),
             Cut::Safety => Some(Notice::SafetyCut),
-            Cut::OwnerGone | Cut::DeviceEnded => None,
+            Cut::OwnerGone | Cut::DeviceEnded | Cut::Backlog | Cut::Auto => None,
         }
     }
 }
@@ -219,7 +269,11 @@ pub(crate) type Owner = oneshot::Receiver<Infallible>;
 pub(crate) enum GateEvent {
     /// The device is open and the take is now open: the engine starts the utterance, publishes
     /// the recording view and only THEN answers `reply` (issue #26).
-    Opened { reply: Reply },
+    Opened {
+        reply: Reply,
+        then: CaptureThen,
+        dictated: Dictated,
+    },
     /// The open failed or timed out: answer the request.
     Refused { reply: Reply, why: CaptureRefusal },
     /// A capture chunk of the open take: streamed to its dictation.
@@ -245,6 +299,41 @@ enum Job {
     Released,
 }
 
+/// The voice level of one take, latest only (a watch), at most [`CAPTURE_LEVEL_HZ`] a second.
+/// Dropped with the open take, before anything else is said of its end.
+struct Meter {
+    tx: watch::Sender<u8>,
+    /// The loudest chunk since the last one sent.
+    peak: f32,
+    sent_at: Option<Mono>,
+}
+
+impl Meter {
+    fn heard(&mut self, rms: f32, now: Mono) {
+        self.peak = self.peak.max(rms);
+        if self
+            .sent_at
+            .is_some_and(|t| now < t.saturating_add(LEVEL_EVERY))
+        {
+            return;
+        }
+        self.sent_at = Some(now);
+        let level = level(self.peak);
+        self.peak = 0.0;
+        self.tx.send_if_modified(|l| {
+            let changed = *l != level;
+            *l = level;
+            changed
+        });
+    }
+}
+
+/// RMS to 0-255 over the 60 dB below full scale: speech moves in the middle of the range.
+fn level(rms: f32) -> u8 {
+    // The cast saturates (and `log10(0)` is -inf: 0).
+    ((rms.log10() * 20.0 + 60.0) / 60.0 * 255.0) as u8
+}
+
 struct OpenTake {
     capture: Box<dyn ActiveCapture>,
     stream: EventStream<AudioChunk>,
@@ -255,6 +344,15 @@ struct OpenTake {
     heard_at: Mono,
     /// Last non-empty partial (only to tell a new one from a repeat).
     last_partial: String,
+    mode: CaptureMode,
+    /// The person said something ([`SPOKE_AFTER`] of voice, or a partial).
+    spoke: bool,
+    /// Voice heard in a row.
+    voice: Duration,
+    /// Audio without voice since the last voice or new partial. Measured in audio, not in time:
+    /// a microphone that stalls or an engine that lags is not the person's silence.
+    quiet: Duration,
+    meter: Meter,
 }
 
 enum Take {
@@ -262,7 +360,8 @@ enum Take {
     Opening {
         owner: Owner,
         reply: Reply,
-        gesture: CaptureGesture,
+        start: Start,
+        outlet: Outlet,
         since: Mono,
         /// `None` while a previous take's release still runs: the open starts when it ends
         /// (the device is never opened while it is still closing). The handle aborts the open
@@ -365,6 +464,7 @@ impl CaptureGate {
         start: Start,
         ready: Readiness,
         owner: Owner,
+        outlet: Outlet,
         reply: Reply,
         now: Mono,
     ) {
@@ -387,7 +487,8 @@ impl CaptureGate {
         self.take = Take::Opening {
             owner,
             reply,
-            gesture: start.gesture(),
+            start,
+            outlet,
             since: now,
             job,
         };
@@ -455,7 +556,45 @@ impl CaptureGate {
                 t.last_partial.clear();
                 t.last_partial.push_str(text);
                 t.heard_at = now;
+                t.spoke = true;
+                t.quiet = Duration::ZERO;
             }
+        }
+    }
+
+    /// A chunk of the open take: its level for the owner. `true`: an `Auto` take heard its
+    /// silence and must end.
+    pub(crate) fn on_chunk(&mut self, samples: &[f32], now: Mono) -> bool {
+        let Take::Open(t) = &mut self.take else {
+            return false;
+        };
+        let rms = rms(samples);
+        t.meter.heard(rms, now);
+        let length = Duration::from_secs(samples.len() as u64) / self.format.sample_rate_hz.max(1);
+        if rms >= VOICE_RMS {
+            t.quiet = Duration::ZERO;
+            t.voice = t.voice.saturating_add(length);
+            t.spoke |= t.voice >= SPOKE_AFTER;
+        } else {
+            t.quiet = t.quiet.saturating_add(length);
+            t.voice = Duration::ZERO;
+        }
+        match t.mode {
+            CaptureMode::Auto { silence_ms } => {
+                t.spoke && t.quiet >= Duration::from_millis(silence_ms.into())
+            }
+            _ => false,
+        }
+    }
+
+    /// The gesture became known. Only changes how an open take ends: never opens one (`false`).
+    pub(crate) fn set_mode(&mut self, mode: CaptureMode) -> bool {
+        match &mut self.take {
+            Take::Open(t) => {
+                t.mode = mode;
+                true
+            }
+            _ => false,
         }
     }
 
@@ -695,7 +834,8 @@ impl CaptureGate {
         let Take::Opening {
             owner,
             reply,
-            gesture,
+            start,
+            outlet,
             ..
         } = std::mem::replace(&mut self.take, Take::Idle)
         else {
@@ -748,12 +888,25 @@ impl CaptureGate {
             capture,
             stream,
             owner,
-            gesture,
+            gesture: start.gesture(),
             started: now,
             heard_at: now,
             last_partial: String::new(),
+            mode: start.mode(),
+            spoke: false,
+            voice: Duration::ZERO,
+            quiet: Duration::ZERO,
+            meter: Meter {
+                tx: outlet.level,
+                peak: 0.0,
+                sent_at: None,
+            },
         }));
-        GateEvent::Opened { reply }
+        GateEvent::Opened {
+            reply,
+            then: start.then(),
+            dictated: outlet.dictated,
+        }
     }
 
     /// Agent stop: closes any take and waits (bounded) for the device jobs, then aborts what is
@@ -793,6 +946,14 @@ mod tests {
         link_ready: true,
         transcriber: ServiceState::Up,
     };
+
+    /// Nobody listens to it.
+    fn outlet() -> Outlet {
+        Outlet {
+            level: watch::channel(0).0,
+            dictated: oneshot::channel().0,
+        }
+    }
 
     fn act() -> Start {
         Start::UserAct(UserAct::for_test(CaptureGesture::Hold))
@@ -900,7 +1061,7 @@ mod tests {
     ) {
         let (owner_tx, owner) = oneshot::channel();
         let (reply, answer) = oneshot::channel();
-        g.start(act(), READY, owner, reply, clock.now());
+        g.start(act(), READY, owner, outlet(), reply, clock.now());
         (owner_tx, answer)
     }
 
@@ -919,7 +1080,7 @@ mod tests {
         assert!(answer.try_recv().is_err(), "still opening");
         assert_eq!((mic.open_calls(), mic.opens()), (1, 0));
         match g.next(&clock).await {
-            GateEvent::Opened { reply } => reply.send(Ok(())).unwrap(),
+            GateEvent::Opened { reply, .. } => reply.send(Ok(())).unwrap(),
             other => panic!("{other:?}"),
         }
         assert_eq!(clock.now().saturating_since(t0), Duration::from_secs(1));
@@ -961,7 +1122,7 @@ mod tests {
         let (mut g, _) = gate(Arc::new(mic.clone()));
         let clock = TestClock::new();
         let (_o1, _a1) = start(&mut g, &clock).await;
-        let GateEvent::Opened { reply } = g.next(&clock).await else {
+        let GateEvent::Opened { reply, .. } = g.next(&clock).await else {
             panic!()
         };
         reply.send(Ok(())).unwrap();
@@ -973,7 +1134,7 @@ mod tests {
         let opened = loop {
             match g.next(&clock).await {
                 GateEvent::Nothing => wakes += 1,
-                GateEvent::Opened { reply } => break reply,
+                GateEvent::Opened { reply, .. } => break reply,
                 other => panic!("{other:?}"),
             }
         };
@@ -991,7 +1152,7 @@ mod tests {
         let (mut g, _) = gate(Arc::new(mic.clone()));
         let clock = TestClock::new();
         let (_owner, _answer) = start(&mut g, &clock).await;
-        let GateEvent::Opened { reply } = g.next(&clock).await else {
+        let GateEvent::Opened { reply, .. } = g.next(&clock).await else {
             panic!()
         };
         reply.send(Ok(())).unwrap();
@@ -1028,7 +1189,7 @@ mod tests {
         let (mut g, _) = gate(Arc::new(mic.clone()));
         let clock = TestClock::new();
         let (_o1, _a1) = start(&mut g, &clock).await;
-        let GateEvent::Opened { reply } = g.next(&clock).await else {
+        let GateEvent::Opened { reply, .. } = g.next(&clock).await else {
             panic!()
         };
         reply.send(Ok(())).unwrap();
@@ -1044,7 +1205,7 @@ mod tests {
             "released"
         );
         match g.next(&clock).await {
-            GateEvent::Opened { reply } => reply.send(Ok(())).unwrap(),
+            GateEvent::Opened { reply, .. } => reply.send(Ok(())).unwrap(),
             other => panic!("{other:?}"),
         }
         assert_eq!(mic.opens(), 2);
@@ -1054,9 +1215,47 @@ mod tests {
     #[test]
     fn automatic_cuts_never_send() {
         // 5.0: the gateway's `degraded` no longer cuts; only the agent's own cuts remain.
-        for cut in [Cut::Silence, Cut::Safety, Cut::DeviceEnded, Cut::OwnerGone] {
-            assert_ne!(cut.then(), CaptureThen::Send, "{cut:?}");
+        for cut in [
+            Cut::Silence,
+            Cut::Safety,
+            Cut::DeviceEnded,
+            Cut::Backlog,
+            Cut::OwnerGone,
+        ] {
+            for asked in [CaptureThen::Send, CaptureThen::Review, CaptureThen::Deliver] {
+                assert_ne!(cut.then(asked), CaptureThen::Send, "{cut:?}");
+            }
         }
+        assert_eq!(Cut::Auto.then(CaptureThen::Send), CaptureThen::Send);
+    }
+
+    /// The level: at most `CAPTURE_LEVEL_HZ` a second, the loudest since the last, 0 in silence.
+    #[test]
+    fn the_level_is_paced_and_keeps_the_peak() {
+        assert_eq!((level(0.0), level(0.001), level(1.0)), (0, 0, 255));
+        assert!(level(0.05) > level(0.01));
+        assert_eq!(level(f32::INFINITY), 255);
+        let (tx, mut rx) = watch::channel(0);
+        let mut m = Meter {
+            tx,
+            peak: 0.0,
+            sent_at: None,
+        };
+        let mut sent = Vec::new();
+        for ms in 0..1000u64 {
+            // One loud chunk between two sends is not lost.
+            let rms = if ms == 10 {
+                1.0
+            } else {
+                0.01 + ms as f32 / 1e5
+            };
+            m.heard(rms, Mono(Duration::from_millis(ms)));
+            if rx.has_changed().unwrap() {
+                sent.push(*rx.borrow_and_update());
+            }
+        }
+        assert!(sent.len() <= CAPTURE_LEVEL_HZ as usize, "{}", sent.len());
+        assert_eq!(sent[1], 255);
     }
 
     #[tokio::test(start_paused = true)]
@@ -1151,7 +1350,7 @@ mod tests {
         let (mut g, _) = gate(Arc::new(mic.clone()));
         let clock = TestClock::new();
         let (_o1, _a1) = start(&mut g, &clock).await;
-        let GateEvent::Opened { reply } = g.next(&clock).await else {
+        let GateEvent::Opened { reply, .. } = g.next(&clock).await else {
             panic!()
         };
         reply.send(Ok(())).unwrap();
