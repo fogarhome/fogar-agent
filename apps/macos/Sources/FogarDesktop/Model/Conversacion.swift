@@ -608,6 +608,21 @@ final class Conversacion {
         }
     }
 
+    // MARK: Steps
+
+    /// A step's texts, asked when it is unfolded (the view carries only its header).
+    func entradaSalida(_ t: WireTurn, paso: UInt32) async -> TextosPaso {
+        let turno = Pasos.turno(t)
+        guard vivo, !turno.isEmpty else { return .fallo }
+        do {
+            guard case .stepIo(let io) = try await link.pedir(.stepIo(WireStepIoRequest(turn: turno, step: paso)))
+            else { return .fallo }
+            return io.found ? .textos(io) : .sinTextos
+        } catch {
+            return .fallo
+        }
+    }
+
     // MARK: Notices
 
     /// «Recibir avisos en este Mac». The switch shows the view's `notify_device`, never a guess.

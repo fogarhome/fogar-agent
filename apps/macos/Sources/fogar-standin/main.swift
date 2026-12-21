@@ -487,10 +487,8 @@ actor StandIn {
             if sim.escucha?.state == .loading { simularVoz() }
         case .stopListening:
             respuesta = sim.pararEscucha()
-        case .stepIo:
-            // shortcut: the stand-in keeps no step texts yet (the app PR adds simulated steps).
-            respuesta = .stepIo(WireStepIo(turn: "", step: 0, found: false, detail: nil, input: nil,
-                                           output: nil, cut: false))
+        case .stepIo(let p):
+            respuesta = sim.entradaSalida(p.turn, p.step)
         case .cancelTurn:
             respuesta = sim.cancelar()
         // The vocabulary: one gateway call each in the core.
@@ -578,10 +576,19 @@ actor StandIn {
                 await cambiar { $0.progreso(id, .thinking) }
                 try? await Task.sleep(for: .milliseconds(900))
                 guard sigueAbierto(id) else { return }
-                await cambiar { $0.progreso(id, .tool, herramienta: "ha_call_service") }
+                await cambiar {
+                    $0.progreso(id, .tool, herramienta: "ha_call_service")
+                    $0.paso(id, 1, .running, nombre: "ha_call_service", detalle: "light.turn_on · salón",
+                            entrada: #"{"entity_id": "light.salon", "brightness_pct": 60}"#)
+                }
                 try? await Task.sleep(for: .milliseconds(1000))
             }
+            // «error»: the step never ends (shown «sin terminar»).
             if minusculas.contains("error") { await terminar(id, en: conv, .error, codigo: "upstream_unavailable"); return }
+            if !push {
+                await cambiar { $0.paso(id, 1, minusculas.contains("falla") ? .failed : .done, ms: 1000,
+                                        salida: #"[{"entity_id": "light.salon", "state": "on"}]"#) }
+            }
             if minusculas.contains("lento") { await terminar(id, en: conv, .timeout); return }
             let respuesta = push ? "Te recuerdo que a las 19:00 tienes que sacar la ropa de la lavadora."
                 : minusculas.contains("markdown") || minusculas.contains("largo") ? Self.respuestaMarkdown
