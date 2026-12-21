@@ -1,5 +1,19 @@
 # Changelog
 
+## [1.9.0](https://github.com/fogarhome/fogar-agent/compare/v1.8.0...v1.9.0) (2026-12-21)
+
+### Features
+
+* **app:** pasos del turno plegados en el hilo (PR 4b, sobre [#97](https://github.com/fogarhome/fogar-agent/issues/97)) ([#98](https://github.com/fogarhome/fogar-agent/issues/98)) ([173a8f7](https://github.com/fogarhome/fogar-agent/commit/173a8f7327fd303be663f13eb013c3ecfd171eba)), references [#96](https://github.com/fogarhome/fogar-agent/issues/96) [#96](https://github.com/fogarhome/fogar-agent/issues/96) [#96](https://github.com/fogarhome/fogar-agent/issues/96)
+* **app:** turn steps folded in the thread (PR 4b, stacked on 4a) ([61d4540](https://github.com/fogarhome/fogar-agent/commit/61d454097d95cc284f3efdd720a2ee3fc260b403))
+* **core:** pasos del turno y step_io (IPC v13, PR 4a) ([#97](https://github.com/fogarhome/fogar-agent/issues/97)) ([77727ed](https://github.com/fogarhome/fogar-agent/commit/77727ed23bed5e0e1374ff49476217411f93bcaa)), references [#93](https://github.com/fogarhome/fogar-agent/issues/93) [#90](https://github.com/fogarhome/fogar-agent/issues/90)
+* **core:** turn steps in the view, step_io on demand (IPC v13, PR 4a) ([d8ae2c5](https://github.com/fogarhome/fogar-agent/commit/d8ae2c589fe439180848a1b8bee0aaf37ab8016e))
+
+### Bug Fixes
+
+* **app:** step rows by turn and step, cuts Markdown can read, review fixes ([cafb132](https://github.com/fogarhome/fogar-agent/commit/cafb132a801763ef51068dd8e7ebd4476cfd6327))
+* **core:** step review fixes: headers bounded, ids charged, budget on every path ([db96c7f](https://github.com/fogarhome/fogar-agent/commit/db96c7f76454aa40bbb24a57bce9ee7b4e16a8d2))
+
 ## [1.8.0](https://github.com/fogarhome/fogar-agent/compare/v1.7.0...v1.8.0) (2026-12-21)
 
 ### Features
