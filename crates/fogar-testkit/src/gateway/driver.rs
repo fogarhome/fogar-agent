@@ -31,6 +31,9 @@ pub struct MockConfig {
     pub client_key: String,
     /// Final transcription returned for every utterance that carried audio.
     pub transcript: String,
+    /// G2: `/speech/dictation` finals carry this `dictation_id` (the same for the whole take);
+    /// `None`: they carry none (a gateway before G2, ElevenLabs, a household device).
+    pub dictation_id: Option<String>,
     /// Streamed as two `token`s when `text` is in the session's output_mode.
     pub reply_text: String,
     pub tts_frames: u32,
@@ -101,6 +104,7 @@ impl Default for MockConfig {
             dictation_idle: Duration::from_secs(10),
             dictation_max: Duration::from_secs(120),
             dictation_final_wait: Duration::from_secs(10),
+            dictation_id: None,
             dictation_settle: Duration::from_millis(1500),
             dictation_final_every_frames: None,
             dictation_hang_final: false,
@@ -487,8 +491,14 @@ impl Conn {
                 match self.cfg.partial_every_frames {
                     Some(n) if n > 0 && self.utterance_frames.is_multiple_of(n) => {
                         let text = self.cfg.transcript.clone();
-                        self.send(t, &ServerMsg::TranscriptionPartial(Transcription { text }))
-                            .await
+                        self.send(
+                            t,
+                            &ServerMsg::TranscriptionPartial(Transcription {
+                                text,
+                                dictation_id: None,
+                            }),
+                        )
+                        .await
                     }
                     _ => Step::Continue,
                 }
@@ -539,12 +549,21 @@ impl Conn {
                 };
                 self.utterance_audio = 0;
                 self.utterance_frames = 0;
-                let partial = ServerMsg::TranscriptionPartial(Transcription { text: text.clone() });
+                let partial = ServerMsg::TranscriptionPartial(Transcription {
+                    text: text.clone(),
+                    dictation_id: None,
+                });
                 if matches!(self.send(t, &partial).await, Step::Stop) {
                     return Step::Stop;
                 }
-                self.send(t, &ServerMsg::Transcription(Transcription { text }))
-                    .await
+                self.send(
+                    t,
+                    &ServerMsg::Transcription(Transcription {
+                        text,
+                        dictation_id: None,
+                    }),
+                )
+                .await
             }
             ClientMsg::Send { text } => {
                 if self.cfg.record {
