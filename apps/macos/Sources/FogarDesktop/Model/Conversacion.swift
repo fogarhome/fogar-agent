@@ -610,15 +610,17 @@ final class Conversacion {
 
     // MARK: Steps
 
-    /// A step's texts, asked when it is unfolded (the view carries only its header). `nil`: the
-    /// agent no longer has them, or the ask failed (the row says so; unfolding again asks again).
-    func entradaSalida(_ t: WireTurn, paso: UInt32) async -> WireStepIo? {
-        let turno = t.turn_id.isEmpty ? (t.history_id ?? "") : t.turn_id
-        guard vivo, !turno.isEmpty,
-              case .stepIo(let io)? = try? await link.pedir(.stepIo(WireStepIoRequest(turn: turno, step: paso))),
-              io.found
-        else { return nil }
-        return io
+    /// A step's texts, asked when it is unfolded (the view carries only its header).
+    func entradaSalida(_ t: WireTurn, paso: UInt32) async -> TextosPaso {
+        let turno = Pasos.turno(t)
+        guard vivo, !turno.isEmpty else { return .fallo }
+        do {
+            guard case .stepIo(let io) = try await link.pedir(.stepIo(WireStepIoRequest(turn: turno, step: paso)))
+            else { return .fallo }
+            return io.found ? .textos(io) : .sinTextos
+        } catch {
+            return .fallo
+        }
     }
 
     // MARK: Notices
