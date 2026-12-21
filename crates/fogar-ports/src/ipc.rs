@@ -163,9 +163,38 @@ pub enum IpcRequest {
     /// take with the microphone still open. This is a core obligation (the IPC adapter only
     /// frames what the core sends, in order); it is tested in fogar-core, not in the
     /// `ipc_server` contract suite.
-    CaptureStart { gesture: CaptureGesture },
+    ///
+    /// v11: `mode` says how the take ends (it may change with `SetCaptureMode`); `then` is where
+    /// the transcript goes when the core ends the take itself (an `Auto` silence or a cut). The
+    /// chat sends `Review`; system dictation (S10) sends `Deliver`, or `Send` for its «send to
+    /// Fogar» key. A cut (silence 5 s, safety 115 s, the gateway's own) never sends: `Send`
+    /// falls back to `Review`, `Deliver` delivers marked `partial`. An `Auto` silence end is the
+    /// person's own end, like `CaptureEnd { then }` (with `Send`: only a clean, non-empty take is
+    /// sent, as for `CaptureEnd { Send }`).
+    ///
+    /// A take started with `then: Deliver` is a *system take*, whatever ends it:
+    /// - its words never reach the shared `ConversationView`: no `live` partials, no `draft`, no
+    ///   entries; only `activity` changes;
+    /// - while its owner is connected, it gets exactly one `Dictated` per take, for every end:
+    ///   `CaptureEnd { Deliver | Review }`, an `Auto` silence, a cut, a take shorter than the
+    ///   minimum, a failure, a sign-out or the agent stopping (empty text when nothing usable);
+    ///   `CaptureEnd { Discard }` delivers an empty text; `CaptureEnd { Send }` sends instead (the
+    ///   person switched to «send to Fogar»), with no `Dictated`.
+    ///
+    /// A take started with any other `then` never produces a `Dictated`; its `CaptureEnd { Deliver }`
+    /// is handled as `Discard`. The connection must still be conversation-subscribed to start
+    /// either kind.
+    CaptureStart {
+        gesture: CaptureGesture,
+        mode: CaptureMode,
+        then: CaptureThen,
+    },
     /// The person ended the take. Answered with `CaptureEnded`.
     CaptureEnd { then: CaptureThen },
+    /// v11: the take's gesture became known (one tap = `Auto`, two = `HandsFree`). Only the
+    /// connection that owns the open take; answered with `CaptureModeSet`, or `Refused` when it
+    /// owns none.
+    SetCaptureMode { mode: CaptureMode },
     /// Cancel button. Answered with `TurnCancelSent`.
     CancelTurn,
     // ---- the conversations (v6). Same-signer only, like the conversation above. ----
@@ -528,8 +557,21 @@ pub enum IpcResponse {
     CaptureStarted,
     CaptureRefused(CaptureRefusal),
     /// `CaptureEnd` handled (also when no take was open: ending is idempotent). What happens
-    /// to the transcript shows in the next `Conversation`.
+    /// to the transcript shows in the next `Conversation` (or, for `Deliver`, in `Dictated`).
     CaptureEnded,
+    /// `SetCaptureMode` handled (v11).
+    CaptureModeSet,
+    /// Pushed WITHOUT a request to the take's owner only, while its take records (v11): the
+    /// voice level, latest only, at most `CAPTURE_LEVEL_HZ` a second, over that connection only
+    /// (never the shared view). Nothing at rest; it stops when the microphone closes.
+    CaptureLevel(u8),
+    /// Pushed WITHOUT a request to the take's owner only (v11), for a system take (see
+    /// `IpcRequest::CaptureStart`): exactly one per take, bound to it (never delivered for a
+    /// later take or to another connection; dropped if the owner went away). Ordering (like
+    /// issue #26): it comes BEFORE the `Conversation` push whose activity leaves
+    /// `Recording`/`Transcribing`. The core cuts the text to `SEND_TEXT_MAX_BYTES` on a char
+    /// boundary (`partial` set) before pushing it.
+    Dictated(Dictation),
     TextAccepted,
     TextRefused(TextRefusal),
     /// `CancelTurn` handled: `cancel` sent if a turn of the open conversation may run.
@@ -582,8 +624,13 @@ pub enum IpcResponse {
 /// status (`StatusReport::account`), the orchestrator (`StatusReport::orchestrator`,
 /// `ServiceState::Reconnecting`) and the home's state for administrators (`WatchSystemState`,
 /// `SystemStateWatch`, `SystemState`); 10 = the approvals (`WatchApprovals`, `AnswerApproval`,
-/// `ApprovalsSubscribed`, `Approvals`, `ApprovalAnswered`).
-pub const IPC_VERSION: u32 = 10;
+/// `ApprovalsSubscribed`, `Approvals`, `ApprovalAnswered`); 11 = dictation from any app (S10:
+/// `CaptureStart { mode, then }`, `SetCaptureMode`, `CaptureThen::Deliver`, `CaptureModeSet`,
+/// `CaptureLevel`, `Dictated`).
+pub const IPC_VERSION: u32 = 11;
+
+/// The most `CaptureLevel` pushes a second (v11): enough for a wave, cheap for the app.
+pub const CAPTURE_LEVEL_HZ: u32 = 15;
 
 // ---- approvals (IPC v10, gateway §20) ---------------------------------------------------
 //
@@ -858,6 +905,51 @@ pub enum CaptureThen {
     Review,
     /// Thrown away.
     Discard,
+    /// v11: back to the take's owner only, in `Dictated` (it pastes it where the person was
+    /// typing); never to the chat or the draft.
+    Deliver,
+}
+
+/// How a take ends (v11; spec S10).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum CaptureMode {
+    /// The person ends it (`CaptureEnd`): a held key released, or the chat's buttons.
+    Hold,
+    /// The core ends it after this much silence (`AUTO_SILENCE_MS`), as the person's own end.
+    Auto { silence_ms: u16 },
+    /// The person ends it with the key again; only the cuts end it otherwise.
+    HandsFree,
+}
+
+/// `CaptureMode::Auto`'s silence, checked at the IPC boundary (outside: refused).
+pub const AUTO_SILENCE_MS: std::ops::RangeInclusive<u16> = 1000..=3000;
+
+/// A `Deliver` take's transcript (v11). `Debug` prints sizes only.
+#[derive(Clone, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub struct Dictation {
+    /// At most `SEND_TEXT_MAX_BYTES`; empty when nothing was heard or the take failed.
+    pub text: String,
+    /// The take did not end cleanly (a cut, a failure, a sentence left without its final).
+    pub partial: bool,
+}
+
+impl Dictation {
+    pub fn new(text: String, partial: bool) -> Self {
+        Self { text, partial }
+    }
+}
+
+impl std::fmt::Debug for Dictation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "Dictation({} B, partial: {})",
+            self.text.len(),
+            self.partial
+        )
+    }
 }
 
 /// Why a take did not open. One sentence each in the UI.

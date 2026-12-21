@@ -220,7 +220,8 @@ public struct ConversacionSimulada: Sendable {
         live = ""
         activity = .idle
         switch then {
-        case .discard:
+        // Like the agent's v11 contract step: `deliver` has no engine yet, so it is discarded.
+        case .discard, .deliver:
             return (.captureEnded, nil)
         case .review:
             draft = texto.isEmpty ? nil : texto
