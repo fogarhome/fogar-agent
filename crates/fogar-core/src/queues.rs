@@ -35,6 +35,7 @@
 //! | home's state reads (`GET /system/state`) | engine -> gateway, in the REST `JoinSet` | ONE at a time, shared by every watcher | never overlapping: the next read is due `SYSTEM_STATE_EVERY` (2.5 s) after the previous one ended; each under `Config::http_timeout`, body ≤ `SYSTEM_STATE_MAX_BODY_BYTES` (what fits one IPC frame once escaped: (`MAX_FRAME_BYTES` − 1 KiB) / 2 = 31 KiB), a larger one is pushed `Failed(TooLarge)` and the next read waits `SYSTEM_STATE_TOO_LARGE_EVERY` (30 s); 401/403, a sign-out, another account or losing admin stop them (pushed `Failed(Forbidden)`); offline the read waits for the link |
 //! | home's state and account/orchestrator status | engine -> each watching / subscribed connection | `watch` (1) each | coalesce: latest value wins, never a backlog; each read is pushed once (a sequence number marks it new); each push under `write_timeout`, a miss closes the connection; a read that does not fit one frame goes as `too_large` |
 //! | approvals tray (IPC v10, gateway §20, `approvals.rs`) | `/events` `approval_*` and `GET /approvals` -> engine | `APPROVALS` items | the gateway never sends more than 64; on a 65th, drop a closed (held) one first, otherwise refuse the newest (`approvals_refused_full`) and re-read with `GET /approvals` on the next resync. Every `GET /approvals` read (one at a time, on each fresh link and resync) REPLACES the pending set (ids are the gateway's in-memory UUIDs: all change after a gateway restart); events arriving while the read is in flight are kept (`APPROVALS_REPLAY`, past it the read is done once more) and replayed after it; a 404 is a gateway older than 5.16: live events only until the next fresh link. A closed one stays `approvals::RESOLVED_HOLD` (8 s): the only timer, so an empty tray never wakes |
+//! | turn steps (IPC v13, gateway §5 `turn_step`, the history's `steps`, `steps.rs`) | `/events` and the open conversation's state and history -> the conversation store | `TURN_STEPS` per turn; their texts (`detail`, `input`, `output`, each cut at ingest to `STEP_DETAIL_MAX_BYTES` / `STEP_IO_MAX_BYTES`, decision D2) within `STEPS_TEXT_BYTES` for the whole open conversation | a further NEW step of a full turn is dropped (the gateway itself sends at most 200; updates of a kept step still apply); past the byte budget the OLDEST steps lose their texts (the header stays, `StepView::io` false, `StepIo` answers `None`); the view carries headers only (`detail` cut to `STEP_DETAIL_VIEW_MAX_BYTES`, each header charged to `CONVERSATION_MAX_TEXT_BYTES`; a turn's headers within `STEPS_VIEW_BYTES`, past it the OLDEST headers are left out of the view, never the reply) and the texts go to the app only on `StepIo`. Never logged, never on disk |
 //! | approvals view | engine -> each `WatchApprovals` connection | `watch` (1) | coalesce: latest view wins, never a backlog; each push under `write_timeout`, a miss closes the connection; the wire encoder cuts texts to fit one frame |
 //! | account operations | IPC connections -> gateway `/auth/login`, `/auth/logout` | `ACCOUNT` in flight | admission control: a second `Login` gets `LoginFailure::Busy` at once (`try_acquire`); `Logout` waits for the running one, which is bounded by its deadlines (tailnet check, probe, `account_timeout`) |
 
@@ -78,6 +79,17 @@ pub const APPROVALS: usize = 64;
 /// `approval_*` events kept while a `GET /approvals` is in flight, replayed on top of it; past
 /// this the read is simply done once more.
 pub const APPROVALS_REPLAY: usize = 2 * APPROVALS;
+/// Steps kept per turn: the gateway's own limit (§5, `fogar_proto::events::STEPS_MAX`).
+/// Full-policy: a further new step is dropped; a kept one still updates.
+pub const TURN_STEPS: usize = fogar_proto::events::STEPS_MAX;
+const _: () = assert!(TURN_STEPS == fogar_ports::ipc::TURN_STEPS_MAX);
+/// Bytes of step texts (`detail`, `input`, `output`) kept for the open conversation. Full-policy:
+/// the oldest steps lose their texts first (their header stays, with its short detail: at most
+/// `STEP_DETAIL_VIEW_MAX_BYTES` each over this budget, bounded by the view's headers).
+pub const STEPS_TEXT_BYTES: usize = 512 * 1024;
+/// Bytes of one turn's step headers in the view (half its text budget, so the reply always has
+/// the other half). Full-policy: the oldest headers are left out of the view (kept in the store).
+pub const STEPS_VIEW_BYTES: usize = fogar_ports::ipc::CONVERSATION_MAX_TEXT_BYTES / 2;
 /// Account operations (sign-in / sign-out) in flight: one, so two sign-ins cannot race to store.
 pub const ACCOUNT: usize = 1;
 /// Bytes of inbound frames (JSON text length / binary length) queued link -> engine at once

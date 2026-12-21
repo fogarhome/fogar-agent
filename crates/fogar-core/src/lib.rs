@@ -29,6 +29,7 @@ mod link;
 mod listen;
 
 mod playback;
+mod steps;
 mod time;
 mod vocabulary;
 

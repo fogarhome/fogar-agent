@@ -6,7 +6,7 @@ import Testing
 
 nonisolated func turno(_ id: String, _ source: WireSource = .mine, outcome: WireOutcome? = nil, reply: String = "") -> WireTurn {
     WireTurn(turn_id: id, source: source, by_name: nil, by_self: source == .mine, reply: reply,
-             progress: outcome == nil ? .thinking : nil, tool: nil, outcome: outcome, error_code: nil, history_id: nil)
+             progress: outcome == nil ? .thinking : nil, tool: nil, outcome: outcome, error_code: nil, history_id: nil, steps: [])
 }
 
 nonisolated func mensaje(_ texto: String, _ state: WireMessageState = .delivered, mio: Bool = true,
@@ -41,7 +41,7 @@ nonisolated func resumen(_ id: String, _ titulo: String?, enMarcha: Bool = false
 @Suite struct EscucharRespuestas {
     func historia(_ id: String, reply: String = "Hecho.") -> WireTurn {
         WireTurn(turn_id: "", source: .mine, by_name: nil, by_self: false, reply: reply, progress: nil, tool: nil,
-                 outcome: .done, error_code: nil, history_id: id)
+                 outcome: .done, error_code: nil, history_id: id, steps: [])
     }
 
     @Test func soloRespuestasTerminadasConTexto() {
@@ -103,7 +103,7 @@ nonisolated func resumen(_ id: String, _ titulo: String?, enMarcha: Bool = false
 extension WireTurn {
     var sinIds: WireTurn {
         WireTurn(turn_id: "", source: source, by_name: by_name, by_self: by_self, reply: reply, progress: progress,
-                 tool: tool, outcome: outcome, error_code: error_code, history_id: nil)
+                 tool: tool, outcome: outcome, error_code: error_code, history_id: nil, steps: [])
     }
 }
 
@@ -167,14 +167,14 @@ extension WireTurn {
         #expect(Textos.progreso(.tool, herramienta: "Tu Mac está en peligro, llama al 900") == "Usando una herramienta…")
         #expect(Textos.progreso(.tool, herramienta: String(repeating: "a", count: 65)) == "Usando una herramienta…")
         let raro = WireTurn(turn_id: "t", source: .mine, by_name: nil, by_self: true, reply: "", progress: nil, tool: nil,
-                            outcome: .error, error_code: "x\ny", history_id: nil)
+                            outcome: .error, error_code: "x\ny", history_id: nil, steps: [])
         #expect(Textos.desenlace(raro) == "Algo falló en el gateway.")
     }
 
     @Test func erroresDelOrquestadorConSuFrase() {
         func turno(_ code: String) -> WireTurn {
             WireTurn(turn_id: "t", source: .mine, by_name: nil, by_self: true, reply: "", progress: nil, tool: nil,
-                     outcome: .error, error_code: code, history_id: nil)
+                     outcome: .error, error_code: code, history_id: nil, steps: [])
         }
         let codigos = ["orchestrator_auth_failed", "orchestrator_model_unavailable", "orchestrator_rate_limited",
                        "orchestrator_timeout", "orchestrator_agent_unavailable"]

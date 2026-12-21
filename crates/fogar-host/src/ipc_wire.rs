@@ -20,9 +20,9 @@ use fogar_ports::{
         ConversationView, Dictation, GatewayCandidate, GatewayInfo, IpcError, IpcRequest,
         IpcResponse, LearnedView, LinkPhase, ListenState, ListenView, LoginFailure, LoginForm,
         MAX_FRAME_BYTES, MessageState, MessageView, Notice, OlderPage, Password, PeerCheck,
-        ProgressKind, ServiceState, StatusReport, SystemStateError, SystemStateUpdate, TextRefusal,
-        TurnOutcome, TurnSource, TurnView, UserActivity, UserText, ViewEntry, VocabularyEntry,
-        VocabularyFailure, VocabularyKind, VocabularyList,
+        ProgressKind, ServiceState, StatusReport, StepIo, StepState, StepView, SystemStateError,
+        SystemStateUpdate, TextRefusal, TurnOutcome, TurnSource, TurnView, UserActivity, UserText,
+        ViewEntry, VocabularyEntry, VocabularyFailure, VocabularyKind, VocabularyList,
     },
 };
 use secrecy::zeroize::{Zeroize, Zeroizing};
@@ -107,6 +107,85 @@ pub enum WireRequest {
     DeleteVocabulary(WireDeleteVocabulary),
     WatchApprovals,
     AnswerApproval(WireAnswerApproval),
+    StepIo(WireStepIoRequest),
+}
+
+// ---- turn steps (v13): the commands the agent ran and what they printed (user content). ----
+
+/// `step_io`: the input and output of step `step` of turn `turn` (a `turn_id` or a
+/// `history_id`) of the open conversation.
+#[cfg_attr(typeshare, typeshare)]
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WireStepIoRequest {
+    pub turn: String,
+    pub step: u32,
+}
+
+/// `running` once its turn has an `outcome`: it never finished.
+#[cfg_attr(typeshare, typeshare)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WireStepState {
+    Running,
+    Done,
+    Failed,
+}
+
+/// One step of a turn, folded at `at` (UTF-16 units into `WireTurn::reply`; clamp it).
+#[cfg_attr(typeshare, typeshare)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WireStep {
+    pub step: u32,
+    pub name: Option<String>,
+    pub state: WireStepState,
+    pub ms: Option<u32>,
+    pub detail: Option<String>,
+    pub at: u32,
+    /// `step_io` can answer.
+    pub io: bool,
+}
+
+impl std::fmt::Debug for WireStep {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "WireStep({}, {:?}, detail {} B)",
+            self.step,
+            self.state,
+            self.detail.as_ref().map_or(0, String::len)
+        )
+    }
+}
+
+/// Answer to `step_io`. `found` false: not kept (all else empty). Plain text, never markup.
+#[cfg_attr(typeshare, typeshare)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WireStepIo {
+    pub turn: String,
+    pub step: u32,
+    pub found: bool,
+    pub detail: Option<String>,
+    pub input: Option<String>,
+    pub output: Option<String>,
+    /// Not the whole original: cut to its bound or hidden characters written out.
+    pub cut: bool,
+}
+
+impl std::fmt::Debug for WireStepIo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "WireStepIo({}, {}, found {}, {} B in, {} B out)",
+            self.turn,
+            self.step,
+            self.found,
+            self.input.as_ref().map_or(0, String::len),
+            self.output.as_ref().map_or(0, String::len)
+        )
+    }
 }
 
 // ---- approvals (v10): user content (the commands OpenClaw asks to run). ----
@@ -768,15 +847,18 @@ pub struct WireTurn {
     pub error_code: Option<String>,
     /// From history: its id (v7).
     pub history_id: Option<String>,
+    /// Its steps (v13), in start order.
+    pub steps: Vec<WireStep>,
 }
 
 impl std::fmt::Debug for WireTurn {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "WireTurn({}, reply {} B)",
+            "WireTurn({}, reply {} B, {} steps)",
             self.turn_id,
-            self.reply.len()
+            self.reply.len(),
+            self.steps.len()
         )
     }
 }
@@ -1064,6 +1146,7 @@ pub enum WireResponse {
     ApprovalsSubscribed,
     Approvals(WireApprovals),
     ApprovalAnswered(WireApprovalAnswered),
+    StepIo(WireStepIo),
 }
 
 // ---- framing -----------------------------------------------------------------------------
@@ -1218,6 +1301,10 @@ pub fn decode_request(body: &[u8]) -> Result<IpcRequest, IpcError> {
                 id: a.id,
                 approve: a.approve,
             },
+            WireRequest::StepIo(r) => IpcRequest::StepIo {
+                turn: r.turn,
+                step: r.step,
+            },
         },
     )
 }
@@ -1320,6 +1407,10 @@ pub fn encode_request(r: &IpcRequest) -> Result<Zeroizing<Vec<u8>>, IpcError> {
                 approve: *approve,
             })
         }
+        IpcRequest::StepIo { turn, step } => WireRequest::StepIo(WireStepIoRequest {
+            turn: turn.clone(),
+            step: *step,
+        }),
         _ => return Err(IpcError::Unsupported("request not in the wire vocabulary")),
     };
     // Pre-sized for the worst case (every byte escaped as `\uXXXX`): a reallocation would free
@@ -1602,6 +1693,23 @@ fn turn_to_wire(t: TurnView) -> WireTurn {
         }),
         error_code: t.error_code,
         history_id: t.history_id,
+        steps: t
+            .steps
+            .into_iter()
+            .map(|s| WireStep {
+                step: s.step,
+                name: s.name,
+                state: match s.state {
+                    StepState::Done => WireStepState::Done,
+                    StepState::Failed => WireStepState::Failed,
+                    _ => WireStepState::Running,
+                },
+                ms: s.ms,
+                detail: s.detail,
+                at: s.at,
+                io: s.io,
+            })
+            .collect(),
     }
 }
 
@@ -1633,6 +1741,25 @@ fn turn_from_wire(t: WireTurn) -> TurnView {
     });
     v.error_code = t.error_code;
     v.history_id = t.history_id;
+    v.steps = t
+        .steps
+        .into_iter()
+        .map(|s| {
+            let mut v = StepView::default();
+            v.step = s.step;
+            v.name = s.name;
+            v.state = match s.state {
+                WireStepState::Running => StepState::Running,
+                WireStepState::Done => StepState::Done,
+                WireStepState::Failed => StepState::Failed,
+            };
+            v.ms = s.ms;
+            v.detail = s.detail;
+            v.at = s.at;
+            v.io = s.io;
+            v
+        })
+        .collect();
     v
 }
 
@@ -2002,6 +2129,9 @@ fn encode_older(mut p: WireOlderPage) -> Result<Vec<u8>, IpcError> {
             p.next = oldest_history_id(&p.entries);
             continue;
         }
+        if drop_older_steps(&mut p.entries) {
+            continue;
+        }
         if let Some(longest) = longest_text(&mut p.entries) {
             halve(longest);
             continue;
@@ -2020,6 +2150,24 @@ fn encode_older(mut p: WireOlderPage) -> Result<Vec<u8>, IpcError> {
             });
         }
     }
+}
+
+/// Drops the older half of the steps of the turn with the most (headers go before any text).
+/// `false`: no steps left.
+fn drop_older_steps(entries: &mut [WireEntry]) -> bool {
+    let Some(steps) = entries
+        .iter_mut()
+        .filter_map(|e| match e {
+            WireEntry::Turn(t) => Some(&mut t.steps),
+            WireEntry::Message(_) => None,
+        })
+        .max_by_key(|s| s.len())
+        .filter(|s| !s.is_empty())
+    else {
+        return false;
+    };
+    steps.drain(..steps.len().div_ceil(2));
+    true
 }
 
 /// Halves `s` at a char boundary (never empty -> never loops on an empty string).
@@ -2051,6 +2199,10 @@ fn encode_conversation(mut c: WireConversation) -> Result<Vec<u8>, IpcError> {
                 c.has_older = true;
                 c.older_from = oldest_history_id(&c.entries);
             }
+            continue;
+        }
+        // The step headers go before any text (the core keeps them to half the text budget).
+        if drop_older_steps(&mut c.entries) {
             continue;
         }
         let mut fields: Vec<&mut String> = vec![&mut c.live];
@@ -2399,6 +2551,26 @@ pub fn encode_response(r: IpcResponse) -> Result<Vec<u8>, IpcError> {
         IpcResponse::ApprovalAnswered(o) => WireResponse::ApprovalAnswered(WireApprovalAnswered {
             outcome: outcome_to_wire(o),
         }),
+        IpcResponse::StepIo(io) => WireResponse::StepIo(match io {
+            Some(io) => WireStepIo {
+                turn: io.turn,
+                step: io.step,
+                found: true,
+                detail: io.detail,
+                input: io.input,
+                output: io.output,
+                cut: io.cut,
+            },
+            None => WireStepIo {
+                turn: String::new(),
+                step: 0,
+                found: false,
+                detail: None,
+                input: None,
+                output: None,
+                cut: false,
+            },
+        }),
         _ => WireResponse::Refused(WireRefused {
             reason: "unsupported response".to_owned(),
         }),
@@ -2484,6 +2656,16 @@ pub fn decode_response(body: &[u8]) -> Result<IpcResponse, IpcError> {
             WireResponse::ApprovalAnswered(a) => {
                 IpcResponse::ApprovalAnswered(outcome_from_wire(a.outcome))
             }
+            WireResponse::StepIo(w) => IpcResponse::StepIo(w.found.then(|| {
+                let mut io = StepIo::default();
+                io.turn = w.turn;
+                io.step = w.step;
+                io.detail = w.detail;
+                io.input = w.input;
+                io.output = w.output;
+                io.cut = w.cut;
+                io
+            })),
         },
     )
 }
@@ -2634,6 +2816,10 @@ mod tests {
                 id: "41ab".into(),
                 approve: false,
             },
+            IpcRequest::StepIo {
+                turn: "t-3".into(),
+                step: 2,
+            },
         ]
     }
 
@@ -2663,6 +2849,17 @@ mod tests {
         v
     }
 
+    fn step_io() -> StepIo {
+        let mut io = StepIo::default();
+        io.turn = "t-3".into();
+        io.step = 1;
+        io.detail = Some("ls -la".into());
+        io.input = Some("ls -la\n\tcd /".into());
+        io.output = None;
+        io.cut = true;
+        io
+    }
+
     fn conversation() -> ConversationView {
         let mut m = MessageView::default();
         m.id = "r-1".into();
@@ -2675,6 +2872,15 @@ mod tests {
         t.reply = "Soleado.".into();
         t.progress = Some(ProgressKind::Tool);
         t.tool = Some("ha_call_service".into());
+        let mut st = StepView::default();
+        st.step = 1;
+        st.name = Some("exec".into());
+        st.state = StepState::Failed;
+        st.ms = Some(2310);
+        st.detail = Some("ls -la".into());
+        st.at = 3;
+        st.io = true;
+        t.steps = vec![st, StepView::default()];
         let mut push = TurnView::default();
         push.turn_id = "t-4".into();
         push.source = TurnSource::Push;
@@ -3070,6 +3276,8 @@ mod tests {
             IpcResponse::ApprovalsSubscribed,
             IpcResponse::Approvals(approvals()),
             IpcResponse::Approvals(ApprovalsView::default()),
+            IpcResponse::StepIo(None),
+            IpcResponse::StepIo(Some(step_io())),
         ]
         .into_iter()
         .chain(v10_responses())
@@ -3270,6 +3478,80 @@ mod tests {
             panic!()
         };
         assert_eq!(back, small);
+    }
+
+    /// A turn with all its steps (`TURN_STEPS_MAX`) at the core's bounds fits one frame as is;
+    /// steps the core never sends (huge or full of escapes) are cut by the encoder, never fail.
+    #[test]
+    fn a_turn_with_all_its_steps_fits_a_frame() {
+        use fogar_ports::ipc::{STEP_DETAIL_VIEW_MAX_BYTES, TURN_STEPS_MAX};
+        let steps = |name: &str, detail: &str| -> Vec<StepView> {
+            (1..=TURN_STEPS_MAX)
+                .map(|n| {
+                    let mut s = StepView::default();
+                    s.step = u32::try_from(n).unwrap();
+                    s.name = Some(name.to_owned());
+                    s.state = StepState::Done;
+                    s.ms = Some(u32::MAX);
+                    s.detail = Some(detail.to_owned());
+                    s.at = u32::MAX;
+                    s.io = true;
+                    s
+                })
+                .collect()
+        };
+        let mut t = TurnView::default();
+        t.turn_id = "t".into();
+        t.steps = steps(&"n".repeat(40), &"d".repeat(STEP_DETAIL_VIEW_MAX_BYTES));
+        let mut c = ConversationView::default();
+        c.entries = vec![ViewEntry::Turn(t)];
+        let IpcResponse::Conversation(back) =
+            decode_response(&encode_response(IpcResponse::Conversation(c.clone())).unwrap())
+                .unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(back, c, "sent untouched");
+        let mut t = TurnView::default();
+        t.reply = "\u{1}".repeat(40 * 1024);
+        t.steps = steps(&"n".repeat(128), &"\u{1}".repeat(4096));
+        c.entries = vec![ViewEntry::Turn(t)];
+        let body = encode_response(IpcResponse::Conversation(c)).unwrap();
+        assert!(body.len() <= MAX_FRAME_BYTES, "{} B", body.len());
+        let IpcResponse::Conversation(back) = decode_response(&body).unwrap() else {
+            panic!()
+        };
+        assert_eq!(back.entries.len(), 1, "the turn survives");
+        // Review M3/ML1: headers go before the reply, in the view and in an older page.
+        let mut t = TurnView::default();
+        t.reply = "r".repeat(20 * 1024);
+        t.history_id = Some("h-1".into());
+        t.steps = steps(
+            &"n".repeat(128),
+            &"\"".repeat(STEP_DETAIL_VIEW_MAX_BYTES * 4),
+        );
+        let mut page = OlderPage::default();
+        page.entries = vec![ViewEntry::Turn(t.clone())];
+        let mut c = ConversationView::default();
+        c.entries = vec![ViewEntry::Turn(t)];
+        let back = [
+            decode_response(&encode_response(IpcResponse::Conversation(c)).unwrap()).unwrap(),
+            decode_response(&encode_response(IpcResponse::OlderPage(Box::new(page))).unwrap())
+                .unwrap(),
+        ];
+        for b in back {
+            let entries = match b {
+                IpcResponse::Conversation(c) => c.entries,
+                IpcResponse::OlderPage(p) => p.entries,
+                _ => panic!(),
+            };
+            let [ViewEntry::Turn(t)] = entries.as_slice() else {
+                panic!("the turn survives")
+            };
+            assert_eq!(t.reply.len(), 20 * 1024, "the reply is whole");
+            assert!(!t.steps.is_empty() && t.steps.len() < TURN_STEPS_MAX);
+            assert_eq!(t.steps.last().map(|s| s.step), Some(200), "the newest stay");
+        }
     }
 
     /// An older page always fits one frame too: the oldest entries go first (and `has_more`
@@ -3670,7 +3952,7 @@ mod tests {
                 .unwrap();
         assert_eq!(
             s,
-            r#"{"type":"conversation","data":{"id":"0b9d","activity":"recording","live":"pon la","draft":"borrador","entries":[{"type":"message","data":{"id":"r-1","text":"¿qué tiempo hace?","mine":false,"from_name":"Cocina","state":"pending","error_code":null,"history_id":null}},{"type":"turn","data":{"turn_id":"t-3","source":"mine","by_name":"Cocina","by_self":false,"reply":"Soleado.","progress":"tool","tool":"ha_call_service","outcome":null,"error_code":null,"history_id":null}},{"type":"turn","data":{"turn_id":"t-4","source":"push","by_name":null,"by_self":false,"reply":"Recuerda la cita.","progress":null,"tool":null,"outcome":"error","error_code":"TURN_ERROR","history_id":null}},{"type":"message","data":{"id":"","text":"otra","mine":true,"from_name":null,"state":"failed","error_code":"missing_scope","history_id":null}}],"mic":"granted","transcriber":"degraded","notice":"silence_cut","read_only":true,"agents":["main","cocina"],"default_agent":"main","notify_device":true,"has_older":true,"older_from":"h-9","listen":{"conversation":"0b9d","turn_id":"t-3","history_id":null,"state":"playing"},"learned":{"seq":3,"entries":[{"kind":"term","id":7,"term":"main","from":null,"to":null,"learned":true},{"kind":"rule","id":9,"term":null,"from":"mina","to":"main","learned":true}]}}}"#
+            r#"{"type":"conversation","data":{"id":"0b9d","activity":"recording","live":"pon la","draft":"borrador","entries":[{"type":"message","data":{"id":"r-1","text":"¿qué tiempo hace?","mine":false,"from_name":"Cocina","state":"pending","error_code":null,"history_id":null}},{"type":"turn","data":{"turn_id":"t-3","source":"mine","by_name":"Cocina","by_self":false,"reply":"Soleado.","progress":"tool","tool":"ha_call_service","outcome":null,"error_code":null,"history_id":null,"steps":[{"step":1,"name":"exec","state":"failed","ms":2310,"detail":"ls -la","at":3,"io":true},{"step":0,"name":null,"state":"running","ms":null,"detail":null,"at":0,"io":false}]}},{"type":"turn","data":{"turn_id":"t-4","source":"push","by_name":null,"by_self":false,"reply":"Recuerda la cita.","progress":null,"tool":null,"outcome":"error","error_code":"TURN_ERROR","history_id":null,"steps":[]}},{"type":"message","data":{"id":"","text":"otra","mine":true,"from_name":null,"state":"failed","error_code":"missing_scope","history_id":null}}],"mic":"granted","transcriber":"degraded","notice":"silence_cut","read_only":true,"agents":["main","cocina"],"default_agent":"main","notify_device":true,"has_older":true,"older_from":"h-9","listen":{"conversation":"0b9d","turn_id":"t-3","history_id":null,"state":"playing"},"learned":{"seq":3,"entries":[{"kind":"term","id":7,"term":"main","from":null,"to":null,"learned":true},{"kind":"rule","id":9,"term":null,"from":"mina","to":"main","learned":true}]}}}"#
         );
         for (resp, json) in [
             (
@@ -3829,6 +4111,14 @@ mod tests {
                 IpcResponse::ApprovalAnswered(ApprovalOutcome::NotReady),
                 r#"{"type":"approval_answered","data":{"outcome":"not_ready"}}"#,
             ),
+            (
+                IpcResponse::StepIo(Some(step_io())),
+                r#"{"type":"step_io","data":{"turn":"t-3","step":1,"found":true,"detail":"ls -la","input":"ls -la\n\tcd /","output":null,"cut":true}}"#,
+            ),
+            (
+                IpcResponse::StepIo(None),
+                r#"{"type":"step_io","data":{"turn":"","step":0,"found":false,"detail":null,"input":null,"output":null,"cut":false}}"#,
+            ),
         ] {
             assert_eq!(
                 String::from_utf8(encode_response(resp).unwrap()).unwrap(),
@@ -3950,7 +4240,7 @@ mod tests {
             ),
             (
                 IpcResponse::OlderPage(Box::new(older())),
-                r#"{"type":"older_page","data":{"conversation":"0b9d","entries":[{"type":"message","data":{"id":"","text":"¿y ayer?","mine":true,"from_name":null,"state":"past","error_code":null,"history_id":"h-7"}},{"type":"turn","data":{"turn_id":"","source":"mine","by_name":null,"by_self":false,"reply":"Llovió.","progress":null,"tool":null,"outcome":"done","error_code":null,"history_id":"h-8"}}],"has_more":true,"next":"h-7"}}"#,
+                r#"{"type":"older_page","data":{"conversation":"0b9d","entries":[{"type":"message","data":{"id":"","text":"¿y ayer?","mine":true,"from_name":null,"state":"past","error_code":null,"history_id":"h-7"}},{"type":"turn","data":{"turn_id":"","source":"mine","by_name":null,"by_self":false,"reply":"Llovió.","progress":null,"tool":null,"outcome":"done","error_code":null,"history_id":"h-8","steps":[]}}],"has_more":true,"next":"h-7"}}"#,
             ),
             (
                 IpcResponse::ActionRefused(ActionRefusal::AgentNotAllowed),

@@ -934,4 +934,20 @@ fn history_with_steps_decodes() {
     assert_eq!(h.messages.len(), 2);
     assert_eq!(h.messages[1].role, Role::Assistant);
     assert_eq!(h.messages[1].text, "12 °C");
+    assert!(h.messages[0].steps.is_empty());
+    let st = &h.messages[1].steps;
+    assert_eq!(st.len(), 1);
+    assert_eq!(st[0].name.as_deref(), Some("web_search"));
+    assert_eq!(st[0].state, fogar_proto::events::StepState::Done);
+    assert_eq!(st[0].detail.as_deref(), Some("tiempo en Madrid"));
+    assert_eq!(st[0].input.as_deref(), Some("{}"));
+    assert_eq!(st[0].output.as_deref(), Some("Madrid: 12 °C"));
+    assert_eq!(st[0].at, 0);
+    // `at` in UTF-16 units, as sent; a negative or odd one is 0.
+    let h: History = serde_json::from_str(
+        r#"{"conversation_id":"c","messages":[{"role":"assistant","text":"x","steps":[{"state":"done","at":17},{"state":"failed","at":-3},{"state":"done","at":"9"}]}],"has_more":false}"#,
+    )
+    .unwrap();
+    let at: Vec<u32> = h.messages[0].steps.iter().map(|s| s.at).collect();
+    assert_eq!(at, [17, 0, 0]);
 }

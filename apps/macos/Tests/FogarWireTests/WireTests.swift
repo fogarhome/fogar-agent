@@ -62,7 +62,7 @@ import Testing
 
     /// IPC v6: the conversation view (messages and turns as entries) and the answers.
     @Test func conversationDecodes() throws {
-        let json = #"{"type":"conversation","data":{"id":"0b9d","activity":"recording","live":"pon la","draft":"borrador","entries":[{"type":"message","data":{"id":"r-1","text":"¿qué tiempo hace?","mine":false,"from_name":"Cocina","state":"pending","error_code":null,"history_id":null}},{"type":"turn","data":{"turn_id":"t-3","source":"mine","by_name":"Cocina","by_self":false,"reply":"Soleado.","progress":"tool","tool":"ha_call_service","outcome":null,"error_code":null,"history_id":null}},{"type":"turn","data":{"turn_id":"t-4","source":"push","by_name":null,"by_self":false,"reply":"Recuerda la cita.","progress":null,"tool":null,"outcome":"error","error_code":"TURN_ERROR","history_id":null}},{"type":"message","data":{"id":"","text":"otra","mine":true,"from_name":null,"state":"failed","error_code":"missing_scope","history_id":null}}],"mic":"granted","transcriber":"degraded","notice":"silence_cut","read_only":true,"agents":["main","cocina"],"default_agent":"main","notify_device":true,"has_older":true,"older_from":"h-9"}}"#
+        let json = #"{"type":"conversation","data":{"id":"0b9d","activity":"recording","live":"pon la","draft":"borrador","entries":[{"type":"message","data":{"id":"r-1","text":"¿qué tiempo hace?","mine":false,"from_name":"Cocina","state":"pending","error_code":null,"history_id":null}},{"type":"turn","data":{"turn_id":"t-3","source":"mine","by_name":"Cocina","by_self":false,"reply":"Soleado.","progress":"tool","tool":"ha_call_service","outcome":null,"error_code":null,"history_id":null,"steps":[{"step":1,"name":"exec","state":"failed","ms":2310,"detail":"ls -la","at":3,"io":true},{"step":0,"name":null,"state":"running","ms":null,"detail":null,"at":0,"io":false}]}},{"type":"turn","data":{"turn_id":"t-4","source":"push","by_name":null,"by_self":false,"reply":"Recuerda la cita.","progress":null,"tool":null,"outcome":"error","error_code":"TURN_ERROR","history_id":null,"steps":[]}},{"type":"message","data":{"id":"","text":"otra","mine":true,"from_name":null,"state":"failed","error_code":"missing_scope","history_id":null}}],"mic":"granted","transcriber":"degraded","notice":"silence_cut","read_only":true,"agents":["main","cocina"],"default_agent":"main","notify_device":true,"has_older":true,"older_from":"h-9"}}"#
         guard case .conversation(let c) = try WireCodec.decodeResponse(Data(json.utf8)) else {
             Issue.record("not a conversation"); return
         }
@@ -76,6 +76,13 @@ import Testing
         }
         #expect(m.state == .pending && m.from_name == "Cocina" && !m.mine)
         #expect(t.tool == "ha_call_service" && t.progress == .tool && t.by_name == "Cocina")
+        // v13: the steps, headers only.
+        #expect(t.steps.count == 2 && t.steps[0].state == .failed && t.steps[0].at == 3 && t.steps[0].io)
+        #expect(t.steps[0].detail == "ls -la" && t.steps[1].name == nil && p.steps.isEmpty)
+        guard case .stepIo(let io) = try WireCodec.decodeResponse(Data(#"{"type":"step_io","data":{"turn":"t-3","step":1,"found":true,"detail":"ls -la","input":"ls -la\n\tcd /","output":null,"cut":true}}"#.utf8)) else {
+            Issue.record("not step_io"); return
+        }
+        #expect(io.found && io.turn == "t-3" && io.input == "ls -la\n\tcd /" && io.output == nil && io.cut)
         #expect(p.source == .push && p.outcome == .error)
         #expect(f.state == .failed && f.error_code == "missing_scope" && f.mine)
         guard case .conversations(let l) = try WireCodec.decodeResponse(Data(#"{"type":"conversations","data":{"conversations":[{"id":"0b9d","title":"La serie","private":false,"last_turn_at":"2026-11-27T10:00:00Z","running":true},{"id":"c-2","title":null,"private":true,"last_turn_at":null,"running":false}]}}"#.utf8)) else {
@@ -112,7 +119,7 @@ import Testing
                             .actionRefused(WireActionRefused(reason: .noHistoryId)))] {
             #expect(try WireCodec.decodeResponse(Data(json.utf8)) == ok)
         }
-        let json = #"{"type":"older_page","data":{"conversation":"0b9d","entries":[{"type":"message","data":{"id":"","text":"¿y ayer?","mine":true,"from_name":null,"state":"past","error_code":null,"history_id":"h-7"}},{"type":"turn","data":{"turn_id":"","source":"mine","by_name":null,"by_self":false,"reply":"Llovió.","progress":null,"tool":null,"outcome":"done","error_code":null,"history_id":"h-8"}}],"has_more":true,"next":"h-7"}}"#
+        let json = #"{"type":"older_page","data":{"conversation":"0b9d","entries":[{"type":"message","data":{"id":"","text":"¿y ayer?","mine":true,"from_name":null,"state":"past","error_code":null,"history_id":"h-7"}},{"type":"turn","data":{"turn_id":"","source":"mine","by_name":null,"by_self":false,"reply":"Llovió.","progress":null,"tool":null,"outcome":"done","error_code":null,"history_id":"h-8","steps":[]}}],"has_more":true,"next":"h-7"}}"#
         guard case .olderPage(let p) = try WireCodec.decodeResponse(Data(json.utf8)) else {
             Issue.record("not older_page"); return
         }

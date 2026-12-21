@@ -286,6 +286,23 @@ import Testing
     }
 }
 
+@Suite struct PasosSimuladosTests {
+    @Test func unPasoSeColocaUnaVezYGuardaSusTextos() {
+        var c = ConversacionSimulada(mic: .granted, transcriber: .up)
+        _ = c.enviarTexto("hola")
+        let id = c.abrirTurno(source: .mine, en: c.abierta ?? "", por: nil)
+        c.texto(id, "Miro")
+        c.paso(id, 1, .running, nombre: "exec", entrada: "ls")
+        c.texto(id, " y ya")
+        c.paso(id, 1, .done, ms: 30, salida: "a b")
+        let p = c.turno(id)?.steps
+        #expect(p?.count == 1 && p?.first?.at == 4 && p?.first?.state == .done && p?.first?.io == true)
+        #expect(c.entradaSalida(id, 1) == .stepIo(WireStepIo(turn: id, step: 1, found: true, detail: nil, input: "ls",
+                                                           output: "a b", cut: false)))
+        if case .stepIo(let io) = c.entradaSalida(id, 9) { #expect(!io.found) } else { Issue.record("no step_io") }
+    }
+}
+
 /// The vocabulary (IPC v10): the four requests answer like the core, and what is learned reaches the
 /// view as one notice that a second event extends.
 @Suite struct VocabularioSimulado {

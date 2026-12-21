@@ -6,7 +6,7 @@
 //! `type` never degrades to [`Event::Unknown`]; only text that is not a JSON object with a string
 //! `type` does. `Debug` never shows message text, reply text or a sender's name.
 
-use alloc::string::String;
+use alloc::{string::String, vec::Vec};
 use core::fmt;
 use core::marker::PhantomData;
 use serde::{
@@ -36,6 +36,8 @@ pub enum Event {
     TurnStart(TurnStartEv),
     Token(TokenEv),
     TurnProgress(TurnProgressEv),
+    /// §5 (gateway ≥ 5.9): one step (tool call) of a turn, or a change of one already seen.
+    TurnStep(TurnStepEv),
     /// Only with `tool_calls_enabled`; payload (arguments, results) never decoded.
     ToolCall,
     Error(ErrorEv),
@@ -71,6 +73,7 @@ pub fn decode_event(data: &str) -> Event {
         "turn_start" => body(data).map(Event::TurnStart),
         "token" => body(data).map(Event::Token),
         "turn_progress" => body(data).map(Event::TurnProgress),
+        "turn_step" => body(data).map(Event::TurnStep),
         "tool_call" => Some(Event::ToolCall),
         "error" => body(data).map(Event::Error),
         "turn_end" => body(data).map(Event::TurnEnd),
@@ -197,6 +200,10 @@ pub struct TurnStartEv {
     pub by: Option<By>,
     #[serde(default, deserialize_with = "lenient_opt_string")]
     pub text: Option<String>,
+    /// Only in the `turn` of `GET /conversations/{id}` (5.9): the `turn_step`s so far, as sent
+    /// live (no `at`). At most [`STEPS_MAX`]; items that are not objects are skipped.
+    #[serde(default, deserialize_with = "lenient_steps")]
+    pub steps: Vec<TurnStepEv>,
 }
 
 impl fmt::Debug for TurnStartEv {
@@ -207,6 +214,7 @@ impl fmt::Debug for TurnStartEv {
             .field("origin", &self.origin)
             .field("by", &self.by)
             .field("text", &self.text.as_ref().map(|t| Redacted(t.len())))
+            .field("steps", &self.steps.len())
             .finish()
     }
 }
@@ -264,6 +272,171 @@ pub struct TurnProgressEv {
     pub phase: ProgressPhase,
     #[serde(default, deserialize_with = "lenient_tool")]
     pub tool: Option<String>,
+}
+
+// --- turn steps (§5 `turn_step`, gateway 5.9/5.10) ---------------------------------------------
+
+/// The gateway sends at most this many steps per turn (§5: «como mucho 200 pasos por turno»);
+/// readers drop the rest.
+pub const STEPS_MAX: usize = 200;
+
+/// `turn_step`. CERTAIN (v5.17.0 §5, §12 table): `{turn_id, step, name|null, state, ms|null,
+/// detail|null, input|null, output|null}`. A `step` already seen updates that step. `detail` is
+/// one line (≤ 200 chars), `input` ≤ 4000 chars, `output` ≤ 8000 chars: the command and what it
+/// printed, never logged (§5: «nada de esto va a un log»). `Debug` prints their sizes only.
+#[derive(Clone, PartialEq, Eq, Deserialize)]
+pub struct TurnStepEv {
+    #[serde(default, deserialize_with = "lenient_string")]
+    pub turn_id: String,
+    #[serde(default, deserialize_with = "lenient_opt_string")]
+    pub conversation: Option<String>,
+    /// From 1, in start order; `None` when absent or not a `u32` (readers skip `None` and 0).
+    #[serde(default, deserialize_with = "lenient_u32")]
+    pub step: Option<u32>,
+    /// The tool's name, same rule as `turn_progress.tool`; `None` when not an identifier.
+    #[serde(default, deserialize_with = "lenient_tool")]
+    pub name: Option<String>,
+    #[serde(default = "step_other", deserialize_with = "lenient_step_state")]
+    pub state: StepState,
+    /// Measured by the gateway; only with `done`/`failed`.
+    #[serde(default, deserialize_with = "lenient_u32")]
+    pub ms: Option<u32>,
+    #[serde(default, deserialize_with = "lenient_opt_string")]
+    pub detail: Option<String>,
+    #[serde(default, deserialize_with = "lenient_opt_string")]
+    pub input: Option<String>,
+    #[serde(default, deserialize_with = "lenient_opt_string")]
+    pub output: Option<String>,
+}
+
+impl fmt::Debug for TurnStepEv {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TurnStepEv")
+            .field("turn_id", &self.turn_id)
+            .field("conversation", &self.conversation)
+            .field("step", &self.step)
+            .field("name", &self.name)
+            .field("state", &self.state)
+            .field("ms", &self.ms)
+            .field("detail", &self.detail.as_ref().map(|t| Redacted(t.len())))
+            .field("input", &self.input.as_ref().map(|t| Redacted(t.len())))
+            .field("output", &self.output.as_ref().map(|t| Redacted(t.len())))
+            .finish()
+    }
+}
+
+/// One item of a history reply's `steps` (§5, §16; 5.10.1): no number and no duration (the
+/// orchestrator keeps none). `at`: where it happened, the reply's length before it in UTF-16
+/// units (JavaScript's `String.length`); 0 when absent or not a `u32`. `Debug` prints sizes.
+#[derive(Clone, PartialEq, Eq, Deserialize)]
+pub struct HistoryStep {
+    #[serde(default, deserialize_with = "lenient_tool")]
+    pub name: Option<String>,
+    #[serde(default = "step_other", deserialize_with = "lenient_step_state")]
+    pub state: StepState,
+    #[serde(default, deserialize_with = "lenient_opt_string")]
+    pub detail: Option<String>,
+    #[serde(default, deserialize_with = "lenient_opt_string")]
+    pub input: Option<String>,
+    #[serde(default, deserialize_with = "lenient_opt_string")]
+    pub output: Option<String>,
+    #[serde(default, deserialize_with = "lenient_at")]
+    pub at: u32,
+}
+
+impl fmt::Debug for HistoryStep {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HistoryStep")
+            .field("name", &self.name)
+            .field("state", &self.state)
+            .field("detail", &self.detail.as_ref().map(|t| Redacted(t.len())))
+            .field("input", &self.input.as_ref().map(|t| Redacted(t.len())))
+            .field("output", &self.output.as_ref().map(|t| Redacted(t.len())))
+            .field("at", &self.at)
+            .finish()
+    }
+}
+
+/// `turn_step.state`; `Other` for a missing or new value (readers skip such a step, like the
+/// gateway's own panel).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum StepState {
+    Running,
+    Done,
+    Failed,
+    Other,
+}
+
+impl FromJsonStr for StepState {
+    fn from_json_str<E: de::Error>(s: &str) -> Option<Self> {
+        Some(
+            StepState::deserialize(de::value::StrDeserializer::<E>::new(s))
+                .unwrap_or(StepState::Other),
+        )
+    }
+}
+
+fn step_other() -> StepState {
+    StepState::Other
+}
+
+fn lenient_step_state<'de, D: Deserializer<'de>>(d: D) -> Result<StepState, D::Error> {
+    Ok(d.deserialize_any(Lenient::<StepState>(PhantomData))?
+        .unwrap_or(StepState::Other))
+}
+
+fn lenient_at<'de, D: Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
+    Ok(lenient_u32(d)?.unwrap_or(0))
+}
+
+/// A JSON array of objects as `Vec<T>`, at most [`STEPS_MAX`] (the rest is skipped without
+/// allocating); anything that is not an array is empty, an item that is not an object is skipped.
+struct LenientSteps<T>(PhantomData<T>);
+
+impl<'de, T: Deserialize<'de>> Visitor<'de> for LenientSteps<T> {
+    type Value = Vec<T>;
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("any JSON value")
+    }
+    fn visit_seq<A: SeqAccess<'de>>(self, mut a: A) -> Result<Self::Value, A::Error> {
+        let mut v = Vec::new();
+        while v.len() < STEPS_MAX {
+            match a.next_element_seed(LenientObjSeed::<T>(PhantomData))? {
+                Some(Some(t)) => v.push(t),
+                Some(None) => {}
+                None => return Ok(v),
+            }
+        }
+        drain_seq(a)?;
+        Ok(v)
+    }
+    fn visit_some<D: Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
+        d.deserialize_any(self)
+    }
+    fn visit_map<A: MapAccess<'de>>(self, a: A) -> Result<Self::Value, A::Error> {
+        crate::server::drain_map(a)?;
+        Ok(Vec::new())
+    }
+    fn visit_str<E: de::Error>(self, _: &str) -> Result<Self::Value, E> {
+        Ok(Vec::new())
+    }
+    lenient_other!(Vec::new());
+}
+
+struct LenientObjSeed<T>(PhantomData<T>);
+
+impl<'de, T: Deserialize<'de>> de::DeserializeSeed<'de> for LenientObjSeed<T> {
+    type Value = Option<T>;
+    fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
+        d.deserialize_any(LenientObj(PhantomData))
+    }
+}
+
+pub(crate) fn lenient_steps<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+    d: D,
+) -> Result<Vec<T>, D::Error> {
+    d.deserialize_any(LenientSteps(PhantomData))
 }
 
 /// Over `/events` always `code: "TURN_ERROR"` with the reason in `message` (`events.py`).

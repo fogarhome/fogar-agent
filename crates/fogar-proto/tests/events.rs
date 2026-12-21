@@ -8,7 +8,7 @@ use fogar_proto::conversations::{
 };
 use fogar_proto::events::{
     ApprovalDecision, ApprovalEv, ApprovalKind, ApprovalResolvedEv, ApprovalRisk, Event, MsgState,
-    decode_event,
+    STEPS_MAX, StepState, decode_event,
 };
 use fogar_proto::server::{TurnEndReason, TurnOrigin};
 use fogar_proto::sse::{MAX_EVENT_BYTES, SseItem, SseReader};
@@ -453,12 +453,54 @@ fn cancel_turn_shape() {
 }
 
 #[test]
-fn gateway_5_9_to_5_10_extras_are_ignored() {
-    // 5.9/5.10 `turn_step` (§5 example plus `/events`' `conversation`), at the gateway spec
-    // v5.17.0. Regression guard: this client does not show it, and it must not break the stream.
-    // (5.17 `vocabulary_learned` is decoded since IPC v12; see its own tests.)
-    let data = r#"{ "type": "turn_step", "turn_id": "t-1", "step": 1, "name": "web_search", "state": "running", "ms": null, "detail": "tiempo en Madrid", "input": "{\n  \"query\": \"tiempo en Madrid\"\n}", "output": null, "conversation": "c1" }"#;
-    assert_eq!(decode_event(data), Event::Unknown, "{data}");
+fn turn_steps_decode() {
+    // §5 examples at v5.17.0 (plus `/events`' `conversation`).
+    let Event::TurnStep(s) = decode_event(
+        r#"{ "type": "turn_step", "turn_id": "t-1", "step": 1, "name": "web_search", "state": "running", "ms": null, "detail": "tiempo en Madrid", "input": "{\n  \"query\": \"tiempo en Madrid\"\n}", "output": null, "conversation": "c1" }"#,
+    ) else {
+        panic!("not a step");
+    };
+    assert_eq!(s.turn_id, "t-1");
+    assert_eq!(s.conversation.as_deref(), Some("c1"));
+    assert_eq!((s.step, s.state, s.ms), (Some(1), StepState::Running, None));
+    assert_eq!(s.name.as_deref(), Some("web_search"));
+    assert_eq!(s.detail.as_deref(), Some("tiempo en Madrid"));
+    assert_eq!(
+        s.input.as_deref(),
+        Some("{\n  \"query\": \"tiempo en Madrid\"\n}")
+    );
+    assert_eq!(s.output, None);
+    let Event::TurnStep(s) = decode_event(
+        r#"{ "type": "turn_step", "turn_id": "t-1", "step": 2, "name": "exec", "state": "failed", "ms": 2310, "detail": "ls -la", "input": "ls -la", "output": "ls: no such file or directory" }"#,
+    ) else {
+        panic!("not a step");
+    };
+    assert_eq!(
+        (s.step, s.state, s.ms),
+        (Some(2), StepState::Failed, Some(2310))
+    );
+    assert_eq!(s.output.as_deref(), Some("ls: no such file or directory"));
+    // Tolerant: a name that is not an identifier, an unknown state, a negative step, odd types.
+    let Event::TurnStep(s) = decode_event(
+        r#"{"type":"turn_step","turn_id":"t","step":-1,"name":"rm -rf /","state":"paused","ms":"9","detail":3,"input":[],"output":{}}"#,
+    ) else {
+        panic!("not a step");
+    };
+    assert_eq!(
+        (s.step, s.name, s.state, s.ms),
+        (None, None, StepState::Other, None)
+    );
+    assert_eq!((s.detail, s.input, s.output), (None, None, None));
+}
+
+#[test]
+fn turn_step_debug_hides_text() {
+    let e = decode_event(
+        r#"{"type":"turn_step","turn_id":"t","step":1,"name":"exec","state":"done","detail":"secreto1","input":"secreto2","output":"secreto3"}"#,
+    );
+    let dbg = format!("{e:?}");
+    assert!(!dbg.contains("secreto"), "{dbg}");
+    assert!(dbg.contains("exec"), "{dbg}");
 }
 
 /// §20 at v5.17.0, the example of `GET /approvals`.
@@ -730,7 +772,7 @@ proptest::proptest! {
 
 #[test]
 fn conversation_state_with_steps_decodes() {
-    // 5.9: `turn.steps` carries the turn's `turn_step`s as they are; read past, never kept.
+    // 5.9: `turn.steps` carries the turn's `turn_step`s as they are (§16 example).
     let s: ConversationState = serde_json::from_str(
         r#"{"id":"c1","agent":"main","created_at":"x",
             "turn":{"type":"turn_start","turn_id":"9f3c…","conversation":"c1","origin":"push","by":null,"text":"Lo que lleva","steps":[{"type":"turn_step","turn_id":"9f3c…","step":1,"name":"web_search","state":"done","ms":1800}]},
@@ -740,4 +782,27 @@ fn conversation_state_with_steps_decodes() {
     let t = s.turn.unwrap();
     assert_eq!(t.text.as_deref(), Some("Lo que lleva"));
     assert_eq!(s.as_of, 7);
+    assert_eq!(t.steps.len(), 1);
+    assert_eq!(t.steps[0].step, Some(1));
+    assert_eq!(t.steps[0].state, StepState::Done);
+    assert_eq!(t.steps[0].ms, Some(1800));
+    assert_eq!(t.steps[0].name.as_deref(), Some("web_search"));
+}
+
+#[test]
+fn snapshot_steps_are_lenient_and_capped() {
+    // `null`, a non-array and non-object items read as nothing; past STEPS_MAX the rest is skipped.
+    for steps in ["null", "7", "{}", "\"x\"", "[1,null,\"s\"]"] {
+        let s: ConversationState = serde_json::from_str(&format!(
+            r#"{{"id":"c1","agent":"main","created_at":"x","turn":{{"turn_id":"t","steps":{steps}}},"as_of":1}}"#
+        ))
+        .unwrap();
+        assert!(s.turn.unwrap().steps.is_empty(), "{steps}");
+    }
+    let many = vec![r#"{"step":1,"state":"done"}"#; STEPS_MAX + 5].join(",");
+    let s: ConversationState = serde_json::from_str(&format!(
+        r#"{{"id":"c1","agent":"main","created_at":"x","turn":{{"turn_id":"t","steps":[{many}]}},"as_of":1}}"#
+    ))
+    .unwrap();
+    assert_eq!(s.turn.unwrap().steps.len(), STEPS_MAX);
 }

@@ -58,6 +58,8 @@ public struct ConversacionSimulada: Sendable {
     /// Older history per conversation than what is on screen, oldest first (what the bounds push
     /// out of the screen joins it). Pages are cut from it by history id: nothing is consumed.
     private var antiguos: [String: [WireEntry]] = [:]
+    /// Steps' texts by "turn#step" (`step_io`). Bounded: emptied past 200, like the core's cap.
+    private var textosPaso: [String: WireStepIo] = [:]
     /// The reply being listened to (v8) and the connection that asked for it.
     public private(set) var escucha: WireListenView?
     private var escuchaDe: Int?
@@ -101,7 +103,7 @@ public struct ConversacionSimulada: Sendable {
             .message(WireMessage(id: "", text: texto, mine: false, from_name: nil, state: .past, error_code: nil,
                                  history_id: "\(conv)-\(n)q")),
             .turn(WireTurn(turn_id: "", source: .mine, by_name: nil, by_self: false, reply: respuesta, progress: nil,
-                           tool: nil, outcome: .done, error_code: nil, history_id: "\(conv)-\(n)a")),
+                           tool: nil, outcome: .done, error_code: nil, history_id: "\(conv)-\(n)a", steps: [])),
         ]
     }
 
@@ -450,13 +452,37 @@ public struct ConversacionSimulada: Sendable {
         siguiente += 1
         anadir(.turn(WireTurn(turn_id: id, source: source, by_name: source == .push ? nil : nombre,
                               by_self: source == .mine && nombre == nil, reply: "", progress: .preparing,
-                              tool: nil, outcome: nil, error_code: nil, history_id: nil)), en: conv)
+                              tool: nil, outcome: nil, error_code: nil, history_id: nil, steps: [])), en: conv)
         marcar(conv, enMarcha: true)
         return id
     }
 
     public mutating func progreso(_ id: String, _ p: WireProgress, herramienta: String? = nil) {
         cambiar(id) { $0.progress = p; $0.tool = p == .tool ? herramienta : nil }
+    }
+
+    /// A step (`turn_step`): placed at the reply's length the first time, updated in place after;
+    /// its texts are kept for `step_io`, like the core's store.
+    public mutating func paso(_ id: String, _ n: UInt32, _ estado: WireStepState, nombre: String? = nil, ms: UInt32? = nil,
+                              detalle: String? = nil, entrada: String? = nil, salida: String? = nil) {
+        guard let t = turno(id) else { return }
+        let previo = t.steps.firstIndex { $0.step == n }
+        let viejo = previo.map { t.steps[$0] }
+        let at = viejo?.at ?? UInt32(t.reply.utf16.count)
+        if textosPaso.count >= 200 { textosPaso.removeAll() }
+        let io = textosPaso["\(id)#\(n)"]
+        let textos = (detalle ?? io?.detail, entrada ?? io?.input, salida ?? io?.output)
+        textosPaso["\(id)#\(n)"] = WireStepIo(turn: id, step: n, found: true, detail: textos.0, input: textos.1,
+                                               output: textos.2, cut: false)
+        let p = WireStep(step: n, name: nombre ?? viejo?.name, state: estado, ms: ms ?? viejo?.ms,
+                         detail: textos.0, at: at, io: textos.1 != nil || textos.2 != nil)
+        cambiar(id) { if let previo { $0.steps[previo] = p } else { $0.steps.append(p) } }
+    }
+
+    /// `step_io`: what the core answers from its store.
+    public func entradaSalida(_ turno: String, _ n: UInt32) -> WireResponse {
+        .stepIo(textosPaso["\(turno)#\(n)"] ?? WireStepIo(turn: turno, step: n, found: false, detail: nil, input: nil,
+                                                          output: nil, cut: false))
     }
 
     /// Reply tokens: progress clears once text flows.
@@ -549,13 +575,15 @@ struct Turno {
     var tool: String?
     var outcome: WireOutcome?
     var error_code: String?
+    var steps: [WireStep]
 
     init(_ t: WireTurn) {
         w = t; reply = t.reply; progress = t.progress; tool = t.tool; outcome = t.outcome; error_code = t.error_code
+        steps = t.steps
     }
 
     var wire: WireTurn {
         WireTurn(turn_id: w.turn_id, source: w.source, by_name: w.by_name, by_self: w.by_self, reply: reply,
-                 progress: progress, tool: tool, outcome: outcome, error_code: error_code, history_id: w.history_id)
+                 progress: progress, tool: tool, outcome: outcome, error_code: error_code, history_id: w.history_id, steps: steps)
     }
 }
