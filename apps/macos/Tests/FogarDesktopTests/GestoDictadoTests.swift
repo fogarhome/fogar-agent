@@ -1,65 +1,115 @@
+import AppKit
 import Testing
 @testable import FogarDesktop
 
-/// The dictation key's gestures (spec S10): hold, one tap (ends on silence), two taps (hands free).
+/// The three ways to dictate (Sito, 2026-12-22): held, hands free, until silence.
 @Suite struct GestoDictadoTests {
-    private func corre(_ pasos: [(GestoDictado.Evento, Double)]) -> [GestoDictado.Accion?] {
+    private func corre(_ pasos: [GestoDictado.Evento]) -> [GestoDictado.Accion?] {
         var g = GestoDictado()
-        return pasos.map { g.on($0.0, at: $0.1) }
+        return pasos.map { g.on($0) }
     }
 
     @Test func holdRecordsWhileDownAndReleaseEnds() {
-        #expect(corre([(.pulsa, 0), (.suelta, 1.2)]) == [.empieza(.mantener), .termina])
+        #expect(corre([.pulsa(.mantener), .suelta(.mantener), .pulsa(.mantener)])
+            == [.empieza(.mantener), .termina, .empieza(.mantener)])
     }
 
-    @Test func oneTapTurnsAutoAndTheCoreEndsIt() {
-        var g = GestoDictado()
-        #expect(g.on(.pulsa, at: 0) == .empieza(.mantener))
-        #expect(g.on(.suelta, at: 0.1) == .cambia(.auto))
-        #expect(g.grabando)
-        #expect(g.on(.tomaTerminada, at: 2) == nil)
-        #expect(!g.grabando)
-        #expect(g.on(.pulsa, at: 3) == .empieza(.mantener)) // ready for the next take
+    @Test(arguments: [ModoDictado.manosLibres, .hastaCallar])
+    func onePressStartsAndTheNextEnds(_ m: ModoDictado) {
+        #expect(corre([.pulsa(m), .suelta(m), .pulsa(m), .suelta(m), .pulsa(m)])
+            == [.empieza(m), nil, .termina, nil, .empieza(m)])
     }
 
-    @Test func aLatePressInAutoEndsTheTake() {
-        #expect(corre([(.pulsa, 0), (.suelta, 0.1), (.pulsa, 1), (.suelta, 1.1)])
-            == [.empieza(.mantener), .cambia(.auto), .termina, nil])
+    @Test func theOtherShortcutsDoNothingDuringATake() {
+        #expect(corre([.pulsa(.manosLibres), .suelta(.manosLibres), .pulsa(.mantener), .suelta(.mantener),
+                       .pulsa(.hastaCallar), .pulsa(.manosLibres)])
+            == [.empieza(.manosLibres), nil, nil, nil, nil, .termina])
     }
 
-    @Test func twoTapsAreHandsFreeUntilTheNextPress() {
-        #expect(corre([(.pulsa, 0), (.suelta, 0.1), (.pulsa, 0.3), (.suelta, 0.4),
-                       (.pulsa, 20), (.suelta, 20.1), (.pulsa, 21)])
-            == [.empieza(.mantener), .cambia(.auto), .cambia(.manosLibres), nil,
-                .termina, nil, .empieza(.mantener)])
+    @Test func anotherKeyCancelsOnlyWhileTheShortcutIsHeld() {
+        // Right ⌥ + 2 = @ must not dictate; hands free, typing goes on.
+        #expect(corre([.pulsa(.mantener), .otraTecla, .suelta(.mantener)]) == [.empieza(.mantener), .cancela, nil])
+        #expect(corre([.pulsa(.manosLibres), .suelta(.manosLibres), .otraTecla]) == [.empieza(.manosLibres), nil, nil])
     }
 
-    @Test func anotherKeyWhileHeldCancelsQuietly() {
-        // ⌥2 = @ on a Spanish keyboard must not dictate.
-        #expect(corre([(.pulsa, 0), (.otraTecla, 0.05), (.suelta, 0.1), (.pulsa, 1)])
-            == [.empieza(.mantener), .cancela, nil, .empieza(.mantener)])
+    @Test func escapeCancelsAnyTakeAndNothingElse() {
+        #expect(corre([.escape]) == [nil])
+        for m in ModoDictado.allCases {
+            #expect(corre([.pulsa(m), .escape, .suelta(m), .pulsa(m)]) == [.empieza(m), .cancela, nil, .empieza(m)])
+        }
     }
 
-    @Test func anotherKeyWhileHandsFreeIsTyping() {
-        #expect(corre([(.pulsa, 0), (.suelta, 0.1), (.pulsa, 0.3), (.suelta, 0.4), (.otraTecla, 2)])
-            == [.empieza(.mantener), .cambia(.auto), .cambia(.manosLibres), nil, nil])
-    }
-
-    @Test func escapeCancelsInAnyRecordingState() {
-        #expect(corre([(.pulsa, 0), (.escape, 0.5), (.suelta, 0.6)]) == [.empieza(.mantener), .cancela, nil])
-        #expect(corre([(.pulsa, 0), (.suelta, 0.1), (.escape, 1)]) == [.empieza(.mantener), .cambia(.auto), .cancela])
-        #expect(corre([(.escape, 0)]) == [nil])
-    }
-
-    @Test func aTakeEndedWhileHeldSwallowsTheRelease() {
-        // The core cut the take (115 s) while the key is still down: the release must not start anything.
-        #expect(corre([(.pulsa, 0), (.tomaTerminada, 115), (.suelta, 116), (.pulsa, 117)])
+    @Test func aTakeEndedByTheCoreLeavesTheKeyReady() {
+        #expect(corre([.pulsa(.mantener), .tomaTerminada, .suelta(.mantener), .pulsa(.mantener)])
             == [.empieza(.mantener), nil, nil, .empieza(.mantener)])
     }
 
-    @Test func holdThresholdIsInclusiveAndDoubleTapUsesTheWindow() {
-        #expect(corre([(.pulsa, 0), (.suelta, 0.3)]) == [.empieza(.mantener), .termina])
-        #expect(corre([(.pulsa, 0), (.suelta, 0.1), (.pulsa, 0.4)])
-            == [.empieza(.mantener), .cambia(.auto), .cambia(.manosLibres)])
+    @Test func aHeldKeyWhoseReleaseWasLostEndsOnTheNextPress() {
+        #expect(corre([.pulsa(.mantener), .pulsa(.mantener), .suelta(.mantener)]) == [.empieza(.mantener), .termina, nil])
+    }
+}
+
+@Suite struct AtajoDictadoTests {
+    private let espacio: UInt16 = 49
+    private let opcionDerecha: UInt16 = 61
+    private let opcionIzquierda: UInt16 = 58
+    /// ⌥ with the right key's own bit, as `flagsChanged` brings it.
+    private let conOpcionDerecha = NSEvent.ModifierFlags(rawValue: NSEvent.ModifierFlags.option.rawValue | 0x40)
+
+    private func defaults() -> UserDefaults {
+        let nombre = "atajos-\(UUID().uuidString)"
+        let d = UserDefaults(suiteName: nombre)!
+        d.removePersistentDomain(forName: nombre)
+        return d
+    }
+
+    @Test func theDefaultsFitTogether() {
+        for (m, a) in AtajoDictado.porDefecto { #expect(a.problema(para: m, en: AtajoDictado.porDefecto) == nil) }
+        #expect(AtajoDictado.porDefecto.count == ModoDictado.allCases.count)
+        #expect(AtajoDictado.fn.nombre == "🌐 Fn")
+        #expect(AtajoDictado(espacio, [.option, .shift]).nombre == "⌥ ⇧ Espacio")
+    }
+
+    @Test func whatWouldBreakOtherKeysIsRefused() {
+        let otros = AtajoDictado.porDefecto
+        // ⌘C, a letter, a left-hand modifier alone.
+        #expect(AtajoDictado(8, [.command]).problema(para: .mantener, en: otros) != nil)
+        #expect(AtajoDictado(8, []).problema(para: .mantener, en: otros) != nil)
+        #expect(AtajoDictado(tecla: opcionIzquierda).problema(para: .mantener, en: otros) != nil)
+        // F5 alone is fine; a repeated shortcut is not.
+        #expect(AtajoDictado(96, []).problema(para: .mantener, en: otros) == nil)
+        #expect(AtajoDictado(espacio, [.option]).problema(para: .mantener, en: otros) != nil)
+        // Right ⌥ alone would start before ⌥ Espacio, in either order of choosing them.
+        let derecha = AtajoDictado(tecla: opcionDerecha)
+        #expect(derecha.problema(para: .mantener, en: otros) != nil)
+        #expect(AtajoDictado(espacio, [.option]).problema(para: .manosLibres, en: [.mantener: derecha]) != nil)
+        #expect(AtajoDictado(espacio, [.control]).problema(para: .manosLibres, en: [.mantener: derecha]) == nil)
+    }
+
+    @Test func theReaderTellsALoneModifierFromACombination() {
+        var g = GrabadorAtajo()
+        #expect(g.modificadora(opcionDerecha, conOpcionDerecha) == nil)
+        #expect(g.modificadora(opcionDerecha, []) == .atajo(AtajoDictado(tecla: opcionDerecha)))
+        // ⌥ Espacio: the release of ⌥ afterwards is not another shortcut.
+        #expect(g.modificadora(opcionDerecha, conOpcionDerecha) == nil)
+        #expect(g.tecla(espacio, conOpcionDerecha) == .atajo(AtajoDictado(espacio, [.option])))
+        #expect(g.modificadora(opcionDerecha, []) == nil)
+        // Two modifiers and no key: nothing.
+        #expect(g.modificadora(56, .shift) == nil)
+        #expect(g.modificadora(opcionDerecha, conOpcionDerecha.union(.shift)) == nil)
+        #expect(g.modificadora(opcionDerecha, .shift) == nil)
+        #expect(g.tecla(53, []) == .cancela)
+    }
+
+    /// With the trial off nothing is registered, so the shortcuts can be tried without the keyboard.
+    @Test func changesAreRememberedAndRefusedOnesAreNot() {
+        let d = defaults()
+        let uno = DictadoSistema(defaults: d)
+        #expect(uno.atajos == AtajoDictado.porDefecto)
+        #expect(uno.cambiar(.hastaCallar, nil) == nil)
+        #expect(uno.cambiar(.manosLibres, AtajoDictado(espacio, [.control, .option])) == nil)
+        #expect(uno.cambiar(.mantener, AtajoDictado(8, [.command])) != nil)
+        let otro = DictadoSistema(defaults: d)
+        #expect(otro.atajos == [.mantener: .fn, .manosLibres: AtajoDictado(espacio, [.control, .option])])
     }
 }
