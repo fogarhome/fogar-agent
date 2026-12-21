@@ -5,21 +5,27 @@ import Foundation
 /// list items with «•» and fenced code in monospace, so a reply reads well without a Markdown
 /// engine. Never breaks the view: a line that does not parse stays plain text. Only http(s) links
 /// stay links (anything else keeps its text and loses the link).
+///
+/// Links as the gateway's dashboard shows them (`web/src/components/MarkdownTexto.ts`): a link with
+/// its own words gets its host after it, so where it leads shows; with `tarjetas` (a finished reply:
+/// mid-stream a URL may be cut), a GitHub PR, issue or repo becomes a badge, `repo#n`, read from the
+/// URL alone, with no request. The view draws both from the `Pieza` attribute.
 enum RespuestaMarkdown {
     /// The last replies read, so a render asking two or three times (text, VoiceOver, the listen
     /// hint, the announcement) parses once per token. Bounded: emptied when full.
     private static var leidas: [String: AttributedString] = [:]
     static let leidasMax = 32
 
-    static func texto(_ s: String) -> AttributedString {
-        if let a = leidas[s] { return a }
-        let a = leer(s)
+    static func texto(_ s: String, tarjetas: Bool = false) -> AttributedString {
+        let clave = (tarjetas ? "1" : "0") + s
+        if let a = leidas[clave] { return a }
+        let a = leer(s, tarjetas: tarjetas)
         if leidas.count >= leidasMax { leidas.removeAll(keepingCapacity: true) }
-        leidas[s] = a
+        leidas[clave] = a
         return a
     }
 
-    private static func leer(_ s: String) -> AttributedString {
+    private static func leer(_ s: String, tarjetas: Bool) -> AttributedString {
         var lineas: [AttributedString] = []
         var enCodigo = false
         for linea in s.split(separator: "\n", omittingEmptySubsequences: false) {
@@ -32,11 +38,11 @@ enum RespuestaMarkdown {
                 c.inlinePresentationIntent = .code
                 lineas.append(c)
             } else if let titulo = encabezado(linea) {
-                lineas.append(negrita(enLinea(String(titulo))))
+                lineas.append(negrita(enLinea(String(titulo), tarjetas: tarjetas)))
             } else if let v = vineta(linea) {
-                lineas.append(AttributedString(v.sangria + "• ") + enLinea(String(v.resto)))
+                lineas.append(AttributedString(v.sangria + "• ") + enLinea(String(v.resto), tarjetas: tarjetas))
             } else {
-                lineas.append(enLinea(String(linea)))
+                lineas.append(enLinea(String(linea), tarjetas: tarjetas))
             }
         }
         var salida = AttributedString()
@@ -50,8 +56,17 @@ enum RespuestaMarkdown {
     /// The reply as plain text (VoiceOver, announcements): what the person sees, without the marks.
     static func plano(_ s: String) -> String { String(texto(s).characters) }
 
+    /// What VoiceOver reads: the text, with each badge said as what it is («PR fogar-gateway#527»).
+    static func hablado(_ a: AttributedString) -> String {
+        a.runs.map { r in
+            let t = String(a[r.range].characters)
+            guard case .github(let g)? = r[Pieza.self] else { return t }
+            return g.tipo.nombre + " " + t
+        }.joined()
+    }
+
     /// One line's inline marks. Plain text if the parser gives up.
-    static func enLinea(_ s: String) -> AttributedString {
+    static func enLinea(_ s: String, tarjetas: Bool = false) -> AttributedString {
         let opciones = AttributedString.MarkdownParsingOptions(
             allowsExtendedAttributes: false,
             interpretedSyntax: .inlineOnlyPreservingWhitespace,
@@ -70,7 +85,33 @@ enum RespuestaMarkdown {
             let atributos = a[r].runs.first?.attributes ?? AttributeContainer()
             a.replaceSubrange(r, with: AttributedString(link.absoluteString, attributes: atributos))
         }
+        // Badges and hosts, from the end too. A bare URL (its text is the address) needs no host.
+        let enlaces = a.runs[\.link].compactMap { link, r in link.map { (r, $0) } }
+        for (r, link) in enlaces.reversed() {
+            let dicho = String(a[r].characters)
+            let suelto = dicho == link.absoluteString
+            if tarjetas, let g = RefGithub(link.absoluteString) {
+                var badge = AttributedString(g.etiqueta, attributes: a[r].runs.first?.attributes ?? AttributeContainer())
+                badge[Pieza.self] = .github(g)
+                // A bare URL, or words that only say the number («#522»), is just the badge.
+                if suelto || dicho.wholeMatch(of: #/\s*#?\d+\s*/#) != nil {
+                    a.replaceSubrange(r, with: badge)
+                } else {
+                    a.insert(AttributedString(" ") + badge, at: r.upperBound)
+                }
+            } else if !suelto, let host = link.host?.lowercased(), !nombraAnfitrion(dicho, host) {
+                var h = AttributedString(" (\(host))")
+                h[Pieza.self] = .anfitrion
+                a.insert(h, at: r.upperBound)
+            }
+        }
         return a
+    }
+
+    /// The link's words already name its host (`www.fogar.example` → fogar.example).
+    static func nombraAnfitrion(_ texto: String, _ host: String) -> Bool {
+        let t = texto.lowercased()
+        return t.contains(host) || (host.hasPrefix("www.") && t.contains(host.dropFirst(4)))
     }
 
     /// The link's text names an address (`https://…`, `www.…` or `algo.es/…`) on another host than
@@ -120,5 +161,64 @@ enum RespuestaMarkdown {
             b[r.range].inlinePresentationIntent = (r.inlinePresentationIntent ?? []).union(.stronglyEmphasized)
         }
         return b
+    }
+}
+
+/// What a run of a reply is drawn as, beyond its text: a link's host, or a GitHub badge.
+nonisolated enum Pieza: AttributedStringKey {
+    typealias Value = Tipo
+    static let name = "fogar.pieza"
+    enum Tipo: Hashable, Sendable {
+        case anfitrion
+        case github(RefGithub)
+    }
+}
+
+/// A GitHub PR, issue or repo, read from its URL alone. The PR and issue shape is the dashboard's
+/// (`web/src/lib/linkPreview.ts`, cases in `githubLinks.json`): matched on the raw string, because
+/// `URL` would quietly accept `user@`, `:443` or a look-alike host.
+nonisolated struct RefGithub: Hashable, Sendable {
+    enum Tipo: Hashable, Sendable {
+        case pr, issue, repo
+        var nombre: String {
+            switch self {
+            case .pr: "PR"
+            case .issue: "Issue"
+            case .repo: "Repositorio"
+            }
+        }
+    }
+    let owner: String
+    let repo: String
+    let tipo: Tipo
+    let numero: Int?
+
+    /// The home organisation: its repos are shown without the owner (`fogar-gateway#527`).
+    static let casa = "fogarhome"
+    /// First path parts that are GitHub's own pages, not an owner (`github.com/settings/tokens`).
+    static let reservados: Set<String> = [
+        "about", "apps", "collections", "customer-stories", "enterprise", "events", "explore",
+        "features", "issues", "login", "marketplace", "new", "notifications", "orgs", "pricing",
+        "pulls", "search", "settings", "sponsors", "topics", "trending", "users",
+    ]
+
+    private nonisolated(unsafe) static let pr = #/^https://github\.com/([A-Za-z0-9][A-Za-z0-9-]{0,38})/(?!\.{1,2}/)([A-Za-z0-9._-]{1,100})/(pull|issues)/([1-9][0-9]{0,8})(?:/(?:files|commits|checks))?/?(?:[?#]\S*)?$/#
+    private nonisolated(unsafe) static let repoSolo = #/^https://github\.com/([A-Za-z0-9][A-Za-z0-9-]{0,38})/(?!\.{1,2}/?(?:[?#]|$))([A-Za-z0-9._-]{1,100})/?(?:[?#]\S*)?$/#
+
+    init?(_ href: String) {
+        guard href.count <= 2048 else { return nil }
+        if let m = href.wholeMatch(of: Self.pr) {
+            (owner, repo, tipo, numero) = (String(m.1), String(m.2), m.3 == "pull" ? .pr : .issue, Int(m.4))
+        } else if let m = href.wholeMatch(of: Self.repoSolo), !Self.reservados.contains(m.1.lowercased()) {
+            (owner, repo, tipo, numero) = (String(m.1), String(m.2), .repo, nil)
+        } else {
+            return nil
+        }
+    }
+
+    /// `repo#n` for the home organisation, `owner/repo#n` for anyone else; a repo without `#n`.
+    var etiqueta: String {
+        let nombre = owner.lowercased() == Self.casa ? repo : "\(owner)/\(repo)"
+        return numero.map { "\(nombre)#\($0)" } ?? nombre
     }
 }
