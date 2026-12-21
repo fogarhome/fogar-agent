@@ -514,17 +514,19 @@ final class Conversacion {
         envios += 1
         defer { envios -= 1 }
         do {
-            switch try await link.pedir(.sendText(WireSendText(text: t, interrupt: true))) {
+            let r = try await link.pedir(.sendText(WireSendText(text: t, interrupt: true)))
+            guard cuenta == quien else { return }
+            switch r {
             case .textAccepted: return
             case .textRefused(let x): aviso = Textos.rechazoTexto(x.reason)
             case .refused(let x): aviso = Textos.rechazo(x.reason)
             default: aviso = Textos.fallo(CommandError.unexpected)
             }
         } catch {
+            guard cuenta == quien else { return }
             aviso = Textos.fallo(error)
         }
         // Withdrawn and not sent: never lost, it waits in the box.
-        guard cuenta == quien else { return }
         aCaja(t)
     }
 

@@ -1313,7 +1313,7 @@ nonisolated func agenteConversacion(_ registro: Registro, inicial: WireConversat
         #expect(await esperar { conv.enviando })
         conv.olvidarCuenta()
         #expect(await esperar { !conv.enviando })
-        #expect(enviado(registro) && conv.texto.isEmpty)
+        #expect(enviado(registro) && conv.texto.isEmpty && conv.aviso == nil)
     }
 
     /// What the account before left waiting behind another side request is never sent.

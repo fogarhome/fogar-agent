@@ -2479,8 +2479,9 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
                     } else {
                         FETCH_RETRY_AFTER
                     };
-                    st.list_missing = true;
-                    if st.online && !too_large && (ok || class == HttpClass::Retry) {
+                    // A refusal stays one too, also for a resumed link.
+                    st.list_missing = !too_large && (ok || class == HttpClass::Retry);
+                    if st.online && st.list_missing {
                         st.list_at = Some(self.clock.now().saturating_add(after));
                     }
                 }

@@ -2066,6 +2066,22 @@ async fn a_list_lost_offline_is_asked_when_the_stream_resumes() {
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(a.chat.borrow().list.len(), 1);
     a.stop().await;
+
+    // A refused one is not lost: a resumed link does not ask for it again.
+    routes.set("GET", "/conversations", 403, r#"{"detail":"forbidden"}"#);
+    let asked = || {
+        let all = routes.seen();
+        all.iter().filter(|c| c.path == "/conversations").count()
+    };
+    let before = asked();
+    let a = alone(&routes);
+    a.in_tx.send(fresh_up()).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    a.in_tx.send(Inbound::Down).await.unwrap();
+    a.in_tx.send(up(true)).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(asked(), before + 1);
+    a.stop().await;
 }
 
 /// Sito: signing out forgets what is shown, never the person's conversations: signed in again
