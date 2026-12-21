@@ -52,8 +52,7 @@ private struct FilaAprendido: View {
                 if !deshecho {
                     if voc.deshaciendo { Giro().frame(width: 11, height: 11).foregroundStyle(Color.huesoSuave) }
                     Button(Textos.deshacer) { Task { await voc.deshacer() } }
-                        .buttonStyle(.link)
-                        .font(Tipo.texto(13))
+                        .buttonStyle(AccionTexto())
                         .disabled(voc.deshaciendo)
                         .help(Textos.deshacerAyuda)
                         .accessibilityHint(Textos.deshacerAyuda)
@@ -74,7 +73,7 @@ private struct FilaAprendido: View {
                         nav.verVocabulario = true
                         nav.seccion = .ajustes
                     }
-                    .buttonStyle(.link)
+                    .buttonStyle(EnlaceBoton())
                     .font(Tipo.texto(13))
                 }
                 .padding(.leading, 22)
@@ -219,8 +218,7 @@ private struct FilaVocabulario: View {
             Spacer(minLength: 8)
             if borrando { Giro().frame(width: 11, height: 11).foregroundStyle(Color.huesoSuave) }
             Button(Textos.vocabularioBorrar) { Task { await voc.borrar(entrada) } }
-                .buttonStyle(.link)
-                .font(Tipo.texto(13))
+                .buttonStyle(AccionTexto())
                 .disabled(borrando)
                 .accessibilityLabel("\(Textos.vocabularioBorrar) \(texto)")
         }
