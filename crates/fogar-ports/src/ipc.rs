@@ -261,6 +261,10 @@ pub enum IpcRequest {
     /// «Aprobar» (`approve`) or «Denegar» an approval of the view by its `id`. Answered with
     /// `ApprovalAnswered`; the view follows the gateway's `approval_resolved`.
     AnswerApproval { id: String, approve: bool },
+    /// The input and output of one step of the open conversation (v13, when the person unfolds
+    /// it): `turn` is the `TurnView::turn_id` or, for a turn from history, its `history_id`;
+    /// `step` its `StepView::step`. Answered with `StepIo`.
+    StepIo { turn: String, step: u32 },
 }
 
 /// How often the agent reads `/system/state` while someone watches it.
@@ -612,6 +616,9 @@ pub enum IpcResponse {
     Approvals(ApprovalsView),
     /// Answer to `AnswerApproval`.
     ApprovalAnswered(ApprovalOutcome),
+    /// Answer to `StepIo`: `None` when the step is no longer kept (another conversation, a turn
+    /// that left the view, an older page, or its texts shed to the memory budget).
+    StepIo(Option<StepIo>),
 }
 
 /// IPC protocol version spoken by this build. 2 = S1 (subscribe, discover, pair, unpair);
@@ -626,8 +633,9 @@ pub enum IpcResponse {
 /// `SystemStateWatch`, `SystemState`); 10 = the approvals (`WatchApprovals`, `AnswerApproval`,
 /// `ApprovalsSubscribed`, `Approvals`, `ApprovalAnswered`); 11 = dictation from any app (S10:
 /// `CaptureStart { mode, then }`, `SetCaptureMode`, `CaptureThen::Deliver`, `CaptureModeSet`,
-/// `CaptureLevel`, `Dictated`).
-pub const IPC_VERSION: u32 = 11;
+/// `CaptureLevel`, `Dictated`); 12 = the vocabulary (#90); 13 = the turn steps
+/// (`TurnView::steps`, `StepIo`).
+pub const IPC_VERSION: u32 = 13;
 
 /// The most `CaptureLevel` pushes a second (v11): enough for a wave, cheap for the app.
 pub const CAPTURE_LEVEL_HZ: u32 = 15;
@@ -1083,6 +1091,8 @@ pub struct TurnView {
     pub error_code: Option<String>,
     /// The history id of a turn that came from history (the app matches entries by it).
     pub history_id: Option<String>,
+    /// Its steps (v13) in start order, at most `TURN_STEPS_MAX`.
+    pub steps: Vec<StepView>,
 }
 
 impl std::fmt::Debug for TurnView {
@@ -1095,7 +1105,95 @@ impl std::fmt::Debug for TurnView {
             .field("reply_bytes", &self.reply.len())
             .field("progress", &self.progress)
             .field("outcome", &self.outcome)
+            .field("steps", &self.steps)
             .finish_non_exhaustive()
+    }
+}
+
+/// A step's state (gateway `turn_step.state`). A `Running` step of a turn that has an
+/// `outcome` never finished (cancelled, error, orchestrator down): shown without a final state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum StepState {
+    #[default]
+    Running,
+    Done,
+    Failed,
+}
+
+/// Steps kept per turn: the gateway sends at most 200 (fogar-core `queues::TURN_STEPS`).
+pub const TURN_STEPS_MAX: usize = 200;
+/// Longest `StepView::detail` in the view (UTF-8 bytes, cut at a character with «…»): one short
+/// line, like the gateway panel's 80 characters. `StepIo::detail` has it whole.
+pub const STEP_DETAIL_VIEW_MAX_BYTES: usize = 96;
+/// Longest `StepIo::detail` (the gateway's 200 characters, cut with `StepIo::cut`).
+pub const STEP_DETAIL_MAX_BYTES: usize = 512;
+/// Longest `StepIo::input` and `StepIo::output` (decision D2 of the spec: about 2 KB each).
+pub const STEP_IO_MAX_BYTES: usize = 2048;
+
+/// One step (tool call) of a turn as the view shows it (v13), folded at its place in the reply:
+/// the header only. Its input and output are asked for with `IpcRequest::StepIo`. `Debug` prints
+/// sizes.
+#[derive(Clone, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub struct StepView {
+    /// The gateway's number within the turn (from 1); in history its position (from 1).
+    pub step: u32,
+    /// The tool (an identifier); `None`: «Usando una herramienta».
+    pub name: Option<String>,
+    pub state: StepState,
+    /// How long it took (only live, once finished; history has no durations).
+    pub ms: Option<u32>,
+    /// What the call did in one line (the command, the query, the path…), at most
+    /// `STEP_DETAIL_VIEW_MAX_BYTES`; hidden characters written out as `<U+XXXX>`.
+    pub detail: Option<String>,
+    /// Where it happened: the reply's length before it in UTF-16 units (Swift `utf16.count`).
+    /// May be past the end of a reply the view cut: clamp it.
+    pub at: u32,
+    /// The agent keeps its input or output: `StepIo` can answer.
+    pub io: bool,
+}
+
+impl std::fmt::Debug for StepView {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StepView")
+            .field("step", &self.step)
+            .field("name", &self.name)
+            .field("state", &self.state)
+            .field("ms", &self.ms)
+            .field("detail_bytes", &self.detail.as_ref().map(String::len))
+            .field("at", &self.at)
+            .field("io", &self.io)
+            .finish()
+    }
+}
+
+/// The texts of one step (answer to `IpcRequest::StepIo`): the command and what it printed, as
+/// plain text (never markup). Control, bidi and invisible characters but `\n` and `\t` are
+/// written out as `<U+XXXX>`. `Debug` prints sizes.
+#[derive(Clone, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub struct StepIo {
+    pub turn: String,
+    pub step: u32,
+    pub detail: Option<String>,
+    pub input: Option<String>,
+    pub output: Option<String>,
+    /// A text was cut to its bound or had hidden characters written out: it is not the whole
+    /// original.
+    pub cut: bool,
+}
+
+impl std::fmt::Debug for StepIo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StepIo")
+            .field("turn", &self.turn)
+            .field("step", &self.step)
+            .field("detail_bytes", &self.detail.as_ref().map(String::len))
+            .field("input_bytes", &self.input.as_ref().map(String::len))
+            .field("output_bytes", &self.output.as_ref().map(String::len))
+            .field("cut", &self.cut)
+            .finish()
     }
 }
 

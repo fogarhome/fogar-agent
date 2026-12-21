@@ -26,7 +26,7 @@ use fogar_ports::{
     },
 };
 use fogar_proto::events::{self as ev, ApprovalEv, Event};
-use std::{fmt::Write as _, time::Duration};
+use std::time::Duration;
 
 /// How long a closed approval stays in the tray (its card shows who answered).
 pub(crate) const RESOLVED_HOLD: Duration = Duration::from_secs(8);
@@ -91,24 +91,6 @@ pub(crate) fn change(e: Event) -> Option<Change> {
     }
 }
 
-/// `s` with every control, bidi or invisible character but `\n` and `\t` written out as
-/// `<U+XXXX>`; `true` when there was one.
-fn escaped(s: &str) -> (String, bool) {
-    let hidden = |c: char| crate::discovery::spoofing(c) && !matches!(c, '\n' | '\t');
-    if !s.chars().any(hidden) {
-        return (s.to_owned(), false);
-    }
-    let mut out = String::with_capacity(s.len() + 16);
-    for c in s.chars() {
-        if hidden(c) {
-            let _ = write!(out, "<U+{:04X}>", u32::from(c));
-        } else {
-            out.push(c);
-        }
-    }
-    (out, true)
-}
-
 /// The view of one `approval_requested`; `None` when its id could never be answered.
 fn view(e: ApprovalEv) -> Option<ApprovalView> {
     PathId::new(&e.id)?;
@@ -124,7 +106,7 @@ fn view(e: ApprovalEv) -> Option<ApprovalView> {
         ev::ApprovalRisk::High => ApprovalRisk::High,
     };
     v.title = conversation::clean(&e.title, APPROVAL_TITLE_MAX_BYTES);
-    let (summary, hidden) = escaped(&e.summary);
+    let (summary, hidden) = crate::steps::escaped(&e.summary);
     v.summary = conversation::cut(&summary, APPROVAL_SUMMARY_MAX_BYTES).to_owned();
     v.cut = hidden || v.summary.len() < summary.len() || v.title.len() < e.title.len();
     v.expires_at = e

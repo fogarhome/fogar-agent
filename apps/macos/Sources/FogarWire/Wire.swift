@@ -687,6 +687,69 @@ public struct WireStatus: Codable, Sendable, Equatable, Hashable {
 	}
 }
 
+/// `running` once its turn has an `outcome`: it never finished.
+public enum WireStepState: String, Codable, Sendable, Equatable, Hashable {
+	case running
+	case done
+	case failed
+}
+
+/// One step of a turn, folded at `at` (UTF-16 units into `WireTurn::reply`; clamp it).
+public struct WireStep: Codable, Sendable, Equatable, Hashable {
+	public let step: UInt32
+	public let name: String?
+	public let state: WireStepState
+	public let ms: UInt32?
+	public let detail: String?
+	public let at: UInt32
+	/// `step_io` can answer.
+	public let io: Bool
+
+	public init(step: UInt32, name: String?, state: WireStepState, ms: UInt32?, detail: String?, at: UInt32, io: Bool) {
+		self.step = step
+		self.name = name
+		self.state = state
+		self.ms = ms
+		self.detail = detail
+		self.at = at
+		self.io = io
+	}
+}
+
+/// Answer to `step_io`. `found` false: not kept (all else empty). Plain text, never markup.
+public struct WireStepIo: Codable, Sendable, Equatable, Hashable {
+	public let turn: String
+	public let step: UInt32
+	public let found: Bool
+	public let detail: String?
+	public let input: String?
+	public let output: String?
+	/// Not the whole original: cut to its bound or hidden characters written out.
+	public let cut: Bool
+
+	public init(turn: String, step: UInt32, found: Bool, detail: String?, input: String?, output: String?, cut: Bool) {
+		self.turn = turn
+		self.step = step
+		self.found = found
+		self.detail = detail
+		self.input = input
+		self.output = output
+		self.cut = cut
+	}
+}
+
+/// `step_io`: the input and output of step `step` of turn `turn` (a `turn_id` or a
+/// `history_id`) of the open conversation.
+public struct WireStepIoRequest: Codable, Sendable, Equatable, Hashable {
+	public let turn: String
+	public let step: UInt32
+
+	public init(turn: String, step: UInt32) {
+		self.turn = turn
+		self.step = step
+	}
+}
+
 /// `too_large`: did not fit one frame; `unavailable`: no answer, 5xx or an odd body (both: the
 /// next read tries again); `forbidden`: 401/403 or no longer an administrator, the watch
 /// stopped.
@@ -758,8 +821,10 @@ public struct WireTurn: Codable, Sendable, Equatable, Hashable {
 	public let error_code: String?
 	/// From history: its id (v7).
 	public let history_id: String?
+	/// Its steps (v13), in start order.
+	public let steps: [WireStep]
 
-	public init(turn_id: String, source: WireSource, by_name: String?, by_self: Bool, reply: String, progress: WireProgress?, tool: String?, outcome: WireOutcome?, error_code: String?, history_id: String?) {
+	public init(turn_id: String, source: WireSource, by_name: String?, by_self: Bool, reply: String, progress: WireProgress?, tool: String?, outcome: WireOutcome?, error_code: String?, history_id: String?, steps: [WireStep]) {
 		self.turn_id = turn_id
 		self.source = source
 		self.by_name = by_name
@@ -770,6 +835,7 @@ public struct WireTurn: Codable, Sendable, Equatable, Hashable {
 		self.outcome = outcome
 		self.error_code = error_code
 		self.history_id = history_id
+		self.steps = steps
 	}
 }
 
@@ -816,6 +882,7 @@ public enum WireRequest: Codable, Sendable, Equatable, Hashable {
 	case watchSystemState(WireWatchSystemState)
 	case watchApprovals
 	case answerApproval(WireAnswerApproval)
+	case stepIo(WireStepIoRequest)
 
 	enum CodingKeys: String, CodingKey, Codable {
 		case hello,
@@ -842,7 +909,8 @@ public enum WireRequest: Codable, Sendable, Equatable, Hashable {
 			stopListening = "stop_listening",
 			watchSystemState = "watch_system_state",
 			watchApprovals = "watch_approvals",
-			answerApproval = "answer_approval"
+			answerApproval = "answer_approval",
+			stepIo = "step_io"
 	}
 
 	private enum ContainerCodingKeys: String, CodingKey {
@@ -956,6 +1024,11 @@ public enum WireRequest: Codable, Sendable, Equatable, Hashable {
 					self = .answerApproval(content)
 					return
 				}
+			case .stepIo:
+				if let content = try? container.decode(WireStepIoRequest.self, forKey: .data) {
+					self = .stepIo(content)
+					return
+				}
 			}
 		}
 		throw DecodingError.typeMismatch(WireRequest.self, DecodingError.Context(codingPath: decoder.codingPath, debugDescription: "Wrong type for WireRequest"))
@@ -1028,6 +1101,9 @@ public enum WireRequest: Codable, Sendable, Equatable, Hashable {
 		case .answerApproval(let content):
 			try container.encode(CodingKeys.answerApproval, forKey: .type)
 			try container.encode(content, forKey: .data)
+		case .stepIo(let content):
+			try container.encode(CodingKeys.stepIo, forKey: .type)
+			try container.encode(content, forKey: .data)
 		}
 	}
 }
@@ -1070,6 +1146,7 @@ public enum WireResponse: Codable, Sendable, Equatable, Hashable {
 	case approvalsSubscribed
 	case approvals(WireApprovals)
 	case approvalAnswered(WireApprovalAnswered)
+	case stepIo(WireStepIo)
 
 	enum CodingKeys: String, CodingKey, Codable {
 		case hello,
@@ -1108,7 +1185,8 @@ public enum WireResponse: Codable, Sendable, Equatable, Hashable {
 			systemState = "system_state",
 			approvalsSubscribed = "approvals_subscribed",
 			approvals,
-			approvalAnswered = "approval_answered"
+			approvalAnswered = "approval_answered",
+			stepIo = "step_io"
 	}
 
 	private enum ContainerCodingKeys: String, CodingKey {
@@ -1272,6 +1350,11 @@ public enum WireResponse: Codable, Sendable, Equatable, Hashable {
 					self = .approvalAnswered(content)
 					return
 				}
+			case .stepIo:
+				if let content = try? container.decode(WireStepIo.self, forKey: .data) {
+					self = .stepIo(content)
+					return
+				}
 			}
 		}
 		throw DecodingError.typeMismatch(WireResponse.self, DecodingError.Context(codingPath: decoder.codingPath, debugDescription: "Wrong type for WireResponse"))
@@ -1374,6 +1457,9 @@ public enum WireResponse: Codable, Sendable, Equatable, Hashable {
 			try container.encode(content, forKey: .data)
 		case .approvalAnswered(let content):
 			try container.encode(CodingKeys.approvalAnswered, forKey: .type)
+			try container.encode(content, forKey: .data)
+		case .stepIo(let content):
+			try container.encode(CodingKeys.stepIo, forKey: .type)
 			try container.encode(content, forKey: .data)
 		}
 	}

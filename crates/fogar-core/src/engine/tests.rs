@@ -3288,3 +3288,120 @@ async fn a_refused_one_is_counted_once() {
     assert_eq!(a.stats.snapshot().approvals_refused_full, 1);
     a.stop().await;
 }
+
+// ---- Turn steps (IPC v13, gateway §5 `turn_step`) ------------------------------------------
+
+fn step_ev(turn: &str, n: usize, state: &str, output: &str) -> String {
+    serde_json::json!({"type":"turn_step","turn_id":turn,"conversation":"c-1","step":n,
+        "name":"exec","state":state,"ms":null,"detail":"ls secreto-d","input":"ls -la secreto-i",
+        "output":output})
+    .to_string()
+}
+
+/// Steps arriving while the conversation opens, then live: at most `TURN_STEPS` per turn, texts
+/// cut to `STEP_IO_MAX_BYTES` (D2), the view with headers only, the texts served by `step_io`
+/// (also for a reply from history), and no text in any `Debug` (nothing can reach a log).
+#[tokio::test(start_paused = true)]
+async fn turn_steps_are_capped_cut_and_never_in_debug() {
+    use fogar_ports::ipc::{STEP_IO_MAX_BYTES, StepState};
+    let routes = HttpRoutes::fogar();
+    let hub = EventsHub::new();
+    hub.install(&routes);
+    hub.seed_conversation("c-1", "Serie");
+    routes.set(
+        "GET",
+        "/conversations/c-1/messages?limit=50",
+        200,
+        r#"{"conversation_id":"c-1","has_more":false,"messages":[
+            {"id":"h-1","role":"user","text":"lista","steps":null},
+            {"id":"h-2","role":"assistant","text":"Hecho.","steps":[{"name":"exec","state":"done","detail":"ls","input":"ls secreto-h","output":"a b","at":0}]}]}"#,
+    );
+    routes.set_delayed(
+        "GET",
+        "/conversations/c-1",
+        200,
+        r#"{"id":"c-1","agent":"main","created_at":"x","turn":null,"pending":[],"as_of":0}"#,
+        Duration::from_secs(1),
+    );
+    let budget = ByteBudget::new(4 << 20);
+    let a = alone(&routes);
+    a.in_tx.send(fresh_up()).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let (tx, _rx) = oneshot::channel();
+    a.cmd_tx
+        .send(Command::Open("c-1".into(), tx))
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    // While it opens: a turn and a step with a long output (buffered already cut).
+    let long = format!("secreto-o{}", "x".repeat(7990));
+    ev(
+        &a,
+        &budget,
+        r#"{"type":"turn_start","turn_id":"t-9","conversation":"c-1","origin":"user"}"#,
+    )
+    .await;
+    ev(&a, &budget, &step_ev("t-9", 1, "running", &long)).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert!(a.chat.borrow().open.as_ref().is_some_and(|o| o.is_live()));
+    // Live: more than the cap.
+    for n in 1..=queues::TURN_STEPS + 5 {
+        ev(&a, &budget, &step_ev("t-9", n, "done", &long)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    {
+        let chat = a.chat.borrow();
+        let o = chat.open.as_ref().unwrap();
+        let Some(Entry::Turn(t)) = o
+            .entries
+            .iter()
+            .find(|e| matches!(e, Entry::Turn(t) if t.turn_id == "t-9"))
+        else {
+            panic!("no live turn");
+        };
+        assert_eq!(t.steps.len(), queues::TURN_STEPS);
+        assert!(t.steps.iter().all(|s| s.state == StepState::Done));
+        let kept: usize = o
+            .entries
+            .iter()
+            .filter_map(|e| match e {
+                Entry::Turn(t) => Some(t.steps.iter().map(|s| s.text_bytes()).sum::<usize>()),
+                Entry::Msg(_) => None,
+            })
+            .sum();
+        assert!(kept <= queues::STEPS_TEXT_BYTES, "{kept}");
+    }
+    let view = a.conv.borrow().clone();
+    let steps: Vec<_> = view
+        .entries
+        .iter()
+        .filter_map(|e| match e {
+            ViewEntry::Turn(t) => Some(t.steps.len()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        steps,
+        [1, queues::TURN_STEPS],
+        "history's and the live turn's"
+    );
+    // The newest step keeps its texts, cut; the oldest were shed by the budget.
+    let chat = a.chat.borrow().clone();
+    let io = chat.step_io("t-9", 200).unwrap();
+    assert_eq!(io.output.as_ref().map(String::len), Some(STEP_IO_MAX_BYTES));
+    assert!(io.cut && io.input.as_deref() == Some("ls -la secreto-i"));
+    assert!(chat.step_io("t-9", 1).is_some(), "within the budget");
+    assert_eq!(chat.step_io("t-9", 999), None);
+    assert_eq!(chat.step_io("", 1), None);
+    let hist = chat.step_io("h-2", 1).unwrap();
+    assert_eq!(hist.input.as_deref(), Some("ls secreto-h"));
+    for dbg in [
+        format!("{chat:?}"),
+        format!("{view:?}"),
+        format!("{io:?} {hist:?}"),
+        format!("{:?}", decode_event(&step_ev("t-9", 1, "done", &long))),
+    ] {
+        assert!(!dbg.contains("secreto"), "{dbg}");
+    }
+    a.stop().await;
+}

@@ -467,6 +467,7 @@ async fn serve<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers>(mut c: Con
             | IpcRequest::WatchSystemState { .. }
             | IpcRequest::WatchApprovals
             | IpcRequest::AnswerApproval { .. }
+            | IpcRequest::StepIo { .. }
                 if c.peer_check != PeerCheck::SameSigner =>
             {
                 IpcResponse::Refused {
@@ -759,6 +760,10 @@ async fn serve<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers>(mut c: Con
                     })
                     .await;
                 IpcResponse::ApprovalAnswered(answer.unwrap_or(ApprovalOutcome::NotReady))
+            }
+            // Read straight from the store (no engine round trip): what it keeps, or `None`.
+            IpcRequest::StepIo { turn, step } => {
+                IpcResponse::StepIo(c.health.chat.borrow().step_io(&turn, step))
             }
             IpcRequest::RequestMicPermission => {
                 let within = c.limits.permission_wait;

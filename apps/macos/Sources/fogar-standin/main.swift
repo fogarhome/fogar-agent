@@ -398,7 +398,7 @@ actor StandIn {
         case .subscribeConversation, .sendText, .captureStart, .captureEnd, .setCaptureMode, .cancelTurn,
              .requestMicPermission, .listConversations, .openConversation, .newConversation,
              .withdraw, .loadOlder, .setNotifyDevice, .listen, .stopListening, .watchSystemState,
-             .watchApprovals, .answerApproval:
+             .watchApprovals, .answerApproval, .stepIo:
             // Like the core: the conversation is strictly for the signed app (no dev opt-in).
             // The approvals (v10) are served by `serve` before this (signed app only).
             return .refused(WireRefused(reason: "needs the signed Fogar app"))
@@ -410,7 +410,7 @@ actor StandIn {
         switch r {
         case .subscribeConversation, .sendText, .captureStart, .captureEnd, .setCaptureMode, .cancelTurn,
              .requestMicPermission, .listConversations, .openConversation, .newConversation, .withdraw, .loadOlder, .setNotifyDevice,
-             .listen, .stopListening: true
+             .listen, .stopListening, .stepIo: true
         default: false
         }
     }
@@ -478,6 +478,10 @@ actor StandIn {
             if sim.escucha?.state == .loading { simularVoz() }
         case .stopListening:
             respuesta = sim.pararEscucha()
+        case .stepIo:
+            // shortcut: the stand-in keeps no step texts yet (the app PR adds simulated steps).
+            respuesta = .stepIo(WireStepIo(turn: "", step: 0, found: false, detail: nil, input: nil,
+                                           output: nil, cut: false))
         case .cancelTurn:
             respuesta = sim.cancelar()
         case .requestMicPermission:

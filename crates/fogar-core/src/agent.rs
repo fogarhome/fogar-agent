@@ -84,8 +84,8 @@ pub struct HealthProbe {
     pub(crate) system: watch::Receiver<crate::engine::SystemStateFeed>,
     /// The approvals tray, for the connections that watch it (IPC v10).
     pub(crate) approvals: watch::Receiver<fogar_ports::ipc::ApprovalsView>,
-    /// The conversation store: the list and the open conversation (for tests).
-    chat: watch::Receiver<Chat>,
+    /// The conversation store: the list and the open conversation (tests; IPC v13 `StepIo`).
+    pub(crate) chat: watch::Receiver<Chat>,
     probe_caps: Option<ProbeCaps>,
     in_tx: mpsc::WeakSender<Inbound>,
 }

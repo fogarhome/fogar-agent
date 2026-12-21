@@ -87,7 +87,7 @@ public struct ConversacionSimulada: Sendable {
             .message(WireMessage(id: "", text: texto, mine: false, from_name: nil, state: .past, error_code: nil,
                                  history_id: "\(conv)-\(n)q")),
             .turn(WireTurn(turn_id: "", source: .mine, by_name: nil, by_self: false, reply: respuesta, progress: nil,
-                           tool: nil, outcome: .done, error_code: nil, history_id: "\(conv)-\(n)a")),
+                           tool: nil, outcome: .done, error_code: nil, history_id: "\(conv)-\(n)a", steps: [])),
         ]
     }
 
@@ -349,7 +349,7 @@ public struct ConversacionSimulada: Sendable {
         siguiente += 1
         anadir(.turn(WireTurn(turn_id: id, source: source, by_name: source == .push ? nil : nombre,
                               by_self: source == .mine && nombre == nil, reply: "", progress: .preparing,
-                              tool: nil, outcome: nil, error_code: nil, history_id: nil)), en: conv)
+                              tool: nil, outcome: nil, error_code: nil, history_id: nil, steps: [])), en: conv)
         marcar(conv, enMarcha: true)
         return id
     }
@@ -455,6 +455,6 @@ struct Turno {
 
     var wire: WireTurn {
         WireTurn(turn_id: w.turn_id, source: w.source, by_name: w.by_name, by_self: w.by_self, reply: reply,
-                 progress: progress, tool: tool, outcome: outcome, error_code: error_code, history_id: w.history_id)
+                 progress: progress, tool: tool, outcome: outcome, error_code: error_code, history_id: w.history_id, steps: w.steps)
     }
 }

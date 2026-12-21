@@ -6,7 +6,7 @@ use alloc::{borrow::Cow, string::String, vec::Vec};
 use core::fmt;
 use serde::{Deserialize, Serialize};
 
-use crate::events::{MessageEv, TurnStartEv};
+use crate::events::{HistoryStep, MessageEv, TurnStartEv};
 
 /// One item of `GET /conversations`, or the `201` of `POST /conversations`. `Debug` hides
 /// `title` (OpenClaw derives it from the user's text) and `client_name` (the person named
@@ -103,6 +103,10 @@ pub struct HistoryMessage {
     pub text: String,
     #[serde(default)]
     pub timestamp: Option<String>,
+    /// An assistant reply's tool steps (5.10.1; `null` for a person's message), at most
+    /// [`crate::events::STEPS_MAX`].
+    #[serde(default, deserialize_with = "crate::events::lenient_steps")]
+    pub steps: Vec<HistoryStep>,
 }
 
 impl fmt::Debug for HistoryMessage {
@@ -112,6 +116,7 @@ impl fmt::Debug for HistoryMessage {
             .field("role", &self.role)
             .field("text", &"<redacted>")
             .field("timestamp", &self.timestamp)
+            .field("steps", &self.steps.len())
             .finish()
     }
 }

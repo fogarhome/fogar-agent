@@ -139,6 +139,11 @@ async fn uid_only_peers_are_refused_even_with_the_pairing_opt_in() {
             id: "a1".into(),
             approve: true,
         },
+        // v13: a step's input and output are what the agent ran and what it printed.
+        IpcRequest::StepIo {
+            turn: "t-1".into(),
+            step: 1,
+        },
     ] {
         assert_eq!(
             c.request(req).await,

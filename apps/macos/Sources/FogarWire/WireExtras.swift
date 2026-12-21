@@ -8,8 +8,9 @@ import Foundation
 /// for real (send now, withdraw, the agent of a new conversation, older pages, notification device), 8 = listening to a reply on demand,
 /// 9 = the account and OpenClaw in the status, the home's state for administrators,
 /// 10 = the approvals (watch them, answer one), 11 = dictation from any app (the take's mode and
-/// destination, `set_capture_mode`, `deliver`, the voice level and `dictated` pushes).
-public let ipcVersion: UInt32 = 11
+/// destination, `set_capture_mode`, `deliver`, the voice level and `dictated` pushes),
+/// 12 = the vocabulary (#90), 13 = the turn steps (`WireTurn.steps`, `step_io`).
+public let ipcVersion: UInt32 = 13
 
 public enum WireCodec {
     public static func encode(_ value: some Encodable) throws -> Data {
@@ -70,7 +71,7 @@ struct TurnoTolerante: Decodable {
     let wire: WireTurn
 
     enum K: String, CodingKey {
-        case turn_id, source, by_name, by_self, reply, progress, tool, outcome, error_code, history_id
+        case turn_id, source, by_name, by_self, reply, progress, tool, outcome, error_code, history_id, steps
     }
 
     init(from decoder: Decoder) throws {
@@ -88,7 +89,9 @@ struct TurnoTolerante: Decodable {
             tool: try c.decodeIfPresent(String.self, forKey: .tool),
             outcome: desenlace.map { WireOutcome(rawValue: $0) ?? WireOutcome.error },
             error_code: try c.decodeIfPresent(String.self, forKey: .error_code),
-            history_id: try c.decodeIfPresent(String.self, forKey: .history_id))
+            history_id: try c.decodeIfPresent(String.self, forKey: .history_id),
+            // v13: steps it cannot read never cost the turn's text.
+            steps: (try? c.decodeIfPresent([WireStep].self, forKey: .steps)) ?? [])
     }
 }
 
