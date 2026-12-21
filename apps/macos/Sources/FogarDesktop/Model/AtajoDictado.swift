@@ -29,6 +29,11 @@ nonisolated struct AtajoDictado: Hashable, Codable, Sendable {
         kVK_F8: "F8", kVK_F9: "F9", kVK_F10: "F10", kVK_F11: "F11", kVK_F12: "F12", kVK_F13: "F13",
         kVK_F14: "F14", kVK_F15: "F15", kVK_F16: "F16", kVK_F17: "F17", kVK_F18: "F18", kVK_F19: "F19", kVK_F20: "F20",
     ]
+    /// Force Quit, lock the screen, VoiceOver.
+    private static let delSistema: Set<AtajoDictado> = [
+        AtajoDictado(UInt16(kVK_Escape), [.option, .command]), AtajoDictado(UInt16(kVK_ANSI_Q), [.control, .command]),
+        AtajoDictado(UInt16(kVK_F5), [.command]),
+    ]
     private static let conFn: Set<Int> = [kVK_Home, kVK_End, kVK_PageUp, kVK_PageDown, kVK_ForwardDelete]
     private static let conNombre: [Int: String] = [
         kVK_Space: "Espacio", kVK_Return: "↩", kVK_ANSI_KeypadEnter: "⌅", kVK_Tab: "⇥", kVK_Delete: "⌫",
@@ -60,6 +65,7 @@ nonisolated struct AtajoDictado: Hashable, Codable, Sendable {
 
     /// Why it cannot be `modo`'s shortcut next to the others; `nil` if it can.
     func problema(para modo: ModoDictado, en atajos: [ModoDictado: AtajoDictado]) -> String? {
+        if Self.delSistema.contains(self) { return "Ese atajo es de macOS. Elige otro." }
         if !esSuelta, Self.funcion[Int(tecla)] == nil {
             // ⌃C, ⌥2 (@), ⌘⇧S… belong to the app in front, and a hot key would take them from it.
             let propias = Int(tecla) == kVK_Space
@@ -70,11 +76,16 @@ nonisolated struct AtajoDictado: Hashable, Codable, Sendable {
         }
         for (otro, a) in atajos where otro != modo {
             if a == self { return "Ya lo usa «\(otro.titulo)»." }
+            if let f = [self, a].first(where: { $0.seEscribeConFn }), a == .fn || self == .fn {
+                return "En un portátil, \(f.nombre) se pulsa con 🌐 Fn: choca con «\(otro.titulo)»."
+            }
             // The lone key goes down first and would start its own take before the combination.
             if solapa(a) || a.solapa(self) { return "Choca con «\(otro.titulo)» (\(a.nombre)): empiezan con la misma tecla." }
         }
         return nil
     }
+
+    private var seEscribeConFn: Bool { Self.conFn.contains(Int(tecla)) || Self.funcion[Int(tecla)] != nil }
 
     /// What was stored, without what could not be chosen today (an edited or older preference).
     static func validos(_ atajos: [ModoDictado: AtajoDictado]) -> [ModoDictado: AtajoDictado] {
@@ -87,8 +98,6 @@ nonisolated struct AtajoDictado: Hashable, Codable, Sendable {
 
     private func solapa(_ otro: AtajoDictado) -> Bool {
         guard esSuelta, let mia = Self.sueltas[tecla] else { return false }
-        // On a laptop these keys are typed with Fn held.
-        if self == .fn, Self.conFn.contains(Int(otro.tecla)) || Self.funcion[Int(otro.tecla)] != nil { return true }
         return otro.flags.contains(mia.flag)
     }
 

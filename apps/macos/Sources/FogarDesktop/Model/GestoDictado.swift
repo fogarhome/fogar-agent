@@ -21,6 +21,12 @@ nonisolated struct TeclaSuelta: Equatable, Sendable {
     /// The key's own edge. A press while it is already down is a release that was lost: forwarded.
     mutating func cambia(_ m: ModoDictado, baja: Bool) -> [GestoDictado.Evento] {
         let era = pulsada
+        if baja, let era, era != m {
+            // Two lone keys at once are nobody's tap.
+            let eventos = otra()
+            pulsada = nil
+            return eventos
+        }
         pulsada = baja ? m : nil
         if m == .mantener { return [baja ? .pulsa(m) : .suelta(m)] }
         if baja { limpia = true }

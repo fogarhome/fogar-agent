@@ -113,11 +113,6 @@ final class DictadoSistema {
             app.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.dejarDeLeer() }
             },
-            DistributedNotificationCenter.default().addObserver(
-                forName: Notification.Name("com.apple.screenIsLocked"), object: nil, queue: .main
-            ) { [weak self] _ in
-                MainActor.assumeIsolated { self?.cortar() }
-            },
         ] + [NSWorkspace.willSleepNotification, NSWorkspace.screensDidSleepNotification,
              NSWorkspace.sessionDidResignActiveNotification].map { nombre in
             // Sleep, a locked screen or another user: the take never outlives the person.
@@ -125,6 +120,19 @@ final class DictadoSistema {
                 MainActor.assumeIsolated { self?.cortar() }
             }
         }
+        // At once: by default the system holds it back while another app is in front.
+        DistributedNotificationCenter.default().addObserver(
+            self, selector: #selector(cortar), name: Notification.Name("com.apple.screenIsLocked"),
+            object: nil, suspensionBehavior: .deliverImmediately
+        )
+    }
+
+    /// The device went to sleep, was locked or changed user: end the take, keep the shortcuts armed.
+    @objc private func cortar() {
+        soltarSuelta()
+        guard modo != nil else { return }
+        _ = gesto.on(.tomaTerminada)
+        terminar()
     }
 
     // MARK: The shortcuts' settings
@@ -191,7 +199,9 @@ final class DictadoSistema {
 
     private func global(_ id: UInt32, _ baja: Bool) {
         if id == Self.idEscape || id == Self.idEscapeCombinada {
-            if baja { aplicar(gesto.on(.escape)) }
+            guard baja else { return }
+            _ = suelta.otra() // Fn + Esc: releasing Fn afterwards is not a tap.
+            aplicar(gesto.on(.escape))
         } else if ModoDictado.allCases.indices.contains(Int(id)) {
             let m = ModoDictado.allCases[Int(id)]
             aplicar(gesto.on(baja ? .pulsa(m) : .suelta(m)))
@@ -207,8 +217,10 @@ final class DictadoSistema {
         }
         let baja = a.pulsada(en: e.modifierFlags.rawValue)
         monitoresTeclas.forEach(NSEvent.removeMonitor)
-        // The other keys are watched only while ours is held.
-        monitoresTeclas = baja ? Self.monitorear([.keyDown, .systemDefined]) { [weak self] e in
+        // The other keys and the clicks (right ⌘ + click) are watched only while ours is held.
+        monitoresTeclas = baja ? Self.monitorear(
+            [.keyDown, .systemDefined, .leftMouseDown, .rightMouseDown, .otherMouseDown]
+        ) { [weak self] e in
             self?.tecla(e) ?? false
         } : []
         suelta.cambia(m, baja: baja).forEach { aplicar(gesto.on($0)) }
@@ -253,14 +265,6 @@ final class DictadoSistema {
         case nil:
             break
         }
-    }
-
-    /// The device went to sleep or the session changed: end the take, keep the shortcuts armed.
-    private func cortar() {
-        soltarSuelta()
-        guard modo != nil else { return }
-        _ = gesto.on(.tomaTerminada)
-        terminar()
     }
 
     /// No take outlives 5 minutes (Sito): a key left pressed, a hands-free take forgotten.

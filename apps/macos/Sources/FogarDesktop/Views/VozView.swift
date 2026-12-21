@@ -60,7 +60,7 @@ private struct FilaAtajo: View {
                     if leyendo { dictado.dejarDeLeer() } else { dictado.leer(modo) }
                 }
                 .buttonStyle(Pildora(pequena: true))
-                .accessibilityHint("Atajo de «\(modo.titulo)»")
+                .accessibilityLabel("\(leyendo ? "Pulsa el atajo…" : atajo?.nombre ?? "Elegir atajo"), \(modo.titulo)")
                 Button { dictado.cambiar(modo, nil) } label: {
                     Image(systemName: "xmark.circle.fill").foregroundStyle(Color.huesoSuave)
                         .frame(width: 24, height: 24).contentShape(Rectangle())

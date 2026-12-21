@@ -64,6 +64,17 @@ import Testing
         #expect(suelta(.mantener, [true, true, false, true]) == [.empieza(.mantener), .termina, nil, .empieza(.mantener)])
     }
 
+    @Test func twoLoneKeysAtOnceAreNobodysTap() {
+        var t = TeclaSuelta()
+        #expect(t.cambia(.mantener, baja: true) == [.pulsa(.mantener)])
+        #expect(t.cambia(.manosLibres, baja: true) == [.otraTecla])
+        #expect(t.cambia(.manosLibres, baja: false) == [])
+        _ = t.cambia(.mantener, baja: false)
+        // Even if a release was lost, the next tap works.
+        #expect(t.cambia(.manosLibres, baja: true) == [])
+        #expect(t.cambia(.manosLibres, baja: false) == [.pulsa(.manosLibres), .suelta(.manosLibres)])
+    }
+
     @Test func aHeldKeyWhoseReleaseWasLostEndsOnTheNextPress() {
         #expect(corre([.pulsa(.mantener), .pulsa(.mantener), .suelta(.mantener)]) == [.empieza(.mantener), .termina, nil])
     }
@@ -101,6 +112,8 @@ import Testing
             #expect(AtajoDictado(8, f).problema(para: .mantener, en: otros) != nil)
         }
         #expect(AtajoDictado(8, [.control, .option]).problema(para: .mantener, en: otros) == nil)
+        // ⌥⌘Esc is the system's.
+        #expect(AtajoDictado(53, [.option, .command]).problema(para: .mantener, en: [:]) != nil)
         // F5 alone is fine, but not next to a lone Fn (it is typed with it); a repeated shortcut is not.
         #expect(AtajoDictado(96, []).problema(para: .mantener, en: otros) == nil)
         #expect(AtajoDictado(96, []).problema(para: .manosLibres, en: otros) != nil)
