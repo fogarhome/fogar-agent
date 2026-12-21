@@ -2,28 +2,45 @@ import AppKit
 import ApplicationServices
 
 /// Dictation from any app (spec S10): the person's shortcuts, one for each way to dictate
-/// (`ModoDictado`), and the floating panel. In this step nothing is recorded or pasted yet: it is a
-/// trial, off (its settings hidden too) unless `defaults write <app> dictadoSistemaPrueba -bool true`.
-/// To take the Accessibility grant back after the trial: `tccutil reset Accessibility <bundle id>`.
+/// (`ModoDictado`), the take in the agent (`TomaSistema`), the floating panel and the paste
+/// (`Pegado`). Off until the person turns it on in Ajustes › Voz.
 ///
 /// Energy: at rest the combinations are system hot keys (nothing awake) and only a modifier key
 /// alone (🌐 Fn) installs a `flagsChanged` monitor; the `keyDown` one exists only during its take.
 /// Only key codes and modifier flags are read, never the characters typed.
 @Observable
 final class DictadoSistema {
-    static let clavePrueba = "dictadoSistemaPrueba"
+    static let claveEncendido = "dictadoSistema"
     static let claveAtajos = "atajosDictado"
+    static let claveSilencio = "silencioDictado"
+    /// What the person can choose, in ms (the agent takes 1000–3000).
+    static let silencios: [UInt16] = [1000, 1500, 2000, 3000]
     static let teclaEscape: UInt16 = 53
     /// NX_SUBTYPE_AUX_CONTROL_BUTTONS: brightness, volume… (Fn + F1 with standard F-keys).
     static let subtipoTeclasMedios: Int16 = 8
 
-    /// The open take's mode; `nil` = no take (the panel is hidden).
-    private(set) var modo: ModoDictado?
+    enum Fase: Equatable {
+        case reposo
+        case grabando(ModoDictado)
+        case transcribiendo
+        /// Shown for a moment; the next dictation replaces it.
+        case aviso(String)
+    }
+
+    private static let sinVoz = [UInt8](repeating: 0, count: 11)
+
+    /// What the panel shows (`reposo` = hidden).
+    private(set) var fase = Fase.reposo
+    /// The latest voice levels, the newest last.
+    private(set) var niveles = DictadoSistema.sinVoz
+    private(set) var encendido: Bool
+    /// The silence that ends `hastaCallar`, in ms.
+    private(set) var silencio: UInt16
     /// A way without a shortcut is not in it.
     private(set) var atajos: [ModoDictado: AtajoDictado]
     /// Shortcuts the system did not take.
     private(set) var rechazados: Set<ModoDictado> = []
-    /// Accessibility: a modifier key alone is heard in other apps only with it.
+    /// Accessibility: pasting, and hearing a modifier key alone in other apps, need it.
     private(set) var confiada = false
     /// The way whose new shortcut is being read, and why the last one tried was refused.
     private(set) var leyendo: ModoDictado?
@@ -34,7 +51,12 @@ final class DictadoSistema {
     @ObservationIgnored private var grabador = GrabadorAtajo()
     @ObservationIgnored private let teclas = TeclasGlobales()
     @ObservationIgnored private var activo = false
-    @ObservationIgnored private var permisoPedido = false
+    /// The take in the agent, from the press until its text or its failure.
+    @ObservationIgnored private var toma: TomaSistema?
+    /// The app in front when it started: the only one the text is pasted in.
+    @ObservationIgnored private var destino: pid_t?
+    @ObservationIgnored private let nuevaToma: (ModoDictado, UInt16, @escaping (TomaSistema.Suceso) -> Void) -> TomaSistema
+    @ObservationIgnored private let entregar: (String, pid_t?) -> Bool
     @ObservationIgnored private var suelta = TeclaSuelta()
     @ObservationIgnored private var monitoresSueltas: [Any] = []
     @ObservationIgnored private var monitoresTeclas: [Any] = []
@@ -43,27 +65,33 @@ final class DictadoSistema {
     @ObservationIgnored private var fin: Task<Void, Never>?
     @ObservationIgnored private lazy var panel = PanelDictado(modelo: self)
 
-    init(defaults: UserDefaults = .standard) {
+    init(defaults: UserDefaults = .standard,
+         nuevaToma: @escaping (ModoDictado, UInt16, @escaping (TomaSistema.Suceso) -> Void) -> TomaSistema = {
+             TomaSistema($0, silencio: $1, alPasar: $2)
+         },
+         entregar: @escaping (String, pid_t?) -> Bool = { Pegado.entregar($0, en: $1) }) {
         self.defaults = defaults
+        self.nuevaToma = nuevaToma
+        self.entregar = entregar
+        encendido = defaults.bool(forKey: Self.claveEncendido)
+        let s = UInt16(clamping: defaults.integer(forKey: Self.claveSilencio))
+        silencio = Self.silencios.contains(s) ? s : 1500
         atajos = defaults.data(forKey: Self.claveAtajos)
             .flatMap { try? JSONDecoder().decode([ModoDictado: AtajoDictado].self, from: $0) }
             .map(AtajoDictado.validos) ?? AtajoDictado.porDefecto
         teclas.alPulsar = { [weak self] id, baja in self?.global(id, baja) }
     }
 
-    var prueba: Bool { defaults.bool(forKey: Self.clavePrueba) }
-    private var haySueltas: Bool { atajos.values.contains(where: \.esSuelta) }
-    var faltaPermiso: Bool { haySueltas && !confiada }
+    var haySueltas: Bool { atajos.values.contains(where: \.esSuelta) }
     /// macOS does something of its own with 🌐 («Pulsar 🌐 para»; 0 = nothing). Read again
     /// whenever the app becomes active, back from System Settings.
     private(set) var fnOcupada = false
 
     /// At launch, and again whenever the app becomes active: the grant may have arrived (global
-    /// monitors installed while untrusted may stay deaf, so they are installed again) or the
-    /// trial may have been switched off.
+    /// monitors installed while untrusted may stay deaf, so they are installed again).
     func arrancar() {
         if observadores.isEmpty { observar() }
-        guard prueba else {
+        guard encendido else {
             apagar()
             return
         }
@@ -81,19 +109,31 @@ final class DictadoSistema {
             if !teclas.registrar(UInt32(i), a) { rechazados.insert(m) }
         }
         guard haySueltas else { return }
-        if !ahora && !permisoPedido {
-            permisoPedido = true
-            // The literal is kAXTrustedCheckOptionPrompt (a C global Swift 6 will not read here).
-            _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
-        }
         monitoresSueltas = Self.monitorear(.flagsChanged) { [weak self] e in
             self?.modificadoras(e)
             return false
         }
     }
 
+    /// The switch in Ajustes: the system asks for Accessibility here, never at launch.
+    func encender(_ on: Bool) {
+        encendido = on
+        defaults.set(on, forKey: Self.claveEncendido)
+        arrancar()
+        if on && !confiada {
+            // The literal is kAXTrustedCheckOptionPrompt (a C global Swift 6 will not read here).
+            _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
+        }
+    }
+
+    func esperarSilencio(_ ms: UInt16) {
+        guard Self.silencios.contains(ms) else { return }
+        silencio = ms
+        defaults.set(Int(ms), forKey: Self.claveSilencio)
+    }
+
     private func apagar() {
-        terminar()
+        cerrar()
         teclas.quitarTodas()
         monitoresSueltas.forEach(NSEvent.removeMonitor)
         monitoresSueltas = []
@@ -127,11 +167,12 @@ final class DictadoSistema {
         )
     }
 
-    /// The device went to sleep, was locked or changed user: end the take, keep the shortcuts armed.
-    @objc private func cortar() {
+    /// The device went to sleep, was locked or changed user: the microphone closes, what was said
+    /// goes only to the clipboard, and the shortcuts stay armed.
+    @objc func cortar() {
         soltarSuelta()
-        guard modo != nil else { return }
-        _ = gesto.on(.tomaTerminada)
+        destino = nil
+        guard case .grabando = fase else { return }
         terminar()
     }
 
@@ -201,7 +242,7 @@ final class DictadoSistema {
         if id == Self.idEscape || id == Self.idEscapeCombinada {
             guard baja else { return }
             _ = suelta.otra() // Fn + Esc: releasing Fn afterwards is not a tap.
-            aplicar(gesto.on(.escape))
+            escape()
         } else if ModoDictado.allCases.indices.contains(Int(id)) {
             let m = ModoDictado.allCases[Int(id)]
             aplicar(gesto.on(baja ? .pulsa(m) : .suelta(m)))
@@ -235,57 +276,124 @@ final class DictadoSistema {
     /// `true`: the event was ours (Esc): this app's other handlers must not act on it too.
     private func tecla(_ e: NSEvent) -> Bool {
         if e.type == .systemDefined, e.subtype.rawValue != Self.subtipoTeclasMedios { return false }
-        let esc = e.type == .keyDown && e.keyCode == Self.teclaEscape && modo != nil
-        if esc { aplicar(gesto.on(.escape)) }
+        let esc = e.type == .keyDown && e.keyCode == Self.teclaEscape && toma != nil
+        if esc { escape() }
         suelta.otra().forEach { aplicar(gesto.on($0)) }
         return esc
     }
 
-    private func aplicar(_ accion: GestoDictado.Accion?) {
+    /// Also while the words are on their way: they are thrown away.
+    private func escape() {
+        guard toma != nil else { return }
+        _ = gesto.on(.escape)
+        cancelar()
+    }
+
+    func aplicar(_ accion: GestoDictado.Accion?) {
         switch accion {
-        case let .empieza(m):
-            modo = m
-            // Esc as a hot key, only during the take: it cancels and the app in front never sees it.
-            _ = teclas.registrar(Self.idEscape, AtajoDictado(tecla: Self.teclaEscape))
-            if let a = atajos[m], a.modificadoras != 0, a.flags != [.option, .command] {
-                // The combination's own modifiers may still be down when Esc is pressed (⌥⌘Esc is
-                // the system's «Forzar salida»).
-                _ = teclas.registrar(Self.idEscapeCombinada, AtajoDictado(Self.teclaEscape, a.flags))
-            }
-            panel.mostrar()
-            // shortcut: the core ends it on silence (IPC v14); until the take is real, after 3 s.
-            acabar(en: m == .hastaCallar ? .seconds(3) : .seconds(300))
-            anunciar(m == .manosLibres ? "Dictando, manos libres" : "Dictando")
-        case .termina:
-            terminar()
-            anunciar("Dictado terminado")
-        case .cancela:
-            terminar()
-            anunciar("Dictado cancelado")
-        case nil:
-            break
+        case let .empieza(m): empezar(m)
+        case .termina: terminar()
+        case .cancela: cancelar()
+        case nil: break
         }
     }
 
-    /// No take outlives 5 minutes (Sito): a key left pressed, a hands-free take forgotten.
-    private func acabar(en limite: Duration) {
-        fin = Task { [weak self] in
-            try? await Task.sleep(for: limite)
-            guard !Task.isCancelled, let self else { return }
-            _ = self.gesto.on(.tomaTerminada)
-            self.terminar()
-            self.anunciar("Dictado terminado")
+    // MARK: The take
+
+    private func empezar(_ m: ModoDictado) {
+        // The last one's words are still on their way: one at a time, like the agent.
+        guard toma == nil else {
+            _ = gesto.on(.tomaTerminada)
+            return
         }
+        fin?.cancel()
+        destino = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        niveles = Self.sinVoz
+        fase = .grabando(m)
+        // Esc as a hot key, only during the take: it cancels and the app in front never sees it.
+        _ = teclas.registrar(Self.idEscape, AtajoDictado(tecla: Self.teclaEscape))
+        if let a = atajos[m], a.modificadoras != 0, a.flags != [.option, .command] {
+            // The combination's own modifiers may still be down when Esc is pressed (⌥⌘Esc is
+            // the system's «Forzar salida»).
+            _ = teclas.registrar(Self.idEscapeCombinada, AtajoDictado(Self.teclaEscape, a.flags))
+        }
+        panel.mostrar()
+        anunciar(m == .manosLibres ? "Dictando, manos libres" : "Dictando")
+        // No take outlives 5 minutes (Sito): a key left pressed, a hands-free take forgotten.
+        despues(.seconds(300)) { $0.terminar() }
+        let t = nuevaToma(m, silencio) { [weak self] in self?.pasa($0) }
+        toma = t
+        t.empezar()
     }
 
+    /// The person (or a limit) ended it: the text comes later, in `pasa`.
     private func terminar() {
+        guard case .grabando = fase else { return }
+        _ = gesto.on(.tomaTerminada)
+        fin?.cancel()
+        fase = .transcribiendo
+        toma?.terminar()
+    }
+
+    private func cancelar() {
+        cerrar()
+        anunciar("Dictado cancelado")
+    }
+
+    private func pasa(_ s: TomaSistema.Suceso) {
+        switch s {
+        case .nivel(let n):
+            niveles = niveles.dropFirst() + [n]
+        case .transcribiendo:
+            _ = gesto.on(.tomaTerminada)
+            fin?.cancel()
+            fase = .transcribiendo
+        case let .texto(dicho, parcial):
+            let texto = Pegado.limpio(dicho)
+            let app = destino
+            cerrar()
+            if texto.isEmpty {
+                if parcial { avisar(Textos.dictadoFallido) } else { anunciar("No he oído nada") }
+                return
+            }
+            let pegado = entregar(texto, app)
+            let avisos = [pegado ? nil : Textos.dictadoCopiado, parcial ? Textos.dictadoIncompleto : nil].compactMap(\.self)
+            if avisos.isEmpty { anunciar("Dictado escrito") } else { avisar(avisos.joined(separator: " ")) }
+        case .fallo(let motivo):
+            cerrar()
+            avisar(motivo)
+        }
+    }
+
+    /// Back to rest, whatever there was: an open take is thrown away.
+    private func cerrar() {
+        _ = gesto.on(.tomaTerminada)
         fin?.cancel()
         fin = nil
         teclas.quitar(Self.idEscape)
         teclas.quitar(Self.idEscapeCombinada)
-        // Only a take built the (lazy) panel: with the trial off it is never created.
-        if modo != nil { panel.ocultar() }
-        modo = nil
+        toma?.cancelar()
+        toma = nil
+        destino = nil
+        // Only a take built the (lazy) panel: until the first one it is never created.
+        if fase != .reposo { panel.ocultar() }
+        fase = .reposo
+    }
+
+    private func avisar(_ texto: String) {
+        fase = .aviso(texto)
+        panel.mostrar()
+        anunciar(texto)
+        despues(.seconds(4)) { $0.cerrar() }
+    }
+
+    private func despues(_ d: Duration, _ f: @escaping (DictadoSistema) -> Void) {
+        fin?.cancel()
+        fin = Task { [weak self] in
+            try? await Task.sleep(for: d)
+            guard !Task.isCancelled, let self else { return }
+            f(self)
+        }
     }
 
     /// The panel never takes the focus, so VoiceOver hears the take through announcements.

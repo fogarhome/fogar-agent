@@ -73,6 +73,12 @@ extension Textos {
         return t.count > 60 ? String(t.prefix(60)) + "…" : t
     }
 
+    static let dictadoPerdido = "Se perdió la conexión con el agente y con ella lo dictado. Prueba otra vez."
+    static let dictadoPideMicro = "Permite el micrófono a Fogar y vuelve a dictar."
+    static let dictadoFallido = "No se ha podido transcribir. Prueba otra vez."
+    static let dictadoCopiado = "Copiado. Pégalo con ⌘V."
+    static let dictadoIncompleto = "Puede faltar el final: revisa el texto."
+
     static let avisosEnEsteMac = "Recibir avisos en este Mac"
     static let avisosVozDespues = "Cuando Fogar te escriba por su cuenta, lo verás en la conversación. La voz de los avisos llegará más adelante."
     static let avisosSinSaber = "Sin conexión con Fogar no se sabe si este Mac recibe los avisos."

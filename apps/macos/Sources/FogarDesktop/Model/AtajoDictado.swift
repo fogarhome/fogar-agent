@@ -101,6 +101,11 @@ nonisolated struct AtajoDictado: Hashable, Codable, Sendable {
         return otro.flags.contains(mia.flag)
     }
 
+    /// The key that types `letra` on the current keyboard layout.
+    static func tecla(de letra: String) -> UInt16? {
+        (0..<UInt16(kVK_ANSI_KeypadDecimal)).first { Self.letra($0) == letra }
+    }
+
     /// The key's letter on the current keyboard layout.
     private static func letra(_ tecla: UInt16) -> String? {
         guard let fuente = TISCopyCurrentASCIICapableKeyboardLayoutInputSource()?.takeRetainedValue(),

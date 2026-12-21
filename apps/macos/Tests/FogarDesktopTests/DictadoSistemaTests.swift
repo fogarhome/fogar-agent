@@ -1,0 +1,94 @@
+import AppKit
+import FogarWire
+import Foundation
+import Testing
+@testable import FogarDesktop
+
+/// What the shortcuts' actions do with a take and its text (the keys are `GestoDictadoTests`').
+@Suite(.serialized) struct DictadoSistemaTests {
+    private final class Entregas { var hechas: [(texto: String, app: pid_t?)] = [] }
+
+    private func modelo(_ agent: FakeAgent, pega: Bool = true) -> (DictadoSistema, Entregas) {
+        let e = Entregas()
+        let d = UserDefaults(suiteName: "fogar-t-\(UUID().uuidString)")!
+        return (DictadoSistema(defaults: d, nuevaToma: { m, s, f in
+            TomaSistema(m, silencio: s, socketPath: agent.path, verificacion: .rutaYUsuario, alPasar: f)
+        }, entregar: { e.hechas.append(($0, $1)); return pega }), e)
+    }
+
+    private func agente(_ texto: String, parcial: Bool = false, _ registro: Registro = Registro()) async throws -> FakeAgent {
+        let base = agenteConversacion(Registro())
+        let a = try FakeAgent { req in
+            registro.anotar(req)
+            guard case .captureEnd = req else { return base(req) }
+            return [.captureEnded, .dictated(WireDictated(text: texto, partial: parcial))]
+        }
+        try await Task.sleep(for: .milliseconds(200))
+        return a
+    }
+
+    @Test func theTextGoesToTheAppItStartedIn() async throws {
+        let (m, e) = modelo(try await agente("compra leche\n"))
+        m.aplicar(.empieza(.manosLibres))
+        #expect(m.fase == .grabando(.manosLibres))
+        m.aplicar(.termina)
+        #expect(m.fase == .transcribiendo)
+        #expect(await esperar { m.fase == .reposo })
+        #expect(e.hechas.map(\.texto) == ["compra leche"])
+        #expect(e.hechas.first?.app == NSWorkspace.shared.frontmostApplication?.processIdentifier)
+    }
+
+    /// Locked, asleep or another user: what was said is not pasted in whatever is in front later.
+    @Test func aCutTakeIsNeverPasted() async throws {
+        let (m, e) = modelo(try await agente("algo privado"), pega: false)
+        m.aplicar(.empieza(.manosLibres))
+        m.cortar()
+        #expect(await esperar { m.fase == .aviso(Textos.dictadoCopiado) })
+        #expect(e.hechas.count == 1 && e.hechas.first?.app == nil)
+    }
+
+    @Test func cancelledWordsGoNowhere() async throws {
+        let (m, e) = modelo(try await agente("no lo digas"))
+        m.aplicar(.empieza(.mantener))
+        m.aplicar(.termina)
+        m.aplicar(.cancela)
+        #expect(m.fase == .reposo)
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(e.hechas.isEmpty && m.fase == .reposo)
+    }
+
+    @Test func nothingHeardTouchesNothing() async throws {
+        let (m, e) = modelo(try await agente(" \n"))
+        m.aplicar(.empieza(.mantener))
+        m.aplicar(.termina)
+        #expect(await esperar { m.fase == .reposo })
+        #expect(e.hechas.isEmpty)
+        let (n, f) = modelo(try await agente("", parcial: true))
+        n.aplicar(.empieza(.mantener))
+        n.aplicar(.termina)
+        #expect(await esperar { n.fase == .aviso(Textos.dictadoFallido) })
+        #expect(f.hechas.isEmpty)
+    }
+
+    /// While the words are on their way another press neither starts a second take nor breaks the first.
+    @Test func oneTakeAtATime() async throws {
+        let registro = Registro()
+        let (m, e) = modelo(try await agente("una", registro))
+        m.aplicar(.empieza(.manosLibres))
+        m.aplicar(.termina)
+        m.aplicar(.empieza(.hastaCallar))
+        #expect(await esperar { m.fase == .reposo })
+        #expect(e.hechas.map(\.texto) == ["una"])
+        #expect(registro.pedidos.filter { if case .captureStart = $0 { true } else { false } }.count == 1)
+    }
+
+    @Test func theSilenceIsRememberedAndBounded() {
+        let d = UserDefaults(suiteName: "fogar-t-\(UUID().uuidString)")!
+        let m = DictadoSistema(defaults: d)
+        #expect(!m.encendido && m.silencio == 1500)
+        m.esperarSilencio(9)
+        #expect(m.silencio == 1500)
+        m.esperarSilencio(3000)
+        #expect(DictadoSistema(defaults: d).silencio == 3000)
+    }
+}

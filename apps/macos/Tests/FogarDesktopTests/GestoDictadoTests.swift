@@ -158,7 +158,7 @@ import Testing
         #expect(DictadoSistema(defaults: d).atajos == AtajoDictado.porDefecto)
     }
 
-    /// With the trial off nothing is registered, so the shortcuts can be tried without the keyboard.
+    /// Off (as by default) nothing is registered, so the shortcuts can be tried without the keyboard.
     @Test func changesAreRememberedAndRefusedOnesAreNot() {
         let d = defaults()
         let uno = DictadoSistema(defaults: d)

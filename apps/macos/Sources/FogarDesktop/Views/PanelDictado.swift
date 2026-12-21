@@ -6,7 +6,8 @@ import SwiftUI
 /// through it. Shown at the foot of the screen under the pointer.
 final class PanelDictado {
     private let panel: NSPanel
-    private static let tamano = NSSize(width: 132, height: 40)
+    /// Room for the longest notice; the capsule inside takes what it needs.
+    private static let tamano = NSSize(width: 460, height: 84)
 
     init(modelo: DictadoSistema) {
         panel = NSPanel(
@@ -20,17 +21,17 @@ final class PanelDictado {
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
         panel.isOpaque = false
         panel.backgroundColor = .clear
-        panel.hasShadow = true
+        panel.hasShadow = false
         panel.ignoresMouseEvents = true
         panel.hidesOnDeactivate = false
-        panel.contentView = NSHostingView(rootView: OndaDictado(modelo: modelo))
+        panel.contentView = NSHostingView(rootView: ContenidoPanel(modelo: modelo))
     }
 
     func mostrar() {
         let raton = NSEvent.mouseLocation
         let pantalla = NSScreen.screens.first { NSMouseInRect(raton, $0.frame, false) } ?? NSScreen.main
         if let zona = pantalla?.visibleFrame {
-            panel.setFrameOrigin(NSPoint(x: zona.midX - Self.tamano.width / 2, y: zona.minY + 28))
+            panel.setFrameOrigin(NSPoint(x: zona.midX - Self.tamano.width / 2, y: zona.minY + 16))
         }
         panel.orderFrontRegardless()
     }
@@ -40,57 +41,76 @@ final class PanelDictado {
     }
 }
 
-/// A wave that says «I am listening». No live text (Sito, 2026-12-16).
-private struct OndaDictado: View {
+/// A wave that says «I am listening», a spinner while the words come, or a short notice. No live
+/// text (Sito, 2026-12-16).
+struct ContenidoPanel: View {
     let modelo: DictadoSistema
-    @Environment(\.accessibilityReduceMotion) private var reduce
 
     var body: some View {
-        // Nothing animates while no take is open: the hidden panel must cost nothing.
-        if let modo = modelo.modo {
+        VStack {
+            Spacer(minLength: 0)
+            // Nothing is drawn at rest: the hidden panel must cost nothing.
+            if modelo.fase != .reposo {
+                contenido
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 8)
+                    .frame(minWidth: 132, minHeight: 40)
+                    .background(RoundedRectangle(cornerRadius: 20).fill(Color.piedraAlta))
+                    .overlay(RoundedRectangle(cornerRadius: 20).strokeBorder(Color.hilo))
+                    .shadow(color: .black.opacity(0.25), radius: 8, y: 2)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(etiqueta)
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    @ViewBuilder private var contenido: some View {
+        switch modelo.fase {
+        case .reposo: EmptyView()
+        case .grabando(let modo):
             HStack(spacing: 8) {
-                Barras(animadas: !reduce)
+                Onda(niveles: modelo.niveles)
                 if modo == .manosLibres {
                     Image(systemName: "lock.fill")
                         .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(Color.huesoSuave)
                 }
             }
-            .padding(.horizontal, 16)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(Capsule().fill(Color.piedraAlta))
-            .overlay(Capsule().strokeBorder(Color.hilo))
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(Self.etiqueta(modo))
+        case .transcribiendo:
+            Giro().foregroundStyle(Color.hueso).frame(width: 16, height: 16)
+        case .aviso(let texto):
+            Text(texto).font(Tipo.texto(14)).foregroundStyle(Color.hueso)
+                .multilineTextAlignment(.center).lineLimit(2)
         }
     }
 
-    private static func etiqueta(_ modo: ModoDictado) -> String {
-        switch modo {
-        case .mantener: "Dictando mientras mantienes el atajo"
-        case .hastaCallar: "Dictando, termina al callarte"
-        case .manosLibres: "Dictando, manos libres"
+    private var etiqueta: String {
+        switch modelo.fase {
+        case .reposo: ""
+        case .grabando(.mantener): "Dictando mientras mantienes el atajo"
+        case .grabando(.manosLibres): "Dictando, manos libres"
+        case .grabando(.hastaCallar): "Dictando, termina al callarte"
+        case .transcribiendo: "Escribiendo lo que has dicho"
+        case .aviso(let texto): texto
         }
     }
 }
 
-// shortcut: a stand-in wave; the agent's voice level replaces it with IPC v11.
-private struct Barras: View {
-    let animadas: Bool
-    private let n = 9
+/// The last levels the agent heard, newest on the right. It moves only when one arrives.
+private struct Onda: View {
+    let niveles: [UInt8]
+    @Environment(\.accessibilityReduceMotion) private var reduce
 
     var body: some View {
-        // 30 fps is plenty for a wave; a hands-free take can last minutes on a 120 Hz screen.
-        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !animadas)) { ctx in
-            let t = ctx.date.timeIntervalSinceReferenceDate
-            HStack(spacing: 3) {
-                ForEach(0..<n, id: \.self) { i in
-                    let fase = t * 5 + Double(i) * 0.7
-                    let alto = animadas ? 6 + 12 * abs(sin(fase) * cos(fase * 0.37)) : 8
-                    Capsule().fill(Color.hueso).frame(width: 3, height: alto)
-                }
+        HStack(spacing: 3) {
+            ForEach(niveles.indices, id: \.self) { i in
+                Capsule().fill(Color.hueso)
+                    .frame(width: 3, height: 4 + 18 * CGFloat(niveles[i]) / 255)
             }
-            .frame(height: 20)
         }
+        .frame(height: 24)
+        .animation(reduce ? nil : .linear(duration: 0.07), value: niveles)
     }
 }
