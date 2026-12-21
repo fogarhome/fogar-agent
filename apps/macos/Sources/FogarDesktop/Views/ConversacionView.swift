@@ -395,14 +395,19 @@ private struct TurnoVista: View {
                     case .pasos(let p): PasosTurno(turno: turno, pasos: p)
                     case .texto(let reply):
                     // Markdown read, never trusted: plain text when it does not parse, web links only.
-                    let md = RespuestaMarkdown.texto(reply)
-                    Text(md)
+                    // GitHub badges once the reply is finished (mid-stream a URL may be cut): they
+                    // fade in where the link was.
+                    let terminado = turno.outcome != nil
+                    let md = RespuestaMarkdown.texto(reply, tarjetas: terminado)
+                    RespuestaTexto(md: md)
                         .font(Tipo.texto(16))
                         .foregroundStyle(Color.hueso)
                         .lineSpacing(4)
                         .textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .accessibilityLabel("Fogar: \(String(md.characters))")
+                        .contentTransition(.opacity)
+                        .animation(.easeOut(duration: Medida.base), value: terminado)
+                        .accessibilityLabel("Fogar: \(RespuestaMarkdown.hablado(md))")
                     }
                 }
                 if escuchar {
@@ -426,6 +431,42 @@ private struct TurnoVista: View {
                     .accessibilityElement(children: .combine)
                 }
             }
+        }
+    }
+}
+
+/// A reply's text with its pieces drawn: a link's host quiet after it, a GitHub badge as its glyph
+/// and `repo#n` in the link's place. Still one `Text`, so it wraps, selects and reads as prose.
+private struct RespuestaTexto: View {
+    let md: AttributedString
+
+    var body: some View {
+        md.runs[Pieza.self].reduce(Text("")) { t, par in
+            let (pieza, r) = par
+            let trozo = AttributedString(md[r])
+            switch pieza {
+            case nil:
+                return Text("\(t)\(Text(trozo))")
+            case .anfitrion:
+                return Text("\(t)\(Text(trozo).font(Tipo.texto(13)).foregroundStyle(Color.huesoTenue))")
+            case .github(let g):
+                // In ink, not link blue (no GitHub colours either: the dashboard's status-marks), and
+                // neutral until the agent can say its state: the glyph says only what it is. Kept on
+                // one line like the dashboard's: no break after the glyph or at a hyphen.
+                var nombre = AttributedString(String(trozo.characters).replacingOccurrences(of: "-", with: "\u{2011}"),
+                                              attributes: trozo.runs.first?.attributes ?? AttributeContainer())
+                nombre.foregroundColor = Color.hueso
+                let glifo = Text(Image(systemName: Self.glifo(g.tipo))).foregroundStyle(Color.huesoSuave)
+                return Text("\(t)\(glifo)\u{202F}\(Text(nombre).fontWeight(.semibold).monospacedDigit())")
+            }
+        }
+    }
+
+    static func glifo(_ t: RefGithub.Tipo) -> String {
+        switch t {
+        case .pr: "arrow.triangle.pull"
+        case .issue: "smallcircle.filled.circle"
+        case .repo: "book.closed"
         }
     }
 }
