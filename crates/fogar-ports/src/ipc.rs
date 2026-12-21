@@ -170,7 +170,8 @@ pub enum IpcRequest {
     /// Fogar» key. A cut (silence 5 s, safety 115 s, the gateway's own) never sends: `Send`
     /// falls back to `Review`, `Deliver` delivers marked `partial`. An `Auto` silence end is the
     /// person's own end, like `CaptureEnd { then }` (with `Send`: only a clean, non-empty take is
-    /// sent, as for `CaptureEnd { Send }`).
+    /// sent, as for `CaptureEnd { Send }`). It counts from the last voice, so it never ends a
+    /// take in which nobody has spoken yet (the 5 s cut does).
     ///
     /// A take started with `then: Deliver` is a *system take*, whatever ends it:
     /// - its words never reach the shared `ConversationView`: no `live` partials, no `draft`, no
@@ -179,7 +180,9 @@ pub enum IpcRequest {
     ///   `CaptureEnd { Deliver | Review }`, an `Auto` silence, a cut, a take shorter than the
     ///   minimum, a failure, a sign-out or the agent stopping (empty text when nothing usable);
     ///   `CaptureEnd { Discard }` delivers an empty text; `CaptureEnd { Send }` sends instead (the
-    ///   person switched to «send to Fogar»), with no `Dictated`.
+    ///   person switched to «send to Fogar»), with no `Dictated`. A take that could not be sent
+    ///   (not clean, empty, refused) gets its `Dictated` after all: the words are never lost nor
+    ///   shown in the chat. When the agent stops it is best effort.
     ///
     /// A take started with any other `then` never produces a `Dictated`; its `CaptureEnd { Deliver }`
     /// is handled as `Discard`. The connection must still be conversation-subscribed to start
@@ -798,8 +801,9 @@ pub enum IpcResponse {
 /// `CaptureLevel`, `Dictated`); 12 = the person's speech vocabulary (`ListVocabulary`,
 /// `AddVocabularyTerm`, `AddVocabularyRule`, `DeleteVocabulary` and their answers) and what the
 /// gateway learned of it (`ConversationView::learned`); 13 = the turn steps (`TurnView::steps`,
-/// `StepIo`).
-pub const IPC_VERSION: u32 = 13;
+/// `StepIo`); 14 = the core of v11: system takes work and every take's owner is pushed
+/// `CaptureLevel` (an older app takes that push for the answer to a request).
+pub const IPC_VERSION: u32 = 14;
 
 /// The most `CaptureLevel` pushes a second (v11): enough for a wave, cheap for the app.
 pub const CAPTURE_LEVEL_HZ: u32 = 15;

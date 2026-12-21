@@ -177,6 +177,8 @@ final class ConversationLink {
             }
         case .event, .status, .subscribed, .conversationSubscribed, .listSubscribed:
             break // nothing asked for these on this connection
+        case .captureLevel, .dictated:
+            break // pushes of a take (v14), never the answer to a request; the panel will use them
         default:
             // The answer to the oldest request waiting. An answer nobody waits for (one that came
             // after its request timed out cannot: that closes the connection) is ignored.
@@ -317,7 +319,7 @@ final class ConversationLink {
             return try await withDeadline(plazo) {
                 while true {
                     switch try WireCodec.decodeResponseTolerante(await c.receive()) {
-                    case .event, .status, .conversation, .conversations, .systemState, .approvals: continue // never the answer
+                    case .event, .status, .conversation, .conversations, .systemState, .approvals, .captureLevel, .dictated: continue // never the answer
                     case let answer: return answer
                     }
                 }
