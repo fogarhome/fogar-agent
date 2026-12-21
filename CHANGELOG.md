@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.8.0](https://github.com/fogarhome/fogar-agent/compare/v1.7.0...v1.8.0) (2026-12-21)
+
+### Features
+
+* **app:** enlaces del chat como en el dashboard (host y badges de GitHub) ([5a1cad4](https://github.com/fogarhome/fogar-agent/commit/5a1cad404127dbdca2646b4d9785997224936779))
+* **app:** enlaces del chat como en el dashboard (host y badges de GitHub) ([#96](https://github.com/fogarhome/fogar-agent/issues/96)) ([3bd0c61](https://github.com/fogarhome/fogar-agent/commit/3bd0c6172df171bee6fb50439495ae20bfe608ea)), references [#1](https://github.com/fogarhome/fogar-agent/issues/1)
+
 ## [1.7.0](https://github.com/fogarhome/fogar-agent/compare/v1.6.0...v1.7.0) (2026-12-21)
 
 ### Features
