@@ -152,7 +152,7 @@ import Testing
     @Test func withoutItsAppItIsOnlyCopied() {
         let p = NSPasteboard(name: NSPasteboard.Name("fogar-t-\(UUID().uuidString)"))
         defer { p.releaseGlobally() }
-        #expect(!Pegado.entregar("hola", en: nil, portapapeles: p))
+        #expect(Pegado.entregar("hola", en: nil, portapapeles: p) == .copiado)
         #expect(p.string(forType: .string) == "hola")
         #expect(p.types?.contains(NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType")) == true)
     }

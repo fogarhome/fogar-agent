@@ -4,22 +4,27 @@ import Carbon.HIToolbox
 /// Puts a dictation where the person was typing: on the clipboard always, and pasted with ⌘V when
 /// it is safe to.
 enum Pegado {
-    /// `true`: pasted. `false`: only on the clipboard. `destino`: the app the take started in; the
+    enum Resultado { case pegado, copiado, nada }
+
+    /// `nada`: another app holds the clipboard. `destino`: the app the take started in; the
     /// text goes to no other, nor to a password field, nor without the Accessibility grant.
-    static func entregar(_ texto: String, en destino: pid_t?, portapapeles: NSPasteboard = .general) -> Bool {
-        guard copiar(texto, en: portapapeles), let destino, NSWorkspace.shared.frontmostApplication?.processIdentifier == destino,
-              AXIsProcessTrusted(), !IsSecureEventInputEnabled(), !otraEscucha(destino), let v = AtajoDictado.tecla(de: "V")
-        else { return false }
+    static func entregar(_ texto: String, en destino: pid_t?, portapapeles: NSPasteboard = .general) -> Resultado {
+        // The slow question first (it may wait): the rest is checked right before ⌘V.
+        let otra = destino.map(otraEscucha) ?? true
+        guard copiar(texto, en: portapapeles) || copiar(texto, en: portapapeles) else { return .nada }
+        guard let destino, NSWorkspace.shared.frontmostApplication?.processIdentifier == destino,
+              AXIsProcessTrusted(), !IsSecureEventInputEnabled(), !otra, let v = AtajoDictado.tecla(de: "V")
+        else { return .copiado }
         let fuente = CGEventSource(stateID: .privateState)
         guard let baja = CGEvent(keyboardEventSource: fuente, virtualKey: v, keyDown: true),
               let sube = CGEvent(keyboardEventSource: fuente, virtualKey: v, keyDown: false)
-        else { return false }
+        else { return .copiado }
         // Only ⌘, whatever the person still holds from the shortcut.
         baja.flags = .maskCommand
         sube.flags = .maskCommand
         baja.post(tap: .cghidEventTap)
         sube.post(tap: .cghidEventTap)
-        return true
+        return .pegado
     }
 
     /// A panel that takes the keyboard without coming to the front (Spotlight, a launcher). An app

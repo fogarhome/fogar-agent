@@ -61,6 +61,7 @@ struct FogarDesktopApp: App {
                 .environment(conversacion)
                 .environment(nav)
                 .environment(bandeja)
+                .environment(dictado)
         } label: {
             // The label lives as long as the app: it applies the appearance to every window,
             // the menu bar panel included (preferredColorScheme does not reach that panel).

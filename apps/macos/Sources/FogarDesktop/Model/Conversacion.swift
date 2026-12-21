@@ -176,7 +176,7 @@ final class Conversacion {
     /// Text that may be sent now (trimmed, within the agent's limit, no take open).
     var puedeEnviar: Bool {
         let t = texto.trimmingCharacters(in: .whitespacesAndNewlines)
-        return !t.isEmpty && vivo && !grabando && toma == .ninguna && !enviando
+        return !t.isEmpty && vivo && toma == .ninguna && !enviando
     }
 
     /// «Enviar ya»: text to send while Fogar answers in the open conversation (the answer is cut).
@@ -729,7 +729,7 @@ final class Conversacion {
     /// The microphone button (click, Space or VoiceOver): start a take. Like Claude's box, the take
     /// then ends with one of its two buttons: send, or stop and leave the text in the box.
     func grabar() {
-        guard toma == .ninguna, !grabando else { return }
+        guard !enToma else { return }
         aviso = nil
         toma = .abriendo(fin: nil)
         lanzar { [weak self] in
@@ -753,7 +753,7 @@ final class Conversacion {
 
     /// The person's hands are in this chat's take (opening, open or closing). A dictation from any
     /// app is not: the box stays, as its words may be coming to it.
-    var enToma: Bool { toma != .ninguna }
+    var enToma: Bool { toma != .ninguna || (grabando && tomaPropia) }
 
     /// The conversation left the screen with a take open: never keep listening unseen, and never
     /// send what nobody reviewed. The transcript goes to the box.
@@ -834,7 +834,10 @@ final class Conversacion {
             do {
                 switch try await self.link.pedir(.captureEnd(WireCaptureEnd(then: then))) {
                 case .captureEnded: break
-                case .refused(let r): self.aviso = Textos.rechazo(r.reason)
+                case .refused(let r):
+                    self.aviso = Textos.rechazo(r.reason)
+                    // Still listening: the way out stays on screen.
+                    if self.grabando { self.toma = .abierta }
                 default: self.aviso = Textos.fallo(CommandError.unexpected)
                 }
             } catch {

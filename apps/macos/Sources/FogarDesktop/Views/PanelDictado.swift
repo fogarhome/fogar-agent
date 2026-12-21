@@ -60,7 +60,7 @@ struct ContenidoPanel: View {
         VStack {
             Spacer(minLength: 0)
             // Nothing is drawn at rest: the hidden panel must cost nothing.
-            if modelo.fase != .reposo {
+            if modelo.visible {
                 contenido
                     .padding(.horizontal, 18)
                     .padding(.vertical, 10)
@@ -82,6 +82,7 @@ struct ContenidoPanel: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         // Panels move with a spring without bounce; under reduce motion only the fade (DESIGN.md).
         .animation(reduce ? .easeOut(duration: Medida.rapido) : .spring(response: 0.35, dampingFraction: 1), value: modelo.fase)
+        .animation(reduce ? .easeOut(duration: Medida.rapido) : .spring(response: 0.35, dampingFraction: 1), value: modelo.visible)
     }
 
     @ViewBuilder private var contenido: some View {

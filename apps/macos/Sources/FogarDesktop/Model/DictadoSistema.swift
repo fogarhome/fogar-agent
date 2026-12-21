@@ -29,6 +29,8 @@ final class DictadoSistema {
 
     /// What the panel shows (`reposo` = hidden).
     private(set) var fase = Fase.reposo
+    /// Something of it shows: a lone key pressed for something else never gets here.
+    private(set) var visible = false
     /// The microphone is open (before that, the line is flat).
     private(set) var abierta = false
     /// The latest voice level; the panel's line reads it on every frame.
@@ -58,7 +60,7 @@ final class DictadoSistema {
     /// The take that is waiting for the person's answer about the microphone, if any.
     @ObservationIgnored private weak var pidiendoMicro: TomaSistema?
     @ObservationIgnored private let nuevaToma: (ModoDictado, UInt16, @escaping (TomaSistema.Suceso) -> Void) -> TomaSistema
-    @ObservationIgnored private let entregar: (String, pid_t?) -> Bool
+    @ObservationIgnored private let entregar: (String, pid_t?) -> Pegado.Resultado
     @ObservationIgnored private var suelta = TeclaSuelta()
     @ObservationIgnored private var monitoresSueltas: [Any] = []
     @ObservationIgnored private var monitoresTeclas: [Any] = []
@@ -71,7 +73,7 @@ final class DictadoSistema {
          nuevaToma: @escaping (ModoDictado, UInt16, @escaping (TomaSistema.Suceso) -> Void) -> TomaSistema = {
              TomaSistema($0, silencio: $1, alPasar: $2)
          },
-         entregar: @escaping (String, pid_t?) -> Bool = { Pegado.entregar($0, en: $1) }) {
+         entregar: @escaping (String, pid_t?) -> Pegado.Resultado = { Pegado.entregar($0, en: $1) }) {
         self.defaults = defaults
         self.nuevaToma = nuevaToma
         self.entregar = entregar
@@ -317,6 +319,7 @@ final class DictadoSistema {
         destino = NSWorkspace.shared.frontmostApplication?.processIdentifier
         nivel = 0
         abierta = false
+        visible = false
         fase = .grabando(m)
         // Esc as a hot key, only during the take: it cancels and the app in front never sees it.
         _ = teclas.registrar(Self.idEscape, AtajoDictado(tecla: Self.teclaEscape))
@@ -340,17 +343,20 @@ final class DictadoSistema {
         _ = gesto.on(.tomaTerminada)
         fin?.cancel()
         fase = .transcribiendo
+        nivel = 0
         toma?.terminar()
     }
 
     private func cancelar() {
+        let vista = visible
         cerrar()
-        anunciar("Dictado cancelado")
+        if vista { anunciar("Dictado cancelado") }
     }
 
     private func pasa(_ s: TomaSistema.Suceso) {
         switch s {
         case .abriendo:
+            visible = true
             panel.mostrar()
         case .abierta:
             abierta = true
@@ -361,16 +367,18 @@ final class DictadoSistema {
             _ = gesto.on(.tomaTerminada)
             fin?.cancel()
             fase = .transcribiendo
+            nivel = 0
         case let .texto(dicho, parcial):
             let texto = Pegado.limpio(dicho)
-            let app = destino
+            let app = destino, vista = visible
             cerrar()
             if texto.isEmpty {
-                if parcial { avisar(Textos.dictadoFallido) } else { anunciar("No he oído nada") }
+                if parcial { avisar(Textos.dictadoFallido) } else if vista { anunciar("No he oído nada") }
                 return
             }
-            let pegado = entregar(texto, app)
-            let avisos = [pegado ? nil : Textos.dictadoCopiado, parcial ? Textos.dictadoIncompleto : nil].compactMap(\.self)
+            let r = entregar(texto, app)
+            guard r != .nada else { return avisar(Textos.dictadoSinCopiar, fallo: true) }
+            let avisos = [r == .pegado ? nil : Textos.dictadoCopiado, parcial ? Textos.dictadoIncompleto : nil].compactMap(\.self)
             if avisos.isEmpty { anunciar("Dictado escrito") } else { avisar(avisos.joined(separator: " ")) }
         case .fallo(let motivo):
             pidiendoMicro = toma
@@ -390,12 +398,15 @@ final class DictadoSistema {
         toma = nil
         destino = nil
         // Only a take built the (lazy) panel: until the first one it is never created.
-        if fase != .reposo { panel.ocultar() }
+        if visible { panel.ocultar() }
+        visible = false
+        nivel = 0
         fase = .reposo
     }
 
     private func avisar(_ texto: String, fallo: Bool = false) {
         fase = .aviso(texto, fallo: fallo)
+        visible = true
         panel.mostrar()
         anunciar(texto)
         despues(.seconds(fallo ? 6 : 4)) { $0.cerrar() }

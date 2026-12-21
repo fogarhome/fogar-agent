@@ -8,12 +8,12 @@ import Testing
 @Suite(.serialized) struct DictadoSistemaTests {
     private final class Entregas { var hechas: [(texto: String, app: pid_t?)] = [] }
 
-    private func modelo(_ agent: FakeAgent, pega: Bool = true) -> (DictadoSistema, Entregas) {
+    private func modelo(_ agent: FakeAgent, da: Pegado.Resultado = .pegado) -> (DictadoSistema, Entregas) {
         let e = Entregas()
         let d = UserDefaults(suiteName: "fogar-t-\(UUID().uuidString)")!
         return (DictadoSistema(defaults: d, nuevaToma: { m, s, f in
             TomaSistema(m, silencio: s, socketPath: agent.path, verificacion: .rutaYUsuario, alPasar: f)
-        }, entregar: { e.hechas.append(($0, $1)); return pega }), e)
+        }, entregar: { e.hechas.append(($0, $1)); return da }), e)
     }
 
     private func agente(_ texto: String, parcial: Bool = false, _ registro: Registro = Registro()) async throws -> FakeAgent {
@@ -40,7 +40,7 @@ import Testing
 
     /// Locked, asleep or another user: what was said is not pasted in whatever is in front later.
     @Test func aCutTakeIsNeverPasted() async throws {
-        let (m, e) = modelo(try await agente("algo privado"), pega: false)
+        let (m, e) = modelo(try await agente("algo privado"), da: .copiado)
         m.aplicar(.empieza(.manosLibres))
         m.cortar()
         #expect(await esperar { m.fase == .aviso(Textos.dictadoCopiado) })
@@ -58,9 +58,27 @@ import Testing
         #expect(e.hechas.isEmpty && m.fase == .reposo)
     }
 
+    @Test func lostWordsAreNotSaidToBeCopied() async throws {
+        let (m, _) = modelo(try await agente("hola"), da: .nada)
+        m.aplicar(.empieza(.manosLibres))
+        m.aplicar(.termina)
+        #expect(await esperar { m.fase == .aviso(Textos.dictadoSinCopiar, fallo: true) })
+    }
+
+    /// Fn on its way to something else shows nothing.
+    @Test func aTapShowsNothing() async throws {
+        let agent = try await agente("x")
+        let (m, e) = modelo(agent)
+        m.aplicar(.empieza(.mantener)) // Fn by default
+        m.aplicar(.termina)
+        #expect(!m.visible)
+        #expect(await esperar { m.fase == .reposo })
+        #expect(!m.visible && e.hechas.isEmpty && agent.accepted == 0)
+    }
+
     @Test func nothingHeardTouchesNothing() async throws {
         let (m, e) = modelo(try await agente(" \n"))
-        m.aplicar(.empieza(.mantener))
+        m.aplicar(.empieza(.manosLibres))
         m.aplicar(.termina)
         #expect(await esperar { m.fase == .reposo })
         #expect(e.hechas.isEmpty)
