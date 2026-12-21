@@ -679,6 +679,20 @@ nonisolated func agenteConversacion(_ registro: Registro, inicial: WireConversat
         #expect(!registro.pedidos.contains { if case .captureEnd = $0 { true } else { false } })
     }
 
+    /// A dictation from any app may be on its way to this very box: it stays, and its keys too.
+    @Test func elDictadoDeOtraAppNoQuitaLaCaja() async throws {
+        let registro = Registro()
+        for a in [WireActivity.recording, .transcribing] {
+            let agent = try FakeAgent(agenteConversacion(registro, inicial: vista(activity: a)))
+            let (link, conv) = try await conectar(agent)
+            defer { link.stop() }
+            conv.aLaVista = true
+            #expect(await esperar { conv.vista?.activity == a })
+            #expect(!conv.enToma && !conv.transcribiendo && !conv.tecla(.intro) && !conv.tecla(.escape))
+        }
+        #expect(!registro.pedidos.contains { if case .captureEnd = $0 { true } else { false } })
+    }
+
     /// #33: ⌘. cancels while Fogar answers, whatever has focus and even with the conversation out
     /// of sight (menu bar panel, another section): the app itself sends `cancel_turn`. Before, ⌘.
     /// lived only on an in-window button and nothing in the app reached the agent.

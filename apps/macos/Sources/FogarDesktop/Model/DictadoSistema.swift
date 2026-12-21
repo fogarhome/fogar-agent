@@ -24,15 +24,15 @@ final class DictadoSistema {
         case grabando(ModoDictado)
         case transcribiendo
         /// Shown for a moment; the next dictation replaces it.
-        case aviso(String)
+        case aviso(String, fallo: Bool = false)
     }
-
-    private static let sinVoz = [UInt8](repeating: 0, count: 11)
 
     /// What the panel shows (`reposo` = hidden).
     private(set) var fase = Fase.reposo
-    /// The latest voice levels, the newest last.
-    private(set) var niveles = DictadoSistema.sinVoz
+    /// The microphone is open (before that, the line is flat).
+    private(set) var abierta = false
+    /// The latest voice level; the panel's line reads it on every frame.
+    private(set) var nivel: UInt8 = 0
     private(set) var encendido: Bool
     /// The silence that ends `hastaCallar`, in ms.
     private(set) var silencio: UInt16
@@ -55,6 +55,8 @@ final class DictadoSistema {
     @ObservationIgnored private var toma: TomaSistema?
     /// The app in front when it started: the only one the text is pasted in.
     @ObservationIgnored private var destino: pid_t?
+    /// The take that is waiting for the person's answer about the microphone, if any.
+    @ObservationIgnored private weak var pidiendoMicro: TomaSistema?
     @ObservationIgnored private let nuevaToma: (ModoDictado, UInt16, @escaping (TomaSistema.Suceso) -> Void) -> TomaSistema
     @ObservationIgnored private let entregar: (String, pid_t?) -> Bool
     @ObservationIgnored private var suelta = TeclaSuelta()
@@ -99,7 +101,8 @@ final class DictadoSistema {
         fnOcupada = atajos.values.contains(.fn)
             && UserDefaults(suiteName: "com.apple.HIToolbox")?.object(forKey: "AppleFnUsageType") as? Int != 0
         let ahora = AXIsProcessTrusted()
-        guard !activo || ahora != confiada else { return }
+        // A take is not thrown away for it: the next activation looks again.
+        guard !activo || (ahora != confiada && toma == nil) else { return }
         apagar()
         activo = true
         confiada = ahora
@@ -306,9 +309,14 @@ final class DictadoSistema {
             _ = gesto.on(.tomaTerminada)
             return
         }
+        guard pidiendoMicro == nil else {
+            _ = gesto.on(.tomaTerminada)
+            return avisar(Textos.dictadoPideMicro)
+        }
         fin?.cancel()
         destino = NSWorkspace.shared.frontmostApplication?.processIdentifier
-        niveles = Self.sinVoz
+        nivel = 0
+        abierta = false
         fase = .grabando(m)
         // Esc as a hot key, only during the take: it cancels and the app in front never sees it.
         _ = teclas.registrar(Self.idEscape, AtajoDictado(tecla: Self.teclaEscape))
@@ -317,13 +325,13 @@ final class DictadoSistema {
             // the system's «Forzar salida»).
             _ = teclas.registrar(Self.idEscapeCombinada, AtajoDictado(Self.teclaEscape, a.flags))
         }
-        panel.mostrar()
-        anunciar(m == .manosLibres ? "Dictando, manos libres" : "Dictando")
         // No take outlives 5 minutes (Sito): a key left pressed, a hands-free take forgotten.
         despues(.seconds(300)) { $0.terminar() }
         let t = nuevaToma(m, silencio) { [weak self] in self?.pasa($0) }
         toma = t
-        t.empezar()
+        // A lone key is also the start of other shortcuts (Fn + arrow, right ⌘ + C): held a moment
+        // it is a dictation; before that nothing opens and nothing shows.
+        t.empezar(espera: m == .mantener && atajos[m]?.esSuelta == true ? .milliseconds(150) : .zero)
     }
 
     /// The person (or a limit) ended it: the text comes later, in `pasa`.
@@ -342,8 +350,13 @@ final class DictadoSistema {
 
     private func pasa(_ s: TomaSistema.Suceso) {
         switch s {
+        case .abriendo:
+            panel.mostrar()
+        case .abierta:
+            abierta = true
+            if case .grabando(let m) = fase { anunciar(m == .manosLibres ? "Dictando, manos libres" : "Dictando") }
         case .nivel(let n):
-            niveles = niveles.dropFirst() + [n]
+            nivel = n
         case .transcribiendo:
             _ = gesto.on(.tomaTerminada)
             fin?.cancel()
@@ -360,8 +373,9 @@ final class DictadoSistema {
             let avisos = [pegado ? nil : Textos.dictadoCopiado, parcial ? Textos.dictadoIncompleto : nil].compactMap(\.self)
             if avisos.isEmpty { anunciar("Dictado escrito") } else { avisar(avisos.joined(separator: " ")) }
         case .fallo(let motivo):
+            pidiendoMicro = toma
             cerrar()
-            avisar(motivo)
+            avisar(motivo, fallo: motivo != Textos.dictadoPideMicro)
         }
     }
 
@@ -380,11 +394,11 @@ final class DictadoSistema {
         fase = .reposo
     }
 
-    private func avisar(_ texto: String) {
-        fase = .aviso(texto)
+    private func avisar(_ texto: String, fallo: Bool = false) {
+        fase = .aviso(texto, fallo: fallo)
         panel.mostrar()
         anunciar(texto)
-        despues(.seconds(4)) { $0.cerrar() }
+        despues(.seconds(fallo ? 6 : 4)) { $0.cerrar() }
     }
 
     private func despues(_ d: Duration, _ f: @escaping (DictadoSistema) -> Void) {

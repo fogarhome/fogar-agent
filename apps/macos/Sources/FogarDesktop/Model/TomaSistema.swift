@@ -7,6 +7,10 @@ import Foundation
 /// the take away in the agent. The text is never logged nor kept here.
 final class TomaSistema {
     enum Suceso: Equatable {
+        /// It goes on (after `espera`): the microphone is being opened.
+        case abriendo
+        /// The microphone is open: from here on every word counts.
+        case abierta
         /// The voice's level, 0–255.
         case nivel(UInt8)
         /// The microphone is closed (the person, a silence or a cut): the words are on their way.
@@ -27,6 +31,9 @@ final class TomaSistema {
     private var abierta = false
     private var fin = false
     private var acabada = false
+    private var tirada = false
+    /// The agent's worst case after an end: connect 10 s, write 5, wait 15, close 1.
+    private static let plazoTexto = Duration.seconds(35)
 
     init(_ modo: ModoDictado, silencio: UInt16, socketPath: String = AgentLink.defaultSocketPath,
          verificacion: VerificacionPar = AgentLink.verificacionPorDefecto, alPasar: @escaping (Suceso) -> Void) {
@@ -41,9 +48,10 @@ final class TomaSistema {
         self.alPasar = alPasar
     }
 
-    func empezar() {
+    /// `espera`: how long a key that others also use (Fn + arrow) must be held to be a dictation.
+    func empezar(espera: Duration = .zero) {
         guard tarea == nil else { return }
-        tarea = Task { await correr() }
+        tarea = Task { await correr(espera) }
     }
 
     /// The person ended it: its text comes. Before the microphone is open, as soon as it is.
@@ -53,12 +61,21 @@ final class TomaSistema {
         if abierta { enviarFin() }
     }
 
-    /// Throws it away: nothing more is heard from it.
+    /// Throws it away: nothing more is heard from it. After its last event it does nothing: the
+    /// take closes by itself, maybe after the system's question for the microphone.
     func cancelar() {
+        guard !acabada else { return }
         acabada = true
         plazo?.cancel()
-        tarea?.cancel()
-        conexion?.cancel()
+        guard abierta, fin, let c = conexion else {
+            tarea?.cancel()
+            conexion?.cancel()
+            return
+        }
+        // Already being transcribed: closing alone would leave the agent busy until its words came.
+        tirada = true
+        esperar(.seconds(1))
+        Task { try? await c.send(WireCodec.encode(WireRequest.captureEnd(WireCaptureEnd(then: .discard)))) }
     }
 
     private func acabar(_ s: Suceso) {
@@ -74,7 +91,7 @@ final class TomaSistema {
 
     private func enviarFin() {
         guard let c = conexion else { return }
-        esperar(.seconds(25))
+        esperar(Self.plazoTexto)
         Task {
             do { try await c.send(WireCodec.encode(WireRequest.captureEnd(WireCaptureEnd(then: .deliver)))) } catch { c.cancel() }
         }
@@ -89,8 +106,14 @@ final class TomaSistema {
         }
     }
 
-    private func correr() async {
+    private func correr(_ espera: Duration) async {
         do {
+            if espera > .zero {
+                try await Task.sleep(for: espera)
+                // Released before it was a dictation: a tap of the key.
+                guard !fin else { return acabar(.texto("", parcial: false)) }
+            }
+            avisar(.abriendo)
             let v = verificacion
             let c = try await FramedConnection.connect(path: socketPath, verificacion: v)
             defer { c.cancel() }
@@ -101,7 +124,7 @@ final class TomaSistema {
             // The agent takes a dictation only from a connection that is subscribed.
             try await c.send(WireCodec.encode(WireRequest.subscribeConversation))
             try await c.send(WireCodec.encode(WireRequest.captureStart(WireCaptureStart(gesture: gesto, mode: modo, then: .deliver))))
-            while !acabada {
+            while !acabada || tirada {
                 try await recibir(WireCodec.decodeResponseTolerante(await c.receive()), c)
             }
         } catch LinkError.unavailable {
@@ -119,6 +142,7 @@ final class TomaSistema {
         switch r {
         case .captureStarted:
             abierta = true
+            avisar(.abierta)
             // The agent ends every take at 5 minutes and always answers.
             if fin { enviarFin() } else { esperar(.seconds(330)) }
         case .captureLevel(let n) where !fin:
@@ -126,7 +150,7 @@ final class TomaSistema {
         case .conversation(let v) where abierta && !fin && v.activity == .transcribing:
             // The agent ended it (a silence, a cut).
             fin = true
-            esperar(.seconds(25))
+            esperar(Self.plazoTexto)
             avisar(.transcribiendo)
         case .dictated(let d):
             acabar(.texto(d.text, parcial: d.partial))

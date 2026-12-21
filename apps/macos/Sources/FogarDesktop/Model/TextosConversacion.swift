@@ -75,7 +75,7 @@ extension Textos {
 
     static let dictadoPerdido = "Se perdió la conexión con el agente y con ella lo dictado. Prueba otra vez."
     static let dictadoPideMicro = "Permite el micrófono a Fogar y vuelve a dictar."
-    static let dictadoFallido = "No se ha podido transcribir. Prueba otra vez."
+    static let dictadoFallido = "No te he oído, o no se ha podido transcribir."
     static let dictadoCopiado = "Copiado. Pégalo con ⌘V."
     static let dictadoIncompleto = "Puede faltar el final: revisa el texto."
 

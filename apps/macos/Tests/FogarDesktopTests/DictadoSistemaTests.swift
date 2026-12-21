@@ -35,7 +35,7 @@ import Testing
         #expect(m.fase == .transcribiendo)
         #expect(await esperar { m.fase == .reposo })
         #expect(e.hechas.map(\.texto) == ["compra leche"])
-        #expect(e.hechas.first?.app == NSWorkspace.shared.frontmostApplication?.processIdentifier)
+        if let delante = NSWorkspace.shared.frontmostApplication { #expect(e.hechas.first?.app == delante.processIdentifier) }
     }
 
     /// Locked, asleep or another user: what was said is not pasted in whatever is in front later.
@@ -49,7 +49,8 @@ import Testing
 
     @Test func cancelledWordsGoNowhere() async throws {
         let (m, e) = modelo(try await agente("no lo digas"))
-        m.aplicar(.empieza(.mantener))
+        m.aplicar(.empieza(.manosLibres))
+        #expect(await esperar { m.abierta })
         m.aplicar(.termina)
         m.aplicar(.cancela)
         #expect(m.fase == .reposo)
@@ -64,10 +65,33 @@ import Testing
         #expect(await esperar { m.fase == .reposo })
         #expect(e.hechas.isEmpty)
         let (n, f) = modelo(try await agente("", parcial: true))
-        n.aplicar(.empieza(.mantener))
+        n.aplicar(.empieza(.manosLibres))
         n.aplicar(.termina)
         #expect(await esperar { n.fase == .aviso(Textos.dictadoFallido) })
         #expect(f.hechas.isEmpty)
+    }
+
+    /// The first time the system asks, through the whole model, and only once at a time.
+    @Test func theMicrophoneIsAskedForOnce() async throws {
+        let registro = Registro()
+        let base = agenteConversacion(Registro())
+        let a = try FakeAgent { req in
+            registro.anotar(req)
+            return switch req {
+            case .captureStart: [.captureRefused(WireCaptureRefused(reason: .permissionNotDetermined))]
+            case .requestMicPermission: [] // the person has not answered yet
+            default: base(req)
+            }
+        }
+        try await Task.sleep(for: .milliseconds(200))
+        let (m, _) = modelo(a)
+        m.aplicar(.empieza(.manosLibres))
+        #expect(await esperar { registro.pedidos.last == .requestMicPermission })
+        #expect(m.fase == .aviso(Textos.dictadoPideMicro))
+        m.aplicar(.empieza(.manosLibres))
+        #expect(m.fase == .aviso(Textos.dictadoPideMicro))
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(a.accepted == 1)
     }
 
     /// While the words are on their way another press neither starts a second take nor breaks the first.

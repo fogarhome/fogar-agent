@@ -6,8 +6,9 @@ import SwiftUI
 /// through it. Shown at the foot of the screen under the pointer.
 final class PanelDictado {
     private let panel: NSPanel
+    private var salida: Task<Void, Never>?
     /// Room for the longest notice; the capsule inside takes what it needs.
-    private static let tamano = NSSize(width: 460, height: 84)
+    private static let tamano = NSSize(width: 460, height: 116)
 
     init(modelo: DictadoSistema) {
         panel = NSPanel(
@@ -28,6 +29,7 @@ final class PanelDictado {
     }
 
     func mostrar() {
+        salida?.cancel()
         let raton = NSEvent.mouseLocation
         let pantalla = NSScreen.screens.first { NSMouseInRect(raton, $0.frame, false) } ?? NSScreen.main
         if let zona = pantalla?.visibleFrame {
@@ -36,15 +38,23 @@ final class PanelDictado {
         panel.orderFrontRegardless()
     }
 
+    /// The content fades by itself when the take ends; the window goes after it.
     func ocultar() {
-        panel.orderOut(nil)
+        salida?.cancel()
+        salida = Task { [panel] in
+            try? await Task.sleep(for: .milliseconds(400))
+            if !Task.isCancelled { panel.orderOut(nil) }
+        }
     }
 }
 
-/// A wave that says «I am listening», a spinner while the words come, or a short notice. No live
-/// text (Sito, 2026-12-16).
+/// Fogar's own line (the brand's) says it all, without words (Sito, 2026-12-16): flat while the
+/// microphone opens, alive with the voice, and with an ember running along it while the words
+/// come. Hands-free also shows the key that ends it: nothing else on screen would.
 struct ContenidoPanel: View {
     let modelo: DictadoSistema
+    @Environment(\.accessibilityReduceMotion) private var reduce
+    @Environment(\.accessibilityReduceTransparency) private var opaco
 
     var body: some View {
         VStack {
@@ -52,65 +62,130 @@ struct ContenidoPanel: View {
             // Nothing is drawn at rest: the hidden panel must cost nothing.
             if modelo.fase != .reposo {
                 contenido
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 8)
-                    .frame(minWidth: 132, minHeight: 40)
-                    .background(RoundedRectangle(cornerRadius: 20).fill(Color.piedraAlta))
-                    .overlay(RoundedRectangle(cornerRadius: 20).strokeBorder(Color.hilo))
-                    .shadow(color: .black.opacity(0.25), radius: 8, y: 2)
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 10)
+                    .frame(minHeight: 44)
+                    .background {
+                        let forma = RoundedRectangle(cornerRadius: 22, style: .circular)
+                        forma.fill(opaco ? AnyShapeStyle(Color.noche) : AnyShapeStyle(.regularMaterial))
+                        // The tint keeps the text's contrast over any app behind.
+                        forma.fill(Color.noche.opacity(opaco ? 1 : 0.82))
+                        forma.strokeBorder(Color.veta)
+                    }
+                    .shadow(color: .black.opacity(0.28), radius: 12, y: 4)
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel(etiqueta)
+                    .transition(reduce ? .opacity : .opacity.combined(with: .offset(y: 6)))
             }
         }
-        .padding(12)
+        .padding(.bottom, 20)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        // Panels move with a spring without bounce; under reduce motion only the fade (DESIGN.md).
+        .animation(reduce ? .easeOut(duration: Medida.rapido) : .spring(response: 0.35, dampingFraction: 1), value: modelo.fase)
     }
 
     @ViewBuilder private var contenido: some View {
         switch modelo.fase {
         case .reposo: EmptyView()
-        case .grabando(let modo):
-            HStack(spacing: 8) {
-                Onda(niveles: modelo.niveles)
-                if modo == .manosLibres {
-                    Image(systemName: "lock.fill")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(Color.huesoSuave)
+        case .grabando, .transcribiendo:
+            HStack(spacing: 14) {
+                // The same view in both: the line changes, it is not replaced.
+                LineaDeVoz(modelo: modelo).frame(width: 128, height: 24)
+                if modelo.fase == .grabando(.manosLibres), let a = modelo.atajos[.manosLibres] {
+                    HStack(spacing: 4) {
+                        ForEach(a.nombre.split(separator: " "), id: \.self) { t in
+                            Text(t).font(Tipo.texto(12, peso: 550)).foregroundStyle(Color.hueso)
+                                .padding(.horizontal, 6)
+                                .frame(minWidth: 20, minHeight: 20)
+                                .background(RoundedRectangle(cornerRadius: 5).fill(Color.veloAlto))
+                        }
+                        Text("termina").font(Tipo.texto(12)).foregroundStyle(Color.huesoSuave).padding(.leading, 2)
+                    }
+                    .fixedSize()
+                    .transition(.opacity)
                 }
             }
-        case .transcribiendo:
-            Giro().foregroundStyle(Color.hueso).frame(width: 16, height: 16)
-        case .aviso(let texto):
-            Text(texto).font(Tipo.texto(14)).foregroundStyle(Color.hueso)
-                .multilineTextAlignment(.center).lineLimit(2)
+        case let .aviso(texto, fallo):
+            HStack(spacing: 10) {
+                if fallo { EstadoIcono(tono: .bad) }
+                Text(texto).font(Tipo.texto(14)).foregroundStyle(Color.hueso)
+                    .multilineTextAlignment(.leading).lineLimit(3)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxWidth: 400)
+            .fixedSize(horizontal: texto.count < 50, vertical: true)
         }
     }
 
     private var etiqueta: String {
         switch modelo.fase {
         case .reposo: ""
+        case .grabando where !modelo.abierta: "Abriendo el micrófono"
         case .grabando(.mantener): "Dictando mientras mantienes el atajo"
         case .grabando(.manosLibres): "Dictando, manos libres"
         case .grabando(.hastaCallar): "Dictando, termina al callarte"
         case .transcribiendo: "Escribiendo lo que has dicho"
-        case .aviso(let texto): texto
+        case .aviso(let texto, _): texto
         }
     }
 }
 
-/// The last levels the agent heard, newest on the right. It moves only when one arrives.
-private struct Onda: View {
-    let niveles: [UInt8]
+/// The line, drawn 30 times a second only while there is a take.
+struct LineaDeVoz: View {
+    let modelo: DictadoSistema
+    @State private var pulso = Pulso()
     @Environment(\.accessibilityReduceMotion) private var reduce
 
+    /// The height follows the voice: up at once, down slowly, so syllables do not make it shiver.
+    final class Pulso {
+        private(set) var alto = 0.0
+        private var antes: TimeInterval?
+
+        func paso(_ t: TimeInterval, hacia meta: Double) -> Double {
+            let dt = min(0.1, max(0, t - (antes ?? t)))
+            antes = t
+            alto += (meta - alto) * (1 - exp(-dt / (meta > alto ? 0.05 : 0.2)))
+            return alto
+        }
+    }
+
     var body: some View {
-        HStack(spacing: 3) {
-            ForEach(niveles.indices, id: \.self) { i in
-                Capsule().fill(Color.hueso)
-                    .frame(width: 3, height: 4 + 18 * CGFloat(niveles[i]) / 255)
+        let nivel = modelo.abierta ? Double(modelo.nivel) / 255 : 0
+        let escribe = modelo.fase == .transcribiendo
+        TimelineView(.animation(minimumInterval: 1 / 30)) { linea in
+            Canvas { ctx, s in
+                let t = linea.date.timeIntervalSinceReferenceDate
+                // Open and quiet it still breathes a little: it is listening.
+                let meta = escribe || !modelo.abierta ? 0 : 0.08 + 0.92 * nivel
+                let alto = pulso.paso(t, hacia: meta)
+                let fase = reduce ? 0 : t.truncatingRemainder(dividingBy: 600)
+                let trazo = Self.trazo(en: s, alto: alto, fase: fase)
+                let estilo = StrokeStyle(lineWidth: 2.25, lineCap: .round, lineJoin: .round)
+                ctx.stroke(trazo, with: .color(.hueso.opacity(modelo.abierta ? 1 : 0.45)), style: estilo)
+                // The flame is «happening now»: in the middle while there is a voice, travelling
+                // while the words come (still, in the middle, under reduce motion).
+                let x = escribe && !reduce ? 0.5 - 0.5 * cos(t * 2 * .pi / 1.8) : 0.5
+                let luz = escribe ? 1 : min(1, alto * 1.4)
+                guard luz > 0.05 else { return }
+                let ancho = escribe ? 0.16 : 0.42
+                ctx.stroke(trazo, with: .radialGradient(
+                    Gradient(colors: [.llama.opacity(luz), .llama.opacity(0)]),
+                    center: CGPoint(x: x * s.width, y: s.height / 2), startRadius: 0, endRadius: ancho * s.width), style: estilo)
             }
         }
-        .frame(height: 24)
-        .animation(reduce ? nil : .linear(duration: 0.07), value: niveles)
+    }
+
+    /// Two waves of different pace under one bell, so the ends stay on the line.
+    static func trazo(en s: CGSize, alto: Double, fase: Double) -> Path {
+        Path { p in
+            let n = 64
+            for i in 0...n {
+                let u = Double(i) / Double(n)
+                let onda = 0.62 * sin(2 * .pi * 2.2 * u - fase * 6) + 0.38 * sin(2 * .pi * 3.7 * u - fase * 9.5)
+                let y = s.height / 2 + (s.height / 2 - 1.5) * alto * pow(sin(.pi * u), 1.4) * onda
+                let q = CGPoint(x: 1.5 + u * (s.width - 3), y: y)
+                if i == 0 { p.move(to: q) } else { p.addLine(to: q) }
+            }
+        }
     }
 }

@@ -7,9 +7,8 @@ enum Pegado {
     /// `true`: pasted. `false`: only on the clipboard. `destino`: the app the take started in; the
     /// text goes to no other, nor to a password field, nor without the Accessibility grant.
     static func entregar(_ texto: String, en destino: pid_t?, portapapeles: NSPasteboard = .general) -> Bool {
-        copiar(texto, en: portapapeles)
-        guard let destino, NSWorkspace.shared.frontmostApplication?.processIdentifier == destino,
-              AXIsProcessTrusted(), !IsSecureEventInputEnabled(), let v = AtajoDictado.tecla(de: "V")
+        guard copiar(texto, en: portapapeles), let destino, NSWorkspace.shared.frontmostApplication?.processIdentifier == destino,
+              AXIsProcessTrusted(), !IsSecureEventInputEnabled(), !otraEscucha(destino), let v = AtajoDictado.tecla(de: "V")
         else { return false }
         let fuente = CGEventSource(stateID: .privateState)
         guard let baja = CGEvent(keyboardEventSource: fuente, virtualKey: v, keyDown: true),
@@ -23,13 +22,29 @@ enum Pegado {
         return true
     }
 
-    /// Marked so clipboard managers do not keep what was said (nspasteboard.org).
-    static func copiar(_ texto: String, en p: NSPasteboard) {
-        p.clearContents()
-        p.setString(texto, forType: .string)
+    /// A panel that takes the keyboard without coming to the front (Spotlight, a launcher). An app
+    /// that does not say who listens is taken at its word: it is the one in front.
+    private static func otraEscucha(_ destino: pid_t) -> Bool {
+        let sistema = AXUIElementCreateSystemWide()
+        AXUIElementSetMessagingTimeout(sistema, 0.25)
+        var v: CFTypeRef?
+        var pid: pid_t = 0
+        guard AXUIElementCopyAttributeValue(sistema, kAXFocusedApplicationAttribute as CFString, &v) == .success,
+              let v, CFGetTypeID(v) == AXUIElementGetTypeID(),
+              AXUIElementGetPid(v as! AXUIElement, &pid) == .success else { return false }
+        return pid != destino
+    }
+
+    /// `false`: another app took the clipboard meanwhile. In one write, already marked, so no
+    /// clipboard manager keeps what was said (nspasteboard.org), and only for this Mac.
+    static func copiar(_ texto: String, en p: NSPasteboard) -> Bool {
+        let i = NSPasteboardItem()
+        i.setString(texto, forType: .string)
         for t in ["org.nspasteboard.TransientType", "org.nspasteboard.ConcealedType"] {
-            p.setData(Data(), forType: NSPasteboard.PasteboardType(t))
+            i.setData(Data(), forType: NSPasteboard.PasteboardType(t))
         }
+        p.prepareForNewContents(with: .currentHostOnly)
+        return p.writeObjects([i])
     }
 
     /// One line, without control characters: a line break pasted in a terminal runs a command.

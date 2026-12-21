@@ -98,6 +98,15 @@ Rules:
   - Removed: scale, offsets, rotation and loops.
   - Kept: colour and opacity [Norma, HIG Accessibility].
 
+## The dictation panel (`Views/PanelDictado.swift`)
+
+- **One line says it all.** Fogar's own line, not bars and spinners: flat while the microphone
+  opens, moving with the voice, with the flame running along it while the words come [Oficio].
+- **Words only when needed.** Hands-free shows the key that ends it, as nothing else would
+  [Plataforma, HIG Feedback]. What went well shows nothing; a failure has its mark and its phrase.
+- **It never takes the focus or the clicks**, and it draws only during a take.
+- **Reduce Motion.** The line does not travel: only its height and colour follow the voice.
+
 ## Thread rhythm and measure
 
 These values are bets [Oficio]:

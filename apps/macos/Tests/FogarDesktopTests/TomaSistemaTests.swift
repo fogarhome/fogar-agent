@@ -32,16 +32,32 @@ import Testing
         var sucesos: [TomaSistema.Suceso] = []
         let t = toma(agent) { sucesos.append($0) }
         t.empezar()
-        #expect(await esperar { sucesos == [.nivel(90)] })
+        #expect(await esperar { sucesos == [.abriendo, .abierta, .nivel(90)] })
         t.terminar()
-        #expect(await esperar { sucesos.count == 2 })
-        #expect(sucesos == [.nivel(90), .texto("pon la serie", parcial: false)])
+        #expect(await esperar { sucesos.count == 4 })
+        #expect(sucesos == [.abriendo, .abierta, .nivel(90), .texto("pon la serie", parcial: false)])
         #expect(registro.pedidos.contains(.captureStart(WireCaptureStart(gesture: .toggle, mode: .handsFree, then: .deliver))))
         #expect(registro.pedidos.last == .captureEnd(WireCaptureEnd(then: .deliver)))
     }
 
-    /// A key released before the microphone opened still ends the take.
-    @Test func anEndBeforeTheStartIsNotLost() async throws {
+    /// A key released while the microphone opens still ends the take.
+    @Test func anEndWhileOpeningIsNotLost() async throws {
+        let agent = try FakeAgent(pausa: { if case .captureStart = $0 { .milliseconds(400) } else { nil } }) { [base = agenteConversacion(Registro())] req in
+            guard case .captureEnd = req else { return base(req) }
+            return [.captureEnded, .dictated(WireDictated(text: "ya", partial: false))]
+        }
+        try await Task.sleep(for: .milliseconds(200))
+        var sucesos: [TomaSistema.Suceso] = []
+        let t = toma(agent, .mantener) { sucesos.append($0) }
+        t.empezar()
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(sucesos == [.abriendo])
+        t.terminar()
+        #expect(await esperar { sucesos == [.abriendo, .abierta, .texto("ya", parcial: false)] })
+    }
+
+    /// Fn on its own way to something else.
+    @Test func aTapIsNotADictation() async throws {
         let agent = try agente(Registro()) { req in
             guard case .captureEnd = req else { return nil }
             return [.captureEnded, .dictated(WireDictated(text: "", partial: false))]
@@ -49,9 +65,10 @@ import Testing
         try await Task.sleep(for: .milliseconds(200))
         var sucesos: [TomaSistema.Suceso] = []
         let t = toma(agent, .mantener) { sucesos.append($0) }
-        t.empezar()
+        t.empezar(espera: .milliseconds(150))
         t.terminar()
         #expect(await esperar { sucesos == [.texto("", parcial: false)] })
+        #expect(agent.accepted == 0, "a tap opens nothing")
     }
 
     @Test func theAgentEndsItOnSilence() async throws {
@@ -64,7 +81,7 @@ import Testing
         var sucesos: [TomaSistema.Suceso] = []
         let t = toma(agent, .hastaCallar) { sucesos.append($0) }
         t.empezar()
-        #expect(await esperar { sucesos == [.transcribiendo, .texto("hola", parcial: true)] })
+        #expect(await esperar { sucesos == [.abriendo, .abierta, .transcribiendo, .texto("hola", parcial: true)] })
         #expect(registro.pedidos.contains(
             .captureStart(WireCaptureStart(gesture: .toggle, mode: .auto(WireAutoMode(silence_ms: 2000)), then: .deliver))))
     }
@@ -81,8 +98,8 @@ import Testing
             var sucesos: [TomaSistema.Suceso] = []
             let t = toma(agent) { sucesos.append($0) }
             t.empezar()
-            #expect(await esperar { !sucesos.isEmpty })
-            #expect(sucesos == [.fallo(texto)])
+            #expect(await esperar { sucesos.last == .fallo(texto) })
+            #expect(sucesos.filter { if case .fallo = $0 { true } else { false } }.count == 1)
         }
     }
 
@@ -98,19 +115,29 @@ import Testing
         let t = toma(agent) { sucesos.append($0) }
         t.empezar()
         #expect(await esperar { registro.pedidos.last == .requestMicPermission })
-        #expect(sucesos == [.fallo(Textos.dictadoPideMicro)])
+        #expect(sucesos == [.abriendo, .fallo(Textos.dictadoPideMicro)])
     }
 
     @Test func aCancelledTakeSaysNothingMore() async throws {
-        let agent = try agente(Registro()) { _ in nil }
+        let registro = Registro()
+        let agent = try agente(registro) { req in
+            switch req {
+            case .captureEnd(let e): e.then == .discard ? [.captureEnded, .dictated(WireDictated(text: "tarde", partial: false))] : [.captureEnded]
+            default: nil
+            }
+        }
         try await Task.sleep(for: .milliseconds(200))
         var sucesos: [TomaSistema.Suceso] = []
         let t = toma(agent) { sucesos.append($0) }
         t.empezar()
-        try await Task.sleep(for: .milliseconds(200))
+        #expect(await esperar { sucesos.contains(.abierta) })
+        t.terminar()
+        #expect(await esperar { registro.pedidos.last == .captureEnd(WireCaptureEnd(then: .deliver)) })
         t.cancelar()
-        try await Task.sleep(for: .milliseconds(300))
-        #expect(sucesos.isEmpty)
+        // Told to the agent, which would stay busy with it otherwise.
+        #expect(await esperar { registro.pedidos.last == .captureEnd(WireCaptureEnd(then: .discard)) })
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(sucesos == [.abriendo, .abierta])
     }
 }
 
