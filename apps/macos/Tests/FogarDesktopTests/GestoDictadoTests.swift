@@ -44,6 +44,26 @@ import Testing
             == [.empieza(.mantener), nil, nil, .empieza(.mantener)])
     }
 
+    private func suelta(_ m: ModoDictado, _ pasos: [Bool?]) -> [GestoDictado.Accion?] {
+        var t = TeclaSuelta()
+        var g = GestoDictado()
+        return pasos.flatMap { p in (p.map { t.cambia(m, baja: $0) } ?? t.otra()).map { g.on($0) } }
+    }
+
+    /// `true`/`false`: the lone key down/up; `nil`: another key.
+    @Test func aLoneKeyTapsOnACleanRelease() {
+        #expect(suelta(.manosLibres, [true, false, true, false]) == [.empieza(.manosLibres), nil, .termina, nil])
+        // Right ⌥ + 2 = @: neither starts a take nor ends the open one.
+        #expect(suelta(.manosLibres, [true, nil, false]) == [])
+        #expect(suelta(.manosLibres, [true, false, true, nil, false, nil]) == [.empieza(.manosLibres), nil])
+    }
+
+    @Test func aLoneKeyHeldActsAtOnceAndSurvivesALostRelease() {
+        #expect(suelta(.mantener, [true, false]) == [.empieza(.mantener), .termina])
+        #expect(suelta(.mantener, [true, nil, false]) == [.empieza(.mantener), .cancela, nil])
+        #expect(suelta(.mantener, [true, true, false, true]) == [.empieza(.mantener), .termina, nil, .empieza(.mantener)])
+    }
+
     @Test func aHeldKeyWhoseReleaseWasLostEndsOnTheNextPress() {
         #expect(corre([.pulsa(.mantener), .pulsa(.mantener), .suelta(.mantener)]) == [.empieza(.mantener), .termina, nil])
     }
@@ -76,8 +96,14 @@ import Testing
         #expect(AtajoDictado(8, [.command]).problema(para: .mantener, en: otros) != nil)
         #expect(AtajoDictado(8, []).problema(para: .mantener, en: otros) != nil)
         #expect(AtajoDictado(tecla: opcionIzquierda).problema(para: .mantener, en: otros) != nil)
-        // F5 alone is fine; a repeated shortcut is not.
+        // Other apps' own: ⌃C, ⌥2 (@), ⌥⇧2; two of ⌃⌥⌘ are free.
+        for f: NSEvent.ModifierFlags in [.control, .option, [.option, .shift], [.command, .shift]] {
+            #expect(AtajoDictado(8, f).problema(para: .mantener, en: otros) != nil)
+        }
+        #expect(AtajoDictado(8, [.control, .option]).problema(para: .mantener, en: otros) == nil)
+        // F5 alone is fine, but not next to a lone Fn (it is typed with it); a repeated shortcut is not.
         #expect(AtajoDictado(96, []).problema(para: .mantener, en: otros) == nil)
+        #expect(AtajoDictado(96, []).problema(para: .manosLibres, en: otros) != nil)
         #expect(AtajoDictado(espacio, [.option]).problema(para: .mantener, en: otros) != nil)
         // Right ⌥ alone would start before ⌥ Espacio, in either order of choosing them.
         let derecha = AtajoDictado(tecla: opcionDerecha)
@@ -99,6 +125,24 @@ import Testing
         #expect(g.modificadora(opcionDerecha, conOpcionDerecha.union(.shift)) == nil)
         #expect(g.modificadora(opcionDerecha, .shift) == nil)
         #expect(g.tecla(53, []) == .cancela)
+        #expect(g.modificadora(63, .function) == nil)
+        #expect(g.modificadora(63, []) == .atajo(.fn))
+    }
+
+    @Test func theLeftKeyIsNotTheRightOne() {
+        let izquierda = NSEvent.ModifierFlags.option.rawValue | 0x20
+        #expect(!AtajoDictado(tecla: opcionDerecha).pulsada(en: izquierda))
+        #expect(AtajoDictado(tecla: opcionDerecha).pulsada(en: conOpcionDerecha.rawValue))
+    }
+
+    /// An edited preference never registers a plain letter or two equal shortcuts.
+    @Test func badStoredShortcutsAreDropped() throws {
+        let d = defaults()
+        d.set(try JSONEncoder().encode([ModoDictado.mantener: AtajoDictado(8, []), .manosLibres: .fn, .hastaCallar: .fn]),
+              forKey: DictadoSistema.claveAtajos)
+        #expect(DictadoSistema(defaults: d).atajos == [.manosLibres: .fn])
+        d.set(Data("x".utf8), forKey: DictadoSistema.claveAtajos)
+        #expect(DictadoSistema(defaults: d).atajos == AtajoDictado.porDefecto)
     }
 
     /// With the trial off nothing is registered, so the shortcuts can be tried without the keyboard.

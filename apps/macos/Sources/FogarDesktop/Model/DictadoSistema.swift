@@ -21,8 +21,8 @@ final class DictadoSistema {
     private(set) var modo: ModoDictado?
     /// A way without a shortcut is not in it.
     private(set) var atajos: [ModoDictado: AtajoDictado]
-    /// Shortcuts the system did not give (another app has them).
-    private(set) var ocupados: Set<ModoDictado> = []
+    /// Shortcuts the system did not take.
+    private(set) var rechazados: Set<ModoDictado> = []
     /// Accessibility: a modifier key alone is heard in other apps only with it.
     private(set) var confiada = false
     /// The way whose new shortcut is being read, and why the last one tried was refused.
@@ -35,29 +35,28 @@ final class DictadoSistema {
     @ObservationIgnored private let teclas = TeclasGlobales()
     @ObservationIgnored private var activo = false
     @ObservationIgnored private var permisoPedido = false
-    @ObservationIgnored private var sueltaPulsada: ModoDictado?
+    @ObservationIgnored private var suelta = TeclaSuelta()
     @ObservationIgnored private var monitoresSueltas: [Any] = []
     @ObservationIgnored private var monitoresTeclas: [Any] = []
     @ObservationIgnored private var monitorLectura: Any?
     @ObservationIgnored private var observadores: [NSObjectProtocol] = []
-    @ObservationIgnored private var finAuto: Task<Void, Never>?
+    @ObservationIgnored private var fin: Task<Void, Never>?
     @ObservationIgnored private lazy var panel = PanelDictado(modelo: self)
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         atajos = defaults.data(forKey: Self.claveAtajos)
-            .flatMap { try? JSONDecoder().decode([ModoDictado: AtajoDictado].self, from: $0) } ?? AtajoDictado.porDefecto
+            .flatMap { try? JSONDecoder().decode([ModoDictado: AtajoDictado].self, from: $0) }
+            .map(AtajoDictado.validos) ?? AtajoDictado.porDefecto
         teclas.alPulsar = { [weak self] id, baja in self?.global(id, baja) }
     }
 
     var prueba: Bool { defaults.bool(forKey: Self.clavePrueba) }
     private var haySueltas: Bool { atajos.values.contains(where: \.esSuelta) }
     var faltaPermiso: Bool { haySueltas && !confiada }
-    /// macOS does something of its own with 🌐 («Pulsar 🌐 para»; 0 = nothing).
-    var fnOcupada: Bool {
-        atajos.values.contains(.fn)
-            && UserDefaults(suiteName: "com.apple.HIToolbox")?.object(forKey: "AppleFnUsageType") as? Int != 0
-    }
+    /// macOS does something of its own with 🌐 («Pulsar 🌐 para»; 0 = nothing). Read again
+    /// whenever the app becomes active, back from System Settings.
+    private(set) var fnOcupada = false
 
     /// At launch, and again whenever the app becomes active: the grant may have arrived (global
     /// monitors installed while untrusted may stay deaf, so they are installed again) or the
@@ -69,15 +68,17 @@ final class DictadoSistema {
             return
         }
         guard leyendo == nil else { return }
+        fnOcupada = atajos.values.contains(.fn)
+            && UserDefaults(suiteName: "com.apple.HIToolbox")?.object(forKey: "AppleFnUsageType") as? Int != 0
         let ahora = AXIsProcessTrusted()
         guard !activo || ahora != confiada else { return }
         apagar()
         activo = true
         confiada = ahora
-        ocupados = []
+        rechazados = []
         for (i, m) in ModoDictado.allCases.enumerated() {
             guard let a = atajos[m], !a.esSuelta else { continue }
-            if !teclas.registrar(UInt32(i), a) { ocupados.insert(m) }
+            if !teclas.registrar(UInt32(i), a) { rechazados.insert(m) }
         }
         guard haySueltas else { return }
         if !ahora && !permisoPedido {
@@ -96,7 +97,7 @@ final class DictadoSistema {
         teclas.quitarTodas()
         monitoresSueltas.forEach(NSEvent.removeMonitor)
         monitoresSueltas = []
-        sueltaPulsada = nil
+        soltarSuelta()
         gesto = GestoDictado()
         activo = false
     }
@@ -111,6 +112,11 @@ final class DictadoSistema {
             // The shortcuts are off while one is read: never leave them so behind the person's back.
             app.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.dejarDeLeer() }
+            },
+            DistributedNotificationCenter.default().addObserver(
+                forName: Notification.Name("com.apple.screenIsLocked"), object: nil, queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated { self?.cortar() }
             },
         ] + [NSWorkspace.willSleepNotification, NSWorkspace.screensDidSleepNotification,
              NSWorkspace.sessionDidResignActiveNotification].map { nombre in
@@ -130,6 +136,7 @@ final class DictadoSistema {
         apagar()
         leyendo = m
         grabador = GrabadorAtajo()
+        anunciar("Pulsa el atajo nuevo para «\(m.titulo)». Esc para dejar el que había.")
         monitorLectura = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .flagsChanged]) { [weak self] e in
             MainActor.assumeIsolated { self?.leida(e) ?? false } ? nil : e
         }
@@ -146,6 +153,8 @@ final class DictadoSistema {
 
     private func leida(_ e: NSEvent) -> Bool {
         guard let m = leyendo else { return false }
+        // The Return or Space that pressed the button, still down.
+        if e.type == .keyDown, e.isARepeat { return true }
         let r = e.type == .keyDown
             ? grabador.tecla(e.keyCode, e.modifierFlags)
             : grabador.modificadora(e.keyCode, e.modifierFlags)
@@ -189,24 +198,34 @@ final class DictadoSistema {
         }
     }
 
-    /// One edge per real change: the flags also ride on other modifiers' changes.
+    /// The event's key code is the key that changed; the flags also ride on the others' changes.
     private func modificadoras(_ e: NSEvent) {
         guard let (m, a) = atajos.first(where: { $0.value.esSuelta && $0.value.tecla == e.keyCode }) else {
             // Another modifier while ours is held (right ⌘ + ⇧): the start of someone else's shortcut.
-            if sueltaPulsada != nil { aplicar(gesto.on(.otraTecla)) }
+            suelta.otra().forEach { aplicar(gesto.on($0)) }
             return
         }
-        let pulsada = a.pulsada(en: e.modifierFlags.rawValue)
-        guard pulsada != (sueltaPulsada == m) else { return }
-        sueltaPulsada = pulsada ? m : nil
-        aplicar(gesto.on(pulsada ? .pulsa(m) : .suelta(m)))
+        let baja = a.pulsada(en: e.modifierFlags.rawValue)
+        monitoresTeclas.forEach(NSEvent.removeMonitor)
+        // The other keys are watched only while ours is held.
+        monitoresTeclas = baja ? Self.monitorear([.keyDown, .systemDefined]) { [weak self] e in
+            self?.tecla(e) ?? false
+        } : []
+        suelta.cambia(m, baja: baja).forEach { aplicar(gesto.on($0)) }
+    }
+
+    private func soltarSuelta() {
+        monitoresTeclas.forEach(NSEvent.removeMonitor)
+        monitoresTeclas = []
+        suelta = TeclaSuelta()
     }
 
     /// `true`: the event was ours (Esc): this app's other handlers must not act on it too.
     private func tecla(_ e: NSEvent) -> Bool {
         if e.type == .systemDefined, e.subtype.rawValue != Self.subtipoTeclasMedios { return false }
-        let esc = e.type == .keyDown && e.keyCode == Self.teclaEscape
-        aplicar(gesto.on(esc ? .escape : .otraTecla))
+        let esc = e.type == .keyDown && e.keyCode == Self.teclaEscape && modo != nil
+        if esc { aplicar(gesto.on(.escape)) }
+        suelta.otra().forEach { aplicar(gesto.on($0)) }
         return esc
     }
 
@@ -216,16 +235,14 @@ final class DictadoSistema {
             modo = m
             // Esc as a hot key, only during the take: it cancels and the app in front never sees it.
             _ = teclas.registrar(Self.idEscape, AtajoDictado(tecla: Self.teclaEscape))
-            if let a = atajos[m], a.esSuelta {
-                monitoresTeclas = Self.monitorear([.keyDown, .systemDefined]) { [weak self] e in
-                    self?.tecla(e) ?? false
-                }
-            } else if let a = atajos[m], a.modificadoras != 0 {
-                // The combination's own modifiers may still be down when Esc is pressed.
+            if let a = atajos[m], a.modificadoras != 0, a.flags != [.option, .command] {
+                // The combination's own modifiers may still be down when Esc is pressed (⌥⌘Esc is
+                // the system's «Forzar salida»).
                 _ = teclas.registrar(Self.idEscapeCombinada, AtajoDictado(Self.teclaEscape, a.flags))
             }
             panel.mostrar()
-            if m == .hastaCallar { simularFinAuto() }
+            // shortcut: the core ends it on silence (IPC v14); until the take is real, after 3 s.
+            acabar(en: m == .hastaCallar ? .seconds(3) : .seconds(300))
             anunciar(m == .manosLibres ? "Dictando, manos libres" : "Dictando")
         case .termina:
             terminar()
@@ -240,15 +257,16 @@ final class DictadoSistema {
 
     /// The device went to sleep or the session changed: end the take, keep the shortcuts armed.
     private func cortar() {
+        soltarSuelta()
         guard modo != nil else { return }
         _ = gesto.on(.tomaTerminada)
         terminar()
     }
 
-    // shortcut: the core ends it on silence (IPC v14); until the take is real it ends after 3 s.
-    private func simularFinAuto() {
-        finAuto = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(3))
+    /// No take outlives 5 minutes (Sito): a key left pressed, a hands-free take forgotten.
+    private func acabar(en limite: Duration) {
+        fin = Task { [weak self] in
+            try? await Task.sleep(for: limite)
             guard !Task.isCancelled, let self else { return }
             _ = self.gesto.on(.tomaTerminada)
             self.terminar()
@@ -257,10 +275,8 @@ final class DictadoSistema {
     }
 
     private func terminar() {
-        finAuto?.cancel()
-        finAuto = nil
-        monitoresTeclas.forEach(NSEvent.removeMonitor)
-        monitoresTeclas = []
+        fin?.cancel()
+        fin = nil
         teclas.quitar(Self.idEscape)
         teclas.quitar(Self.idEscapeCombinada)
         // Only a take built the (lazy) panel: with the trial off it is never created.

@@ -11,6 +11,29 @@ nonisolated enum ModoDictado: String, CaseIterable, Codable, Sendable {
     case hastaCallar
 }
 
+/// A modifier key alone as a shortcut. Held to dictate, it acts at once. For the tap modes it acts
+/// on its release, and only if no other key came in between: typing @ with right ⌥ + 2 neither
+/// starts a take nor ends one.
+nonisolated struct TeclaSuelta: Equatable, Sendable {
+    private var pulsada: ModoDictado?
+    private var limpia = false
+
+    /// The key's own edge. A press while it is already down is a release that was lost: forwarded.
+    mutating func cambia(_ m: ModoDictado, baja: Bool) -> [GestoDictado.Evento] {
+        let era = pulsada
+        pulsada = baja ? m : nil
+        if m == .mantener { return [baja ? .pulsa(m) : .suelta(m)] }
+        if baja { limpia = true }
+        return !baja && era == m && limpia ? [.pulsa(m), .suelta(m)] : []
+    }
+
+    /// Any other key.
+    mutating func otra() -> [GestoDictado.Evento] {
+        limpia = false
+        return pulsada == .mantener ? [.otraTecla] : []
+    }
+}
+
 /// The state of the dictation shortcuts. Pure: `DictadoSistema` feeds it the key events and turns
 /// its actions into a take. While a take is open, the other shortcuts do nothing.
 nonisolated struct GestoDictado: Equatable, Sendable {

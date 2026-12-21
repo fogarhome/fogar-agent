@@ -60,8 +60,7 @@ private struct FilaAtajo: View {
                     if leyendo { dictado.dejarDeLeer() } else { dictado.leer(modo) }
                 }
                 .buttonStyle(Pildora(pequena: true))
-                .accessibilityLabel("Atajo de «\(modo.titulo)»")
-                .accessibilityValue(leyendo ? "Pulsa el atajo nuevo, o Esc para dejar el que había" : atajo?.nombre ?? "Sin atajo")
+                .accessibilityHint("Atajo de «\(modo.titulo)»")
                 Button { dictado.cambiar(modo, nil) } label: {
                     Image(systemName: "xmark.circle.fill").foregroundStyle(Color.huesoSuave)
                         .frame(width: 24, height: 24).contentShape(Rectangle())
@@ -82,6 +81,6 @@ private struct FilaAtajo: View {
 
     private func error(_ leyendo: Bool) -> String? {
         if leyendo { return dictado.problema }
-        return dictado.ocupados.contains(modo) ? "Otra app ya usa este atajo. Elige otro." : nil
+        return dictado.rechazados.contains(modo) ? "macOS no ha aceptado este atajo. Elige otro." : nil
     }
 }

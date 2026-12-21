@@ -29,6 +29,7 @@ nonisolated struct AtajoDictado: Hashable, Codable, Sendable {
         kVK_F8: "F8", kVK_F9: "F9", kVK_F10: "F10", kVK_F11: "F11", kVK_F12: "F12", kVK_F13: "F13",
         kVK_F14: "F14", kVK_F15: "F15", kVK_F16: "F16", kVK_F17: "F17", kVK_F18: "F18", kVK_F19: "F19", kVK_F20: "F20",
     ]
+    private static let conFn: Set<Int> = [kVK_Home, kVK_End, kVK_PageUp, kVK_PageDown, kVK_ForwardDelete]
     private static let conNombre: [Int: String] = [
         kVK_Space: "Espacio", kVK_Return: "↩", kVK_ANSI_KeypadEnter: "⌅", kVK_Tab: "⇥", kVK_Delete: "⌫",
         kVK_ForwardDelete: "⌦", kVK_Escape: "Esc", kVK_LeftArrow: "←", kVK_RightArrow: "→", kVK_UpArrow: "↑",
@@ -59,8 +60,13 @@ nonisolated struct AtajoDictado: Hashable, Codable, Sendable {
 
     /// Why it cannot be `modo`'s shortcut next to the others; `nil` if it can.
     func problema(para modo: ModoDictado, en atajos: [ModoDictado: AtajoDictado]) -> String? {
-        if !esSuelta, flags.isDisjoint(with: [.control, .option]), Self.funcion[Int(tecla)] == nil {
-            return "Añade ⌥ o ⌃: sin ellas, el atajo le quitaría esa tecla a las demás apps."
+        if !esSuelta, Self.funcion[Int(tecla)] == nil {
+            // ⌃C, ⌥2 (@), ⌘⇧S… belong to the app in front, and a hot key would take them from it.
+            let propias = Int(tecla) == kVK_Space
+                ? !flags.isDisjoint(with: [.control, .option])
+                : flags.isSuperset(of: [.control, .option]) || flags.isSuperset(of: [.control, .command])
+                    || flags.isSuperset(of: [.option, .command])
+            if !propias { return "Las demás apps ya usan esa combinación. Prueba con dos de estas teclas: ⌃, ⌥ y ⌘." }
         }
         for (otro, a) in atajos where otro != modo {
             if a == self { return "Ya lo usa «\(otro.titulo)»." }
@@ -70,8 +76,19 @@ nonisolated struct AtajoDictado: Hashable, Codable, Sendable {
         return nil
     }
 
+    /// What was stored, without what could not be chosen today (an edited or older preference).
+    static func validos(_ atajos: [ModoDictado: AtajoDictado]) -> [ModoDictado: AtajoDictado] {
+        var r: [ModoDictado: AtajoDictado] = [:]
+        for m in ModoDictado.allCases {
+            if let a = atajos[m], a.problema(para: m, en: r) == nil { r[m] = a }
+        }
+        return r
+    }
+
     private func solapa(_ otro: AtajoDictado) -> Bool {
         guard esSuelta, let mia = Self.sueltas[tecla] else { return false }
+        // On a laptop these keys are typed with Fn held.
+        if self == .fn, Self.conFn.contains(Int(otro.tecla)) || Self.funcion[Int(otro.tecla)] != nil { return true }
         return otro.flags.contains(mia.flag)
     }
 
@@ -80,7 +97,8 @@ nonisolated struct AtajoDictado: Hashable, Codable, Sendable {
         guard let fuente = TISCopyCurrentASCIICapableKeyboardLayoutInputSource()?.takeRetainedValue(),
               let p = TISGetInputSourceProperty(fuente, kTISPropertyUnicodeKeyLayoutData)
         else { return nil }
-        let datos = Unmanaged<CFData>.fromOpaque(p).takeUnretainedValue() as Data
+        // `p` belongs to `fuente`.
+        let datos = withExtendedLifetime(fuente) { Unmanaged<CFData>.fromOpaque(p).takeUnretainedValue() as Data }
         var muertas: UInt32 = 0
         var n = 0
         var letras = [UniChar](repeating: 0, count: 4)
@@ -130,7 +148,8 @@ final class TeclasGlobales {
     private var manejador: EventHandlerRef?
     private static let firma: OSType = 0x4647_5244 // "FGRD"
 
-    /// `false`: the system did not give it (another app owns it).
+    /// `false`: the system did not take it. Another app with the same hot key is not told apart:
+    /// macOS lets both have it.
     func registrar(_ id: UInt32, _ a: AtajoDictado) -> Bool {
         guard instalar() else { return false }
         quitar(id)
