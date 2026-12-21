@@ -1991,6 +1991,117 @@ async fn a_failed_me_or_agents_is_retried_once() {
     r.stop().await;
 }
 
+/// `GET /conversations` with one conversation (a scripted route hides the hub's own).
+const ONE_LISTED: &str = r#"[{"id":"c-1","agent":"main","created_at":"2026-12-21T22:00:00Z"}]"#;
+
+/// A list that fails after a fresh link (an agent restart, a sign-in) is asked again until it
+/// comes: an empty one reads as «there are no conversations». Slower after the first retry.
+#[tokio::test(start_paused = true)]
+async fn a_failed_list_is_asked_again_until_it_comes() {
+    let mut r = rig_with(|hub, routes| {
+        hub.seed_conversation("c-1", "Serie");
+        routes.set("GET", "/conversations", 503, "");
+    });
+    r.ready().await;
+    let calls = |r: &Rig| {
+        let all = r.calls("GET", "/conversations");
+        all.iter().filter(|c| c.path == "/conversations").count()
+    };
+    assert_eq!(calls(&r), 1);
+    tokio::time::sleep(FETCH_RETRY_AFTER).await;
+    assert_eq!(calls(&r), 2, "soon");
+    tokio::time::sleep(Duration::from_secs(120)).await;
+    assert!((4..=7).contains(&calls(&r)), "then slowly: {}", calls(&r));
+    r.routes.set("GET", "/conversations", 200, ONE_LISTED);
+    eventually("listed", || r.health.chat().list.len() == 1).await;
+    let n = calls(&r);
+    tokio::time::sleep(Duration::from_secs(120)).await;
+    assert_eq!(calls(&r), n, "no more once it came");
+    r.stop().await;
+
+    // A refusal is an answer: asking again would not change it.
+    let mut r = rig_with(|_, routes| {
+        routes.set("GET", "/conversations", 403, r#"{"detail":"forbidden"}"#);
+    });
+    r.ready().await;
+    tokio::time::sleep(Duration::from_secs(120)).await;
+    assert_eq!(calls(&r), 1);
+    r.stop().await;
+
+    // Neither would a body over the cap.
+    let mut r = rig_with(|_, routes| routes.set("GET", "/conversations", 200, too_big()));
+    r.ready().await;
+    tokio::time::sleep(Duration::from_secs(120)).await;
+    assert_eq!(calls(&r), 1);
+    r.stop().await;
+
+    // One that cannot be read is asked again, slowly.
+    let mut r = rig_with(|_, routes| routes.set("GET", "/conversations", 200, "{"));
+    r.ready().await;
+    tokio::time::sleep(FETCH_RETRY_AFTER).await;
+    assert_eq!(calls(&r), 1);
+    r.routes.set("GET", "/conversations", 200, ONE_LISTED);
+    tokio::time::sleep(UNKNOWN_REFRESH_EVERY).await;
+    assert_eq!(r.health.chat().list.len(), 1);
+    r.stop().await;
+}
+
+/// A list lost with the link comes back with it: a resumed stream replays events, not the list.
+#[tokio::test(start_paused = true)]
+async fn a_list_lost_offline_is_asked_when_the_stream_resumes() {
+    let routes = HttpRoutes::fogar();
+    let hub = EventsHub::new();
+    hub.install(&routes);
+    hub.seed_conversation("c-1", "Serie");
+    routes.set("GET", "/conversations", 503, "");
+    let a = alone(&routes);
+    a.in_tx.send(fresh_up()).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    a.in_tx.send(Inbound::Down).await.unwrap();
+    // The retry comes due offline, and must not be the last one.
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    routes.set("GET", "/conversations", 200, ONE_LISTED);
+    assert!(a.chat.borrow().list.is_empty());
+    a.in_tx.send(up(true)).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(a.chat.borrow().list.len(), 1);
+    a.stop().await;
+}
+
+/// Sito: signing out forgets what is shown, never the person's conversations: signed in again
+/// (another token), they are all back, even when the first list fails.
+#[tokio::test(start_paused = true)]
+async fn signing_in_again_brings_the_conversations_back() {
+    let routes = HttpRoutes::fogar();
+    let hub = EventsHub::new();
+    hub.install(&routes);
+    hub.seed_conversation("c-1", "Serie");
+    hub.seed_history("c-1", "user", "pon la serie");
+    let a = alone(&routes);
+    a.in_tx.send(fresh_up()).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(a.chat.borrow().list.len(), 1);
+    a.in_tx.send(Inbound::SignedOut).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(a.chat.borrow().list.is_empty(), "nothing left on show");
+    routes.set("GET", "/conversations", 503, "");
+    let mut again = fresh_up();
+    if let Inbound::Up { api, .. } = &mut again {
+        api.token = "t-2".to_owned().into();
+    }
+    a.in_tx.send(again).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    routes.set("GET", "/conversations", 200, ONE_LISTED);
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    assert_eq!(a.chat.borrow().list.len(), 1, "the list is back");
+    let (tx, rx) = oneshot::channel();
+    let open = Command::Open("c-1".into(), tx);
+    a.cmd_tx.send(open).await.unwrap();
+    rx.await.unwrap();
+    eventually("history", || !a.conv.borrow().entries.is_empty()).await;
+    a.stop().await;
+}
+
 /// T2-L4: a `422 agent_not_*` ends the «Nueva» choice (the next create uses the default), and a
 /// choice kept across a fresh link that the new agents list no longer has is refused like that
 /// 422, without a call.

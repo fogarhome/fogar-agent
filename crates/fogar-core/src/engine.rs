@@ -494,6 +494,8 @@ struct State {
     list_in_flight: bool,
     list_again: bool,
     list_at: Option<Mono>,
+    /// The last list asked for has not come (it failed, or there was no link to ask through).
+    list_missing: bool,
     /// One `/auth/me` at a time (`queues`); one asked meanwhile runs after it.
     me_in_flight: bool,
     me_again: bool,
@@ -636,6 +638,7 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
             list_in_flight: false,
             list_again: false,
             list_at: None,
+            list_missing: false,
             me_in_flight: false,
             me_again: false,
             agents_in_flight: false,
@@ -1248,6 +1251,7 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
         }
         Stats::inc(&self.stats.list_refreshes);
         st.list_in_flight = self.call(st, Job::List, HttpCall::ListConversations, None);
+        st.list_missing |= !st.list_in_flight;
     }
 
     /// `/auth/me` (the write scope); one asked while one runs is folded into one more after it.
@@ -2184,6 +2188,7 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
                     st.appr_retry = Retry::Unused;
                     st.appr_unsupported = false;
                     st.list_in_flight = false;
+                    st.list_missing = false;
                     st.me_in_flight = false;
                     st.me_again = false;
                     st.agents_in_flight = false;
@@ -2210,16 +2215,21 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
                     if let Some(id) = open {
                         self.open(st, &id);
                     }
-                } else if st.open_step.is_none()
-                    && self
-                        .chat
-                        .borrow()
-                        .open
-                        .as_ref()
-                        .is_some_and(|o| !o.is_live())
-                {
-                    // An open that failed while offline (no retry timer then) goes on now.
-                    self.reopen(st);
+                } else {
+                    if std::mem::take(&mut st.list_missing) {
+                        self.refresh_list(st);
+                    }
+                    if st.open_step.is_none()
+                        && self
+                            .chat
+                            .borrow()
+                            .open
+                            .as_ref()
+                            .is_some_and(|o| !o.is_live())
+                    {
+                        // An open that failed while offline (no retry timer then) goes on now.
+                        self.reopen(st);
+                    }
                 }
                 // Known again once online (a fresh link: unknown until its `/auth/me`).
                 self.publish_notify(st);
@@ -2458,7 +2468,21 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
             Job::List => {
                 st.list_in_flight = false;
                 if let Some(list) = reply.as_ref().and_then(decode::<Vec<Conversation>>) {
+                    st.list_missing = false;
                     self.store(|c| ((), c.set_list(&list)));
+                } else {
+                    // An empty list reads as «there are no conversations»: asked again until it
+                    // comes, slower after the first retry (or at once if it came but cannot be
+                    // read). Offline, the next `Up` asks. Too large stays too large.
+                    let after = if st.list_missing || ok {
+                        UNKNOWN_REFRESH_EVERY
+                    } else {
+                        FETCH_RETRY_AFTER
+                    };
+                    st.list_missing = true;
+                    if st.online && !too_large && (ok || class == HttpClass::Retry) {
+                        st.list_at = Some(self.clock.now().saturating_add(after));
+                    }
                 }
                 if std::mem::take(&mut st.list_again) {
                     self.refresh_list(st);
