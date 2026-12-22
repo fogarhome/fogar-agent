@@ -2,37 +2,83 @@
 import FogarWire
 import Testing
 
-/// v17: only pull requests are asked, once each, one at a time; a refresh asks again only the
-/// open and draft ones; a late answer for the account before is dropped.
+/// v17: only pull requests are asked, once each and one at a time; a refresh asks again all but
+/// the merged ones and keeps what is shown when there is no answer; a late answer for the account
+/// before is dropped.
 @MainActor
 struct EstadosGithubTests {
+    /// The agent, held by the test: each ask waits until `soltar`.
     final class Agente {
         var pedidas: [Int] = []
-        var respuesta: [Int: WireGithubState] = [:]
+        var enVuelo = 0
+        var maxEnVuelo = 0
+        var esperando: [CheckedContinuation<WireGithubState?, Never>] = []
+
+        func preguntar(_ g: RefGithub) async -> WireGithubState? {
+            pedidas.append(g.numero ?? 0)
+            enVuelo += 1
+            maxEnVuelo = max(maxEnVuelo, enVuelo)
+            defer { enVuelo -= 1 }
+            return await withCheckedContinuation { esperando.append($0) }
+        }
+
+        func soltar(_ e: WireGithubState?) async throws {
+            try await esperar { !esperando.isEmpty }
+            esperando.removeFirst().resume(returning: e)
+        }
     }
 
-    func esperar(_ cond: () -> Bool) async {
-        for _ in 0..<200 where !cond() { await Task.yield() }
+    static func esperar(_ cond: () -> Bool) async throws {
+        for _ in 0..<500 where !cond() { await Task.yield() }
+        try #require(cond(), "timed out")
     }
 
-    @Test func pidePrsUnaVezYRefrescaLasVivas() async throws {
+    func pr(_ n: Int) throws -> RefGithub {
+        try #require(RefGithub("https://github.com/fogarhome/fogar-agent/pull/\(n)"))
+    }
+
+    @Test func pidePrsDeUnaEnUnaYUnaVez() async throws {
         let a = Agente()
-        a.respuesta = [1: .open, 2: .merged, 3: .draft]
-        let e = EstadosGithub { g in a.pedidas.append(g.numero ?? 0); return a.respuesta[g.numero ?? 0] }
-        let pr = { (n: Int) in try #require(RefGithub("https://github.com/fogarhome/fogar-agent/pull/\(n)")) }
+        let e = EstadosGithub { await a.preguntar($0) }
         let issue = try #require(RefGithub("https://github.com/fogarhome/fogar-agent/issues/7"))
-        e.pedir([try pr(1), try pr(2), try pr(3), try pr(4), issue, try pr(1)])
-        await esperar { e.estados.count == 3 && a.pedidas.count == 4 }
-        #expect(a.pedidas == [1, 2, 3, 4])
-        let (p1, p2, p4) = (try pr(1), try pr(2), try pr(4))
-        #expect(e.estados[p2] == .merged && e.estados[p4] == nil)
-        a.respuesta[1] = .merged
+        e.pedir([try pr(1), try pr(2), issue, try pr(1)])
+        try await a.soltar(.open)
+        try await a.soltar(.merged)
+        try await Self.esperar { e.estados.count == 2 }
+        #expect(a.pedidas == [1, 2])
+        #expect(a.maxEnVuelo == 1)
+        let (p1, p2) = (try pr(1), try pr(2))
+        #expect(e.estados[p1] == .open && e.estados[p2] == .merged)
+    }
+
+    @Test func refrescarGuardaLoVistoYNoPideLasFusionadas() async throws {
+        let a = Agente()
+        let e = EstadosGithub { await a.preguntar($0) }
+        e.pedir([try pr(1), try pr(2), try pr(3)])
+        try await a.soltar(.open)
+        try await a.soltar(.merged)
+        try await a.soltar(nil) // no answer this time
+        try await Self.esperar { a.esperando.isEmpty && e.estados.count == 2 }
         e.refrescar()
-        await esperar { a.pedidas.count == 6 }
-        #expect(Set(a.pedidas.suffix(2)) == [1, 3])
-        await esperar { e.estados[p1] == .merged }
-        #expect(e.estados[p1] == .merged)
+        try await a.soltar(nil) // 1: no answer, «abierta» stays
+        try await a.soltar(.closed) // 3: now known
+        let (p1, p3) = (try pr(1), try pr(3))
+        try await Self.esperar { e.estados[p3] == .closed }
+        #expect(a.pedidas == [1, 2, 3, 1, 3])
+        #expect(e.estados[p1] == .open)
+    }
+
+    @Test func laRespuestaTardiaDeOtraCuentaSeTira() async throws {
+        let a = Agente()
+        let e = EstadosGithub { await a.preguntar($0) }
+        e.pedir([try pr(1)])
+        try await Self.esperar { !a.esperando.isEmpty }
         e.olvidar()
-        #expect(e.estados.isEmpty)
+        try await a.soltar(.open)
+        e.pedir([try pr(2)])
+        try await a.soltar(.draft)
+        try await Self.esperar { !e.estados.isEmpty }
+        let p2 = try pr(2)
+        #expect(e.estados == [p2: .draft])
     }
 }

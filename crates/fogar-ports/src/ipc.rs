@@ -899,8 +899,9 @@ pub enum IpcResponse {
 /// `StepIo`); 14 = the core of v11: system takes work and every take's owner is pushed
 /// `CaptureLevel` (an older app takes that push for the answer to a request); 15 = the
 /// conversation groups (`ConversationSummary::group`, `ConversationGroups`, `CreateGroup`,
-/// `MoveToGroup`, `RenameGroup`, `DeleteGroup`, `GroupDone`, `GroupRefused`); 16 = the list's
-/// loading state (#115); 17 = a GitHub link's state (`AskGithubState`, `GithubState`).
+/// `MoveToGroup`, `RenameGroup`, `DeleteGroup`, `GroupDone`, `GroupRefused`); 17 = a GitHub
+/// link's state (`AskGithubState`, `GithubState`). 16 is left to the list's loading state, still
+/// in review (#115): whichever lands second takes the next free number.
 pub const IPC_VERSION: u32 = 17;
 
 /// The most `CaptureLevel` pushes a second (v11): enough for a wave, cheap for the app.

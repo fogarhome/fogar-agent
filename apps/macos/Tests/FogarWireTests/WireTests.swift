@@ -121,6 +121,12 @@ import Testing
             (#"{"type":"group_refused","data":{"reason":"not_found"}}"#, .groupRefused(WireGroupRefused(reason: .notFound))),
             (#"{"type":"group_refused","data":{"reason":"too_many"}}"#, .groupRefused(WireGroupRefused(reason: .tooMany))),
             (#"{"type":"group_refused","data":{"reason":"not_ready"}}"#, .groupRefused(WireGroupRefused(reason: .notReady))),
+            // v17
+            (#"{"type":"github_state","data":{"state":null}}"#, .githubState(WireGithubStateIs(state: nil))),
+            (#"{"type":"github_state","data":{"state":"open"}}"#, .githubState(WireGithubStateIs(state: .open))),
+            (#"{"type":"github_state","data":{"state":"draft"}}"#, .githubState(WireGithubStateIs(state: .draft))),
+            (#"{"type":"github_state","data":{"state":"merged"}}"#, .githubState(WireGithubStateIs(state: .merged))),
+            (#"{"type":"github_state","data":{"state":"closed"}}"#, .githubState(WireGithubStateIs(state: .closed))),
         ] {
             #expect(try WireCodec.decodeResponse(Data(json.utf8)) == ok)
         }
@@ -254,6 +260,9 @@ import Testing
         (.renameGroup(WireRenameGroup(name: "Casa", to: "Hogar")),
          #"{"type":"rename_group","data":{"name":"Casa","to":"Hogar"}}"#),
         (.deleteGroup(WireGroupName(name: "Hogar")), #"{"type":"delete_group","data":{"name":"Hogar"}}"#),
+        // v17
+        (.askGithubState(WireGithubLink(owner: "fogarhome", repo: "fogar-agent", pull: true, number: 116)),
+         #"{"type":"ask_github_state","data":{"owner":"fogarhome","repo":"fogar-agent","pull":true,"number":116}}"#),
     ])
     func requestsMatchRust(request: WireRequest, golden: String) throws {
         let ours = try JSONSerialization.jsonObject(with: WireCodec.encode(request)) as? NSDictionary

@@ -1126,9 +1126,9 @@ pub mod ipc_server {
     use fogar_ports::audio::MicPermission;
     use fogar_ports::ipc::{
         ActionRefusal, CaptureGesture, CaptureMode, CaptureThen, ConversationSummary,
-        ConversationView, GatewayInfo, GroupFailure, GroupNames, IpcConn, IpcRequest, IpcResponse,
-        IpcServer, LinkPhase, LoginFailure, LoginForm, MessageState, MessageView, OlderPage,
-        Password, PeerCheck, StatusReport, TurnOutcome, TurnView, UserText, ViewEntry,
+        ConversationView, GatewayInfo, GithubState, GroupFailure, GroupNames, IpcConn, IpcRequest,
+        IpcResponse, IpcServer, LinkPhase, LoginFailure, LoginForm, MessageState, MessageView,
+        OlderPage, Password, PeerCheck, StatusReport, TurnOutcome, TurnView, UserText, ViewEntry,
     };
     use std::{future::Future, time::Duration};
 
@@ -1264,6 +1264,11 @@ pub mod ipc_server {
                     IpcResponse::GroupRefused(GroupFailure::Forbidden)
                 }
                 IpcRequest::DeleteGroup { name } if name.0 == "Casa" => IpcResponse::GroupDone,
+                // v17
+                IpcRequest::AskGithubState { number: 116, .. } => {
+                    IpcResponse::GithubState(Some(GithubState::Merged))
+                }
+                IpcRequest::AskGithubState { .. } => IpcResponse::GithubState(None),
                 _ => IpcResponse::Refused {
                     reason: "unsupported request",
                 },
@@ -1444,6 +1449,24 @@ pub mod ipc_server {
                         name: UserText("Casa".into()),
                     },
                     IpcResponse::GroupDone,
+                ),
+                (
+                    IpcRequest::AskGithubState {
+                        owner: UserText("fogarhome".into()),
+                        repo: user(),
+                        pull: true,
+                        number: 116,
+                    },
+                    IpcResponse::GithubState(Some(GithubState::Merged)),
+                ),
+                (
+                    IpcRequest::AskGithubState {
+                        owner: UserText("fogarhome".into()),
+                        repo: UserText("fogar-agent".into()),
+                        pull: false,
+                        number: 9,
+                    },
+                    IpcResponse::GithubState(None),
                 ),
             ] {
                 assert_eq!(c.request(req).await, Some(want));

@@ -1127,7 +1127,8 @@ impl EventsHub {
         self.st().groups = names.iter().map(|n| (*n).to_owned()).collect();
     }
 
-    /// `/links/preview` answers `state` (open, draft, merged, closed) for this GitHub URL.
+    /// `/links/preview` answers `state` (open, draft, merged, closed) for this GitHub URL;
+    /// `"unavailable"`: a 503.
     pub fn set_link_state(&self, url: &str, state: &'static str) {
         self.st().links.push((url.to_owned(), state));
     }
@@ -1531,6 +1532,7 @@ impl RouteHook for Hook {
             Route::LinkPreview(raw) => {
                 let url = percent_decode(&raw).unwrap_or_default();
                 match st.links.iter().find(|(u, _)| *u == url) {
+                    Some((_, "unavailable")) => detail(503, "unavailable"),
                     Some((_, state)) => ok(
                         200,
                         &json!({"kind": "pr", "repo": "o/r", "number": 1, "title": "t", "state": state}),

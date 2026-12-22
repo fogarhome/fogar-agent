@@ -14,6 +14,7 @@ import Foundation
 /// 14 = the core of 11: `capture_level` is pushed during every take, `dictated` ends a system one;
 /// 15 = the conversation groups (`WireSummary.group`, `conversation_groups`, `create_group`,
 /// `move_to_group`, `rename_group`, `delete_group`).
+/// 17 = a GitHub link's state (`ask_github_state`, `github_state`); 16 is left to #115.
 public let ipcVersion: UInt32 = 17
 
 public enum WireCodec {

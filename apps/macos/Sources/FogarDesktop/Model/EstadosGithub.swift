@@ -15,6 +15,10 @@ final class EstadosGithub {
     @ObservationIgnored private var cuenta = 0
     @ObservationIgnored private let preguntar: (RefGithub) async -> WireGithubState?
 
+    /// Most pull requests asked per account: a reply full of links (a summarised page) must not
+    /// spend the gateway's GitHub quota, shared by the home.
+    static let tope = 64
+
     init(preguntar: @escaping (RefGithub) async -> WireGithubState?) {
         self.preguntar = preguntar
     }
@@ -23,7 +27,8 @@ final class EstadosGithub {
         self.init { g in
             let pide = WireRequest.askGithubState(WireGithubLink(owner: g.owner, repo: g.repo, pull: g.tipo == .pr,
                                                                  number: UInt32(g.numero ?? 0)))
-            guard case .githubState(let r)? = try? await link.pedirAparte(pide, plazo: .seconds(15), enFila: false)
+            // A little past the agent's own wait (`rest_wait`, 15 s): its answer comes first.
+            guard case .githubState(let r)? = try? await link.pedirAparte(pide, plazo: .seconds(17), enFila: false)
             else { return nil }
             return r.state
         }
@@ -31,19 +36,19 @@ final class EstadosGithub {
 
     /// Asks for the pull requests not asked yet (issues and repos stay neutral).
     func pedir(_ refs: some Sequence<RefGithub>) {
-        for g in refs where g.tipo == .pr && g.numero != nil && pedidos.insert(g).inserted {
-            cola.append(g)
+        for g in refs where g.tipo == .pr && g.numero != nil && pedidos.count < Self.tope
+            && pedidos.insert(g).inserted {
+            encolar(g)
         }
-        guard tarea == nil, !cola.isEmpty else { return }
-        tarea = Task { [weak self] in await self?.vaciar() }
+        arrancar()
     }
 
-    /// The person may have merged or closed one meanwhile (the conversation opened again, the
-    /// window came back): the open and draft ones are asked again. What is shown stays until then.
+    /// The person may have merged, closed or reopened one meanwhile (the conversation opened
+    /// again, the window came back), or an earlier ask got no answer: every one asked that is not
+    /// merged (final) is asked again. What is shown stays until its new answer.
     func refrescar() {
-        let vivas = estados.filter { $0.value == .open || $0.value == .draft }.map(\.key)
-        pedidos.subtract(vivas)
-        pedir(vivas)
+        for g in pedidos where estados[g] != .merged { encolar(g) }
+        arrancar()
     }
 
     func olvidar() {
@@ -53,12 +58,23 @@ final class EstadosGithub {
         cola = []
     }
 
+    private func encolar(_ g: RefGithub) {
+        if !cola.contains(g) { cola.append(g) }
+    }
+
+    private func arrancar() {
+        guard tarea == nil, !cola.isEmpty else { return }
+        tarea = Task { [weak self] in await self?.vaciar() }
+    }
+
     private func vaciar() async {
         while !cola.isEmpty {
             let g = cola.removeFirst()
             let quien = cuenta
             let e = await preguntar(g)
-            guard quien == cuenta else { continue }
+            // Another account meanwhile; or no state (busy, offline, no preview): what was shown
+            // stays, and the next `refrescar` asks again.
+            guard quien == cuenta, let e else { continue }
             estados[g] = e
         }
         tarea = nil
