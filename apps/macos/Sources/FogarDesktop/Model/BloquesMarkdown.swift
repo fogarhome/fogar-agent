@@ -35,6 +35,7 @@ nonisolated enum BloquesMarkdown {
     static let columnasMax = 64
     static let celdasMax = 2000
     static let bloquesMax = 500
+    static let elementosMax = 1000
 
     /// A block and where it is in the reply (its last line break included).
     struct Tramo { let bloque: Bloque; let rango: Range<String.Index> }
@@ -48,6 +49,7 @@ nonisolated enum BloquesMarkdown {
         var texto: Int?
         /// The indentations open in the last list, outermost first.
         var sangrias: [Int] = []
+        var elementos = 0
         var i = 0
 
         func rango(_ a: Int, _ b: Int) -> Range<String.Index> {
@@ -91,7 +93,8 @@ nonisolated enum BloquesMarkdown {
                 bloque(.cita(tramos(dentro.joined(separator: "\n"), hondura: hondura + 1).map(\.bloque)), hasta: fin)
             } else if let (t, fin) = tabla(lineas, i) {
                 bloque(t, hasta: fin)
-            } else if let e = elemento(l) {
+            } else if elementos < elementosMax, let e = elemento(l) {
+                elementos += 1
                 soltarTexto()
                 var items: [Bloque.Elemento] = []
                 var desde = lineas[i].startIndex
@@ -105,7 +108,7 @@ nonisolated enum BloquesMarkdown {
                 items.append(.init(nivel: min(max(sangrias.count - 1, 0), 3), marca: e.marca, texto: String(e.texto)))
                 i += 1
                 // Its text goes on in the indented lines right below.
-                while i < lineas.count, sangria(lineas[i]).count > e.sangria, seguida(lineas[i]) {
+                while i < lineas.count, ancho(lineas[i]) > e.sangria, seguida(lineas[i]), tabla(lineas, i) == nil {
                     items[items.count - 1].texto += "\n" + lineas[i].drop(while: esBlanco)
                     i += 1
                 }
@@ -124,6 +127,9 @@ nonisolated enum BloquesMarkdown {
     private static func esBlanco(_ c: Character) -> Bool { c == " " || c == "\t" }
     private static func vacia(_ l: Substring) -> Bool { l.allSatisfy(\.isWhitespace) }
     private static func sangria(_ l: Substring) -> Substring { l.prefix(while: esBlanco) }
+
+    /// How far in it starts: a tab counts as four.
+    private static func ancho(_ l: Substring) -> Int { sangria(l).reduce(0) { $0 + ($1 == "\t" ? 4 : 1) } }
 
     /// Plain text: not the start of another block.
     private static func seguida(_ l: Substring) -> Bool {
@@ -181,8 +187,7 @@ nonisolated enum BloquesMarkdown {
     private static func elemento(_ l: Substring) -> (sangria: Int, marca: String, texto: Substring)? {
         let s = sangria(l)
         let r = l[s.endIndex...]
-        // A tab counts as four.
-        let ancho = s.reduce(0) { $0 + ($1 == "\t" ? 4 : 1) }
+        let ancho = ancho(l)
         if let c = r.first, "-*+".contains(c), let d = r.dropFirst().first, esBlanco(d) {
             return (ancho, "•", r.dropFirst(2).drop(while: esBlanco))
         }
@@ -201,7 +206,7 @@ nonisolated enum BloquesMarkdown {
         guard cabecera.count == alineacion.count, cabecera.count <= columnasMax, !alineacion.contains(nil) else { return nil }
         var filas: [[String]] = []
         var fin = i + 2
-        while fin < lineas.count, lineas[fin].contains("|"), lineas[fin].utf8.count <= lineaMax,
+        while fin < lineas.count, lineas[fin].contains("|"), seguida(lineas[fin]),
               (filas.count + 1) * cabecera.count <= celdasMax {
             let c = celdas(lineas[fin]).prefix(cabecera.count)
             filas.append(c + Array(repeating: "", count: cabecera.count - c.count))

@@ -57,8 +57,10 @@ enum Pasos {
         }
     }
 
+    private static func esSalto(_ c: Character) -> Bool { c == "\n" || c == "\r\n" }
+
     private static func finDeLinea(_ s: String, _ i: String.Index) -> String.Index {
-        s[i...].firstIndex(of: "\n").map { s.index(after: $0) } ?? s.endIndex
+        s[i...].firstIndex(where: esSalto).map { s.index(after: $0) } ?? s.endIndex
     }
 
     /// Where a step at `utf16` cuts the reply: never inside a character, a line (a link, a
@@ -67,7 +69,7 @@ enum Pasos {
     private static func corte(_ s: String, _ utf16: Int, enteros: [Range<String.Index>]) -> String.Index {
         var i = s.utf16.index(s.startIndex, offsetBy: utf16)
         while i > s.startIndex, i.samePosition(in: s) == nil { i = s.utf16.index(before: i) }
-        if i > s.startIndex, s[s.index(before: i)] != "\n" { i = finDeLinea(s, i) }
+        if i > s.startIndex, !esSalto(s[s.index(before: i)]) { i = finDeLinea(s, i) }
         if let v = enteros.first(where: { $0.lowerBound < i && i < $0.upperBound }) { i = v.upperBound }
         return i
     }

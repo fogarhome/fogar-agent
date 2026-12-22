@@ -13,7 +13,7 @@ enum RespuestaMarkdown {
     /// The last lines read: a reply is drawn again with every token, and only its last line is new.
     /// Bounded: emptied when full.
     private static var leidas: [String: AttributedString] = [:]
-    static let leidasMax = 1024
+    static let leidasMax = 4096
 
     static func texto(_ s: String, tarjetas: Bool = false) -> AttributedString {
         var salida = AttributedString()
@@ -111,10 +111,13 @@ enum RespuestaMarkdown {
         return a
     }
 
-    /// The link's words already name its host (`www.fogar.example` → fogar.example).
+    /// The link's words already name its host (`www.fogar.example` → fogar.example), whole:
+    /// «banca.es» does not name a.es.
     static func nombraAnfitrion(_ texto: String, _ host: String) -> Bool {
-        let t = texto.lowercased()
-        return t.contains(host) || (host.hasPrefix("www.") && t.contains(host.dropFirst(4)))
+        func sinWww(_ s: Substring) -> Substring { s.hasPrefix("www.") ? s.dropFirst(4) : s }
+        return texto.lowercased().split { !($0.isLetter || $0.isNumber || $0 == "." || $0 == "-") }.contains {
+            sinWww($0).trimmingCharacters(in: .punctuationCharacters) == sinWww(host[...])
+        }
     }
 
     /// The link's text names an address (`https://…`, `www.…` or `algo.es/…`) on another host than

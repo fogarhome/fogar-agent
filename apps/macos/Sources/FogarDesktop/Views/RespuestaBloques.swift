@@ -39,12 +39,13 @@ struct RespuestaBloques: View {
             prosa(t, Tipo.texto(nivel == 1 ? 20 : nivel == 2 ? 18 : 16, peso: nivel < 3 ? 600 : 650))
                 .accessibilityAddTraits(.isHeader)
         case .lista(let items):
+            let anchos = Self.anchos(items)
             VStack(alignment: .leading, spacing: 4) {
                 ForEach(Array(items.enumerated()), id: \.offset) { _, e in
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         // Numbers end on the same edge, whatever their digits.
                         Text(e.marca).monospacedDigit().font(Tipo.texto(16)).foregroundStyle(Color.huesoSuave)
-                            .fixedSize().frame(minWidth: ancho(items, e.nivel), alignment: .trailing)
+                            .fixedSize().frame(minWidth: anchos[e.nivel], alignment: .trailing)
                         prosa(e.texto)
                     }
                     .padding(.leading, CGFloat(e.nivel) * 22)
@@ -74,9 +75,9 @@ struct RespuestaBloques: View {
             .accessibilityLabel(RespuestaMarkdown.hablado(RespuestaMarkdown.texto(t, tarjetas: tarjetas)))
     }
 
-    /// 14 pt fit «•» and «9.»; each digit more needs its own 9.
-    private func ancho(_ items: [Bloque.Elemento], _ nivel: Int) -> CGFloat {
-        14 + 9 * CGFloat(max(0, (items.filter { $0.nivel == nivel }.map(\.marca.count).max() ?? 0) - 2))
+    /// The marks' width at each level: 14 pt fit «•» and «9.»; each digit more needs its own 9.
+    private static func anchos(_ items: [Bloque.Elemento]) -> [CGFloat] {
+        items.reduce(into: [14, 14, 14, 14]) { $0[$1.nivel] = max($0[$1.nivel], 14 + 9 * CGFloat($1.marca.count - 2)) }
     }
 }
 
@@ -110,6 +111,7 @@ private struct BloqueTabla: View {
     let alineacion: [Bloque.Alineacion]
     let filas: [[String]]
     let tarjetas: Bool
+    @Environment(\.openURL) private var openURL
 
     var body: some View {
         Desplazable {
@@ -126,7 +128,13 @@ private struct BloqueTabla: View {
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Tabla: \(cabecera.map { RespuestaMarkdown.plano($0) }.joined(separator: ", "))")
         .accessibilityChildren {
-            ForEach(Array(filas.enumerated()), id: \.offset) { _, f in Text(RespuestaMarkdown.fila(f, cabecera)) }
+            ForEach(Array(filas.enumerated()), id: \.offset) { _, f in
+                Text(RespuestaMarkdown.fila(f, cabecera)).accessibilityActions {
+                    ForEach(Array(f.flatMap { RespuestaMarkdown.texto($0).runs.compactMap(\.link) }.enumerated()), id: \.offset) { _, url in
+                        Button("Abrir \(url.host() ?? url.absoluteString)") { openURL(url) }
+                    }
+                }
+            }
         }
     }
 

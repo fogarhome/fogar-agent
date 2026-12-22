@@ -54,6 +54,8 @@ import Testing
         #expect(plano("[banco.example/acceso](https://otra.example)") == "https://otra.example")
         #expect(plano("[la web](https://otra.example)") == "la web (otra.example)", "a word is not an address")
         #expect(plano("[www.fogar.example](https://fogar.example/a)") == "www.fogar.example", "same host")
+        #expect(plano("[Entra en banca.es ya](https://a.es)") == "Entra en banca.es ya (a.es)")
+        #expect(plano("[Ve a fogar.example.](https://www.fogar.example)") == "Ve a fogar.example.")
         #expect(plano("[**https://banco.example**](https://otra.example)") == "https://otra.example")
     }
 

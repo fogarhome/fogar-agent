@@ -24,6 +24,14 @@ import Testing
             == [.lista([0, 1, 2, 3, 3, 3, 3, 3, 3].map { e($0, "•", "x") })])
     }
 
+    /// Every item is a row of the view.
+    @Test func lasListasTienenTope() {
+        let b = leer(String(repeating: "- a\n", count: 3000))
+        guard case .lista(let items)? = b.first else { Issue.record("\(b.count)"); return }
+        #expect(items.count == BloquesMarkdown.elementosMax && b.count == 2, "the rest stays as text")
+        #expect(leer("\t- a\n\t\tsigue") == [.lista([e(0, "•", "a\nsigue")])])
+    }
+
     @Test func codigo() {
         #expect(leer("1. a\n   ```bash\n   ls\n     -l\n   ```\n2. b") == [
             .lista([e(0, "1.", "a")]), .codigo(lenguaje: "bash", "ls\n  -l"), .lista([e(0, "2.", "b")]),
@@ -53,12 +61,15 @@ import Testing
             .parrafo("fin"),
         ])
         #expect(leer("a | b\n--|--\n1 | 2") == [.tabla(cabecera: ["a", "b"], alineacion: [.inicio, .inicio], filas: [["1", "2"]])])
+        #expect(leer("1. a\n   | x | y |\n   |--|--|\n   | 1 | 2 |\n- usa p|q") == [
+            .lista([e(0, "1.", "a")]), .tabla(cabecera: ["x", "y"], alineacion: [.inicio, .inicio], filas: [["1", "2"]]), .lista([e(0, "•", "usa p|q")]),
+        ])
         #expect(leer("a | b\nc | d") == [.parrafo("a | b\nc | d")])
         #expect(leer("a | b\n---") == [.parrafo("a | b"), .regla])
         #expect(RespuestaMarkdown.plano("| PR | Estado |\n|--|--|\n| **1** | |\n| 2 | ok |") == "PR: 1\nPR: 2, Estado: ok")
     }
 
-    /// Every character of the reply is in one block, in order: a step cuts between them.
+    /// Nothing but blank lines is left out of the blocks, and they come in order.
     @Test func losTramosCubrenLaRespuesta() {
         let s = "hola\n\n## t\n- a\n  b\n\n- c\n| a | b |\n|--|--|\n| 1 | 2 |\n> q\n```\nx\n```\nfin"
         let t = BloquesMarkdown.tramos(s)
