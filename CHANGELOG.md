@@ -1,5 +1,25 @@
 # Changelog
 
+## [1.18.0](https://github.com/fogarhome/fogar-agent/compare/v1.17.0...v1.18.0) (2026-12-22)
+
+### Features
+
+* **app:** «Mi vocabulario» en su página (3 de 3) ([#114](https://github.com/fogarhome/fogar-agent/issues/114)) ([6eb0473](https://github.com/fogarhome/fogar-agent/commit/6eb047312ecefef3d74a563268b00591d22f8dc6)), references [#109](https://github.com/fogarhome/fogar-agent/issues/109) [#109](https://github.com/fogarhome/fogar-agent/issues/109)
+* **app:** «Mi vocabulario» en su página, con palabras y correcciones ([7a93ccf](https://github.com/fogarhome/fogar-agent/commit/7a93ccfa704d25e7e66394de2d5195a8d4e2d28e))
+* **app:** Ajustes en cuatro apartados (1 de 3) ([#112](https://github.com/fogarhome/fogar-agent/issues/112)) ([0db1899](https://github.com/fogarhome/fogar-agent/commit/0db1899558979832077b07f20003d636fb5a0ffe))
+* **app:** Ajustes en cuatro apartados: General, Voz, Cuenta y Agente ([130bc13](https://github.com/fogarhome/fogar-agent/commit/130bc138d18ac24ea0e820a61f0d88c4ecec2bb8))
+* **app:** la voz en Ajustes, con los atajos dibujados como teclas ([800e3af](https://github.com/fogarhome/fogar-agent/commit/800e3af4eec4b0f44a77017f6378785572b310cf))
+* **app:** la voz en Ajustes, con los atajos dibujados como teclas (2 de 3) ([#113](https://github.com/fogarhome/fogar-agent/issues/113)) ([61b5e04](https://github.com/fogarhome/fogar-agent/commit/61b5e04d5301c08dcfd6026f0088f9df7c479d4f))
+* **macos:** la app en cada release y actualización sin compilar ([84d351a](https://github.com/fogarhome/fogar-agent/commit/84d351a86ccc43f88c7859c6600d08156ef79272))
+* **macos:** la app en cada release y actualización sin compilar ([#106](https://github.com/fogarhome/fogar-agent/issues/106)) ([ce16d9a](https://github.com/fogarhome/fogar-agent/commit/ce16d9af77bbf430911829267d9851043014692d))
+
+### Bug Fixes
+
+* **app:** el aviso de la lista no se corta en la lista nativa ([f0da372](https://github.com/fogarhome/fogar-agent/commit/f0da372a0cfe16b7e4d277b4800699f21466642d))
+* **core:** una lista anterior a una conversación nueva no la quita ([023ddd3](https://github.com/fogarhome/fogar-agent/commit/023ddd35d640019d40214d63c66fc9b782b1845a))
+* la app no dice que no hay conversaciones si la lista no ha llegado (IPC v16) ([70db8c4](https://github.com/fogarhome/fogar-agent/commit/70db8c4809967c5cd2e488beba34b562ecc1f30e))
+* la app no dice que no hay conversaciones si la lista no ha llegado (IPC v16) ([#115](https://github.com/fogarhome/fogar-agent/issues/115)) ([b7840aa](https://github.com/fogarhome/fogar-agent/commit/b7840aaba9355a60605f00d411beec94478ce743)), references [#111](https://github.com/fogarhome/fogar-agent/issues/111) [#109](https://github.com/fogarhome/fogar-agent/issues/109) [#109](https://github.com/fogarhome/fogar-agent/issues/109) [#116](https://github.com/fogarhome/fogar-agent/issues/116) [#109](https://github.com/fogarhome/fogar-agent/issues/109) [#111](https://github.com/fogarhome/fogar-agent/issues/111) [#116](https://github.com/fogarhome/fogar-agent/issues/116)
+
 ## [1.17.0](https://github.com/fogarhome/fogar-agent/compare/v1.16.1...v1.17.0) (2026-12-22)
 
 ### Features
