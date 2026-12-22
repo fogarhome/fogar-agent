@@ -1,0 +1,73 @@
+# Fogar Desktop.app for every release: built on macOS, attached to the GitHub Release as
+# fogar-desktop-<version>-arm64-macos.zip with a provenance attestation.
+# Signed AD HOC on purpose: no certificate in GitHub, and the owner's name and email (inside an Apple
+# Development certificate) stay out of a public file. apps/macos/scripts/update-app.sh signs it on the Mac.
+# By hand, for a tag that already has this file: gh workflow run macos-app.yml --ref v1.2.3
+name: macos-app
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: macos-app-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  TAG: ${{ github.ref_name }}
+
+jobs:
+  build:
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: macos-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Select Xcode 26
+        run: |
+          xcode=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1)
+          test -n "$xcode" || { echo "no Xcode 26 on this runner"; exit 1; }
+          sudo xcode-select -s "$xcode"
+      - name: Build (toolchain from rust-toolchain.toml)
+        run: FOGAR_SIGN_IDENTITY=- apps/macos/scripts/build-app.sh
+      - name: Zip, only if the app says the version of the tag
+        run: |
+          app="apps/macos/build/Fogar Desktop.app"
+          version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")
+          test "v$version" = "$TAG" || { echo "::error::the app says $version, the tag is $TAG"; exit 1; }
+          mkdir dist
+          ditto -c -k --keepParent "$app" "dist/fogar-desktop-$version-arm64-macos.zip"
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/*.zip
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: app
+          path: dist/
+          retention-days: 7
+
+  # The write token never exists where the project and its dependencies are built.
+  upload:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: app
+          path: dist/
+      - name: Attach to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh release upload "$TAG" dist/*.zip --clobber

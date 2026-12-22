@@ -1,7 +1,7 @@
 #!/bin/sh
 # Builds Fogar Desktop into build/Fogar Desktop.app and signs it. DEVELOPMENT ONLY: Apple Development
-# identity, no secure timestamp, no notarization; not for distribution (Developer ID, notarization
-# and updates are S8).
+# identity, no secure timestamp, no notarization; not for distribution (Developer ID and
+# notarization are S8). To update the installed app without compiling: scripts/update-app.sh.
 #   scripts/build-app.sh            release build, with the Rust agent inside (S2 PR 6):
 #                                   Contents/MacOS/fogar-agentd + its LaunchAgent plist in
 #                                   Contents/Library/LaunchAgents/com.fogar.agent.plist (BundleProgram),
@@ -104,43 +104,6 @@ if [ "$config" = release ]; then
 fi
 codesign --force --options runtime --timestamp=none \
   --entitlements Packaging/FogarDesktop.entitlements --sign "$identity" "$app"
-codesign --verify --deep --strict "$app" # --deep only to verify, never to sign
 
-# What the app's peer check and TCC need, checked on what was just signed.
-fail() { echo "error: $*" >&2; exit 1; }
-sig_field() { codesign -dvvv "$1" 2>&1 | sed -n "s/^$2=//p" | head -1; }
-has_entitlement() { codesign -d --entitlements - --xml "$1" 2>/dev/null | grep -q "<key>$2</key>"; }
-for forbidden in com.apple.security.get-task-allow com.apple.security.cs.disable-library-validation \
-  com.apple.security.cs.allow-dyld-environment-variables; do
-  ! has_entitlement "$app" "$forbidden" || fail "the app is signed with $forbidden"
-done
-has_entitlement "$app" com.apple.security.device.audio-input || fail "the app lacks the microphone entitlement"
-/usr/libexec/PlistBuddy -c "Print :NSMicrophoneUsageDescription" "$app/Contents/Info.plist" >/dev/null \
-  || fail "the app's Info.plist lacks NSMicrophoneUsageDescription"
-if [ "$config" = release ]; then
-  agent="$app/Contents/MacOS/fogar-agentd"
-  [ "$(sig_field "$agent" Identifier)" = com.fogar.agent ] || fail "the agent is not signed as com.fogar.agent"
-  [ "$(sig_field "$agent" TeamIdentifier)" = "$(sig_field "$app" TeamIdentifier)" ] \
-    || fail "the agent and the app are signed by different Teams"
-  # Same signing certificate, byte for byte (a self-signed certificate has no Team to compare).
-  if [ "$identity" != - ]; then
-    certs=$(mktemp -d)
-    codesign -d --extract-certificates="$certs/agent." "$agent" 2>/dev/null
-    codesign -d --extract-certificates="$certs/app." "$app" 2>/dev/null
-    cmp -s "$certs/agent.0" "$certs/app.0" || fail "the agent and the app are signed with different certificates"
-    rm -rf "$certs"
-  fi
-  codesign -dvvv "$agent" 2>&1 | grep -Eq '^CodeDirectory .*flags=.*runtime' || fail "the agent lacks the hardened runtime"
-  for forbidden in com.apple.security.get-task-allow com.apple.security.cs.disable-library-validation \
-    com.apple.security.cs.allow-dyld-environment-variables; do
-    ! has_entitlement "$agent" "$forbidden" || fail "the agent is signed with $forbidden"
-  done
-  has_entitlement "$agent" com.apple.security.device.audio-input || fail "the agent lacks the microphone entitlement"
-  # The embedded Info.plist made it into the signature (codesign reads it from __info_plist).
-  codesign -dvvv "$agent" 2>&1 | grep -Eq '^Info.plist entries=[1-9]' || fail "the agent has no embedded Info.plist"
-  launchagent="$app/Contents/Library/LaunchAgents/com.fogar.agent.plist"
-  [ "$(/usr/libexec/PlistBuddy -c "Print :BundleProgram" "$launchagent")" = Contents/MacOS/fogar-agentd ] \
-    || fail "the LaunchAgent's BundleProgram does not point at the agent"
-  [ "$(/usr/libexec/PlistBuddy -c "Print :Label" "$launchagent")" = com.fogar.agent ] || fail "LaunchAgent label"
-fi
+scripts/check-app.sh "$app" "$config"
 echo "built $app ($config, signed: $identity)"

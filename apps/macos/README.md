@@ -43,6 +43,14 @@ inside out, no `--deep`; then it checks what it signed and fails on any mismatch
   registers the agent (`SMAppService.agent(plistName: "com.fogar.agent.plist")`); launchd starts it
   at once and at every login. Ajustes → Agente shows the state: active, waiting for approval
   (button to System Settings → General → Login Items), or not registered (button to register).
+- Update without compiling: `scripts/update-app.sh` (needs `gh`, signed in). It installs the latest
+  release, or the one you name (`scripts/update-app.sh v1.10.0`, also to go back). Every release gets
+  `fogar-desktop-<version>-arm64-macos.zip` from `.github/workflows/macos-app.yml` some minutes after
+  it is published, signed ad hoc: the script checks its provenance attestation, signs it with this
+  Mac's Apple Development certificate (same Team as the installed app), swaps the app and restarts
+  the agent. It quits Fogar Desktop, so finish any dictation first. That certificate lasts one
+  year: when the script says there is none, renew it in Xcode → Settings → Accounts → Manage
+  Certificates. **NOT verified yet:** the whole path against a real release.
 - State from Terminal: `launchctl print gui/$(id -u)/com.fogar.agent` (state, pid, last exit) and
   `sfltool dumpbtm | grep -B2 -A8 com.fogar.agent` (the login item record).
 - Remove the registration: Ajustes → Agente → «Quitar el registro» (launchd stops it and will not
@@ -63,8 +71,7 @@ inside out, no `--deep`; then it checks what it signed and fails on any mismatch
 
 `build-app.sh` is **for development only**: Apple Development identity (Personal Team), no
 secure timestamp (`--timestamp=none`), no notarization. A build to give to anyone else needs
-Developer ID, timestamp, notarization and updates: S8. Out of scope here: all of that and an
-installer.
+Developer ID, timestamp and notarization: S8. Out of scope here: all of that and an installer.
 
 ## Without the Rust agent: the stand-in
 
