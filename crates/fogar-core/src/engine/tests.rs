@@ -3720,3 +3720,26 @@ async fn writes_show_without_the_event_and_sign_out_clears() {
     eventually("cleared", || r.catalogue().is_none()).await;
     r.stop().await;
 }
+
+/// v17: a GitHub link's state is the gateway's `/links/preview`; no preview (204) is no state,
+/// not a REST failure.
+#[tokio::test(start_paused = true)]
+async fn a_github_link_state_comes_from_the_gateway() {
+    use fogar_ports::{gateway_http::GithubRef, ipc::GithubState};
+    let mut r = rig_with(|hub, _| {
+        hub.set_link_state(
+            "https://github.com/fogarhome/fogar-agent/pull/116",
+            "merged",
+        );
+    });
+    r.ready().await;
+    let ask = |n| {
+        let link = GithubRef::new("fogarhome", "fogar-agent", true, n).unwrap();
+        r.cmd(move |tx| Command::GithubState(link, tx))
+    };
+    assert_eq!(ask(116).await, Some(Some(GithubState::Merged)));
+    let failures = r.health.snapshot().stats.rest_failures;
+    assert_eq!(ask(117).await, Some(None));
+    assert_eq!(r.health.snapshot().stats.rest_failures, failures);
+    r.stop().await;
+}

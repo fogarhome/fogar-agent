@@ -388,6 +388,8 @@ struct State {
     answer_failure: Option<&'static str>,
     /// OpenClaw's group catalogue, in its order (≤ `GROUPS_CAP`).
     groups: Vec<String>,
+    /// `/links/preview` answers: GitHub URL → state; any other URL is `204`.
+    links: Vec<(String, &'static str)>,
 }
 
 /// The gateway's cap on the catalogue (`too_many_groups`).
@@ -859,6 +861,7 @@ impl EventsHub {
             admin: false,
             answer_failure: None,
             groups: Vec::new(),
+            links: Vec::new(),
         };
         Self {
             shared: Arc::new(Shared {
@@ -1124,6 +1127,11 @@ impl EventsHub {
         self.st().groups = names.iter().map(|n| (*n).to_owned()).collect();
     }
 
+    /// `/links/preview` answers `state` (open, draft, merged, closed) for this GitHub URL.
+    pub fn set_link_state(&self, url: &str, state: &'static str) {
+        self.st().links.push((url.to_owned(), state));
+    }
+
     /// A conversation's group now.
     pub fn group_of(&self, conv: &str) -> Option<String> {
         let st = self.st();
@@ -1213,6 +1221,8 @@ enum Route<'a> {
     RenameGroup(&'a str),
     DeleteGroup(&'a str),
     SetGroup(&'a str),
+    /// `GET /links/preview?url=…` (#517): the URL, still encoded.
+    LinkPreview(String),
 }
 
 impl Route<'_> {
@@ -1437,6 +1447,7 @@ impl RouteHook for Hook {
             ("PATCH", ["conversations", "groups", name]) => Route::RenameGroup(name),
             ("DELETE", ["conversations", "groups", name]) => Route::DeleteGroup(name),
             ("PUT", ["conversations", id, "group"]) => Route::SetGroup(id),
+            ("GET", ["links", "preview"]) => Route::LinkPreview(parse_query(query, "url")?),
             ("GET", ["conversations", "agents"]) => Route::Agents,
             ("POST", ["conversations"]) => Route::Create,
             ("GET", ["conversations", id]) => Route::Get(id),
@@ -1517,6 +1528,19 @@ impl RouteHook for Hook {
                 ok(200, &json!({"agents": agents, "default": default}))
             }
             Route::ListGroups => ok(200, &json!({ "groups": st.groups })),
+            Route::LinkPreview(raw) => {
+                let url = percent_decode(&raw).unwrap_or_default();
+                match st.links.iter().find(|(u, _)| *u == url) {
+                    Some((_, state)) => ok(
+                        200,
+                        &json!({"kind": "pr", "repo": "o/r", "number": 1, "title": "t", "state": state}),
+                    ),
+                    None => HookReply::Plain {
+                        status: 204,
+                        body: Vec::new(),
+                    },
+                }
+            }
             Route::CreateGroup => {
                 let body: Value = serde_json::from_slice(&req.body).unwrap_or(Value::Null);
                 let Some(name) = group_name(&body["name"]) else {

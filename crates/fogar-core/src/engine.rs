@@ -71,7 +71,7 @@ use crate::{
     dictation::{self, Ending, Finish, Outcome},
     groups,
     link::{Api, HttpClass, Inbound, classify_http},
-    listen,
+    links, listen,
     playback::PlaybackGate,
     queues,
     stats::Stats,
@@ -253,6 +253,11 @@ pub(crate) enum Command {
     /// A conversation group request (create, move, rename, delete); answered after the gateway
     /// did.
     Groups(groups::Request, oneshot::Sender<groups::Answer>),
+    /// A GitHub link's state (v17); answered after the gateway did, `None` when it has none.
+    GithubState(
+        fogar_ports::gateway_http::GithubRef,
+        oneshot::Sender<Option<fogar_ports::ipc::GithubState>>,
+    ),
 }
 
 /// Redacting `Debug`: the text is the user's.
@@ -298,6 +303,7 @@ impl std::fmt::Debug for Command {
             }
             Command::Vocabulary(r, _) => write!(f, "Vocabulary({r:?})"),
             Command::Groups(r, _) => write!(f, "Groups({r:?})"),
+            Command::GithubState(r, _) => write!(f, "GithubState({r:?})"),
         }
     }
 }
@@ -388,6 +394,10 @@ enum Job {
     SystemState,
     /// `GET /approvals`: replaces the tray.
     Approvals,
+    /// `GET /links/preview` for the app; a read, one at a time (`State::link_read`).
+    Link {
+        reply: oneshot::Sender<Option<fogar_ports::ipc::GithubState>>,
+    },
     /// `POST /approvals/{id}`; answered when the gateway did.
     Answer {
         id: String,
@@ -578,6 +588,9 @@ struct State {
     /// A vocabulary list read is in flight: reads are not writes (outside `REST_IN_FLIGHT`), but
     /// only one runs at a time.
     vocab_read: bool,
+    /// A link preview read is in flight: like `vocab_read`, one at a time (the app asks one by
+    /// one; another asked meanwhile gets no state).
+    link_read: bool,
     /// The group catalogue read is in flight; one asked meanwhile runs once after it.
     groups_in_flight: bool,
     groups_again: bool,
@@ -695,6 +708,7 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
             learned_seq: 0,
             learned_until: None,
             vocab_read: false,
+            link_read: false,
             groups_in_flight: false,
             groups_again: false,
             groups_retry: Retry::Unused,
@@ -1854,6 +1868,21 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
                     self.group(st, req, reply);
                 }
             }
+            Command::GithubState(link, reply) if !reply.is_closed() => {
+                if st.link_read {
+                    let _ = reply.send(None);
+                } else {
+                    let call = HttpCall::LinkPreview { link };
+                    match self.try_call(st, Job::Link { reply }, call, None) {
+                        Ok(()) => st.link_read = true,
+                        Err(Job::Link { reply }) => {
+                            let _ = reply.send(None);
+                        }
+                        Err(_) => {}
+                    }
+                }
+            }
+            Command::GithubState(..) => {}
         }
     }
 
@@ -2341,6 +2370,7 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
                 st.rest.abort_all();
                 st.writes = 0;
                 st.vocab_read = false;
+                st.link_read = false;
                 st.open_step = None;
                 st.sys_in_flight = false; // aborted with the set
                 st.appr_in_flight = false;
@@ -2481,6 +2511,9 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
         if matches!(&job, Job::Vocab { shape, .. } if !shape.is_write()) {
             st.vocab_read = false;
         }
+        if matches!(job, Job::Link { .. }) {
+            st.link_read = false;
+        }
         if epoch != st.epoch {
             if job.is_write() {
                 Stats::inc(&self.stats.rest_stale_writes);
@@ -2508,6 +2541,11 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
         let ok = class == HttpClass::Ok;
         if matches!(job, Job::Groups) {
             self.on_groups_read(st, reply.as_ref());
+            return;
+        }
+        // No preview (204), an older gateway (404) or GitHub's limit is no state, not a failure.
+        if let Job::Link { reply: answer } = job {
+            let _ = answer.send(links::state(reply.as_ref()));
             return;
         }
         // A vocabulary job counts its own failures below: a 404 on a delete, a 409, 422 or 429 is
@@ -2801,6 +2839,7 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
             | Job::Group { .. }
             | Job::Vocab { .. }
             | Job::Approvals
+            | Job::Link { .. }
             | Job::Answer { .. } => {}
         }
     }

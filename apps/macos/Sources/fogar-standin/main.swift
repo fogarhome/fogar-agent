@@ -409,7 +409,7 @@ actor StandIn {
              .withdraw, .loadOlder, .setNotifyDevice, .listen, .stopListening, .watchSystemState,
              .watchApprovals, .answerApproval,
              .listVocabulary, .addVocabularyTerm, .addVocabularyRule, .deleteVocabulary, .stepIo,
-             .createGroup, .moveToGroup, .renameGroup, .deleteGroup:
+             .createGroup, .moveToGroup, .renameGroup, .deleteGroup, .askGithubState:
             // Like the core: the conversation is strictly for the signed app (no dev opt-in);
             // `serve` sends these to `conversar` before they get here. The approvals (v10) are
             // served by `serve` before this too (signed app only).
@@ -423,7 +423,7 @@ actor StandIn {
         case .subscribeConversation, .sendText, .captureStart, .captureEnd, .setCaptureMode, .cancelTurn,
              .requestMicPermission, .listConversations, .openConversation, .newConversation, .withdraw, .loadOlder, .setNotifyDevice,
              .listen, .stopListening, .listVocabulary, .addVocabularyTerm, .addVocabularyRule, .deleteVocabulary, .stepIo,
-             .createGroup, .moveToGroup, .renameGroup, .deleteGroup: true
+             .createGroup, .moveToGroup, .renameGroup, .deleteGroup, .askGithubState: true
         default: false
         }
     }
@@ -520,6 +520,11 @@ actor StandIn {
             try? await Task.sleep(for: .milliseconds(300))
             sim.admin = admin
             respuesta = sim.borrarGrupo(g.name)
+        case .askGithubState(let l):
+            // The gateway's answer, made up: the number picks the state (…0 none, as private).
+            try? await Task.sleep(for: .milliseconds(300))
+            let estados: [WireGithubState?] = [nil, .open, .draft, .merged, .closed]
+            respuesta = .githubState(WireGithubStateIs(state: l.pull ? estados[Int(l.number % 5)] : nil))
         case .requestMicPermission:
             try? await Task.sleep(for: .seconds(options.micPromptSecs)) // the system prompt
             respuesta = sim.pedirPermiso(concede: !options.micDeny)

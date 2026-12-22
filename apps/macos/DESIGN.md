@@ -58,6 +58,17 @@ Rules:
 - **Look.** A link uses the `enlace` colour and is **always underlined** [Norma, WCAG 1.4.1 G183]. It
   is under 3:1 against the text around it, so colour alone fails. This is also how AppKit draws a link.
 - **No hover needed.** A link needs no hover state: the underline already signals it [NN/g].
+- **GitHub pull requests show their state** (Sito, 2026-12-22, an exception to the state marks).
+  - The badge's glyph takes GitHub's colour for the state, from Primer: open `fg.success`,
+    draft `fg.muted`, merged `fg.done` (with the merge glyph), closed `fg.danger`. Each is
+    ≥ 4.2:1 on `noche`.
+  - The state follows in words, quiet (13 pt, `huesoTenue`), so colour is never alone
+    [WCAG 1.4.1].
+  - It comes from the gateway's `/links/preview` through the agent (IPC v17), only once the reply is
+    finished. Open and draft ones are asked again when the conversation is reopened or the window
+    comes back.
+  - No state known (private, missing, an older gateway): the badge stays as it was. Issues stay
+    neutral, because the gateway does not say why one was closed.
 - **The pointing hand is for links only.** Buttons, rows and text actions keep the arrow
   [Plataforma, HIG Pointers]. On macOS 14 use `NSCursor`, because `.pointerStyle` needs macOS 15.
 - **GitHub badges.** A badge is a link like any other. Words followed by their badge form one

@@ -14,7 +14,7 @@ import Foundation
 /// 14 = the core of 11: `capture_level` is pushed during every take, `dictated` ends a system one;
 /// 15 = the conversation groups (`WireSummary.group`, `conversation_groups`, `create_group`,
 /// `move_to_group`, `rename_group`, `delete_group`).
-public let ipcVersion: UInt32 = 15
+public let ipcVersion: UInt32 = 17
 
 public enum WireCodec {
     public static func encode(_ value: some Encodable) throws -> Data {

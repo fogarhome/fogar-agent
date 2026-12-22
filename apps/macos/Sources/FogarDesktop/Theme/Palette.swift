@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import FogarWire
 
 /// fogar-brand tokens (`marca/paleta.css`, «Lousa con humo de monte») plus the dashboard's own
 /// (`web/src/styles/tokens.css`). Dark is the brand; the light values are a derived variant
@@ -39,6 +40,22 @@ extension Color {
     static let degradado = dyn(0xE6DF7A, 0x7A6C00)
     /// Only what failed (the dashboard's status-marks): the broken arch and its phrase.
     static let error = dyn(0xFF8DB4, 0xA51F55)
+
+    /// A pull request's state, in GitHub's own colours (Primer `fg.success`, `fg.muted`,
+    /// `fg.done`, `fg.danger`): only on its glyph, always with the state in words. ≥ 4.2:1 on
+    /// `noche` in both themes.
+    static func github(_ e: WireGithubState) -> Color {
+        switch e {
+        case .open: githubAbierta
+        case .draft: githubBorrador
+        case .merged: githubFusionada
+        case .closed: githubCerrada
+        }
+    }
+    static let githubAbierta = dyn(0x3FB950, 0x1A7F37)
+    static let githubBorrador = dyn(0x9198A1, 0x59636E)
+    static let githubFusionada = dyn(0xA371F7, 0x8250DF)
+    static let githubCerrada = dyn(0xF85149, 0xD1242F)
 
     // Luz (solo línea viva, fondo vivo y el foco de lo que pasa ahora)
     static let rescoldo = Color(hex: 0x5A1A10)

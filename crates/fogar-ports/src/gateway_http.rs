@@ -127,6 +127,46 @@ impl fmt::Debug for PathName {
     }
 }
 
+/// A public GitHub pull request or issue, by its parts, checked as the gateway checks them
+/// (`services/link_preview.py`): owner 1–39 of `[A-Za-z0-9-]` starting alphanumeric, repo 1–100
+/// of `[A-Za-z0-9._-]` (not `.`/`..`), number 1–999 999 999. The URL the gateway gets is rebuilt
+/// from them, never forwarded. `Debug` hides owner and repo (what the person reads).
+#[derive(Clone, PartialEq, Eq)]
+pub struct GithubRef {
+    owner: String,
+    repo: String,
+    pull: bool,
+    number: u32,
+}
+
+impl GithubRef {
+    pub fn new(owner: &str, repo: &str, pull: bool, number: u32) -> Option<GithubRef> {
+        let owner_ok = (1..=39).contains(&owner.len())
+            && owner
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            && owner.as_bytes()[0].is_ascii_alphanumeric();
+        let repo_ok = (1..=100).contains(&repo.len())
+            && repo
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+            && !matches!(repo, "." | "..");
+        (owner_ok && repo_ok && (1..=999_999_999).contains(&number)).then(|| GithubRef {
+            owner: owner.into(),
+            repo: repo.into(),
+            pull,
+            number,
+        })
+    }
+}
+
+impl fmt::Debug for GithubRef {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let kind = if self.pull { "pull" } else { "issue" };
+        write!(f, "GithubRef({kind} #{})", self.number)
+    }
+}
+
 /// The calls the core may make. Closed set with fixed routes: the port cannot be used as a
 /// generic HTTP client. The well-known paths equal `fogar_proto::pairing::WELL_KNOWN_PATHS`
 /// (checked by a fogar-core test; ports do not depend on proto).
@@ -205,6 +245,10 @@ pub enum HttpCall {
     DeleteGroup { name: PathName },
     /// `PUT /conversations/{id}/group {"group": x | null}`: `200 {group}`. CERTAIN (5.18)
     SetGroup { id: PathId },
+    /// `GET /links/preview?url=…`: `200 {kind, repo, number, title, state}` or `204` (no preview:
+    /// private, missing, GitHub's limit). CERTAIN (gateway `api/link_routes.py`, #517; older
+    /// gateways answer 404)
+    LinkPreview { link: GithubRef },
 }
 
 impl HttpCall {
@@ -224,7 +268,8 @@ impl HttpCall {
             | ListRules
             | ListApprovals
             | ConversationApprovals { .. }
-            | ListGroups => "GET",
+            | ListGroups
+            | LinkPreview { .. } => "GET",
             UpdateMe | RenameGroup { .. } => "PATCH",
             SetGroup { .. } => "PUT",
             Withdraw { .. } | DeleteTerm { .. } | DeleteRule { .. } | DeleteGroup { .. } => {
@@ -297,6 +342,14 @@ impl HttpCall {
                 format!("/conversations/groups/{}", name.as_str())
             }
             SetGroup { id } => format!("/conversations/{}/group", id.as_str()),
+            // The parts are `[A-Za-z0-9._-]`: only the URL's own `:` and `/` need encoding.
+            LinkPreview { link } => format!(
+                "/links/preview?url=https%3A%2F%2Fgithub.com%2F{}%2F{}%2F{}%2F{}",
+                link.owner,
+                link.repo,
+                if link.pull { "pull" } else { "issues" },
+                link.number
+            ),
         }
     }
 
@@ -757,6 +810,24 @@ mod tests {
                 true,
                 false,
             ),
+            (
+                HttpCall::LinkPreview {
+                    link: GithubRef::new("fogarhome", "fogar-agent", true, 116).unwrap(),
+                },
+                "GET",
+                "/links/preview?url=https%3A%2F%2Fgithub.com%2Ffogarhome%2Ffogar-agent%2Fpull%2F116",
+                true,
+                false,
+            ),
+            (
+                HttpCall::LinkPreview {
+                    link: GithubRef::new("a", "b.c_d", false, 9).unwrap(),
+                },
+                "GET",
+                "/links/preview?url=https%3A%2F%2Fgithub.com%2Fa%2Fb.c_d%2Fissues%2F9",
+                true,
+                false,
+            ),
         ];
         for (call, method, path, auth, stream) in cases {
             assert_eq!(
@@ -810,5 +881,33 @@ mod tests {
         }
         assert!(PathName::new("...", 64).is_some());
         assert!(PathName::new("abcd", 3).is_none());
+    }
+
+    /// Only what the gateway itself accepts makes a `GithubRef`, so the query never needs more
+    /// encoding than `:` and `/`; `Debug` shows no owner or repo.
+    #[test]
+    fn github_ref_takes_only_the_gateway_shape() {
+        let long = "a".repeat(40);
+        let repo = "r".repeat(101);
+        for (o, r, n) in [
+            ("", "r", 1),
+            ("-a", "r", 1),
+            (long.as_str(), "r", 1),
+            ("a_b", "r", 1),
+            ("a", "", 1),
+            ("a", ".", 1),
+            ("a", "..", 1),
+            ("a", "r/x", 1),
+            ("a", "r%2F", 1),
+            ("a", "r?x", 1),
+            ("a", repo.as_str(), 1),
+            ("a", "r", 0),
+            ("a", "r", 1_000_000_000),
+        ] {
+            assert!(GithubRef::new(o, r, true, n).is_none(), "{o:?} {r:?} {n}");
+        }
+        let g = GithubRef::new("Owner-1", "...", false, 999_999_999).unwrap();
+        let call = HttpCall::LinkPreview { link: g };
+        assert!(!format!("{call:?}").contains("Owner"));
     }
 }

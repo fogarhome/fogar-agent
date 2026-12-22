@@ -4,6 +4,16 @@ import Foundation
 /// Everything the app says, in one place. Spanish, warm and direct, and only what the agent knows.
 /// Sign-in failures follow the gateway's client protocol §0 (one clear sentence each).
 enum Textos {
+    /// A pull request's state after its badge (GitHub's words, in Spanish).
+    static func github(_ e: WireGithubState) -> String {
+        switch e {
+        case .open: "abierta"
+        case .draft: "borrador"
+        case .merged: "fusionada"
+        case .closed: "cerrada"
+        }
+    }
+
     struct Titular: Equatable {
         let titulo: String
         let sub: String

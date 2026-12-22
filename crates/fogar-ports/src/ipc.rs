@@ -307,6 +307,28 @@ pub enum IpcRequest {
     /// Delete a group for everyone; its conversations stay, with no group
     /// (`DELETE /conversations/groups/{name}`). Administrator only, like `RenameGroup`.
     DeleteGroup { name: UserText },
+    /// The state of a public GitHub pull request or issue the chat links to (v17), asked of the
+    /// gateway (`/links/preview`, which caches it). Answered with `GithubState`: `None` when it
+    /// has none (private, missing, an older gateway, GitHub's limit, offline) or the parts are not
+    /// a GitHub link (`fogar_ports::gateway_http::GithubRef`). Same-signer only. Owner and repo
+    /// are what the person reads: `UserText` keeps them out of `Debug`.
+    AskGithubState {
+        owner: UserText,
+        repo: UserText,
+        pull: bool,
+        number: u32,
+    },
+}
+
+/// Where a GitHub pull request or issue is (v17), as the gateway says it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GithubState {
+    Open,
+    /// A pull request still in draft.
+    Draft,
+    /// A pull request that was merged.
+    Merged,
+    Closed,
 }
 
 /// Longest group name the agent shows or sends, in UTF-8 bytes. The gateway takes up to 512
@@ -855,6 +877,8 @@ pub enum IpcResponse {
     GroupDone,
     /// A group request gave nothing (v15).
     GroupRefused(GroupFailure),
+    /// The answer to `AskGithubState` (v17).
+    GithubState(Option<GithubState>),
 }
 
 /// IPC protocol version spoken by this build. 2 = S1 (subscribe, discover, pair, unpair);
@@ -875,8 +899,9 @@ pub enum IpcResponse {
 /// `StepIo`); 14 = the core of v11: system takes work and every take's owner is pushed
 /// `CaptureLevel` (an older app takes that push for the answer to a request); 15 = the
 /// conversation groups (`ConversationSummary::group`, `ConversationGroups`, `CreateGroup`,
-/// `MoveToGroup`, `RenameGroup`, `DeleteGroup`, `GroupDone`, `GroupRefused`).
-pub const IPC_VERSION: u32 = 15;
+/// `MoveToGroup`, `RenameGroup`, `DeleteGroup`, `GroupDone`, `GroupRefused`); 16 = the list's
+/// loading state (#115); 17 = a GitHub link's state (`AskGithubState`, `GithubState`).
+pub const IPC_VERSION: u32 = 17;
 
 /// The most `CaptureLevel` pushes a second (v11): enough for a wave, cheap for the app.
 pub const CAPTURE_LEVEL_HZ: u32 = 15;

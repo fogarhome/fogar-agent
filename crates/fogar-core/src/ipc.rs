@@ -35,7 +35,7 @@ use crate::{
 };
 use fogar_ports::{
     clock::Clock,
-    gateway_http::GatewayHttp,
+    gateway_http::{GatewayHttp, GithubRef},
     ipc::{
         ActionRefusal, ApprovalOutcome, CaptureGesture, CaptureMode, CaptureRefusal, CaptureThen,
         Dictation, IPC_VERSION, IpcConn, IpcError, IpcRequest, IpcResponse, IpcServer, LoginForm,
@@ -644,6 +644,7 @@ async fn serve_requests<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers>(
             | IpcRequest::MoveToGroup { .. }
             | IpcRequest::RenameGroup { .. }
             | IpcRequest::DeleteGroup { .. }
+            | IpcRequest::AskGithubState { .. }
                 if c.peer_check != PeerCheck::SameSigner =>
             {
                 IpcResponse::Refused {
@@ -761,6 +762,24 @@ async fn serve_requests<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers>(
             IpcRequest::DeleteGroup { name } => {
                 let req = groups::shown(&name.0).then_some(groups::Request::Delete(name.0));
                 c.groups(req).await
+            }
+            // A GitHub link's state (v17): parts the gateway would not take ask nothing.
+            IpcRequest::AskGithubState {
+                owner,
+                repo,
+                pull,
+                number,
+            } => {
+                let state = match GithubRef::new(&owner.0, &repo.0, pull, number) {
+                    Some(link) => {
+                        let within = c.limits.rest_wait;
+                        c.ask_within(within, |tx| Command::GithubState(link, tx))
+                            .await
+                            .flatten()
+                    }
+                    None => None,
+                };
+                IpcResponse::GithubState(state)
             }
             IpcRequest::WatchSystemState { on: false } => {
                 system_owner = None;

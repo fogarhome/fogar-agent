@@ -550,6 +550,37 @@ public struct WireGateway: Codable, Sendable, Equatable, Hashable {
 	}
 }
 
+/// `ask_github_state`: a pull request (`pull`) or issue of a public repo, by its parts.
+public struct WireGithubLink: Codable, Sendable, Equatable, Hashable {
+	public let owner: String
+	public let repo: String
+	public let pull: Bool
+	public let number: UInt32
+
+	public init(owner: String, repo: String, pull: Bool, number: UInt32) {
+		self.owner = owner
+		self.repo = repo
+		self.pull = pull
+		self.number = number
+	}
+}
+
+public enum WireGithubState: String, Codable, Sendable, Equatable, Hashable {
+	case open
+	case draft
+	case merged
+	case closed
+}
+
+/// `github_state`: `state: null` = none known (private, missing, an older gateway, offline).
+public struct WireGithubStateIs: Codable, Sendable, Equatable, Hashable {
+	public let state: WireGithubState?
+
+	public init(state: WireGithubState?) {
+		self.state = state
+	}
+}
+
 /// `create_group` / `delete_group`: one group name.
 public struct WireGroupName: Codable, Sendable, Equatable, Hashable {
 	public let name: String
@@ -1063,6 +1094,7 @@ public enum WireRequest: Codable, Sendable, Equatable, Hashable {
 	case moveToGroup(WireMoveToGroup)
 	case renameGroup(WireRenameGroup)
 	case deleteGroup(WireGroupName)
+	case askGithubState(WireGithubLink)
 
 	enum CodingKeys: String, CodingKey, Codable {
 		case hello,
@@ -1098,7 +1130,8 @@ public enum WireRequest: Codable, Sendable, Equatable, Hashable {
 			createGroup = "create_group",
 			moveToGroup = "move_to_group",
 			renameGroup = "rename_group",
-			deleteGroup = "delete_group"
+			deleteGroup = "delete_group",
+			askGithubState = "ask_github_state"
 	}
 
 	private enum ContainerCodingKeys: String, CodingKey {
@@ -1257,6 +1290,11 @@ public enum WireRequest: Codable, Sendable, Equatable, Hashable {
 					self = .deleteGroup(content)
 					return
 				}
+			case .askGithubState:
+				if let content = try? container.decode(WireGithubLink.self, forKey: .data) {
+					self = .askGithubState(content)
+					return
+				}
 			}
 		}
 		throw DecodingError.typeMismatch(WireRequest.self, DecodingError.Context(codingPath: decoder.codingPath, debugDescription: "Wrong type for WireRequest"))
@@ -1356,6 +1394,9 @@ public enum WireRequest: Codable, Sendable, Equatable, Hashable {
 		case .deleteGroup(let content):
 			try container.encode(CodingKeys.deleteGroup, forKey: .type)
 			try container.encode(content, forKey: .data)
+		case .askGithubState(let content):
+			try container.encode(CodingKeys.askGithubState, forKey: .type)
+			try container.encode(content, forKey: .data)
 		}
 	}
 }
@@ -1406,6 +1447,7 @@ public enum WireResponse: Codable, Sendable, Equatable, Hashable {
 	case conversationGroups(WireConversationGroups)
 	case groupDone
 	case groupRefused(WireGroupRefused)
+	case githubState(WireGithubStateIs)
 
 	enum CodingKeys: String, CodingKey, Codable {
 		case hello,
@@ -1452,7 +1494,8 @@ public enum WireResponse: Codable, Sendable, Equatable, Hashable {
 			stepIo = "step_io",
 			conversationGroups = "conversation_groups",
 			groupDone = "group_done",
-			groupRefused = "group_refused"
+			groupRefused = "group_refused",
+			githubState = "github_state"
 	}
 
 	private enum ContainerCodingKeys: String, CodingKey {
@@ -1652,6 +1695,11 @@ public enum WireResponse: Codable, Sendable, Equatable, Hashable {
 					self = .groupRefused(content)
 					return
 				}
+			case .githubState:
+				if let content = try? container.decode(WireGithubStateIs.self, forKey: .data) {
+					self = .githubState(content)
+					return
+				}
 			}
 		}
 		throw DecodingError.typeMismatch(WireResponse.self, DecodingError.Context(codingPath: decoder.codingPath, debugDescription: "Wrong type for WireResponse"))
@@ -1776,6 +1824,9 @@ public enum WireResponse: Codable, Sendable, Equatable, Hashable {
 			try container.encode(CodingKeys.groupDone, forKey: .type)
 		case .groupRefused(let content):
 			try container.encode(CodingKeys.groupRefused, forKey: .type)
+			try container.encode(content, forKey: .data)
+		case .githubState(let content):
+			try container.encode(CodingKeys.githubState, forKey: .type)
 			try container.encode(content, forKey: .data)
 		}
 	}
