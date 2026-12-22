@@ -1432,9 +1432,10 @@ pub enum ListState {
     /// It has not come yet (also while there is no link to ask through).
     #[default]
     Loading,
-    /// The last one asked for did not come (failed, refused, too large, unreadable) and there is
-    /// none from before to show.
+    /// The last one asked for did not come (failed, refused, too large, unreadable). What it shows,
+    /// if anything, was started from here meanwhile.
     Failed,
+    /// It came (it stays so if a later refresh fails and it has conversations).
     Ready,
 }
 

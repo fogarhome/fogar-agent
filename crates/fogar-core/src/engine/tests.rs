@@ -2125,6 +2125,29 @@ async fn the_app_can_tell_no_conversations_from_no_list() {
     r.stop().await;
 }
 
+/// A list asked for before a conversation was started here does not have it: another one is read,
+/// so the app never says there are none beside the one just started.
+#[tokio::test(start_paused = true)]
+async fn a_list_older_than_a_create_is_read_again() {
+    let mut r = rig_with(|_, routes| {
+        let late = Duration::from_secs(5);
+        routes.set_delayed("GET", "/conversations", 200, "[]", late);
+    });
+    r.ready().await;
+    assert_eq!(r.send("hola").await, Some(Ok(())));
+    eventually("created", || r.health.chat().list.len() == 1).await;
+    let id = r.health.chat().list[0].id.clone();
+    let listed = format!(r#"[{{"id":"{id}","agent":"main","created_at":"2026-12-22T10:00:00Z"}}]"#);
+    r.routes.set("GET", "/conversations", 200, listed);
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    let list = r.health.list.borrow().clone();
+    assert_eq!(
+        (list.state, list.conversations.len()),
+        (ListState::Ready, 1)
+    );
+    r.stop().await;
+}
+
 /// Signed out, the list is unknown again, also when there was nothing in it.
 #[tokio::test(start_paused = true)]
 async fn signing_out_makes_the_list_unknown_again() {

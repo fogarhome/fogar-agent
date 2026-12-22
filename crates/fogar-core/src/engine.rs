@@ -2638,6 +2638,8 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
                         let fx = self.store(|c| (c.created(&conv), true));
                         st.new_agent = None;
                         st.open_seq += 1;
+                        // A list on its way may be from before it, and would take it out.
+                        st.list_again |= st.list_in_flight;
                         self.effect(st, fx);
                     }
                     None => {

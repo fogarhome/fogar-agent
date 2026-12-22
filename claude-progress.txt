@@ -682,5 +682,7 @@ ws:// LAN + wss:// rustls, macOS UDS IPC with peer check, SwiftUI menu-bar app i
 - `Conversations` carries `ConversationList{conversations, state}`: loading | failed | ready. Core:
   any read that gives no list (failed, 403, over the cap, unreadable) is `failed`, unless one with
   conversations came before; a fresh link or a sign-out is `loading`. Retries stay as they were.
+- Core: a list in flight when a conversation is created is read again (an older, empty one would
+  take the new conversation out).
 - App: the list says loading, could not load, no gateway or none. v15 is the groups' (PR #111).
 - Verified / NOT verified: see features.json conversation-list-state.
