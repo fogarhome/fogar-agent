@@ -69,8 +69,7 @@ Three kinds, one look each:
 
 - **Discs** (send, cancel, mic, «Parar y revisar»): `Pulsable`.
 - **Text actions** (Quitar, Enviar ya, Deshacer, Borrar, Escuchar): `AccionTexto`.
-- **Buttons that go somewhere**, inside a sentence (Abrir Ítems de inicio, the vocabulary):
-  `EnlaceBoton`, drawn as a link.
+- **Buttons that go somewhere**, inside a sentence (Abrir Mi vocabulario): `EnlaceBoton`, drawn as a link.
 
 | State | Text action | Disc |
 |---|---|---|
@@ -136,3 +135,12 @@ These values are bets [Oficio]:
 - **Measure.** Prose is at most 640 pt wide, about 72 characters per line. WCAG 1.4.8 AAA asks for
   no more than 80.
 - **Body.** 16 pt Figtree with line spacing 6.
+
+## Ajustes (`Theme/Ajustes.swift`)
+
+- **Four parts**, their selector always in sight and the last one remembered (HIG Settings). At
+  most one page below a part («Mi vocabulario»; NN/g, progressive disclosure).
+- **`Grupo`** holds rows on `vidrioFino`, never a group inside another (HIG Boxes). **`FilaAjuste`**:
+  what it is, what it does, its control on the right; what failed goes under it, in its own row.
+- **`Interruptor`**: ours, because the system's tinted bone looks nearly the same on and off. Fill,
+  outline and side change (HIG Toggles: not by colour alone).

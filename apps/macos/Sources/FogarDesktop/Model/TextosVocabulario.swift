@@ -52,7 +52,7 @@ extension Textos {
     static func noSePudoDeshacer(_ motivo: String) -> String { "No se pudo deshacer. \(motivo)" }
 
     /// Under the first notice ever (the person's own sentence on what Fogar does, and where to see it).
-    static let aprendidoExplicacion = "Fogar aprende de cómo corriges lo que dictas. Puedes verlo y borrarlo en Ajustes → Mi vocabulario."
+    static let aprendidoExplicacion = "Fogar aprende de cómo corriges lo que dictas. Puedes verlo y borrarlo en Ajustes → Voz → Mi vocabulario."
     static let aprendidoAbrir = "Abrir Mi vocabulario"
 
     // MARK: Mi vocabulario

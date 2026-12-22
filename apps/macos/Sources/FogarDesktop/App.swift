@@ -137,9 +137,13 @@ final class Navegacion {
     /// its notice of how it went), then clears this. Not restored at launch.
     var pedirCierre = false
 
-    /// The learned notice's link: Ajustes scrolls to «Mi vocabulario», then clears this. Not restored
+    /// The learned notice's link: Ajustes opens «Mi vocabulario», then clears this. Not restored
     /// at launch.
     var verVocabulario = false
+
+    /// «Ir a Ajustes» from a sentence about the account: Ajustes opens Cuenta (without asking to
+    /// sign out), then clears this.
+    var verCuenta = false
 
     init() {
         seccion = UserDefaults.standard.string(forKey: "seccion").flatMap(Seccion.init(rawValue:)) ?? .estado
