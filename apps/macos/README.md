@@ -130,7 +130,7 @@ for the text in the box; «Cancelar» withdraws what waits (it disappears). Repl
 what does not parse stays plain text): text with «markdown» gets such a reply, and «largo» the same,
 slow (time to queue texts); `pendientes` on stdin starts one and queues a text of yours and
 one of «Cocina» behind it. «Lista de la compra» has older history that loads when you scroll to the top (pages of 20),
-and Ajustes → Avisos switches this Mac as the notification device. Text with «error» or «lento» ends in an error or a
+and Ajustes → General switches this Mac as the notification device. Text with «error» or «lento» ends in an error or a
 timeout. Nothing plays. Dictation works like the agent's: a scripted take gives partials of a
 phrase, then 5 s later the agent cuts it to review; one from any app (Ajustes → Voz) gives the voice
 levels and its text to the app alone, and is not cut by a pause; `--transcriber down` shows the microphone
@@ -140,7 +140,7 @@ prompt takes), `--no-mic`, `--transcriber up|down`, `--tts up|down` (status only
 On stdin: `push` (Fogar writes on its own), `otro <texto>` (another device, «Cocina», writes in the
 open conversation), `solo_lectura` / `escritura` (the account loses / gets `conversations:write`),
 `mic <state>`, `transcriber <state>`, `tts <state>`, `silencio` / `seguridad` (cut the open take),
-`frase_perdida`. Ajustes → Mi vocabulario (IPC v10) works on an in-memory list; on stdin `aprende <palabra>` or
+`frase_perdida`. Ajustes → Voz → Mi vocabulario (IPC v10) works on an in-memory list; on stdin `aprende <palabra>` or
 `aprende <oído> <escrito>` makes the gateway learn a word or a rule (the «Aprendido · Deshacer» notice for 30 s;
 a second one joins it) and `vocabulario <motivo>` (`unsupported`, `person_required`, `too_many_writes`, `full`,
 `conflict`, `invalid`, `missing_scope`, `not_ready`, `busy`) refuses every vocabulary request with that reason

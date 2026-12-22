@@ -16,14 +16,14 @@ use fogar_ports::{
     ipc::{
         AUTO_SILENCE_MS, AccountInfo, ActionRefusal, ApprovalDecision, ApprovalKind,
         ApprovalOutcome, ApprovalResolution, ApprovalRisk, ApprovalView, ApprovalsView,
-        CaptureGesture, CaptureMode, CaptureRefusal, CaptureThen, ConversationSummary,
-        ConversationView, Dictation, GatewayCandidate, GatewayInfo, GroupFailure, GroupNames,
-        IpcError, IpcRequest, IpcResponse, LearnedView, LinkPhase, ListenState, ListenView,
-        LoginFailure, LoginForm, MAX_FRAME_BYTES, MessageState, MessageView, Notice, OlderPage,
-        Password, PeerCheck, ProgressKind, ServiceState, StatusReport, StepIo, StepState, StepView,
-        SystemStateError, SystemStateUpdate, TextRefusal, TurnOutcome, TurnSource, TurnView,
-        UserActivity, UserText, ViewEntry, VocabularyEntry, VocabularyFailure, VocabularyKind,
-        VocabularyList,
+        CaptureGesture, CaptureMode, CaptureRefusal, CaptureThen, ConversationList,
+        ConversationSummary, ConversationView, Dictation, GatewayCandidate, GatewayInfo,
+        GroupFailure, GroupNames, IpcError, IpcRequest, IpcResponse, LearnedView, LinkPhase,
+        ListState, ListenState, ListenView, LoginFailure, LoginForm, MAX_FRAME_BYTES, MessageState,
+        MessageView, Notice, OlderPage, Password, PeerCheck, ProgressKind, ServiceState,
+        StatusReport, StepIo, StepState, StepView, SystemStateError, SystemStateUpdate,
+        TextRefusal, TurnOutcome, TurnSource, TurnView, UserActivity, UserText, ViewEntry,
+        VocabularyEntry, VocabularyFailure, VocabularyKind, VocabularyList,
     },
 };
 use secrecy::zeroize::{Zeroize, Zeroizing};
@@ -1082,6 +1082,16 @@ impl std::fmt::Debug for WireSummary {
 #[serde(deny_unknown_fields)]
 pub struct WireConversations {
     pub conversations: Vec<WireSummary>,
+    pub state: WireListState,
+}
+
+#[cfg_attr(typeshare, typeshare)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WireListState {
+    Loading,
+    Failed,
+    Ready,
 }
 
 #[cfg_attr(typeshare, typeshare)]
@@ -2666,7 +2676,12 @@ pub fn encode_response(r: IpcResponse) -> Result<Vec<u8>, IpcError> {
         IpcResponse::ListSubscribed => WireResponse::ListSubscribed,
         IpcResponse::Conversations(l) => {
             return encode_list(WireConversations {
-                conversations: l.into_iter().map(summary_to_wire).collect(),
+                conversations: l.conversations.into_iter().map(summary_to_wire).collect(),
+                state: match l.state {
+                    ListState::Loading => WireListState::Loading,
+                    ListState::Failed => WireListState::Failed,
+                    ListState::Ready => WireListState::Ready,
+                },
             });
         }
         IpcResponse::ConversationOpened => WireResponse::ConversationOpened,
@@ -2801,9 +2816,16 @@ pub fn decode_response(body: &[u8]) -> Result<IpcResponse, IpcError> {
             WireResponse::TurnCancelNotReady => IpcResponse::TurnCancelNotReady,
             WireResponse::MicPermission(m) => IpcResponse::MicPermission(mic_from_wire(m.state)),
             WireResponse::ListSubscribed => IpcResponse::ListSubscribed,
-            WireResponse::Conversations(l) => IpcResponse::Conversations(
-                l.conversations.into_iter().map(summary_from_wire).collect(),
-            ),
+            WireResponse::Conversations(l) => {
+                let mut list = ConversationList::default();
+                list.conversations = l.conversations.into_iter().map(summary_from_wire).collect();
+                list.state = match l.state {
+                    WireListState::Loading => ListState::Loading,
+                    WireListState::Failed => ListState::Failed,
+                    WireListState::Ready => ListState::Ready,
+                };
+                IpcResponse::Conversations(list)
+            }
             WireResponse::ConversationOpened => IpcResponse::ConversationOpened,
             WireResponse::Withdrawn => IpcResponse::Withdrawn,
             WireResponse::OlderPage(p) => IpcResponse::OlderPage(Box::new(older_from_wire(p))),
@@ -3164,7 +3186,7 @@ mod tests {
         ]
     }
 
-    fn list() -> Vec<ConversationSummary> {
+    fn list() -> ConversationList {
         let mut a = ConversationSummary::default();
         a.id = "0b9d".into();
         a.title = Some("La serie".into());
@@ -3174,7 +3196,14 @@ mod tests {
         let mut b = ConversationSummary::default();
         b.id = "c-2".into();
         b.private = true;
-        vec![a, b]
+        list_of(vec![a, b], ListState::Ready)
+    }
+
+    fn list_of(conversations: Vec<ConversationSummary>, state: ListState) -> ConversationList {
+        let mut l = ConversationList::default();
+        l.conversations = conversations;
+        l.state = state;
+        l
     }
 
     fn v15_requests() -> Vec<IpcRequest> {
@@ -3496,7 +3525,9 @@ mod tests {
             IpcResponse::TurnCancelNotReady,
             IpcResponse::ListSubscribed,
             IpcResponse::Conversations(list()),
-            IpcResponse::Conversations(Vec::new()),
+            IpcResponse::Conversations(list_of(Vec::new(), ListState::Loading)),
+            IpcResponse::Conversations(list_of(Vec::new(), ListState::Failed)),
+            IpcResponse::Conversations(list_of(Vec::new(), ListState::Ready)),
             IpcResponse::ConversationOpened,
             IpcResponse::Withdrawn,
             IpcResponse::NotifyDeviceSet,
@@ -3933,11 +3964,17 @@ mod tests {
                 c
             })
             .collect();
-        let body = encode_response(IpcResponse::Conversations(big.clone())).unwrap();
+        let body = encode_response(IpcResponse::Conversations(list_of(
+            big.clone(),
+            ListState::Failed,
+        )))
+        .unwrap();
         assert!(body.len() <= MAX_FRAME_BYTES, "{} B", body.len());
         let IpcResponse::Conversations(back) = decode_response(&body).unwrap() else {
             panic!()
         };
+        assert_eq!(back.state, ListState::Failed);
+        let back = back.conversations;
         assert!(!back.is_empty() && back.len() < 50);
         assert_eq!(back[..], big[..back.len()], "the newest kept, untouched");
     }
@@ -4079,9 +4116,9 @@ mod tests {
         assert!(!format!("{resp:?}").contains(secret));
         assert!(!format!("{:?}", conversation_to_wire(c)).contains(secret));
         let mut l = list();
-        l[0].title = Some(secret.into());
+        l.conversations[0].title = Some(secret.into());
         assert!(!format!("{:?}", IpcResponse::Conversations(l.clone())).contains(secret));
-        let w: Vec<WireSummary> = l.into_iter().map(summary_to_wire).collect();
+        let w: Vec<WireSummary> = l.conversations.into_iter().map(summary_to_wire).collect();
         assert!(!format!("{w:?}").contains(secret));
         let w: WireRequest = serde_json::from_slice(&encode_request(&r).unwrap()).unwrap();
         assert!(!format!("{w:?}").contains(secret));
@@ -4237,7 +4274,7 @@ mod tests {
             ),
             (
                 IpcResponse::Conversations(list()),
-                r#"{"type":"conversations","data":{"conversations":[{"id":"0b9d","title":"La serie","private":false,"last_turn_at":"2026-11-27T10:00:00Z","running":true,"group":"Casa / 2026"},{"id":"c-2","title":null,"private":true,"last_turn_at":null,"running":false,"group":null}]}}"#,
+                r#"{"type":"conversations","data":{"conversations":[{"id":"0b9d","title":"La serie","private":false,"last_turn_at":"2026-11-27T10:00:00Z","running":true,"group":"Casa / 2026"},{"id":"c-2","title":null,"private":true,"last_turn_at":null,"running":false,"group":null}],"state":"ready"}}"#,
             ),
             (
                 IpcResponse::TextRefused(TextRefusal::MissingScope),

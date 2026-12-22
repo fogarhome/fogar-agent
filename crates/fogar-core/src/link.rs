@@ -441,7 +441,20 @@ impl<C: Clock, H: GatewayHttp> LinkCtx<C, H> {
                     break;
                 }
                 Outcome::Revoked => {
-                    if !account::revoke_if_current(&*self.secrets, record) {
+                    let deleted = account::revoke_if_current(&*self.secrets, record);
+                    if deleted {
+                        self.view.send_modify(|v| {
+                            v.state = LinkState::NotPaired;
+                            v.gateway = None;
+                            // The status log names the revocation (as it did for WS 4010/4200).
+                            v.last_close = Some((401, CloseAction::Repair));
+                        });
+                    }
+                    // Now, not after the wait below: someone else may sign in during it. The
+                    // engine starts empty after this, so nothing is resumed either.
+                    last_id = None;
+                    signed_out_owed = !self.forward(&in_tx, Inbound::SignedOut, &egress).await;
+                    if !deleted {
                         // The store cannot be read or the delete failed: never retry a dead
                         // token.
                         if self.park(CloseAction::Repair, &egress).await {
@@ -453,12 +466,6 @@ impl<C: Clock, H: GatewayHttp> LinkCtx<C, H> {
                     // Signed out; never retry this token. Still through the backoff: a store
                     // whose delete silently fails must not turn a gateway that refuses every
                     // stream into back-to-back attempts (NET-4).
-                    self.view.send_modify(|v| {
-                        v.state = LinkState::NotPaired;
-                        v.gateway = None;
-                        // The status log names the revocation (as it did for WS 4010/4200).
-                        v.last_close = Some((401, CloseAction::Repair));
-                    });
                     let d = self.backoff(&mut attempt);
                     if self.wait(d, &egress).await {
                         continue;
@@ -1088,6 +1095,66 @@ mod tests {
         r.account.send_replace(());
         assert!(matches!(r.in_rx.recv().await, Some(Inbound::SignedOut)));
         assert!(matches!(r.in_rx.recv().await, Some(Inbound::Up { .. })));
+        stop(r).await;
+    }
+
+    /// Revoked: the engine forgets the account at once, not after the backoff, and never later
+    /// than the next account's `Up` when someone signs in during that wait.
+    #[tokio::test(start_paused = true)]
+    async fn a_revocation_signs_out_before_the_backoff_and_the_next_up() {
+        let store = Arc::new(paired_store("127.0.0.1:8004", "k"));
+        let mut r = start(8, 0, store.clone());
+        while !matches!(r.in_rx.recv().await, Some(Inbound::Up { .. })) {}
+        r.hub.revoke();
+        let revoked = |v: &LinkView| v.state == LinkState::NotPaired;
+        r.view_rx.wait_for(revoked).await.unwrap();
+        let at = tokio::time::Instant::now();
+        let b = AccountRecord::new(
+            GatewayAddr::parse("127.0.0.1:8004").unwrap(),
+            "dev-b".into(),
+            "k-b".to_owned().into(),
+        );
+        account::store_for_test(&*store, &b);
+        r.account.send_replace(());
+        loop {
+            match r.in_rx.recv().await {
+                Some(Inbound::SignedOut) => break,
+                Some(Inbound::Up { .. }) => panic!("B's link came up over A's conversation"),
+                Some(_) => {}
+                None => panic!("the link ended"),
+            }
+        }
+        assert_eq!(at.elapsed(), Duration::ZERO, "not after the backoff");
+        stop(r).await;
+    }
+
+    /// Revoked, but the store cannot delete the account: parked, and what it showed goes too.
+    #[tokio::test(start_paused = true)]
+    async fn a_revocation_that_cannot_delete_the_account_still_signs_out() {
+        struct Stuck(MemorySecretStore);
+        impl SecretStore for Stuck {
+            fn capabilities(&self) -> fogar_ports::secrets::SecretCaps {
+                self.0.capabilities()
+            }
+            fn get(&self, k: SecretKey) -> Result<Option<SecretString>, SecretError> {
+                self.0.get(k)
+            }
+            fn put(&self, k: SecretKey, v: SecretString) -> Result<(), SecretError> {
+                self.0.put(k, v)
+            }
+            fn delete(&self, _: SecretKey) -> Result<(), SecretError> {
+                Err(SecretError::Unavailable)
+            }
+        }
+        let store = Arc::new(Stuck(paired_store("127.0.0.1:8004", "k")));
+        let mut r = start(8, 0, store);
+        while !matches!(r.in_rx.recv().await, Some(Inbound::Up { .. })) {}
+        r.hub.revoke();
+        let got = tokio::time::timeout(Duration::from_secs(60), async {
+            while !matches!(r.in_rx.recv().await, Some(Inbound::SignedOut)) {}
+        })
+        .await;
+        assert!(got.is_ok(), "A's conversation stays in the engine");
         stop(r).await;
     }
 

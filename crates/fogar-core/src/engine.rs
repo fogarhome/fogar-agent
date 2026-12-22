@@ -85,9 +85,9 @@ use fogar_ports::{
     gateway_http::{GatewayHttp, HttpCall, HttpError, HttpReply, PathId},
     ipc::{
         AccountInfo, ActionRefusal, ApprovalDecision, ApprovalOutcome, ApprovalsView, CaptureMode,
-        CaptureRefusal, CaptureThen, ConversationSummary, ConversationView, ListenState,
-        ListenView, Notice, OlderPage, SYSTEM_STATE_EVERY, SYSTEM_STATE_TOO_LARGE_EVERY,
-        ServiceState, SystemStateError, SystemStateUpdate, TextRefusal, UserActivity,
+        CaptureRefusal, CaptureThen, ConversationList, ConversationView, ListenState, ListenView,
+        Notice, OlderPage, SYSTEM_STATE_EVERY, SYSTEM_STATE_TOO_LARGE_EVERY, ServiceState,
+        SystemStateError, SystemStateUpdate, TextRefusal, UserActivity,
     },
 };
 use fogar_proto::{
@@ -317,7 +317,7 @@ pub(crate) struct Engine<C, H, L> {
     pub(crate) conv: watch::Sender<ConversationView>,
     pub(crate) chat: watch::Sender<Chat>,
     /// The list as the UI draws it (its own watch: a token never wakes a list subscriber).
-    pub(crate) list: watch::Sender<Vec<ConversationSummary>>,
+    pub(crate) list: watch::Sender<ConversationList>,
     /// The group catalogue (IPC v15); `None` = this gateway has no groups, or not known yet.
     pub(crate) groups: watch::Sender<Option<fogar_ports::ipc::GroupNames>>,
     /// This Mac is the notification device: the link opens `/events?audio=1`. Push audio is
@@ -510,6 +510,8 @@ struct State {
     list_in_flight: bool,
     list_again: bool,
     list_at: Option<Mono>,
+    /// The last list asked for has not come (it failed, or there was no link to ask through).
+    list_missing: bool,
     /// One `/auth/me` at a time (`queues`); one asked meanwhile runs after it.
     me_in_flight: bool,
     me_again: bool,
@@ -657,6 +659,7 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
             list_in_flight: false,
             list_again: false,
             list_at: None,
+            list_missing: false,
             me_in_flight: false,
             me_again: false,
             agents_in_flight: false,
@@ -1272,6 +1275,7 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
         }
         Stats::inc(&self.stats.list_refreshes);
         st.list_in_flight = self.call(st, Job::List, HttpCall::ListConversations, None);
+        st.list_missing |= !st.list_in_flight;
     }
 
     /// `GET /conversations/groups`; folded like the list.
@@ -2267,6 +2271,7 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
                     st.appr_retry = Retry::Unused;
                     st.appr_unsupported = false;
                     st.list_in_flight = false;
+                    st.list_missing = false;
                     st.groups_in_flight = false;
                     st.groups_again = false;
                     st.groups_retry = Retry::Unused;
@@ -2303,6 +2308,7 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
                 } else {
                     // A resumed stream replays what was missed, but OpenClaw may drop a groups
                     // change (§14): both lists are read again on every reconnect.
+                    st.list_missing = false;
                     self.refresh_list(st);
                 }
                 self.refresh_groups(st);
@@ -2597,7 +2603,23 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
             Job::List => {
                 st.list_in_flight = false;
                 if let Some(list) = reply.as_ref().and_then(decode::<Vec<Conversation>>) {
+                    st.list_missing = false;
                     self.store(|c| ((), c.set_list(&list)));
+                } else {
+                    self.store(|c| ((), c.list_failed()));
+                    // The person's conversations are not there: asked again until the list
+                    // comes, slower after the first retry (or at once if it came but cannot be
+                    // read). Offline, the next `Up` asks. Too large stays too large.
+                    let after = if st.list_missing || ok {
+                        UNKNOWN_REFRESH_EVERY
+                    } else {
+                        FETCH_RETRY_AFTER
+                    };
+                    // A refusal stays one too.
+                    st.list_missing = !too_large && (ok || class == HttpClass::Retry);
+                    if st.online && st.list_missing {
+                        st.list_at = Some(self.clock.now().saturating_add(after));
+                    }
                 }
                 if std::mem::take(&mut st.list_again) {
                     self.refresh_list(st);
@@ -2751,6 +2773,8 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
                         let fx = self.store(|c| (c.created(&conv), true));
                         st.new_agent = None;
                         st.open_seq += 1;
+                        // A list on its way may be from before it, and would take it out.
+                        st.list_again |= st.list_in_flight;
                         self.effect(st, fx);
                     }
                     None => {

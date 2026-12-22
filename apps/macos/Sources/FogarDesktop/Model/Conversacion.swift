@@ -20,6 +20,15 @@ enum EstadoMicro: Equatable {
     case desconocido
 }
 
+/// What the conversation list says besides its rows. One sentence each in `Textos`.
+enum AvisoLista: Equatable {
+    case ninguna
+    case cargando
+    case fallida
+    case sinAgente
+    case sinGateway
+}
+
 /// The take as this app drives it. The agent's `activity` is the truth about the microphone; this
 /// only remembers what the person asked for.
 enum Toma: Equatable {
@@ -78,6 +87,9 @@ final class Conversacion {
     let link: ConversationLink
     /// The text box.
     var texto = ""
+    /// Bumped when the account changes: the box is a new field, or ⌘Z would bring back the text of
+    /// the person before.
+    private(set) var cuenta = 0
     private(set) var toma: Toma = .ninguna
     /// The take the agent works on is this chat's, not a dictation for another app.
     @ObservationIgnored private var tomaPropia = false
@@ -95,6 +107,9 @@ final class Conversacion {
     @ObservationIgnored private var ultimoBorrador: String?
     /// Bumped when the draft lands in the box (the view focuses the field).
     private(set) var borradorNuevo = 0
+    /// The conversation asked to open, until the agent shows it or says no: the list keeps it
+    /// selected meanwhile (a later request replaces it, so fast arrows never jump back).
+    private(set) var abriendo: String?
     /// The open conversation's older entries this app already showed, oldest first: the pages of
     /// older history loaded and what the agent's bounded view left out since. Memory only.
     private(set) var anteriores: [WireEntry] = []
@@ -148,6 +163,19 @@ final class Conversacion {
             case .message(let m): m.state == .pending
             }
         }
+    }
+
+    func avisoLista(listo: Bool) -> AvisoLista? {
+        Self.avisoLista(vivo: vivo, listo: listo, estado: link.estadoLista, vacia: lista.isEmpty)
+    }
+
+    /// `listo`: the agent's status says the link to the gateway is ready (without it the list
+    /// cannot come, and «loading» would never end).
+    static func avisoLista(vivo: Bool, listo: Bool, estado: WireListState, vacia: Bool) -> AvisoLista? {
+        guard vivo else { return vacia ? .sinAgente : nil }
+        if estado == .ready { return vacia ? .ninguna : nil }
+        guard listo else { return vacia ? .sinGateway : nil }
+        return estado == .failed ? .fallida : .cargando
     }
 
     func estadoMicro(listo: Bool) -> EstadoMicro {
@@ -228,6 +256,7 @@ final class Conversacion {
 
     /// Called before `link.vista` moves on to `v` (so `vista` is still the previous view).
     private func actualizar(_ v: WireConversation) {
+        if v.id == abriendo { abriendo = nil }
         var releida = false
         if let antes = vista, antes.id == v.id, v.id != nil, !Self.releida(v.entries, anteriores: anteriores),
            let caidas = Self.caidas(antes: antes.entries, ahora: v.entries) {
@@ -280,9 +309,13 @@ final class Conversacion {
     /// Signed out, or another account: the text of whoever was here goes. `ultimoBorrador` stays:
     /// a late view still carrying their draft must not copy it again.
     func olvidarCuenta() {
+        cuenta += 1
         texto = ""
+        abriendo = nil
         reenvios = [:]
         aviso = nil
+        link.olvidarCuenta()
+        empezarAnteriores()
     }
 
     // MARK: Older entries
@@ -478,7 +511,7 @@ final class Conversacion {
             case .nada: reenvios[id] = nil
             case .enviar:
                 reenvios[id] = nil
-                lanzar { [weak self] in await self?.reenviar(r) }
+                lanzar { [weak self, cuenta] in await self?.reenviar(r, de: cuenta) }
             case .caja:
                 reenvios[id] = nil
                 aCaja(r.texto)
@@ -503,8 +536,9 @@ final class Conversacion {
     }
 
     /// `send_text` names no conversation and this runs in its own task: only while the one it
-    /// came from is still open, else it goes to the box.
-    private func reenviar(_ r: Reenvio) async {
+    /// came from is still open, else it goes to the box. Never to the box of the next account.
+    private func reenviar(_ r: Reenvio, de quien: Int) async {
+        guard cuenta == quien else { return }
         let t = r.texto
         guard Self.reenviable(r, vivo: vivo, abierta: vista?.id) else {
             aCaja(t)
@@ -514,13 +548,16 @@ final class Conversacion {
         envios += 1
         defer { envios -= 1 }
         do {
-            switch try await link.pedir(.sendText(WireSendText(text: t, interrupt: true))) {
+            let r = try await link.pedir(.sendText(WireSendText(text: t, interrupt: true)))
+            guard cuenta == quien else { return }
+            switch r {
             case .textAccepted: return
             case .textRefused(let x): aviso = Textos.rechazoTexto(x.reason)
             case .refused(let x): aviso = Textos.rechazo(x.reason)
             default: aviso = Textos.fallo(CommandError.unexpected)
             }
         } catch {
+            guard cuenta == quien else { return }
             aviso = Textos.fallo(error)
         }
         // Withdrawn and not sent: never lost, it waits in the box.
@@ -662,9 +699,15 @@ final class Conversacion {
 
     /// Show conversation `id` (from the list); its history arrives in the next views.
     func abrir(_ id: String) async {
-        guard vivo, vista?.id != id else { return }
+        guard vivo, vista?.id != id else {
+            // Back on the open one (or offline): nothing pending to show.
+            abriendo = nil
+            return
+        }
         aviso = nil
-        await pedirSimple(.openConversation(WireOpen(id: id)))
+        abriendo = id
+        let ok = await pedirSimple(.openConversation(WireOpen(id: id)))
+        if !ok, abriendo == id { abriendo = nil }
     }
 
     /// «Nueva»: nothing open; the next text starts a conversation, with `agente` (one of
@@ -677,10 +720,11 @@ final class Conversacion {
     }
 
     /// A request answered `conversation_opened`; anything else is said in the line.
-    private func pedirSimple(_ r: WireRequest) async {
+    @discardableResult
+    private func pedirSimple(_ r: WireRequest) async -> Bool {
         do {
             switch try await link.pedir(r) {
-            case .conversationOpened: break
+            case .conversationOpened: return true
             case .actionRefused(let x): aviso = Textos.rechazoAccion(x.reason)
             case .refused(let x): aviso = Textos.rechazo(x.reason)
             default: aviso = Textos.fallo(CommandError.unexpected)
@@ -688,6 +732,7 @@ final class Conversacion {
         } catch {
             aviso = Textos.fallo(error)
         }
+        return false
     }
 
     // MARK: Text

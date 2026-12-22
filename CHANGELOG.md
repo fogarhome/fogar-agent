@@ -1,5 +1,33 @@
 # Changelog
 
+## [1.17.0](https://github.com/fogarhome/fogar-agent/compare/v1.16.1...v1.17.0) (2026-12-22)
+
+### Features
+
+* **app:** el chat ocupa el ancho de la ventana ([2a57aef](https://github.com/fogarhome/fogar-agent/commit/2a57aefd36abd58cb2d426a69f1b008f866f1c26))
+* **app:** el chat ocupa el ancho de la ventana ([#118](https://github.com/fogarhome/fogar-agent/issues/118)) ([ce42f49](https://github.com/fogarhome/fogar-agent/commit/ce42f4972e1409ec022290b8ad0719c0b45d23bd)), references [#116](https://github.com/fogarhome/fogar-agent/issues/116)
+
+## [1.16.1](https://github.com/fogarhome/fogar-agent/compare/v1.16.0...v1.16.1) (2026-12-22)
+
+### Bug Fixes
+
+* **app:** nada de la cuenta anterior queda a la vista ([df364b6](https://github.com/fogarhome/fogar-agent/commit/df364b6d3358bb455464ffdebc481f3adafce714))
+* **core:** la lista de chats se vuelve a pedir si falla ([ac0c8e5](https://github.com/fogarhome/fogar-agent/commit/ac0c8e55692b11ead9a426ee9a67f4c0ce6e1983))
+* **core:** una revocación olvida la cuenta en el acto ([f36763c](https://github.com/fogarhome/fogar-agent/commit/f36763c8854cf26a6b83290c386fac7ced7cca60))
+* nada de la cuenta anterior queda a la vista, y los chats vuelven ([#109](https://github.com/fogarhome/fogar-agent/issues/109)) ([70a3361](https://github.com/fogarhome/fogar-agent/commit/70a3361d19e88c26ccec2c8d7bc54b8a99fae926)), references [#111](https://github.com/fogarhome/fogar-agent/issues/111) [#110](https://github.com/fogarhome/fogar-agent/issues/110) [#111](https://github.com/fogarhome/fogar-agent/issues/111) [#110](https://github.com/fogarhome/fogar-agent/issues/110) [#111](https://github.com/fogarhome/fogar-agent/issues/111) [#107](https://github.com/fogarhome/fogar-agent/issues/107) [#115](https://github.com/fogarhome/fogar-agent/issues/115)
+* una lista rechazada no se repite al reanudar; sin aviso de la cuenta anterior ([92a29eb](https://github.com/fogarhome/fogar-agent/commit/92a29eb12e798141567ca3ce48b10520ac20b8b2))
+
+## [1.16.0](https://github.com/fogarhome/fogar-agent/compare/v1.15.0...v1.16.0) (2026-12-22)
+
+### Features
+
+* **app:** listas nativas de la barra lateral con el acento de Fogar (PR B2 del plan de UX) ([b4d3e3e](https://github.com/fogarhome/fogar-agent/commit/b4d3e3e3df20667f29d7ca29a70d6424cdb59930))
+* **app:** listas nativas de la barra lateral con el acento de Fogar (PR B2 del plan de UX) ([#116](https://github.com/fogarhome/fogar-agent/issues/116)) ([472d8f4](https://github.com/fogarhome/fogar-agent/commit/472d8f4ae1da737e5d965369c0704c03fda495c7)), references [#111](https://github.com/fogarhome/fogar-agent/issues/111) [#111](https://github.com/fogarhome/fogar-agent/issues/111) [#103](https://github.com/fogarhome/fogar-agent/issues/103) [#105](https://github.com/fogarhome/fogar-agent/issues/105) [#111](https://github.com/fogarhome/fogar-agent/issues/111) [#5E6A70](https://github.com/fogarhome/fogar-agent/issues/5E6A70) [#4E5961](https://github.com/fogarhome/fogar-agent/issues/4E5961) [#66737A](https://github.com/fogarhome/fogar-agent/issues/66737A) [#353F43](https://github.com/fogarhome/fogar-agent/issues/353F43) [#111](https://github.com/fogarhome/fogar-agent/issues/111)
+
+### Bug Fixes
+
+* **app:** revisión de la PR B2 ([5e002c5](https://github.com/fogarhome/fogar-agent/commit/5e002c5f007c5ae6316d741f4be5e2a4a4609ccc))
+
 ## [1.15.0](https://github.com/fogarhome/fogar-agent/compare/v1.14.0...v1.15.0) (2026-12-22)
 
 ### Features

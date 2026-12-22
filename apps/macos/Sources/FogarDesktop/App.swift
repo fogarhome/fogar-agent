@@ -29,7 +29,11 @@ struct FogarDesktopApp: App {
         let c = ConversationLink()
         c.start()
         let conv = Conversacion(link: c)
-        l.alCambiarCuenta = { [weak conv] in conv?.olvidarCuenta() }
+        let voc = Vocabulario(link: c)
+        l.alCambiarCuenta = { [weak conv, weak voc] in
+            conv?.olvidarCuenta()
+            voc?.olvidarCuenta()
+        }
         // ⌘. (and Esc / Return in a take) handled by the app itself, not by a button (#33).
         conv.escucharTeclado()
         // Started here, not from a view: a hidden menu bar item must not leave the key deaf.
@@ -37,7 +41,7 @@ struct FogarDesktopApp: App {
         d.arrancar()
         _dictado = State(initialValue: d)
         _conversacion = State(initialValue: conv)
-        _vocabulario = State(initialValue: Vocabulario(link: c))
+        _vocabulario = State(initialValue: voc)
         _bandeja = State(initialValue: Bandeja(link: c))
     }
 
@@ -137,9 +141,13 @@ final class Navegacion {
     /// its notice of how it went), then clears this. Not restored at launch.
     var pedirCierre = false
 
-    /// The learned notice's link: Ajustes scrolls to «Mi vocabulario», then clears this. Not restored
+    /// The learned notice's link: Ajustes opens «Mi vocabulario», then clears this. Not restored
     /// at launch.
     var verVocabulario = false
+
+    /// «Ir a Ajustes» from a sentence about the account: Ajustes opens Cuenta (without asking to
+    /// sign out), then clears this.
+    var verCuenta = false
 
     init() {
         seccion = UserDefaults.standard.string(forKey: "seccion").flatMap(Seccion.init(rawValue:)) ?? .estado

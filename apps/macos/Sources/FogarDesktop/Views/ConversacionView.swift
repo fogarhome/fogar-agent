@@ -19,7 +19,9 @@ struct ConversacionView: View {
     var body: some View {
         HStack(spacing: 0) {
             ListaConversaciones()
-                .frame(width: 260)
+                .id(conv.cuenta) // another account: no group name half typed
+                // 280: the header holds the title, «Nueva», ⌄ and «Nuevo grupo» (IPC v15).
+                .frame(width: 280)
             Rectangle().fill(Color.veta).frame(width: 1).ignoresSafeArea()
             centro
         }
@@ -161,7 +163,7 @@ private struct Hilo: View {
                 .padding(.horizontal, 32)
                 .padding(.top, 28)
                 .padding(.bottom, 12)
-                .frame(maxWidth: 760)
+                // The thread fills the window (Sito, 2026-12-22): no fixed column, only the margins.
                 .frame(maxWidth: .infinity)
                 .animation(reduce ? .easeOut(duration: Medida.rapido) : .spring(response: 0.45, dampingFraction: 0.86),
                            value: visibles.count)
@@ -271,7 +273,7 @@ private struct MensajeVista: View {
                 }
             }
         }
-        .frame(maxWidth: 560, alignment: .trailing)
+        .frame(maxWidth: Medida.burbuja, alignment: .trailing)
         .frame(maxWidth: .infinity, alignment: .trailing)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(Textos.autorMensaje(mensaje)): \(mensaje.text)" + (nota.map { ". \($0)" } ?? ""))
@@ -418,8 +420,9 @@ private struct TurnoVista: View {
                         .foregroundStyle(Color.hueso)
                         .lineSpacing(6)
                         .textSelection(.enabled)
-                        // About 72 characters a line (WCAG 1.4.8 asks for at most 80).
-                        .frame(maxWidth: 640, alignment: .leading)
+                        // Grows with the window up to ~105 characters a line: past that, the eye
+                        // loses the next line (WCAG 1.4.8 AAA asks for 80; Sito prefers less margin).
+                        .frame(maxWidth: Medida.prosa, alignment: .leading)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .contentTransition(.opacity)
                         .animation(.easeOut(duration: Medida.base), value: terminado)
@@ -621,7 +624,6 @@ private struct Composicion: View {
                 Text(Textos.micro(micro)).meta().padding(.horizontal, 6)
             }
         }
-        .frame(maxWidth: 760)
         .frame(maxWidth: .infinity)
         .animation(reduce ? nil : .easeOut(duration: Medida.base), value: lineaArriba?.texto)
         .animation(reduce ? nil : .easeOut(duration: Medida.base),
@@ -679,6 +681,7 @@ private struct CampoTexto: View {
             .padding(.horizontal, 6)
             .padding(.vertical, 7)
             .focused(cajaEnfocada)
+            .id(conv.cuenta)
             .onSubmit { conv.enviarAhora() }
             .accessibilityLabel("Mensaje para Fogar")
             .accessibilityHint("Intro envía. Opción e Intro añade una línea.")
