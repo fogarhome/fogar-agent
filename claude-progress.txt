@@ -710,3 +710,11 @@ ws:// LAN + wss:// rustls, macOS UDS IPC with peer check, SwiftUI menu-bar app i
   take the new conversation out).
 - App: the list says loading, could not load, no gateway or none. v15 is the groups' (PR #111).
 - Verified / NOT verified: see features.json conversation-list-state.
+
+## 2026-12-22 · Dictation: two taps, the words shown, no glued sentences (app only)
+- Fn twice = hands free, one more tap ends it (`TeclaSuelta`); holding Fn is as before, 50 ms later.
+- No text field known to listen: pasted and copied anyway, and the panel shows the words.
+- `Pegado.pideEspacio`: a space before a dictation that follows text. The app's own Cmd-V counts in
+  the hardware key counter too (measured), so it is discounted.
+- `EstadosGithubTests` failed half the time (a Set's order): main's CI was red for it. Test only.
+- Verified / NOT verified: see features.json s10-dictation-two-taps.

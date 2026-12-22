@@ -75,7 +75,7 @@ private struct DictadoBloque: View {
                 }
             }
             if dictado.encendido {
-                Grupo(titulo: "Atajos", pie: "Quita el atajo de la forma que no uses. Esc cancela el dictado. Ninguno dura más de 5 minutos.") {
+                Grupo(titulo: "Atajos", pie: "Una tecla sola, como 🌐 fn, también vale con dos toques: púlsala dos veces al elegir el atajo. Quita el atajo de la forma que no uses. Esc cancela el dictado. Ninguno dura más de 5 minutos.") {
                     ForEach(ModoDictado.allCases, id: \.self) { m in
                         if m != ModoDictado.allCases.first { Separador() }
                         FilaAtajoTeclas(modo: m)
@@ -172,7 +172,7 @@ private struct Teclas: View {
 
     var body: some View {
         HStack(spacing: 4) {
-            ForEach(teclas, id: \.self) { t in
+            ForEach(Array(teclas.enumerated()), id: \.offset) { _, t in
                 HStack(spacing: 5) {
                     if t.hasPrefix("🌐") {
                         Image(systemName: "globe").font(.system(size: 12))
@@ -195,6 +195,7 @@ private struct Teclas: View {
 extension AtajoDictado {
     /// `nombre`, key by key: a lone key's name («⌘ derecho») is one key.
     var teclas: [String] {
-        nombre.split(separator: " ", maxSplits: modificadoras.nonzeroBitCount).map(String.init)
+        doble == true ? [deUnToque.nombre, deUnToque.nombre]
+            : nombre.split(separator: " ", maxSplits: modificadoras.nonzeroBitCount).map(String.init)
     }
 }
