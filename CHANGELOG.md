@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.21.1](https://github.com/fogarhome/fogar-agent/compare/v1.21.0...v1.21.1) (2026-12-22)
+
+### Bug Fixes
+
+* **core:** el enlace reintenta al rotar en vez de cortarse ([#123](https://github.com/fogarhome/fogar-agent/issues/123)) ([4dd050e](https://github.com/fogarhome/fogar-agent/commit/4dd050e89be8323a34c16b7deefa6cd325d4a2cb)), references [#121](https://github.com/fogarhome/fogar-agent/issues/121) [#122](https://github.com/fogarhome/fogar-agent/issues/122)
+* **core:** una rotación que no conecta a la primera se reintenta ([3b84c6d](https://github.com/fogarhome/fogar-agent/commit/3b84c6dd0a091c9ccb437c32ee024b2003aef167))
+* **host:** 1 s por dirección solo si queda otra; los reintentos se cuentan ([538a55c](https://github.com/fogarhome/fogar-agent/commit/538a55c2105926dea986b7dfe812c3f77cd10ac6))
+
 ## [1.21.0](https://github.com/fogarhome/fogar-agent/compare/v1.20.0...v1.21.0) (2026-12-22)
 
 ### Features
