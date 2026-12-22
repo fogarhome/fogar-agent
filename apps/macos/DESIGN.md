@@ -144,8 +144,11 @@ Three kinds, one look each:
 These values are bets [Oficio]:
 
 - **Rhythm.** A reply sits 14 pt under its question. The next question opens 36 pt below.
-- **Measure.** Prose is at most 640 pt wide, about 72 characters per line. WCAG 1.4.8 AAA asks for
-  no more than 80.
+- **Width.** The thread and the box fill the window, with 32 pt margins: no fixed column, so a
+  wider window shows more (Sito, 2026-12-22).
+- **Measure.** Fogar's prose grows with the window up to 880 pt, about 105 characters a line; the
+  person's bubble up to 680 pt. WCAG 1.4.8 AAA asks for no more than 80; we trade some of that for
+  less empty margin, and stop where the eye starts losing the next line.
 - **Body.** 16 pt Figtree with line spacing 6.
 
 ## Ajustes (`Theme/Ajustes.swift`)
