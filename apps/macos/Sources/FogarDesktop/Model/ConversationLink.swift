@@ -26,7 +26,7 @@ enum EnlaceConversacion: Equatable {
 /// wait on a gateway call in the agent.)
 ///
 /// No request ids on the wire: the agent answers a connection's requests in order, and the only
-/// frames it sends unasked here are `conversation` and `conversations`. So every other frame
+/// frames it sends unasked here are `conversation`, `conversations` and `conversation_groups`. So every other frame
 /// answers the oldest request still waiting. A request that gets no answer in time (counted from when its frame was written)
 /// closes the connection (the order could no longer be trusted) and every waiting request fails;
 /// the loop reconnects.
@@ -41,6 +41,9 @@ final class ConversationLink {
     private(set) var vista: WireConversation?
     /// The conversations, newest first, as the agent last pushed them (kept like `vista`).
     private(set) var lista: [WireSummary] = []
+    /// The group catalogue in OpenClaw's order (IPC v15), kept like `lista`; `nil` = this gateway
+    /// has no groups (or the agent does not know yet): the list shows none.
+    private(set) var grupos: [String]?
     /// The home's state (IPC v9, administrators, while `vigilarCasa(true)` holds on this
     /// connection): the last read that parsed, and what went wrong with the latest one. An
     /// unparsable body counts as `unavailable`; `forbidden` (the agent stopped the watch) drops it.
@@ -164,6 +167,8 @@ final class ConversationLink {
             vista = v
         case .conversations(let l):
             lista = l.conversations
+        case .conversationGroups(let g):
+            grupos = g.groups
         case .approvals(let a):
             permisos = a
         case .systemState(let s):
@@ -178,7 +183,7 @@ final class ConversationLink {
         case .event, .status, .subscribed, .conversationSubscribed, .listSubscribed:
             break // nothing asked for these on this connection
         case .captureLevel, .dictated:
-            break // pushes of a take (v14), never the answer to a request; the panel will use them
+            break // pushes of a take (v14), never the answer to a request; `TomaSistema` has its own connection
         default:
             // The answer to the oldest request waiting. An answer nobody waits for (one that came
             // after its request timed out cannot: that closes the connection) is ignored.
@@ -211,7 +216,7 @@ final class ConversationLink {
     }
 
     /// `hello`, then the process that answered is checked again before anything else is sent.
-    nonisolated private static func saludar(_ c: FramedConnection, _ v: VerificacionPar) async throws {
+    nonisolated static func saludar(_ c: FramedConnection, _ v: VerificacionPar) async throws {
         try await c.send(WireCodec.encode(WireRequest.hello(WireHello(version: ipcVersion))))
         let respuesta = try WireCodec.decodeResponse(await c.receive())
         try await c.reverificar(v)
@@ -319,7 +324,7 @@ final class ConversationLink {
             return try await withDeadline(plazo) {
                 while true {
                     switch try WireCodec.decodeResponseTolerante(await c.receive()) {
-                    case .event, .status, .conversation, .conversations, .systemState, .approvals, .captureLevel, .dictated: continue // never the answer
+                    case .event, .status, .conversation, .conversations, .conversationGroups, .systemState, .approvals, .captureLevel, .dictated: continue // never the answer
                     case let answer: return answer
                     }
                 }

@@ -48,6 +48,8 @@ public struct ConversacionSimulada: Sendable {
     public var sinMicro = false
     /// The connection that owns the open take (it ends with `discard` if that connection goes).
     public private(set) var tomaDe: Int?
+    /// The open take is a dictation for another app: none of its words reach the shared view.
+    private var deSistema = false
     /// The agents a new conversation may use (`/conversations/agents`) and the default one.
     public var agentes = ["main", "cocina"]
     public var agentePorDefecto: String? = "main"
@@ -73,6 +75,10 @@ public struct ConversacionSimulada: Sendable {
     public var vocabularioRechaza: WireVocabularyFailure?
     private var siguienteFila = 1
     private var secuenciaAprendido = 0
+    /// OpenClaw's group catalogue (v15), in its order; `nil` = a gateway before groups.
+    public var grupos: [String]? = []
+    /// Renaming and deleting a group need an administrator (the gateway's `manage`).
+    public var admin = true
 
     public init(mic: WireMic = .notDetermined, transcriber: WireService = .up, tts: WireService = .up, listo: Bool = true,
                 ejemplos: Bool = false) {
@@ -93,6 +99,9 @@ public struct ConversacionSimulada: Sendable {
             }
             crear("conv-serie", titulo: "La serie de esta noche", privada: false, cuando: "2026-11-27T09:40:00Z")
             hilos["conv-serie"] = Self.pasado("Pon la serie en el salón", "Puesta en la tele del salón.", "serie", 1)
+            // Groups (v15): one with a conversation, one empty; the rest go «Sin grupo».
+            grupos = ["Casa", "Trabajo"]
+            _ = moverAGrupo("conv-compra", "Casa")
         }
     }
 
@@ -121,7 +130,7 @@ public struct ConversacionSimulada: Sendable {
     public var entries: [WireEntry] { abierta.flatMap { hilos[$0] } ?? [] }
 
     public var vista: WireConversation {
-        WireConversation(id: abierta, activity: activity, live: live, draft: draft, entries: entries, mic: mic,
+        WireConversation(id: abierta, activity: activity, live: deSistema ? "" : live, draft: draft, entries: entries, mic: mic,
                          transcriber: transcriber, notice: notice, read_only: soloLectura,
                          agents: agentes, default_agent: agentePorDefecto, notify_device: listo ? avisosAqui : nil,
                          has_older: abierta.map { !(antiguos[$0] ?? []).isEmpty } ?? false,
@@ -195,10 +204,10 @@ public struct ConversacionSimulada: Sendable {
     /// `capture_start` from connection `conexion` (subscribed or not): the single consent point.
     /// Dictation is off until PR 5: no gateway transcriber is ever `up`, so a ready Mac is refused
     /// `no_transcriber` (`--transcriber up` lets the take's look be developed).
-    public mutating func empezarToma(conexion: Int, suscrita: Bool) -> WireResponse {
+    public mutating func empezarToma(conexion: Int, suscrita: Bool, sistema: Bool = false) -> WireResponse {
         let motivo: WireCaptureRefusal? =
             if !suscrita { .notSubscribed }
-            else if tomaDe != nil || activity == .recording { .busy }
+            else if tomaDe != nil || activity == .recording || activity == .transcribing { .busy }
             else if mic == .notDetermined { .permissionNotDetermined }
             else if mic == .denied || mic == .restricted { .permissionDenied }
             else if sinMicro { .noMicrophone }
@@ -207,6 +216,7 @@ public struct ConversacionSimulada: Sendable {
             else { nil }
         if let motivo { return .captureRefused(WireCaptureRefused(reason: motivo)) }
         tomaDe = conexion
+        deSistema = sistema
         escucha = nil // starting to dictate stops a reply's voice
         escuchaDe = nil
         activity = .recording
@@ -222,7 +232,8 @@ public struct ConversacionSimulada: Sendable {
     }
 
     /// `capture_end` from connection `conexion`: only the take's owner ends it; idempotent.
-    /// Returns the transcript to send when `then` is `send`.
+    /// Returns the transcript to send when `then` is `send`, or to hand over (it may be empty)
+    /// when it is `deliver`: the activity is `transcribing` until `entregada`.
     public mutating func terminarToma(_ then: WireThen, conexion: Int) -> (respuesta: WireResponse, enviar: String?) {
         guard tomaDe == conexion else { return (.captureEnded, nil) }
         return terminarToma(then)
@@ -236,15 +247,22 @@ public struct ConversacionSimulada: Sendable {
         live = ""
         activity = .idle
         switch then {
-        // Like the agent's v11 contract step: `deliver` has no engine yet, so it is discarded.
-        case .discard, .deliver:
+        case .discard:
             return (.captureEnded, nil)
+        case .deliver:
+            activity = .transcribing
+            return (.captureEnded, texto)
         case .review:
             draft = texto.isEmpty ? nil : texto
             return (.captureEnded, nil)
         case .send:
             return (.captureEnded, texto.isEmpty ? nil : texto)
         }
+    }
+
+    /// The dictation's text went to its owner.
+    public mutating func entregada() {
+        if activity == .transcribing { activity = .idle }
     }
 
     /// The agent cut the take on its own (silence or safety limit): to review, never sent.
@@ -510,10 +528,73 @@ public struct ConversacionSimulada: Sendable {
         return m.text
     }
 
+    // MARK: Groups (v15): the gateway's answers, without OpenClaw.
+
+    private func nombreValido(_ n: String) -> String? {
+        let t = n.trimmingCharacters(in: .whitespacesAndNewlines)
+        return t.isEmpty || t.utf8.count > 128 ? nil : t
+    }
+
+    private static func no(_ f: WireGroupFailure) -> WireResponse { .groupRefused(WireGroupRefused(reason: f)) }
+
+    private mutating func agrupar(_ cambio: (String?) -> String?) {
+        lista = lista.map {
+            WireSummary(id: $0.id, title: $0.title, private: $0.private, last_turn_at: $0.last_turn_at,
+                        running: $0.running, group: cambio($0.group))
+        }
+    }
+
+    /// `create_group`: an existing one is no error; 100 at most.
+    public mutating func crearGrupo(_ nombre: String) -> WireResponse {
+        guard listo, grupos != nil else { return Self.no(.notReady) }
+        guard let n = nombreValido(nombre) else { return Self.no(.invalid) }
+        if grupos?.contains(n) == false {
+            guard (grupos?.count ?? 0) < 100 else { return Self.no(.tooMany) }
+            grupos?.append(n)
+        }
+        return .groupDone
+    }
+
+    /// `move_to_group`: before its first message a conversation has no OpenClaw session (502).
+    public mutating func moverAGrupo(_ id: String, _ grupo: String?) -> WireResponse {
+        guard listo, grupos != nil else { return Self.no(.notReady) }
+        guard let c = lista.first(where: { $0.id == id }) else { return Self.no(.notFound) }
+        guard c.last_turn_at != nil else { return Self.no(.unavailable) }
+        var g: String?
+        if let grupo {
+            guard let n = nombreValido(grupo) else { return Self.no(.invalid) }
+            if grupos?.contains(n) == false { grupos?.append(n) }
+            g = n
+        }
+        lista = lista.map { $0.id == id ? WireSummary(id: $0.id, title: $0.title, private: $0.private,
+                                                       last_turn_at: $0.last_turn_at, running: $0.running, group: g) : $0 }
+        return .groupDone
+    }
+
+    public mutating func renombrarGrupo(_ nombre: String, a nuevo: String) -> WireResponse {
+        guard listo, grupos != nil else { return Self.no(.notReady) }
+        guard admin else { return Self.no(.forbidden) }
+        guard let n = nombreValido(nuevo) else { return Self.no(.invalid) }
+        guard let i = grupos?.firstIndex(of: nombre) else { return Self.no(.notFound) }
+        if n != nombre, grupos?.contains(n) == true { return Self.no(.exists) }
+        grupos?[i] = n
+        agrupar { $0 == nombre ? n : $0 }
+        return .groupDone
+    }
+
+    public mutating func borrarGrupo(_ nombre: String) -> WireResponse {
+        guard listo, grupos != nil else { return Self.no(.notReady) }
+        guard admin else { return Self.no(.forbidden) }
+        guard let i = grupos?.firstIndex(of: nombre) else { return Self.no(.notFound) }
+        grupos?.remove(at: i)
+        agrupar { $0 == nombre ? nil : $0 }
+        return .groupDone
+    }
+
     // MARK: Helpers
 
     private mutating func crear(_ id: String, titulo: String?, privada: Bool, cuando: String?) {
-        lista.insert(WireSummary(id: id, title: titulo, private: privada, last_turn_at: cuando, running: false), at: 0)
+        lista.insert(WireSummary(id: id, title: titulo, private: privada, last_turn_at: cuando, running: false, group: nil), at: 0)
         if lista.count > LimitesConversacion.listaMax { lista.removeLast() }
         hilos[id] = hilos[id] ?? []
     }
@@ -522,7 +603,8 @@ public struct ConversacionSimulada: Sendable {
         guard let i = lista.firstIndex(where: { $0.id == conv }) else { return }
         let c = lista.remove(at: i)
         let nueva = WireSummary(id: c.id, title: c.title, private: c.private,
-                                last_turn_at: enMarcha ? c.last_turn_at : "2026-11-27T12:00:00Z", running: enMarcha)
+                                last_turn_at: enMarcha ? c.last_turn_at : "2026-11-27T12:00:00Z", running: enMarcha,
+                                group: c.group)
         lista.insert(nueva, at: enMarcha ? 0 : i)
     }
 

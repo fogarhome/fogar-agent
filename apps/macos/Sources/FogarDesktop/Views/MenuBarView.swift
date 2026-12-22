@@ -6,6 +6,7 @@ import SwiftUI
 struct MenuBarView: View {
     @Environment(AgentLink.self) private var link
     @Environment(Conversacion.self) private var conversacion
+    @Environment(DictadoSistema.self) private var dictado
     @Environment(Navegacion.self) private var nav
     @Environment(Bandeja.self) private var bandeja
     @Environment(\.openWindow) private var openWindow
@@ -54,8 +55,9 @@ struct MenuBarView: View {
                         Button { conversacion.cancelarAhora() } label: { Text("Cancelar") }
                             .buttonStyle(Pildora(pequena: true))
                     } else if conversacion.grabando {
-                        // Like the box: stop, and the text waits in the box.
-                        Button { conversacion.parar() } label: { Text("Parar") }
+                        // Like the box: stop, and the text waits in the box. A dictation from any app
+                        // ends as with its shortcut.
+                        Button { if conversacion.enToma { conversacion.parar() } else { dictado.aplicar(.termina) } } label: { Text("Parar") }
                             .buttonStyle(Pildora(pequena: true))
                     }
                 }

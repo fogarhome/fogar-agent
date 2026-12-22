@@ -1,20 +1,45 @@
 import AppKit
 import SwiftUI
 
-/// «Voz» in Ajustes: a shortcut for each way to dictate in any app.
+/// «Voz» in Ajustes: dictation from any app, with a shortcut for each way to do it.
 struct VozBloque: View {
     @Environment(DictadoSistema.self) private var dictado
 
     var body: some View {
         Bloque(titulo: "Voz") {
-            Text("Dicta en cualquier app. Elige un atajo para cada forma, o deja vacía la que no uses.")
+            Toggle("Dictar en cualquier app", isOn: Binding(get: { dictado.encendido }, set: { dictado.encender($0) }))
+                .toggleStyle(.switch)
+                .font(Tipo.cuerpo)
+                .foregroundStyle(Color.hueso)
+            Text("Fogar escribe lo que dices donde tengas el cursor y lo deja también en el portapapeles.")
+                .meta().fixedSize(horizontal: false, vertical: true)
+            if dictado.encendido { opciones }
+        }
+        // Leaving Ajustes while a shortcut is being read must not leave the others off.
+        .onDisappear { dictado.dejarDeLeer() }
+    }
+
+    @ViewBuilder private var opciones: some View {
+        Group {
+            Text("Elige un atajo para cada forma, o deja vacía la que no uses.")
                 .font(Tipo.cuerpo).foregroundStyle(Color.hueso)
                 .fixedSize(horizontal: false, vertical: true)
             ForEach(ModoDictado.allCases, id: \.self) { FilaAtajo(modo: $0) }
+            if dictado.atajos[.hastaCallar] != nil {
+                Picker("Silencio para terminar", selection: Binding(get: { dictado.silencio }, set: { dictado.esperarSilencio($0) })) {
+                    ForEach(DictadoSistema.silencios, id: \.self) { ms in
+                        Text("\((Double(ms) / 1000).formatted(.number.locale(Locale(identifier: "es")))) s").tag(ms)
+                    }
+                }
+                .font(Tipo.cuerpo).foregroundStyle(Color.hueso)
+                .fixedSize()
+            }
             Text("Esc cancela el dictado. Ninguno dura más de 5 minutos.")
                 .meta().fixedSize(horizontal: false, vertical: true)
-            if dictado.faltaPermiso {
-                aviso("Para oír una tecla sola en otras apps, Fogar necesita el permiso de Accesibilidad.",
+            if !dictado.confiada {
+                aviso(dictado.haySueltas
+                        ? "Para pegar el texto y oír una tecla sola en otras apps, Fogar necesita el permiso de Accesibilidad."
+                        : "Para pegar el texto, Fogar necesita el permiso de Accesibilidad. Sin él, solo lo copia.",
                       boton: "Abrir Accesibilidad",
                       url: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
             }
@@ -24,8 +49,6 @@ struct VozBloque: View {
                       url: "x-apple.systempreferences:com.apple.Keyboard-Settings.extension")
             }
         }
-        // Leaving Ajustes while a shortcut is being read must not leave the others off.
-        .onDisappear { dictado.dejarDeLeer() }
     }
 
     private func aviso(_ texto: String, boton: String, url: String) -> some View {

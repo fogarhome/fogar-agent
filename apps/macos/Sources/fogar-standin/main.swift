@@ -133,6 +133,8 @@ actor StandIn {
     /// Connections subscribed to the list, and the list they were last sent.
     private var listas: [Int: FramedConnection] = [:]
     private var ultimaLista: [WireSummary]?
+    /// The last catalogue pushed (v15): sent again only when it changed.
+    private var ultimosGrupos: [String]?? = .none
     /// The home's state (IPC v9): the account's admin flag, OpenClaw, the scripted reads, and the
     /// connections that watch it.
     private var admin: Bool
@@ -406,7 +408,8 @@ actor StandIn {
              .requestMicPermission, .listConversations, .openConversation, .newConversation,
              .withdraw, .loadOlder, .setNotifyDevice, .listen, .stopListening, .watchSystemState,
              .watchApprovals, .answerApproval,
-             .listVocabulary, .addVocabularyTerm, .addVocabularyRule, .deleteVocabulary, .stepIo:
+             .listVocabulary, .addVocabularyTerm, .addVocabularyRule, .deleteVocabulary, .stepIo,
+             .createGroup, .moveToGroup, .renameGroup, .deleteGroup:
             // Like the core: the conversation is strictly for the signed app (no dev opt-in);
             // `serve` sends these to `conversar` before they get here. The approvals (v10) are
             // served by `serve` before this too (signed app only).
@@ -419,7 +422,8 @@ actor StandIn {
         switch r {
         case .subscribeConversation, .sendText, .captureStart, .captureEnd, .setCaptureMode, .cancelTurn,
              .requestMicPermission, .listConversations, .openConversation, .newConversation, .withdraw, .loadOlder, .setNotifyDevice,
-             .listen, .stopListening, .listVocabulary, .addVocabularyTerm, .addVocabularyRule, .deleteVocabulary, .stepIo: true
+             .listen, .stopListening, .listVocabulary, .addVocabularyTerm, .addVocabularyRule, .deleteVocabulary, .stepIo,
+             .createGroup, .moveToGroup, .renameGroup, .deleteGroup: true
         default: false
         }
     }
@@ -464,21 +468,18 @@ actor StandIn {
         case .setNotifyDevice(let s):
             try? await Task.sleep(for: .milliseconds(400))
             respuesta = sim.avisos(s.on)
-        // Like the agent's v11 contract step: only `hold` takes that go to the chat.
-        case .captureStart(let c) where c.mode != .hold || c.then == .deliver:
-            respuesta = .refused(WireRefused(reason: "dictation from any app is not here yet"))
-        case .setCaptureMode(let m):
-            respuesta = sim.tomaDe != id ? .refused(WireRefused(reason: "no take on this connection"))
-                : m.mode == .hold ? .captureModeSet
-                : .refused(WireRefused(reason: "dictation from any app is not here yet"))
-        case .captureStart:
-            respuesta = sim.empezarToma(conexion: id, suscrita: suscrita)
-            if case .captureStarted = respuesta { escuchar() }
+        // Not played here: the app never changes a take's mode, nor starts one that sends.
+        case .setCaptureMode:
+            respuesta = .refused(WireRefused(reason: "the stand-in does not change a take's mode"))
+        case .captureStart(let c):
+            respuesta = sim.empezarToma(conexion: id, suscrita: suscrita, sistema: c.then == .deliver)
+            if case .captureStarted = respuesta { escuchar(c, conexion: id) }
         case .captureEnd(let e):
             let (r, enviar) = sim.terminarToma(e.then, conexion: id)
             respuesta = r
-            // Like the core's take: a sent transcript is typed text.
-            if let enviar {
+            if e.then == .deliver, let enviar {
+                entregar(enviar, a: id)
+            } else if let enviar { // Like the core's take: a sent transcript is typed text.
                 let r = sim.enviarTexto(enviar)
                 if let en = r.en, r.entregado { responder(a: enviar, en: en) }
             }
@@ -504,6 +505,21 @@ actor StandIn {
         case .deleteVocabulary(let d):
             try? await Task.sleep(for: .milliseconds(300))
             respuesta = sim.borrarVocabulario(d.kind, id: d.id)
+        // Groups (v15): one gateway call each in the core; the list and the catalogue follow.
+        case .createGroup(let g):
+            try? await Task.sleep(for: .milliseconds(300))
+            respuesta = sim.crearGrupo(g.name)
+        case .moveToGroup(let m):
+            try? await Task.sleep(for: .milliseconds(300))
+            respuesta = sim.moverAGrupo(m.id, m.group)
+        case .renameGroup(let r):
+            try? await Task.sleep(for: .milliseconds(300))
+            sim.admin = admin
+            respuesta = sim.renombrarGrupo(r.name, a: r.to)
+        case .deleteGroup(let g):
+            try? await Task.sleep(for: .milliseconds(300))
+            sim.admin = admin
+            respuesta = sim.borrarGrupo(g.name)
         case .requestMicPermission:
             try? await Task.sleep(for: .seconds(options.micPromptSecs)) // the system prompt
             respuesta = sim.pedirPermiso(concede: !options.micDeny)
@@ -521,6 +537,11 @@ actor StandIn {
     func suscribirLista(_ id: Int, _ c: FramedConnection) -> WireResponse {
         listas[id] = c
         return .conversations(WireConversations(conversations: sim.lista))
+    }
+
+    /// The catalogue, sent before the first list like the core does.
+    func catalogo() -> WireResponse {
+        .conversationGroups(WireConversationGroups(groups: sim.grupos))
     }
 
     func soltar(_ id: Int) async {
@@ -543,13 +564,21 @@ actor StandIn {
                 sim.conexionPerdida(id)
             }
         }
-        guard sim.lista != ultimaLista else { return }
-        ultimaLista = sim.lista
-        let lista = WireResponse.conversations(WireConversations(conversations: sim.lista))
-        for (id, c) in listas {
-            do { try await withDeadline(.seconds(2)) { try await c.send(WireCodec.encode(lista)) } } catch {
-                listas[id] = nil
-                c.cancel()
+        var cambios: [WireResponse] = []
+        if sim.grupos != ultimosGrupos {
+            ultimosGrupos = sim.grupos
+            cambios.append(catalogo())
+        }
+        if sim.lista != ultimaLista {
+            ultimaLista = sim.lista
+            cambios.append(.conversations(WireConversations(conversations: sim.lista)))
+        }
+        for push in cambios {
+            for (id, c) in listas {
+                do { try await withDeadline(.seconds(2)) { try await c.send(WireCodec.encode(push)) } } catch {
+                    listas[id] = nil
+                    c.cancel()
+                }
             }
         }
     }
@@ -649,22 +678,52 @@ actor StandIn {
     }
 
     /// A take: partials of a scripted phrase, then nothing (the agent cuts to review after 5 s).
-    private func escuchar() {
+    /// A dictation from any app (`deliver`): the owner alone gets the levels and the words.
+    private func escuchar(_ toma: WireCaptureStart, conexion id: Int) {
         let n = registrar()
         tareas[n] = Task {
             defer { olvidar(n) }
             let frase = "Enciende la luz del salón y bájala al sesenta por ciento"
             var dicho = ""
             for palabra in frase.split(separator: " ") {
-                try? await Task.sleep(for: .milliseconds(380))
+                for _ in 0..<5 { // ~13 levels a second, like the core's cap of 15
+                    try? await Task.sleep(for: .milliseconds(76))
+                    guard sim.tomaDe == id else { return }
+                    await empujar(.captureLevel(WireCaptureLevel(level: .random(in: 40...255))), a: id)
+                }
                 guard sim.activity == .recording else { return }
                 dicho += (dicho.isEmpty ? "" : " ") + palabra
                 let parcial = dicho
                 await cambiar { $0.parcial(parcial) }
             }
+            if case .auto(let a) = toma.mode {
+                try? await Task.sleep(for: .milliseconds(Int(a.silence_ms)))
+                guard sim.tomaDe == id else { return }
+                let (_, texto) = sim.terminarToma(.deliver, conexion: id)
+                await difundir()
+                if let texto { entregar(texto, a: id) }
+                return
+            }
+            guard toma.then != .deliver else { return } // a pause does not end a held or hands-free one
             try? await Task.sleep(for: .seconds(5))
             if sim.activity == .recording, sim.live == dicho { await cambiar { $0.cortarToma(.silenceCut) } }
         }
+    }
+
+    /// The dictation's words, once «transcribed», to the connection that dictated; then the view.
+    private func entregar(_ texto: String, a id: Int) {
+        let n = registrar()
+        tareas[n] = Task {
+            defer { olvidar(n) }
+            try? await Task.sleep(for: .milliseconds(600))
+            await empujar(.dictated(WireDictated(text: texto, partial: false)), a: id)
+            await cambiar { $0.entregada() }
+        }
+    }
+
+    private func empujar(_ r: WireResponse, a id: Int) async {
+        guard let c = conversacion[id] else { return }
+        try? await withDeadline(.seconds(2)) { try await c.send(WireCodec.encode(r)) }
     }
 
     /// Like the core: the learned notice is gone 30 s after the last event (a later one restarts it).
@@ -785,6 +844,7 @@ func serve(_ c: FramedConnection, _ agent: StandIn) async {
                 suscrita = true
                 try await enviar(c, await agent.suscribirConversacion(id, c))
             } else if case .listSubscribed = response {
+                try await enviar(c, await agent.catalogo())
                 try await enviar(c, await agent.suscribirLista(id, c))
             } else if conversacion {
                 // Like the core: the changed view follows the answer.

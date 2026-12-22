@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 // The dashboard's components (FgBoton, FgEstado, FgCampo, the lienzo nodes) as native SwiftUI.
@@ -13,6 +14,7 @@ struct Pildora: ButtonStyle {
     var ancho = false
 
     @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.accessibilityReduceMotion) private var reduce
     @State private var hover = false
 
     func makeBody(configuration: Configuration) -> some View {
@@ -27,10 +29,10 @@ struct Pildora: ButtonStyle {
         .foregroundStyle(variante == .principal ? Color.sobreAccion : Color.hueso)
         .background(Capsule().fill(fondo(configuration)))
         .contentShape(Capsule())
-        .scaleEffect(configuration.isPressed && isEnabled ? 0.97 : 1)
-        .opacity(isEnabled ? 1 : 0.42)
-        .animation(.timingCurve(0.23, 1, 0.32, 1, duration: Medida.pulsar), value: configuration.isPressed)
-        .animation(.easeOut(duration: Medida.rapido), value: hover)
+        .scaleEffect(configuration.isPressed && isEnabled && !reduce ? 0.97 : 1)
+        .opacity(isEnabled ? 1 : Medida.apagado)
+        // Pressed at once, back in 120 ms; hover is not animated (DESIGN.md, Controls).
+        .animation(configuration.isPressed ? nil : .easeOut(duration: Medida.pulsar), value: configuration.isPressed)
         .onHover { hover = $0 }
         .accessibilityAddTraits(ocupado ? .updatesFrequently : [])
     }
@@ -40,6 +42,61 @@ struct Pildora: ButtonStyle {
         case .principal: hover && isEnabled ? .accionAlta : .accion
         case .discreto: hover && isEnabled ? .veloAlto : .velo
         }
+    }
+}
+
+/// A word that does something (Quitar, Deshacer, Escuchar): a quiet pill that is there at rest,
+/// stronger on hover, stronger still the moment it is pressed. Text actions keep the arrow cursor
+/// (HIG Pointers); only links get the hand.
+struct AccionTexto: ButtonStyle {
+    /// Off where an icon already says «this is pressable» and a pill at rest would be noise.
+    var fondoEnReposo = true
+    @Environment(\.isEnabled) private var isEnabled
+    @State private var hover = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        Self.aspecto(configuration.label, hover: hover, pulsado: configuration.isPressed, activo: isEnabled,
+                     fondoEnReposo: fondoEnReposo)
+            .onHover { hover = $0 }
+    }
+
+    static func fondo(hover: Bool, pulsado: Bool, activo: Bool, fondoEnReposo: Bool) -> Color {
+        guard activo else { return fondoEnReposo ? .velo : .clear }
+        if pulsado { return .veloPulsado }
+        if hover { return .veloAlto }
+        return fondoEnReposo ? .velo : .clear
+    }
+
+    /// The look for given states, apart from the pointer.
+    static func aspecto(_ label: some View, hover: Bool, pulsado: Bool, activo: Bool,
+                        fondoEnReposo: Bool = true) -> some View {
+        label
+            .font(Tipo.texto(13, peso: 550))
+            .foregroundStyle(activo && (hover || pulsado) ? Color.hueso : Color.huesoSuave)
+            .lineLimit(1)
+            .fixedSize()
+            .padding(.horizontal, 8)
+            .frame(minHeight: 24)
+            .background(RoundedRectangle(cornerRadius: 6)
+                .fill(fondo(hover: hover, pulsado: pulsado, activo: activo, fondoEnReposo: fondoEnReposo)))
+            .contentShape(RoundedRectangle(cornerRadius: 6))
+            .opacity(activo ? 1 : Medida.apagado)
+    }
+}
+
+/// A button that goes somewhere (System Settings, another screen) inside a sentence: drawn as a
+/// link, with the hand.
+struct EnlaceBoton: ButtonStyle {
+    @State private var dentro = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .foregroundStyle(Color.enlace)
+            .underline()
+            .opacity(configuration.isPressed ? 0.7 : 1)
+            .onHover { dentro = $0; ($0 ? NSCursor.pointingHand : NSCursor.arrow).set() }
+            // It often takes the pointer elsewhere: no exit comes then, so the hand would stay.
+            .onDisappear { if dentro { NSCursor.arrow.set() } }
     }
 }
 

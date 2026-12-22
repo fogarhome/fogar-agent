@@ -147,6 +147,9 @@ pub struct ConvItem {
     pub last_turn_at: Option<String>,
     /// A turn runs in it now (any device).
     pub running: bool,
+    /// Its group, exactly as the gateway names it, when the agent shows that name
+    /// (`groups::member`).
+    pub group: Option<String>,
 }
 
 impl std::fmt::Debug for ConvItem {
@@ -156,6 +159,7 @@ impl std::fmt::Debug for ConvItem {
             .field("title_bytes", &self.title.as_ref().map(String::len))
             .field("private", &self.private)
             .field("running", &self.running)
+            .field("grouped", &self.group.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -413,6 +417,7 @@ fn conv_of(ev: &Event) -> Option<&str> {
         | Event::ToolCall
         | Event::Audio
         | Event::VocabularyLearned(_)
+        | Event::ConversationGroups
         | Event::ApprovalRequested(_)
         | Event::ApprovalResolved(_)
         | Event::Unknown => None,
@@ -1140,6 +1145,7 @@ impl Chat {
                 private: c.owner_user_id.is_some(),
                 last_turn_at: c.last_turn_at.as_deref().map(|t| bounded(t).to_owned()),
                 running: self.running.iter().any(|r| *r == bounded(&c.id)),
+                group: crate::groups::member(c.group.as_deref()),
             })
             .collect();
         set(&mut self.list, list)
@@ -1279,6 +1285,7 @@ impl Chat {
             private: c.owner_user_id.is_some(),
             last_turn_at: c.last_turn_at.as_deref().map(|t| bounded(t).to_owned()),
             running: self.running.contains(&id),
+            group: crate::groups::member(c.group.as_deref()),
         }];
         list.extend(self.list.drain(..).filter(|x| x.id != id));
         list.truncate(LIST_MAX);
@@ -1457,6 +1464,7 @@ impl Chat {
                     && a.private == b.private
                     && a.last_turn_at == b.last_turn_at
                     && a.running == b.running
+                    && a.group == b.group
             });
         if same {
             return false;
@@ -1471,6 +1479,7 @@ impl Chat {
                 s.private = c.private;
                 s.last_turn_at = c.last_turn_at.clone();
                 s.running = c.running;
+                s.group = c.group.clone();
                 s
             })
             .collect();
@@ -1606,7 +1615,7 @@ pub fn set_transcriber(v: &mut ConversationView, s: fogar_ports::ipc::ServiceSta
 }
 
 /// A take opened: the live line starts empty, and the last notice and an old draft go (a new
-/// action).
+/// action). Also when the account changes: they belong to whoever dictated them.
 pub fn take_started(v: &mut ConversationView) -> bool {
     let changed = !v.live.is_empty() || v.notice.is_some() || v.draft.is_some();
     v.live.clear();

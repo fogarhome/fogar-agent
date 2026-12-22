@@ -26,6 +26,7 @@ use crate::{
     capture::{OPEN_DEADLINE, Outlet, Start},
     conversation::ID_MAX_BYTES,
     engine::Command,
+    groups,
     link::LinkView,
     queues::IPC_MAX_CONNS,
     stats::Stats,
@@ -272,6 +273,21 @@ impl<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers> Conn<K, C, H, T> {
         self.peer_check == PeerCheck::SameSigner || self.limits.pair_from_uid_only_peers
     }
 
+    /// One group request, answered after the gateway did (`rest_wait`). The names were made
+    /// into a request (trimmed, checked) by the caller; no answer in time is `NotReady`.
+    async fn groups(&mut self, req: Option<groups::Request>) -> IpcResponse {
+        use fogar_ports::ipc::GroupFailure as F;
+        let Some(req) = req else {
+            return IpcResponse::GroupRefused(F::Invalid);
+        };
+        let within = self.limits.rest_wait;
+        match self.ask_within(within, |tx| Command::Groups(req, tx)).await {
+            Some(Ok(())) => IpcResponse::GroupDone,
+            Some(Err(why)) => IpcResponse::GroupRefused(why),
+            None => IpcResponse::GroupRefused(F::NotReady),
+        }
+    }
+
     /// One vocabulary request, answered after the gateway did (`rest_wait`). A text over the
     /// gateway's limits is refused here, before the engine's queue (the one validation).
     /// No answer in time, a full queue or a reply dropped with its epoch is `NotReady`: the
@@ -405,6 +421,7 @@ async fn serve_requests<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers>(
     let mut view = c.health.view.clone();
     let mut conv = c.health.conversation.clone();
     let mut list = c.health.list.clone();
+    let mut groups = c.health.groups.clone();
     let mut engine_status = c.health.status.clone();
     let mut system = c.health.system.clone();
     let mut approvals = c.health.approvals.clone();
@@ -551,6 +568,17 @@ async fn serve_requests<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers>(
                     }
                     continue;
                 }
+                // The group catalogue rides on the list subscription (v15).
+                r = groups.changed(), if list_subscribed => {
+                    if r.is_err() {
+                        return;
+                    }
+                    let latest = groups.borrow_and_update().clone();
+                    if !c.send(IpcResponse::ConversationGroups(latest)).await {
+                        return;
+                    }
+                    continue;
+                }
             }
         };
         let resp = match req {
@@ -612,6 +640,10 @@ async fn serve_requests<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers>(
             | IpcRequest::AddVocabularyTerm { .. }
             | IpcRequest::AddVocabularyRule { .. }
             | IpcRequest::DeleteVocabulary { .. }
+            | IpcRequest::CreateGroup { .. }
+            | IpcRequest::MoveToGroup { .. }
+            | IpcRequest::RenameGroup { .. }
+            | IpcRequest::DeleteGroup { .. }
                 if c.peer_check != PeerCheck::SameSigner =>
             {
                 IpcResponse::Refused {
@@ -702,6 +734,34 @@ async fn serve_requests<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers>(
             IpcRequest::DeleteVocabulary { kind, id } => {
                 c.vocabulary(vocabulary::Request::Delete { kind, id }).await
             }
+            // Conversation groups (v15): a name is trimmed and checked here (`groups::typed`);
+            // one the gateway could not take is refused without asking the engine.
+            IpcRequest::CreateGroup { name } => {
+                c.groups(groups::typed(&name.0).map(groups::Request::Create))
+                    .await
+            }
+            IpcRequest::MoveToGroup { id, group } => {
+                let req = match group {
+                    _ if id.is_empty() || id.len() > ID_MAX_BYTES => None,
+                    None => Some(groups::Request::Move { id, group: None }),
+                    Some(g) => {
+                        groups::typed(&g.0).map(|g| groups::Request::Move { id, group: Some(g) })
+                    }
+                };
+                c.groups(req).await
+            }
+            // The current name names an existing group: exactly as the list gave it.
+            IpcRequest::RenameGroup { name, to } => {
+                let req = groups::shown(&name.0)
+                    .then_some(name.0)
+                    .zip(groups::typed(&to.0))
+                    .map(|(name, to)| groups::Request::Rename { name, to });
+                c.groups(req).await
+            }
+            IpcRequest::DeleteGroup { name } => {
+                let req = groups::shown(&name.0).then_some(groups::Request::Delete(name.0));
+                c.groups(req).await
+            }
             IpcRequest::WatchSystemState { on: false } => {
                 system_owner = None;
                 IpcResponse::SystemStateWatch { on: false }
@@ -758,6 +818,10 @@ async fn serve_requests<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers>(
                     return;
                 }
                 list_subscribed = true;
+                let catalogue = groups.borrow_and_update().clone();
+                if !c.send(IpcResponse::ConversationGroups(catalogue)).await {
+                    return;
+                }
                 IpcResponse::Conversations(list.borrow_and_update().clone())
             }
             // Never an id the list could hold (the engine checks the path shape too).

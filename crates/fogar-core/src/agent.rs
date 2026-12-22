@@ -78,6 +78,8 @@ pub struct HealthProbe {
     pub(crate) conversation: watch::Receiver<ConversationView>,
     /// The conversation list as the UI draws it (IPC v6 `Conversations`).
     pub(crate) list: watch::Receiver<Vec<fogar_ports::ipc::ConversationSummary>>,
+    /// The group catalogue (IPC v15 `ConversationGroups`); `None` = no groups or not known yet.
+    pub(crate) groups: watch::Receiver<Option<fogar_ports::ipc::GroupNames>>,
     /// The account and OpenClaw for the status report (IPC v9).
     pub(crate) status: watch::Receiver<crate::engine::EngineStatus>,
     /// The home's state reads, for the connections that watch them (IPC v9).
@@ -211,6 +213,8 @@ impl<C: Clock> Agent<C> {
         let (chat_tx, chat_rx) = watch::channel(Chat::default());
         // The list as the UI draws it (`queues`: watch, coalescing).
         let (list_tx, list_rx) = watch::channel(Vec::new());
+        // The group catalogue (`queues`: watch, coalescing).
+        let (groups_tx, groups_rx) = watch::channel(None);
         // The account and OpenClaw (`queues`: watch, coalescing).
         let (status_tx, status_rx) = watch::channel(crate::engine::EngineStatus::default());
         // The home's state reads (`queues`: watch, coalescing, numbered).
@@ -223,6 +227,7 @@ impl<C: Clock> Agent<C> {
             boot_mode: boot.label(),
             conversation: conv_rx,
             list: list_rx,
+            groups: groups_rx,
             status: status_rx,
             system: system_rx,
             approvals: approvals_rx,
@@ -254,6 +259,7 @@ impl<C: Clock> Agent<C> {
             conv: conv_tx,
             chat: chat_tx,
             list: list_tx,
+            groups: groups_tx,
             audio: audio_tx.clone(),
             status: status_tx,
             system: system_tx,

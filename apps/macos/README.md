@@ -132,7 +132,8 @@ slow (time to queue texts); `pendientes` on stdin starts one and queues a text o
 one of «Cocina» behind it. «Lista de la compra» has older history that loads when you scroll to the top (pages of 20),
 and Ajustes → Avisos switches this Mac as the notification device. Text with «error» or «lento» ends in an error or a
 timeout. Nothing plays. Dictation works like the agent's: a scripted take gives partials of a
-phrase, then 5 s later the agent cuts it to review; `--transcriber down` shows the microphone
+phrase, then 5 s later the agent cuts it to review; one from any app (Ajustes → Voz) gives the voice
+levels and its text to the app alone, and is not cut by a pause; `--transcriber down` shows the microphone
 without a transcriber. `--mic not_determined|granted|denied|restricted` (default
 `not_determined`), `--mic-deny` (the permission prompt says no), `--mic-prompt-secs N` (how long the
 prompt takes), `--no-mic`, `--transcriber up|down`, `--tts up|down` (status only).

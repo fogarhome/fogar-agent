@@ -18,7 +18,7 @@ struct FogarDesktopApp: App {
     /// The agent's LaunchAgent (registered once at first launch; S2 PR 6).
     @State private var servicio = ServicioAgente()
     @AppStorage("apariencia") private var apariencia = Apariencia.sistema
-    /// The dictation shortcuts and their panel (S10; a trial, off by default).
+    /// Dictation from any app (S10): off until the person turns it on in Ajustes › Voz.
     @State private var dictado: DictadoSistema
 
     init() {
@@ -29,6 +29,7 @@ struct FogarDesktopApp: App {
         let c = ConversationLink()
         c.start()
         let conv = Conversacion(link: c)
+        l.alCambiarCuenta = { [weak conv] in conv?.olvidarCuenta() }
         // ⌘. (and Esc / Return in a take) handled by the app itself, not by a button (#33).
         conv.escucharTeclado()
         // Started here, not from a view: a hidden menu bar item must not leave the key deaf.
@@ -61,6 +62,7 @@ struct FogarDesktopApp: App {
                 .environment(conversacion)
                 .environment(nav)
                 .environment(bandeja)
+                .environment(dictado)
         } label: {
             // The label lives as long as the app: it applies the appearance to every window,
             // the menu bar panel included (preferredColorScheme does not reach that panel).

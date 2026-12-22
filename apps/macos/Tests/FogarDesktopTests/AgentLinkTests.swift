@@ -85,7 +85,8 @@ func answers(version: UInt32 = ipcVersion, login: WireResponse = .loggedIn(ready
              .requestMicPermission, .listConversations, .openConversation, .newConversation,
              .withdraw, .loadOlder, .setNotifyDevice, .listen, .stopListening, .watchSystemState,
              .watchApprovals, .answerApproval,
-             .listVocabulary, .addVocabularyTerm, .addVocabularyRule, .deleteVocabulary, .stepIo:
+             .listVocabulary, .addVocabularyTerm, .addVocabularyRule, .deleteVocabulary, .stepIo,
+             .createGroup, .moveToGroup, .renameGroup, .deleteGroup:
             [.refused(WireRefused(reason: "not in these tests"))]
 
         }
@@ -195,12 +196,34 @@ extension AgentLinkOverASocket {
         let agent = try FakeAgent(dropAfterSubscribe: .milliseconds(300), answers())
         try await Task.sleep(for: .milliseconds(200))
         let link = AgentLink(socketPath: agent.path, verificacion: .rutaYUsuario)
+        var cambios = 0
+        link.alCambiarCuenta = { cambios += 1 }
         link.start()
         defer { link.stop() }
         #expect(await waitFor(link) { $0 == .live(ready) })
         #expect(await waitFor(link) { $0 == .notRunning })
         #expect(await waitFor(link) { $0 == .live(ready) })
         #expect(agent.accepted >= 2)
+        #expect(cambios == 0, "same person: what they were writing stays")
+    }
+
+    /// Told when the signed-out state begins and when it ends, never by other changes.
+    @Test func elCambioDeCuentaSeDice() async throws {
+        let agent = try FakeAgent { req in
+            switch req {
+            case .hello: [.hello(WireHello(version: ipcVersion))]
+            case .subscribe: [.subscribed, .event(ready), .event(notPaired), .event(ready)]
+            default: [.refused(WireRefused(reason: "x"))]
+            }
+        }
+        try await Task.sleep(for: .milliseconds(200))
+        let link = AgentLink(socketPath: agent.path, verificacion: .rutaYUsuario)
+        var fases: [WirePhase?] = []
+        link.alCambiarCuenta = { [unowned link] in fases.append(link.state.status?.phase) }
+        link.start()
+        defer { link.stop() }
+        #expect(await waitFor(link) { _ in fases.count == 2 })
+        #expect(fases == [.notPaired, .ready])
     }
 
     @Test func undecodableEventIsSaidNotAgentDown() async throws {
