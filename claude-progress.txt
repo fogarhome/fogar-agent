@@ -669,3 +669,11 @@ ws:// LAN + wss:// rustls, macOS UDS IPC with peer check, SwiftUI menu-bar app i
   take changes only activity. Auto end, SetCaptureMode, level (dB, <= 15 Hz) in capture.rs.
 - v14: every take pushes CaptureLevel; the app's link now skips both pushes.
 - Verified / NOT verified: see features.json s10-dictation-core.
+
+## 2026-12-22 · Conversation groups in the Mac sidebar (IPC v15, after S10 = v14)
+- Gateway §14 (5.18 routes, 5.19 event): list items carry `group`; catalogue GET/POST; PATCH/
+  DELETE by name (manage only); PUT /conversations/{id}/group. Groups live only in OpenClaw.
+- Core groups.rs + engine: catalogue pushed apart from the list; both re-read on Up, on the
+  event and after each write; one retry after a failed read; 404 = old gateway, hidden.
+- App: sections, create, move in/out; rename/delete for admins; nothing for read-only accounts.
+- Verified / NOT verified: see features.json conversation-groups-mac.

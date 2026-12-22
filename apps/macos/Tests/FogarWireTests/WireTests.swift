@@ -85,10 +85,11 @@ import Testing
         #expect(io.found && io.turn == "t-3" && io.input == "ls -la\n\tcd /" && io.output == nil && io.cut)
         #expect(p.source == .push && p.outcome == .error)
         #expect(f.state == .failed && f.error_code == "missing_scope" && f.mine)
-        guard case .conversations(let l) = try WireCodec.decodeResponse(Data(#"{"type":"conversations","data":{"conversations":[{"id":"0b9d","title":"La serie","private":false,"last_turn_at":"2026-11-27T10:00:00Z","running":true},{"id":"c-2","title":null,"private":true,"last_turn_at":null,"running":false}]}}"#.utf8)) else {
+        guard case .conversations(let l) = try WireCodec.decodeResponse(Data(#"{"type":"conversations","data":{"conversations":[{"id":"0b9d","title":"La serie","private":false,"last_turn_at":"2026-11-27T10:00:00Z","running":true,"group":"Casa / 2026"},{"id":"c-2","title":null,"private":true,"last_turn_at":null,"running":false,"group":null}]}}"#.utf8)) else {
             Issue.record("not conversations"); return
         }
         #expect(l.conversations.count == 2 && l.conversations[0].running && l.conversations[1].private)
+        #expect(l.conversations[0].group == "Casa / 2026" && l.conversations[1].group == nil)
         for (json, ok) in [(#"{"type":"list_subscribed"}"#, WireResponse.listSubscribed),
                            (#"{"type":"conversation_opened"}"#, .conversationOpened),
                            (#"{"type":"text_refused","data":{"reason":"missing_scope"}}"#,
@@ -107,6 +108,22 @@ import Testing
             Issue.record("not mic_permission"); return
         }
         #expect(m.state == .notDetermined)
+    }
+
+    /// IPC v15: the group catalogue and the answers to a group change (the Rust golden JSON).
+    @Test func v15GroupsDecode() throws {
+        for (json, ok) in [
+            (#"{"type":"conversation_groups","data":{"groups":["Casa","Trabajo \"2026\""]}}"#,
+             WireResponse.conversationGroups(WireConversationGroups(groups: ["Casa", "Trabajo \"2026\""]))),
+            (#"{"type":"conversation_groups","data":{"groups":[]}}"#, .conversationGroups(WireConversationGroups(groups: []))),
+            (#"{"type":"conversation_groups","data":{"groups":null}}"#, .conversationGroups(WireConversationGroups(groups: nil))),
+            (#"{"type":"group_done"}"#, .groupDone),
+            (#"{"type":"group_refused","data":{"reason":"not_found"}}"#, .groupRefused(WireGroupRefused(reason: .notFound))),
+            (#"{"type":"group_refused","data":{"reason":"too_many"}}"#, .groupRefused(WireGroupRefused(reason: .tooMany))),
+            (#"{"type":"group_refused","data":{"reason":"not_ready"}}"#, .groupRefused(WireGroupRefused(reason: .notReady))),
+        ] {
+            #expect(try WireCodec.decodeResponse(Data(json.utf8)) == ok)
+        }
     }
 
     /// IPC v7: the answers to writing for real (the Rust golden JSON).
@@ -229,6 +246,14 @@ import Testing
          #"{"type":"set_capture_mode","data":{"mode":{"type":"hands_free"}}}"#),
         (.setCaptureMode(WireSetCaptureMode(mode: .auto(WireAutoMode(silence_ms: 1000)))),
          #"{"type":"set_capture_mode","data":{"mode":{"type":"auto","data":{"silence_ms":1000}}}}"#),
+        // v15, as the Rust golden JSON (Swift leaves a nil group out; Rust reads it as `null`).
+        (.createGroup(WireGroupName(name: "Casa")), #"{"type":"create_group","data":{"name":"Casa"}}"#),
+        (.moveToGroup(WireMoveToGroup(id: "0b9d", group: "Casa")),
+         #"{"type":"move_to_group","data":{"id":"0b9d","group":"Casa"}}"#),
+        (.moveToGroup(WireMoveToGroup(id: "0b9d", group: nil)), #"{"type":"move_to_group","data":{"id":"0b9d"}}"#),
+        (.renameGroup(WireRenameGroup(name: "Casa", to: "Hogar")),
+         #"{"type":"rename_group","data":{"name":"Casa","to":"Hogar"}}"#),
+        (.deleteGroup(WireGroupName(name: "Hogar")), #"{"type":"delete_group","data":{"name":"Hogar"}}"#),
     ])
     func requestsMatchRust(request: WireRequest, golden: String) throws {
         let ours = try JSONSerialization.jsonObject(with: WireCodec.encode(request)) as? NSDictionary
