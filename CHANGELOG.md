@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.14.0](https://github.com/fogarhome/fogar-agent/compare/v1.13.0...v1.14.0) (2026-12-22)
+
+### Features
+
+* **core:** S10 · las pausas no cortan el dictado y 5 minutos como máximo ([#110](https://github.com/fogarhome/fogar-agent/issues/110)) ([1ab3f45](https://github.com/fogarhome/fogar-agent/commit/1ab3f45af9c4b227db43606b5a37f9099bc5a79e)), references [fogarhome/fogar-gateway#589](https://github.com/fogarhome/fogar-gateway/issues/589)
+* **core:** S10 a pause does not end a held or hands-free dictation; 5 min at most ([89f450f](https://github.com/fogarhome/fogar-agent/commit/89f450f4458c10b85971524ac69e118f3bc1ecde))
+
 ## [1.13.0](https://github.com/fogarhome/fogar-agent/compare/v1.12.0...v1.13.0) (2026-12-22)
 
 ### Features
