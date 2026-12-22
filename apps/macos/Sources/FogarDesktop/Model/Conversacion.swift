@@ -85,6 +85,8 @@ final class Conversacion {
     static let textoMaxBytes = 8 * 1024
 
     let link: ConversationLink
+    /// The state of the pull requests the replies link to (v17).
+    let github: EstadosGithub
     /// The text box.
     var texto = ""
     /// Bumped when the account changes: the box is a new field, or ⌘Z would bring back the text of
@@ -131,6 +133,7 @@ final class Conversacion {
 
     init(link: ConversationLink) {
         self.link = link
+        github = EstadosGithub(link: link)
         link.alCambiar = { [weak self] v in self?.actualizar(v) }
         link.alPerder = { [weak self] in self?.perdido() }
     }
@@ -314,6 +317,7 @@ final class Conversacion {
         abriendo = nil
         reenvios = [:]
         aviso = nil
+        github.olvidar()
         link.olvidarCuenta()
         empezarAnteriores()
     }

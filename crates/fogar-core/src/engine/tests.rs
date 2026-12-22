@@ -3805,3 +3805,28 @@ async fn writes_show_without_the_event_and_sign_out_clears() {
     eventually("cleared", || r.catalogue().is_none()).await;
     r.stop().await;
 }
+
+/// v17: a GitHub link's state is the gateway's `/links/preview`; no preview (204) or a 503 is no
+/// state, never a REST failure, and the next read still goes out.
+#[tokio::test(start_paused = true)]
+async fn a_github_link_state_comes_from_the_gateway() {
+    use fogar_ports::{gateway_http::GithubRef, ipc::GithubState};
+    let url = |n: u32| format!("https://github.com/fogarhome/fogar-agent/pull/{n}");
+    let mut r = rig_with(|hub, _| {
+        hub.set_link_state(&url(116), "merged");
+        hub.set_link_state(&url(117), "draft");
+        hub.set_link_state(&url(118), "unavailable");
+    });
+    r.ready().await;
+    let ask = |n| {
+        let link = GithubRef::new("fogarhome", "fogar-agent", true, n).unwrap();
+        r.cmd(move |tx| Command::GithubState(link, tx))
+    };
+    let failures = r.health.snapshot().stats.rest_failures;
+    assert_eq!(ask(116).await, Some(Some(GithubState::Merged)));
+    assert_eq!(ask(119).await, Some(None)); // 204
+    assert_eq!(ask(118).await, Some(None)); // 503
+    assert_eq!(ask(117).await, Some(Some(GithubState::Draft)));
+    assert_eq!(r.health.snapshot().stats.rest_failures, failures);
+    r.stop().await;
+}

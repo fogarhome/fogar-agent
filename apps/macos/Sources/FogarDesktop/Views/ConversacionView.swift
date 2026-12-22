@@ -38,7 +38,12 @@ struct ConversacionView: View {
             // Never keep listening out of sight: an open take goes to the box for review.
             conv.vistaDesaparece()
         }
-        .onChange(of: ventanaVisible) { _, v in conv.aLaVista = aparecida && v }
+        .onChange(of: ventanaVisible) { _, v in
+            conv.aLaVista = aparecida && v
+            if v { conv.github.refrescar() }
+        }
+        // A PR merged meanwhile turns purple when its conversation is opened again.
+        .onChange(of: conv.vista?.id) { conv.github.refrescar() }
         .onChange(of: conv.borradorNuevo) { cajaEnfocada = true }
         // Esc and Return in a take only count in this window (`Conversacion.admiteTeclasDeToma`).
         .background(VentanaAccesor { conv.ventana = $0 })
@@ -461,9 +466,16 @@ private struct TurnoVista: View {
 /// and `repo#n` in the link's place. Still one `Text`, so it wraps, selects and reads as prose.
 private struct RespuestaTexto: View {
     let md: AttributedString
+    @Environment(Conversacion.self) private var conv
+
+    /// The GitHub links of a reply, to ask for their state.
+    static func refs(_ md: AttributedString) -> [RefGithub] {
+        md.runs[Pieza.self].compactMap { p, _ in if case .github(let g)? = p { g } else { nil } }
+    }
 
     var body: some View {
-        md.runs[Pieza.self].reduce(Text("")) { t, par in
+        let estados = conv.github.estados
+        return md.runs[Pieza.self].reduce(Text("")) { t, par in
             let (pieza, r) = par
             let trozo = AttributedString(md[r])
             switch pieza {
@@ -472,16 +484,23 @@ private struct RespuestaTexto: View {
             case .anfitrion:
                 return Text("\(t)\(Text(trozo).font(Tipo.texto(13)).foregroundStyle(Color.huesoTenue))")
             case .github(let g):
-                // A link like any other (blue, underlined; no GitHub colours: the dashboard's
-                // status-marks), neutral until the agent can say its state: the glyph says only what
-                // it is. Kept on one line: no break after the glyph or at a hyphen.
+                // A link like any other (blue, underlined). A pull request's glyph takes GitHub's
+                // colour for its state once the gateway says it (Sito, 2026-12-22: an exception to
+                // the status-marks), and the state follows in words: colour is never alone.
+                // Kept on one line: no break after the glyph or at a hyphen.
                 var nombre = AttributedString(String(trozo.characters).replacingOccurrences(of: "-", with: "\u{2011}"),
                                               attributes: trozo.runs.first?.attributes ?? AttributeContainer())
                 nombre = Self.conEnlace(nombre)
-                let glifo = Text(Image(systemName: Self.glifo(g.tipo))).foregroundStyle(Color.enlace)
-                return Text("\(t)\(glifo)\u{202F}\(Text(nombre).fontWeight(.medium).monospacedDigit())")
+                let estado = estados[g]
+                let glifo = Text(Image(systemName: Self.glifo(g.tipo, estado)))
+                    .foregroundStyle(estado.map(Color.github) ?? Color.enlace)
+                let insignia = Text("\(t)\(glifo)\u{202F}\(Text(nombre).fontWeight(.medium).monospacedDigit())")
+                guard let estado else { return insignia }
+                return Text("\(insignia)\(Text(" " + Textos.github(estado)).font(Tipo.texto(13)).foregroundStyle(Color.huesoTenue))")
             }
         }
+        // Badges exist only once the reply is finished: only whole URLs are asked about.
+        .task(id: md) { conv.github.pedir(Self.refs(md)) }
     }
 
     /// A link looks like one: the link colour and an underline (it is under 3:1 against the text
@@ -495,9 +514,9 @@ private struct RespuestaTexto: View {
         return a
     }
 
-    static func glifo(_ t: RefGithub.Tipo) -> String {
+    static func glifo(_ t: RefGithub.Tipo, _ estado: WireGithubState? = nil) -> String {
         switch t {
-        case .pr: "arrow.triangle.pull"
+        case .pr: estado == .merged ? "arrow.triangle.merge" : "arrow.triangle.pull"
         case .issue: "smallcircle.filled.circle"
         case .repo: "book.closed"
         }

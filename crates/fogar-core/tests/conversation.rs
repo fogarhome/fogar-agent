@@ -159,6 +159,13 @@ async fn uid_only_peers_are_refused_even_with_the_pairing_opt_in() {
         IpcRequest::DeleteGroup {
             name: UserText("Casa".into()),
         },
+        // v17: it spends the gateway's GitHub quota.
+        IpcRequest::AskGithubState {
+            owner: UserText("fogarhome".into()),
+            repo: UserText("fogar-agent".into()),
+            pull: true,
+            number: 1,
+        },
     ] {
         assert_eq!(
             c.request(req).await,
@@ -206,6 +213,37 @@ async fn bad_group_names_never_reach_the_gateway() {
     }
     tokio::time::sleep(Duration::from_secs(1)).await;
     assert!(nothing_sent(&rig));
+    assert!(rig.agent.shutdown(Duration::from_secs(5)).await.clean);
+}
+
+/// v17: parts the gateway would not take are no state, and never reach it.
+#[tokio::test(start_paused = true)]
+async fn bad_github_links_never_reach_the_gateway() {
+    let mut rig = rig_with(MockConfig::default()).start();
+    wait_ready(&mut rig.health).await;
+    let mut c = rig.ipc.as_ref().unwrap().client().await;
+    let ask = |owner: &str, repo: &str, number| IpcRequest::AskGithubState {
+        owner: UserText(owner.to_owned()),
+        repo: UserText(repo.to_owned()),
+        pull: true,
+        number,
+    };
+    for req in [
+        ask("a/b", "r", 1),
+        ask("a", "r?x=1", 1),
+        ask("a", "..", 1),
+        ask("-a", "r", 1),
+        ask("a", "r", 0),
+    ] {
+        assert_eq!(c.request(req).await, Some(IpcResponse::GithubState(None)));
+    }
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(
+        !rig.routes
+            .seen()
+            .iter()
+            .any(|r| r.path.starts_with("/links"))
+    );
     assert!(rig.agent.shutdown(Duration::from_secs(5)).await.clean);
 }
 

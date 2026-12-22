@@ -27,6 +27,7 @@ mod engine;
 mod groups;
 mod ipc;
 mod link;
+mod links;
 mod listen;
 
 mod playback;

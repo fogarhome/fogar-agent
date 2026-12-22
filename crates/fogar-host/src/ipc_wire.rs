@@ -18,12 +18,12 @@ use fogar_ports::{
         ApprovalOutcome, ApprovalResolution, ApprovalRisk, ApprovalView, ApprovalsView,
         CaptureGesture, CaptureMode, CaptureRefusal, CaptureThen, ConversationList,
         ConversationSummary, ConversationView, Dictation, GatewayCandidate, GatewayInfo,
-        GroupFailure, GroupNames, IpcError, IpcRequest, IpcResponse, LearnedView, LinkPhase,
-        ListState, ListenState, ListenView, LoginFailure, LoginForm, MAX_FRAME_BYTES, MessageState,
-        MessageView, Notice, OlderPage, Password, PeerCheck, ProgressKind, ServiceState,
-        StatusReport, StepIo, StepState, StepView, SystemStateError, SystemStateUpdate,
-        TextRefusal, TurnOutcome, TurnSource, TurnView, UserActivity, UserText, ViewEntry,
-        VocabularyEntry, VocabularyFailure, VocabularyKind, VocabularyList,
+        GithubState, GroupFailure, GroupNames, IpcError, IpcRequest, IpcResponse, LearnedView,
+        LinkPhase, ListState, ListenState, ListenView, LoginFailure, LoginForm, MAX_FRAME_BYTES,
+        MessageState, MessageView, Notice, OlderPage, Password, PeerCheck, ProgressKind,
+        ServiceState, StatusReport, StepIo, StepState, StepView, SystemStateError,
+        SystemStateUpdate, TextRefusal, TurnOutcome, TurnSource, TurnView, UserActivity, UserText,
+        ViewEntry, VocabularyEntry, VocabularyFailure, VocabularyKind, VocabularyList,
     },
 };
 use secrecy::zeroize::{Zeroize, Zeroizing};
@@ -113,6 +113,44 @@ pub enum WireRequest {
     MoveToGroup(WireMoveToGroup),
     RenameGroup(WireRenameGroup),
     DeleteGroup(WireGroupName),
+    AskGithubState(WireGithubLink),
+}
+
+// ---- a GitHub link's state (v17). Owner and repo are what the person reads: `Debug` hides them.
+
+/// `ask_github_state`: a pull request (`pull`) or issue of a public repo, by its parts.
+#[cfg_attr(typeshare, typeshare)]
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WireGithubLink {
+    pub owner: String,
+    pub repo: String,
+    pub pull: bool,
+    pub number: u32,
+}
+
+impl std::fmt::Debug for WireGithubLink {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "WireGithubLink(pull: {}, #{})", self.pull, self.number)
+    }
+}
+
+#[cfg_attr(typeshare, typeshare)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WireGithubState {
+    Open,
+    Draft,
+    Merged,
+    Closed,
+}
+
+/// `github_state`: `state: null` = none known (private, missing, an older gateway, offline).
+#[cfg_attr(typeshare, typeshare)]
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WireGithubStateIs {
+    pub state: Option<WireGithubState>,
 }
 
 // ---- conversation groups (v15, gateway 5.18 §14). Names are people's words: `Debug` shows
@@ -1256,6 +1294,7 @@ pub enum WireResponse {
     ConversationGroups(WireConversationGroups),
     GroupDone,
     GroupRefused(WireGroupRefused),
+    GithubState(WireGithubStateIs),
 }
 
 // ---- framing -----------------------------------------------------------------------------
@@ -1419,6 +1458,12 @@ pub fn decode_request(body: &[u8]) -> Result<IpcRequest, IpcError> {
             WireRequest::DeleteGroup(g) => IpcRequest::DeleteGroup {
                 name: UserText(g.name),
             },
+            WireRequest::AskGithubState(l) => IpcRequest::AskGithubState {
+                owner: UserText(l.owner),
+                repo: UserText(l.repo),
+                pull: l.pull,
+                number: l.number,
+            },
             WireRequest::WatchApprovals => IpcRequest::WatchApprovals,
             WireRequest::AnswerApproval(a) => IpcRequest::AnswerApproval {
                 id: a.id,
@@ -1536,6 +1581,17 @@ pub fn encode_request(r: &IpcRequest) -> Result<Zeroizing<Vec<u8>>, IpcError> {
         }),
         IpcRequest::DeleteGroup { name } => WireRequest::DeleteGroup(WireGroupName {
             name: name.0.clone(),
+        }),
+        IpcRequest::AskGithubState {
+            owner,
+            repo,
+            pull,
+            number,
+        } => WireRequest::AskGithubState(WireGithubLink {
+            owner: owner.0.clone(),
+            repo: repo.0.clone(),
+            pull: *pull,
+            number: *number,
         }),
         IpcRequest::WatchApprovals => WireRequest::WatchApprovals,
         IpcRequest::AnswerApproval { id, approve } => {
@@ -2742,6 +2798,14 @@ pub fn encode_response(r: IpcResponse) -> Result<Vec<u8>, IpcError> {
         IpcResponse::GroupRefused(f) => WireResponse::GroupRefused(WireGroupRefused {
             reason: group_failure_to_wire(f),
         }),
+        IpcResponse::GithubState(s) => WireResponse::GithubState(WireGithubStateIs {
+            state: s.map(|s| match s {
+                GithubState::Open => WireGithubState::Open,
+                GithubState::Draft => WireGithubState::Draft,
+                GithubState::Merged => WireGithubState::Merged,
+                GithubState::Closed => WireGithubState::Closed,
+            }),
+        }),
         IpcResponse::ApprovalsSubscribed => WireResponse::ApprovalsSubscribed,
         IpcResponse::Approvals(v) => return encode_approvals(approvals_to_wire(v)),
         IpcResponse::ApprovalAnswered(o) => WireResponse::ApprovalAnswered(WireApprovalAnswered {
@@ -2861,6 +2925,12 @@ pub fn decode_response(body: &[u8]) -> Result<IpcResponse, IpcError> {
             WireResponse::GroupRefused(r) => {
                 IpcResponse::GroupRefused(group_failure_from_wire(r.reason))
             }
+            WireResponse::GithubState(s) => IpcResponse::GithubState(s.state.map(|s| match s {
+                WireGithubState::Open => GithubState::Open,
+                WireGithubState::Draft => GithubState::Draft,
+                WireGithubState::Merged => GithubState::Merged,
+                WireGithubState::Closed => GithubState::Closed,
+            })),
             WireResponse::ApprovalsSubscribed => IpcResponse::ApprovalsSubscribed,
             WireResponse::Approvals(v) => IpcResponse::Approvals(approvals_from_wire(v)),
             WireResponse::ApprovalAnswered(a) => {
@@ -3226,6 +3296,12 @@ mod tests {
             IpcRequest::DeleteGroup {
                 name: UserText("Hogar".into()),
             },
+            IpcRequest::AskGithubState {
+                owner: UserText("fogarhome".into()),
+                repo: UserText("fogar-agent".into()),
+                pull: true,
+                number: 116,
+            },
         ]
     }
 
@@ -3238,6 +3314,11 @@ mod tests {
             IpcResponse::ConversationGroups(Some(GroupNames::default())),
             IpcResponse::ConversationGroups(None),
             IpcResponse::GroupDone,
+            IpcResponse::GithubState(None),
+            IpcResponse::GithubState(Some(GithubState::Open)),
+            IpcResponse::GithubState(Some(GithubState::Draft)),
+            IpcResponse::GithubState(Some(GithubState::Merged)),
+            IpcResponse::GithubState(Some(GithubState::Closed)),
         ]
         .into_iter()
         .chain(
@@ -4428,6 +4509,7 @@ mod tests {
             r#"{"type":"move_to_group","data":{"id":"0b9d","group":null}}"#,
             r#"{"type":"rename_group","data":{"name":"Casa","to":"Hogar"}}"#,
             r#"{"type":"delete_group","data":{"name":"Hogar"}}"#,
+            r#"{"type":"ask_github_state","data":{"owner":"fogarhome","repo":"fogar-agent","pull":true,"number":116}}"#,
         ]) {
             assert_eq!(
                 std::str::from_utf8(&encode_request(req).unwrap()).unwrap(),
@@ -4439,6 +4521,11 @@ mod tests {
             r#"{"type":"conversation_groups","data":{"groups":[]}}"#,
             r#"{"type":"conversation_groups","data":{"groups":null}}"#,
             r#"{"type":"group_done"}"#,
+            r#"{"type":"github_state","data":{"state":null}}"#,
+            r#"{"type":"github_state","data":{"state":"open"}}"#,
+            r#"{"type":"github_state","data":{"state":"draft"}}"#,
+            r#"{"type":"github_state","data":{"state":"merged"}}"#,
+            r#"{"type":"github_state","data":{"state":"closed"}}"#,
             r#"{"type":"group_refused","data":{"reason":"invalid"}}"#,
             r#"{"type":"group_refused","data":{"reason":"not_found"}}"#,
             r#"{"type":"group_refused","data":{"reason":"exists"}}"#,

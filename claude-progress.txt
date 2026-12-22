@@ -1,5 +1,12 @@
 fogar-agent — progress log (honest status; update at the end of every agent session)
 ================================================================================
+2026-12-22  GitHub PR state in the chat (IPC v17, branch feat/estado-pr-github)
+------------------------------------------------------------------------------------------
+The agent asks the gateway's `/links/preview` (built from validated parts, never a forwarded URL)
+and answers the app's `ask_github_state`; the app colours a finished reply's PR badges as GitHub
+does and says the state in words. v16 is #115's list loading state, merged into this branch
+before it lands. Gates and tests: see the PR.
+
 2026-12-21  Vocabulary A1 moves to IPC v12 (merge of main with S10's v11, branch chore/merge-main-a1)
 ------------------------------------------------------------------------------------------
 main brought the dictation contract as IPC v11 (#94); the vocabulary becomes v12 on top of it.
