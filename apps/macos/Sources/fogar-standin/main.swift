@@ -136,6 +136,8 @@ actor StandIn {
     /// Connections subscribed to the list, and the list they were last sent.
     private var listas: [Int: FramedConnection] = [:]
     private var ultimaLista: [WireSummary]?
+    /// The last catalogue pushed (v15): sent again only when it changed.
+    private var ultimosGrupos: [String]?? = .none
     /// The home's state (IPC v9): the account's admin flag, OpenClaw, the scripted reads, and the
     /// connections that watch it.
     private var admin: Bool
@@ -409,7 +411,8 @@ actor StandIn {
              .requestMicPermission, .listConversations, .openConversation, .newConversation,
              .withdraw, .loadOlder, .setNotifyDevice, .listen, .stopListening, .watchSystemState,
              .watchApprovals, .answerApproval,
-             .listVocabulary, .addVocabularyTerm, .addVocabularyRule, .deleteVocabulary, .stepIo:
+             .listVocabulary, .addVocabularyTerm, .addVocabularyRule, .deleteVocabulary, .stepIo,
+             .createGroup, .moveToGroup, .renameGroup, .deleteGroup:
             // Like the core: the conversation is strictly for the signed app (no dev opt-in);
             // `serve` sends these to `conversar` before they get here. The approvals (v10) are
             // served by `serve` before this too (signed app only).
@@ -422,7 +425,8 @@ actor StandIn {
         switch r {
         case .subscribeConversation, .sendText, .captureStart, .captureEnd, .setCaptureMode, .cancelTurn,
              .requestMicPermission, .listConversations, .openConversation, .newConversation, .withdraw, .loadOlder, .setNotifyDevice,
-             .listen, .stopListening, .listVocabulary, .addVocabularyTerm, .addVocabularyRule, .deleteVocabulary, .stepIo: true
+             .listen, .stopListening, .listVocabulary, .addVocabularyTerm, .addVocabularyRule, .deleteVocabulary, .stepIo,
+             .createGroup, .moveToGroup, .renameGroup, .deleteGroup: true
         default: false
         }
     }
@@ -504,6 +508,21 @@ actor StandIn {
         case .deleteVocabulary(let d):
             try? await Task.sleep(for: .milliseconds(300))
             respuesta = sim.borrarVocabulario(d.kind, id: d.id)
+        // Groups (v15): one gateway call each in the core; the list and the catalogue follow.
+        case .createGroup(let g):
+            try? await Task.sleep(for: .milliseconds(300))
+            respuesta = sim.crearGrupo(g.name)
+        case .moveToGroup(let m):
+            try? await Task.sleep(for: .milliseconds(300))
+            respuesta = sim.moverAGrupo(m.id, m.group)
+        case .renameGroup(let r):
+            try? await Task.sleep(for: .milliseconds(300))
+            sim.admin = admin
+            respuesta = sim.renombrarGrupo(r.name, a: r.to)
+        case .deleteGroup(let g):
+            try? await Task.sleep(for: .milliseconds(300))
+            sim.admin = admin
+            respuesta = sim.borrarGrupo(g.name)
         case .requestMicPermission:
             try? await Task.sleep(for: .seconds(options.micPromptSecs)) // the system prompt
             respuesta = sim.pedirPermiso(concede: !options.micDeny)
@@ -521,6 +540,11 @@ actor StandIn {
     func suscribirLista(_ id: Int, _ c: FramedConnection) -> WireResponse {
         listas[id] = c
         return .conversations(WireConversations(conversations: options.lista == .ready ? sim.lista : [], state: options.lista))
+    }
+
+    /// The catalogue, sent before the first list like the core does.
+    func catalogo() -> WireResponse {
+        .conversationGroups(WireConversationGroups(groups: sim.grupos))
     }
 
     func soltar(_ id: Int) async {
@@ -543,13 +567,21 @@ actor StandIn {
                 sim.conexionPerdida(id)
             }
         }
-        guard sim.lista != ultimaLista else { return }
-        ultimaLista = sim.lista
-        let lista = WireResponse.conversations(WireConversations(conversations: options.lista == .ready ? sim.lista : [], state: options.lista))
-        for (id, c) in listas {
-            do { try await withDeadline(.seconds(2)) { try await c.send(WireCodec.encode(lista)) } } catch {
-                listas[id] = nil
-                c.cancel()
+        var cambios: [WireResponse] = []
+        if sim.grupos != ultimosGrupos {
+            ultimosGrupos = sim.grupos
+            cambios.append(catalogo())
+        }
+        if sim.lista != ultimaLista {
+            ultimaLista = sim.lista
+            cambios.append(.conversations(WireConversations(conversations: options.lista == .ready ? sim.lista : [], state: options.lista)))
+        }
+        for push in cambios {
+            for (id, c) in listas {
+                do { try await withDeadline(.seconds(2)) { try await c.send(WireCodec.encode(push)) } } catch {
+                    listas[id] = nil
+                    c.cancel()
+                }
             }
         }
     }
@@ -815,6 +847,7 @@ func serve(_ c: FramedConnection, _ agent: StandIn) async {
                 suscrita = true
                 try await enviar(c, await agent.suscribirConversacion(id, c))
             } else if case .listSubscribed = response {
+                try await enviar(c, await agent.catalogo())
                 try await enviar(c, await agent.suscribirLista(id, c))
             } else if conversacion {
                 // Like the core: the changed view follows the answer.

@@ -467,19 +467,32 @@ public struct WireConversation: Codable, Sendable, Equatable, Hashable {
 	}
 }
 
+/// The group catalogue in OpenClaw's order; `groups: null` = this gateway has no groups (or not
+/// known yet): the app hides them.
+public struct WireConversationGroups: Codable, Sendable, Equatable, Hashable {
+	public let groups: [String]?
+
+	public init(groups: [String]?) {
+		self.groups = groups
+	}
+}
+
 public struct WireSummary: Codable, Sendable, Equatable, Hashable {
 	public let id: String
 	public let title: String?
 	public let `private`: Bool
 	public let last_turn_at: String?
 	public let running: Bool
+	/// v15: its group as the agent shows it; `null` = none.
+	public let group: String?
 
-	public init(id: String, title: String?, private: Bool, last_turn_at: String?, running: Bool) {
+	public init(id: String, title: String?, private: Bool, last_turn_at: String?, running: Bool, group: String?) {
 		self.id = id
 		self.title = title
 		self.private = `private`
 		self.last_turn_at = last_turn_at
 		self.running = running
+		self.group = group
 	}
 }
 
@@ -542,6 +555,33 @@ public struct WireGateway: Codable, Sendable, Equatable, Hashable {
 		self.version = version
 		self.client_name = client_name
 		self.user = user
+	}
+}
+
+/// `create_group` / `delete_group`: one group name.
+public struct WireGroupName: Codable, Sendable, Equatable, Hashable {
+	public let name: String
+
+	public init(name: String) {
+		self.name = name
+	}
+}
+
+public enum WireGroupFailure: String, Codable, Sendable, Equatable, Hashable {
+	case invalid
+	case notFound = "not_found"
+	case exists
+	case tooMany = "too_many"
+	case forbidden
+	case unavailable
+	case notReady = "not_ready"
+}
+
+public struct WireGroupRefused: Codable, Sendable, Equatable, Hashable {
+	public let reason: WireGroupFailure
+
+	public init(reason: WireGroupFailure) {
+		self.reason = reason
 	}
 }
 
@@ -662,6 +702,17 @@ public struct WireMicPermission: Codable, Sendable, Equatable, Hashable {
 	}
 }
 
+/// `move_to_group`: a conversation of the list into `group`, or out of any (`null`).
+public struct WireMoveToGroup: Codable, Sendable, Equatable, Hashable {
+	public let id: String
+	public let group: String?
+
+	public init(id: String, group: String?) {
+		self.id = id
+		self.group = group
+	}
+}
+
 public struct WireNewConversation: Codable, Sendable, Equatable, Hashable {
 	/// `null` or absent: the gateway's default.
 	public let agent: String?
@@ -698,6 +749,17 @@ public struct WireRefused: Codable, Sendable, Equatable, Hashable {
 
 	public init(reason: String) {
 		self.reason = reason
+	}
+}
+
+/// `rename_group`: the group as the list names it, and its new name.
+public struct WireRenameGroup: Codable, Sendable, Equatable, Hashable {
+	public let name: String
+	public let to: String
+
+	public init(name: String, to: String) {
+		self.name = name
+		self.to = to
 	}
 }
 
@@ -1005,6 +1067,10 @@ public enum WireRequest: Codable, Sendable, Equatable, Hashable {
 	case watchApprovals
 	case answerApproval(WireAnswerApproval)
 	case stepIo(WireStepIoRequest)
+	case createGroup(WireGroupName)
+	case moveToGroup(WireMoveToGroup)
+	case renameGroup(WireRenameGroup)
+	case deleteGroup(WireGroupName)
 
 	enum CodingKeys: String, CodingKey, Codable {
 		case hello,
@@ -1036,7 +1102,11 @@ public enum WireRequest: Codable, Sendable, Equatable, Hashable {
 			deleteVocabulary = "delete_vocabulary",
 			watchApprovals = "watch_approvals",
 			answerApproval = "answer_approval",
-			stepIo = "step_io"
+			stepIo = "step_io",
+			createGroup = "create_group",
+			moveToGroup = "move_to_group",
+			renameGroup = "rename_group",
+			deleteGroup = "delete_group"
 	}
 
 	private enum ContainerCodingKeys: String, CodingKey {
@@ -1175,6 +1245,26 @@ public enum WireRequest: Codable, Sendable, Equatable, Hashable {
 					self = .stepIo(content)
 					return
 				}
+			case .createGroup:
+				if let content = try? container.decode(WireGroupName.self, forKey: .data) {
+					self = .createGroup(content)
+					return
+				}
+			case .moveToGroup:
+				if let content = try? container.decode(WireMoveToGroup.self, forKey: .data) {
+					self = .moveToGroup(content)
+					return
+				}
+			case .renameGroup:
+				if let content = try? container.decode(WireRenameGroup.self, forKey: .data) {
+					self = .renameGroup(content)
+					return
+				}
+			case .deleteGroup:
+				if let content = try? container.decode(WireGroupName.self, forKey: .data) {
+					self = .deleteGroup(content)
+					return
+				}
 			}
 		}
 		throw DecodingError.typeMismatch(WireRequest.self, DecodingError.Context(codingPath: decoder.codingPath, debugDescription: "Wrong type for WireRequest"))
@@ -1262,6 +1352,18 @@ public enum WireRequest: Codable, Sendable, Equatable, Hashable {
 		case .stepIo(let content):
 			try container.encode(CodingKeys.stepIo, forKey: .type)
 			try container.encode(content, forKey: .data)
+		case .createGroup(let content):
+			try container.encode(CodingKeys.createGroup, forKey: .type)
+			try container.encode(content, forKey: .data)
+		case .moveToGroup(let content):
+			try container.encode(CodingKeys.moveToGroup, forKey: .type)
+			try container.encode(content, forKey: .data)
+		case .renameGroup(let content):
+			try container.encode(CodingKeys.renameGroup, forKey: .type)
+			try container.encode(content, forKey: .data)
+		case .deleteGroup(let content):
+			try container.encode(CodingKeys.deleteGroup, forKey: .type)
+			try container.encode(content, forKey: .data)
 		}
 	}
 }
@@ -1309,6 +1411,9 @@ public enum WireResponse: Codable, Sendable, Equatable, Hashable {
 	case approvals(WireApprovals)
 	case approvalAnswered(WireApprovalAnswered)
 	case stepIo(WireStepIo)
+	case conversationGroups(WireConversationGroups)
+	case groupDone
+	case groupRefused(WireGroupRefused)
 
 	enum CodingKeys: String, CodingKey, Codable {
 		case hello,
@@ -1352,7 +1457,10 @@ public enum WireResponse: Codable, Sendable, Equatable, Hashable {
 			approvalsSubscribed = "approvals_subscribed",
 			approvals,
 			approvalAnswered = "approval_answered",
-			stepIo = "step_io"
+			stepIo = "step_io",
+			conversationGroups = "conversation_groups",
+			groupDone = "group_done",
+			groupRefused = "group_refused"
 	}
 
 	private enum ContainerCodingKeys: String, CodingKey {
@@ -1539,6 +1647,19 @@ public enum WireResponse: Codable, Sendable, Equatable, Hashable {
 					self = .stepIo(content)
 					return
 				}
+			case .conversationGroups:
+				if let content = try? container.decode(WireConversationGroups.self, forKey: .data) {
+					self = .conversationGroups(content)
+					return
+				}
+			case .groupDone:
+				self = .groupDone
+				return
+			case .groupRefused:
+				if let content = try? container.decode(WireGroupRefused.self, forKey: .data) {
+					self = .groupRefused(content)
+					return
+				}
 			}
 		}
 		throw DecodingError.typeMismatch(WireResponse.self, DecodingError.Context(codingPath: decoder.codingPath, debugDescription: "Wrong type for WireResponse"))
@@ -1655,6 +1776,14 @@ public enum WireResponse: Codable, Sendable, Equatable, Hashable {
 			try container.encode(content, forKey: .data)
 		case .stepIo(let content):
 			try container.encode(CodingKeys.stepIo, forKey: .type)
+			try container.encode(content, forKey: .data)
+		case .conversationGroups(let content):
+			try container.encode(CodingKeys.conversationGroups, forKey: .type)
+			try container.encode(content, forKey: .data)
+		case .groupDone:
+			try container.encode(CodingKeys.groupDone, forKey: .type)
+		case .groupRefused(let content):
+			try container.encode(CodingKeys.groupRefused, forKey: .type)
 			try container.encode(content, forKey: .data)
 		}
 	}

@@ -4,7 +4,8 @@
 
 use fogar_proto::approvals::{APPROVALS_MAX, AnswerApproval, ApprovalAnswered, decode_approvals};
 use fogar_proto::conversations::{
-    Accepted, CANCEL_TURN_ID_MAX, CancelTurn, ConversationState, PostMessage,
+    Accepted, CANCEL_TURN_ID_MAX, CancelTurn, Conversation, ConversationState, GroupName, Groups,
+    PostMessage, SetGroup,
 };
 use fogar_proto::events::{
     ApprovalDecision, ApprovalEv, ApprovalKind, ApprovalResolvedEv, ApprovalRisk, Event, MsgState,
@@ -437,6 +438,44 @@ fn post_message_shape() {
     assert!(!format!("{p:?}").contains("sentinel"));
     let a: Accepted = serde_json::from_str(r#"{"message_id":"run-9","x":1}"#).unwrap();
     assert_eq!(a.message_id, "run-9");
+}
+
+/// 5.18/5.19 §14: the conversation groups. The name travels exactly as sent (it is the group's
+/// identity) and never shows in `Debug`; `null` is sent, not skipped (`group` is required).
+#[test]
+fn conversation_groups_shapes() {
+    assert_eq!(
+        decode_event(r#"{"type":"conversation_groups","conversation":null}"#),
+        Event::ConversationGroups
+    );
+    let g: Groups =
+        serde_json::from_str(r#"{"groups":["Trabajo","Casa sentinel"],"x":1}"#).unwrap();
+    assert_eq!(g.groups, ["Trabajo", "Casa sentinel"]);
+    assert!(!format!("{g:?}").contains("sentinel"));
+    let c: Conversation = serde_json::from_str(
+        r#"{"id":"c1","agent":"main","created_at":"t","group":" Ünïcode/sentinel "}"#,
+    )
+    .unwrap();
+    assert_eq!(c.group.as_deref(), Some(" Ünïcode/sentinel "));
+    assert!(!format!("{c:?}").contains("sentinel"));
+    let c: Conversation =
+        serde_json::from_str(r#"{"id":"c1","agent":"main","created_at":"t"}"#).unwrap();
+    assert_eq!(c.group, None);
+    let n = GroupName {
+        name: Cow::Borrowed("sentinel"),
+    };
+    assert_eq!(serde_json::to_string(&n).unwrap(), r#"{"name":"sentinel"}"#);
+    assert!(!format!("{n:?}").contains("sentinel"));
+    let s = SetGroup { group: None };
+    assert_eq!(serde_json::to_string(&s).unwrap(), r#"{"group":null}"#);
+    let s = SetGroup {
+        group: Some(Cow::Borrowed("sentinel")),
+    };
+    assert_eq!(
+        serde_json::to_string(&s).unwrap(),
+        r#"{"group":"sentinel"}"#
+    );
+    assert!(!format!("{s:?}").contains("sentinel"));
 }
 
 /// 5.1 §16: `{"turn_id"}` only, 1..=64 chars (`CancelTurn` in `admin_schemas.py` at 3f88571).

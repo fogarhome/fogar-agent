@@ -89,6 +89,44 @@ impl PathId {
     }
 }
 
+/// A conversation group's name as one URL path segment (gateway 5.18, §14: `{name}` goes
+/// percent-encoded, `%2F` for `/`). Every byte but the RFC 3986 unreserved ones is encoded, so
+/// it cannot leave its segment or start a query. `.` and `..` are refused: a URL parser may
+/// normalise them out of the route. Not cleaned: the name IS the group's identity, exactly as
+/// the gateway gave it. `Debug` hides it (people's words); so does [`HttpCall`]'s.
+#[derive(Clone, PartialEq, Eq)]
+pub struct PathName(String);
+
+impl PathName {
+    /// `None` for an empty name, one over `max_bytes` (UTF-8), or one with a `.`/`..` segment
+    /// between `/` or `\` (a proxy that decodes `%2F` before normalising would walk out).
+    pub fn new(name: &str, max_bytes: usize) -> Option<PathName> {
+        let dots = name.split(['/', '\\']).any(|s| matches!(s, "." | ".."));
+        if name.is_empty() || name.len() > max_bytes || dots {
+            return None;
+        }
+        let mut out = String::with_capacity(name.len() * 3);
+        for b in name.bytes() {
+            if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
+                out.push(char::from(b));
+            } else {
+                out.push_str(&format!("%{b:02X}"));
+            }
+        }
+        Some(PathName(out))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for PathName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "PathName({} B)", self.0.len())
+    }
+}
+
 /// The calls the core may make. Closed set with fixed routes: the port cannot be used as a
 /// generic HTTP client. The well-known paths equal `fogar_proto::pairing::WELL_KNOWN_PATHS`
 /// (checked by a fogar-core test; ports do not depend on proto).
@@ -156,6 +194,17 @@ pub enum HttpCall {
     ConversationApprovals { id: PathId },
     /// `POST /approvals/{id}` `{"decision": "approve" | "deny"}`. CERTAIN (gateway 5.11, §20)
     AnswerApproval { id: PathId },
+    /// `GET /conversations/groups`: OpenClaw's group names, in its order. CERTAIN (gateway 5.18,
+    /// §14; older gateways answer 404)
+    ListGroups,
+    /// `POST /conversations/groups {"name"}`: `201 {groups}`. CERTAIN (5.18, §14)
+    CreateGroup,
+    /// `PATCH /conversations/groups/{name} {"name"}` (`manage`): `200 {groups}`. CERTAIN (5.18)
+    RenameGroup { name: PathName },
+    /// `DELETE /conversations/groups/{name}` (`manage`): `200 {groups}`. CERTAIN (5.18)
+    DeleteGroup { name: PathName },
+    /// `PUT /conversations/{id}/group {"group": x | null}`: `200 {group}`. CERTAIN (5.18)
+    SetGroup { id: PathId },
 }
 
 impl HttpCall {
@@ -174,9 +223,13 @@ impl HttpCall {
             | ListTerms
             | ListRules
             | ListApprovals
-            | ConversationApprovals { .. } => "GET",
-            UpdateMe => "PATCH",
-            Withdraw { .. } | DeleteTerm { .. } | DeleteRule { .. } => "DELETE",
+            | ConversationApprovals { .. }
+            | ListGroups => "GET",
+            UpdateMe | RenameGroup { .. } => "PATCH",
+            SetGroup { .. } => "PUT",
+            Withdraw { .. } | DeleteTerm { .. } | DeleteRule { .. } | DeleteGroup { .. } => {
+                "DELETE"
+            }
             Login
             | Logout
             | CreateConversation
@@ -185,7 +238,8 @@ impl HttpCall {
             | Speech { .. }
             | AddTerm
             | AddRule
-            | AnswerApproval { .. } => "POST",
+            | AnswerApproval { .. }
+            | CreateGroup => "POST",
         }
     }
 
@@ -238,6 +292,11 @@ impl HttpCall {
             ListApprovals => "/approvals".into(),
             ConversationApprovals { id } => format!("/conversations/{}/approvals", id.as_str()),
             AnswerApproval { id } => format!("/approvals/{}", id.as_str()),
+            ListGroups | CreateGroup => "/conversations/groups".into(),
+            RenameGroup { name } | DeleteGroup { name } => {
+                format!("/conversations/groups/{}", name.as_str())
+            }
+            SetGroup { id } => format!("/conversations/{}/group", id.as_str()),
         }
     }
 
@@ -251,7 +310,12 @@ impl HttpCall {
             | ListTerms
             | ListRules
             | ListApprovals
-            | ConversationApprovals { .. } => MAX_LIST_BODY_BYTES,
+            | ConversationApprovals { .. }
+            // Every catalogue answer carries all the names (≤ 100 × 512 UTF-16 units).
+            | ListGroups
+            | CreateGroup
+            | RenameGroup { .. }
+            | DeleteGroup { .. } => MAX_LIST_BODY_BYTES,
             SystemState => SYSTEM_STATE_MAX_BODY_BYTES,
             _ => MAX_BODY_BYTES,
         }
@@ -654,6 +718,45 @@ mod tests {
                 true,
                 false,
             ),
+            (
+                HttpCall::ListGroups,
+                "GET",
+                "/conversations/groups",
+                true,
+                false,
+            ),
+            (
+                HttpCall::CreateGroup,
+                "POST",
+                "/conversations/groups",
+                true,
+                false,
+            ),
+            (
+                HttpCall::RenameGroup {
+                    name: PathName::new("a b", 64).unwrap(),
+                },
+                "PATCH",
+                "/conversations/groups/a%20b",
+                true,
+                false,
+            ),
+            (
+                HttpCall::DeleteGroup {
+                    name: PathName::new("x", 64).unwrap(),
+                },
+                "DELETE",
+                "/conversations/groups/x",
+                true,
+                false,
+            ),
+            (
+                HttpCall::SetGroup { id: id() },
+                "PUT",
+                "/conversations/c1/group",
+                true,
+                false,
+            ),
         ];
         for (call, method, path, auth, stream) in cases {
             assert_eq!(
@@ -674,11 +777,38 @@ mod tests {
                 | HttpCall::ListTerms
                 | HttpCall::ListRules
                 | HttpCall::ListApprovals
-                | HttpCall::ConversationApprovals { .. } => MAX_LIST_BODY_BYTES,
+                | HttpCall::ConversationApprovals { .. }
+                | HttpCall::ListGroups
+                | HttpCall::CreateGroup
+                | HttpCall::RenameGroup { .. }
+                | HttpCall::DeleteGroup { .. } => MAX_LIST_BODY_BYTES,
                 HttpCall::SystemState => SYSTEM_STATE_MAX_BODY_BYTES,
                 _ => MAX_BODY_BYTES,
             };
             assert_eq!(call.max_body(), max, "{call:?}");
         }
+    }
+
+    /// A group name stays inside its one path segment whatever it holds, and never shows in
+    /// `Debug` (not even through `HttpCall`).
+    #[test]
+    fn group_name_is_one_encoded_segment() {
+        let n = PathName::new("Trabajo/2026 %?#&é🔥 sentinel.~-_", 1536).unwrap();
+        assert_eq!(
+            n.as_str(),
+            "Trabajo%2F2026%20%25%3F%23%26%C3%A9%F0%9F%94%A5%20sentinel.~-_"
+        );
+        assert!(
+            n.as_str()
+                .bytes()
+                .all(|b| b.is_ascii_graphic() && b != b'/')
+        );
+        let call = HttpCall::DeleteGroup { name: n };
+        assert!(!format!("{call:?}").contains("sentinel"));
+        for bad in ["", ".", "..", "a/../b", "../x", "x/.", "a\\..\\b"] {
+            assert!(PathName::new(bad, 64).is_none(), "{bad:?}");
+        }
+        assert!(PathName::new("...", 64).is_some());
+        assert!(PathName::new("abcd", 3).is_none());
     }
 }

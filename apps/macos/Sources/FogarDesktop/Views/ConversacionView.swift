@@ -19,6 +19,7 @@ struct ConversacionView: View {
     var body: some View {
         HStack(spacing: 0) {
             ListaConversaciones()
+                .id(conv.cuenta) // another account: no group name half typed
                 .frame(width: 260)
             Rectangle().fill(Color.veta).frame(width: 1).ignoresSafeArea()
             centro

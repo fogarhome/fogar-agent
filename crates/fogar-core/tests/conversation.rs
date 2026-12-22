@@ -8,8 +8,8 @@ mod common;
 use common::*;
 use fogar_ports::ipc::{
     ActionRefusal, ApprovalDecision, ApprovalOutcome, CaptureGesture, CaptureMode, CaptureRefusal,
-    CaptureThen, ConversationView, IpcRequest, IpcResponse, SEND_TEXT_MAX_BYTES, ServiceState,
-    TextRefusal, UserText,
+    CaptureThen, ConversationView, GROUP_NAME_MAX_BYTES, GroupFailure, IpcRequest, IpcResponse,
+    SEND_TEXT_MAX_BYTES, ServiceState, TextRefusal, UserText,
 };
 use fogar_testkit::{FakeIpcClient, MemorySecretStore, MockConfig};
 use std::{sync::Arc, time::Duration};
@@ -144,6 +144,21 @@ async fn uid_only_peers_are_refused_even_with_the_pairing_opt_in() {
             turn: "t-1".into(),
             step: 1,
         },
+        // v15: groups are the household's shared order.
+        IpcRequest::CreateGroup {
+            name: UserText("Casa".into()),
+        },
+        IpcRequest::MoveToGroup {
+            id: "c-1".into(),
+            group: None,
+        },
+        IpcRequest::RenameGroup {
+            name: UserText("Casa".into()),
+            to: UserText("Hogar".into()),
+        },
+        IpcRequest::DeleteGroup {
+            name: UserText("Casa".into()),
+        },
     ] {
         assert_eq!(
             c.request(req).await,
@@ -156,6 +171,41 @@ async fn uid_only_peers_are_refused_even_with_the_pairing_opt_in() {
     assert!(nothing_sent(&rig));
     assert_eq!(rig.mic.opens(), 0);
     assert_eq!(rig.mic.permission_requests(), 0);
+    assert!(rig.agent.shutdown(Duration::from_secs(5)).await.clean);
+}
+
+/// v15: names the agent would not show are refused at the socket, before any call.
+#[tokio::test(start_paused = true)]
+async fn bad_group_names_never_reach_the_gateway() {
+    let mut rig = rig_with(MockConfig::default()).start();
+    wait_ready(&mut rig.health).await;
+    let mut c = rig.ipc.as_ref().unwrap().client().await;
+    let bad = |n: &str| UserText(n.to_owned());
+    for req in [
+        IpcRequest::CreateGroup { name: bad("  ") },
+        IpcRequest::CreateGroup {
+            name: bad("a\u{202E}b"),
+        },
+        IpcRequest::CreateGroup {
+            name: bad(&"x".repeat(GROUP_NAME_MAX_BYTES + 1)),
+        },
+        IpcRequest::MoveToGroup {
+            id: "c-1".into(),
+            group: Some(bad("..")),
+        },
+        IpcRequest::RenameGroup {
+            name: bad("Casa\u{2066}"),
+            to: bad("Hogar"),
+        },
+        IpcRequest::DeleteGroup { name: bad("") },
+    ] {
+        assert_eq!(
+            c.request(req).await,
+            Some(IpcResponse::GroupRefused(GroupFailure::Invalid))
+        );
+    }
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(nothing_sent(&rig));
     assert!(rig.agent.shutdown(Duration::from_secs(5)).await.clean);
 }
 
@@ -332,6 +382,10 @@ async fn list_new_and_open_over_ipc() {
     );
     assert!(matches!(
         l.next().await,
+        Some(IpcResponse::ConversationGroups(_))
+    ));
+    assert!(matches!(
+        l.next().await,
         Some(IpcResponse::Conversations(_))
     ));
     let (mut c, _) = subscribe(&rig).await;
@@ -352,7 +406,7 @@ async fn list_new_and_open_over_ipc() {
             Some(IpcResponse::Conversations(list)) if !list.conversations.is_empty() => {
                 break list.conversations[0].id.clone();
             }
-            Some(IpcResponse::Conversations(_)) => {}
+            Some(IpcResponse::Conversations(_) | IpcResponse::ConversationGroups(_)) => {}
             other => panic!("{other:?}"),
         }
     };

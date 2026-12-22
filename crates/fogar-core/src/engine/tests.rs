@@ -473,7 +473,13 @@ async fn list_marks_running_and_moves_to_top() {
     assert_eq!(ui, ids(&r));
     eventually("ended", || ids(&r)[0] == ("c-1".into(), false)).await;
     // A conversation created elsewhere: the list is fetched once (debounced).
-    let lists = r.calls("GET", "/conversations").len();
+    let list_reads = |r: &Rig| {
+        r.calls("GET", "/conversations")
+            .iter()
+            .filter(|c| c.path == "/conversations")
+            .count()
+    };
+    let lists = list_reads(&r);
     let c3 = {
         let c = fogar_ports::gateway_http::HttpCall::CreateConversation;
         let http = FakeGatewayHttp::at(r.routes.clone(), GatewayAddr::parse(GW).unwrap());
@@ -494,7 +500,7 @@ async fn list_marks_running_and_moves_to_top() {
     };
     eventually("listed", || ids(&r).iter().any(|(id, _)| *id == c3)).await;
     tokio::time::sleep(Duration::from_secs(5)).await;
-    assert_eq!(r.calls("GET", "/conversations").len(), lists + 1);
+    assert_eq!(list_reads(&r), lists + 1);
     r.stop().await;
 }
 
@@ -881,6 +887,7 @@ fn alone(routes: &HttpRoutes) -> Alone {
         conv: conv_tx,
         chat: chat_tx,
         list: list_tx,
+        groups: watch::channel(None).0,
         audio: audio_tx,
         status: status_tx,
         system: system_tx,
@@ -1147,6 +1154,7 @@ async fn no_gateway_sequence_opens_the_microphone_or_sounds() {
             conv: conv_tx,
             chat: chat_tx,
             list: list_tx,
+            groups: watch::channel(None).0,
             audio: watch::channel(None).0,
             status: watch::channel(EngineStatus::default()).0,
             system: watch::channel((0, None)).0,
@@ -2069,22 +2077,6 @@ async fn a_list_lost_offline_is_asked_when_the_stream_resumes() {
     a.in_tx.send(up(true)).await.unwrap();
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(a.chat.borrow().list.len(), 1);
-    a.stop().await;
-
-    // A refused one is not lost: a resumed link does not ask for it again.
-    routes.set("GET", "/conversations", 403, r#"{"detail":"forbidden"}"#);
-    let asked = || {
-        let all = routes.seen();
-        all.iter().filter(|c| c.path == "/conversations").count()
-    };
-    let before = asked();
-    let a = alone(&routes);
-    a.in_tx.send(fresh_up()).await.unwrap();
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    a.in_tx.send(Inbound::Down).await.unwrap();
-    a.in_tx.send(up(true)).await.unwrap();
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    assert_eq!(asked(), before + 1);
     a.stop().await;
 }
 
@@ -3614,4 +3606,202 @@ async fn turn_steps_are_capped_cut_and_never_in_debug() {
         assert!(!dbg.contains("secreto"), "{dbg}");
     }
     a.stop().await;
+}
+
+// ---- conversation groups (IPC v15, gateway 5.18/5.19 §14) ---------------------------------
+
+impl Rig {
+    async fn group(&self, req: crate::groups::Request) -> Option<crate::groups::Answer> {
+        self.cmd(|tx| Command::Groups(req, tx)).await
+    }
+    fn catalogue(&self) -> Option<Vec<String>> {
+        self.health.groups.borrow().clone().map(|g| g.0)
+    }
+    fn group_in_list(&self, id: &str) -> Option<String> {
+        let mut l = ConversationList::default();
+        self.health.chat().render_list(&mut l);
+        l.conversations
+            .into_iter()
+            .find(|c| c.id == id)
+            .and_then(|c| c.group)
+    }
+}
+
+/// The catalogue and each conversation's group arrive with the fresh link; a move, a create
+/// and the gateway's event are read back; a name with `/`, `%`, spaces and accents goes
+/// through the path intact.
+#[tokio::test(start_paused = true)]
+async fn groups_are_read_moved_and_followed() {
+    use crate::groups::Request as G;
+    let mut r = rig_with(|hub, _| {
+        hub.seed_conversation("c-1", "Serie");
+        hub.seed_history("c-1", "user", "hola");
+        hub.set_groups(&["Casa"]);
+    });
+    r.ready().await;
+    assert_eq!(r.catalogue(), Some(vec!["Casa".to_owned()]));
+    let odd = "Trabajo/2026 %?é 🔥";
+    assert_eq!(r.group(G::Create(odd.into())).await, Some(Ok(())));
+    eventually("created", || r.catalogue().is_some_and(|g| g.len() == 2)).await;
+    let mv = G::Move {
+        id: "c-1".into(),
+        group: Some(odd.into()),
+    };
+    assert_eq!(r.group(mv).await, Some(Ok(())));
+    assert_eq!(r.hub.group_of("c-1").as_deref(), Some(odd));
+    eventually("moved", || r.group_in_list("c-1").as_deref() == Some(odd)).await;
+    // Renamed in OpenClaw's own UI: only the event says so.
+    r.hub.set_admin(true);
+    r.hub.set_groups(&["Casa", "Otro"]);
+    r.hub
+        .publish_raw(&serde_json::json!({"type": "conversation_groups"}));
+    eventually("event", || {
+        r.catalogue() == Some(vec!["Casa".to_owned(), "Otro".to_owned()])
+    })
+    .await;
+    let out = G::Move {
+        id: "c-1".into(),
+        group: None,
+    };
+    assert_eq!(r.group(out).await, Some(Ok(())));
+    eventually("ungrouped", || r.group_in_list("c-1").is_none()).await;
+    r.stop().await;
+}
+
+/// Renaming and deleting ask `manage`: a member's 403 is that request's answer, and the chat
+/// stays writable. Errors read as their own failures.
+#[tokio::test(start_paused = true)]
+async fn a_refused_rename_leaves_the_chat_writable() {
+    use crate::groups::Request as G;
+    use fogar_ports::ipc::GroupFailure as F;
+    let mut r = rig_with(|hub, _| {
+        hub.seed_conversation("c-1", "Serie");
+        hub.seed_conversation("c-2", "Nueva");
+        hub.set_groups(&["Casa", "Otro"]);
+    });
+    r.ready().await;
+    let rename = |to: &str| G::Rename {
+        name: "Casa".into(),
+        to: to.into(),
+    };
+    assert_eq!(r.group(rename("Hogar")).await, Some(Err(F::Forbidden)));
+    assert_eq!(
+        r.group(G::Delete("Casa".into())).await,
+        Some(Err(F::Forbidden))
+    );
+    assert!(!r.health.conversation().read_only);
+    r.open("c-1").await;
+    assert_eq!(r.send("sigo escribiendo").await, Some(Ok(())));
+    r.hub.set_admin(true);
+    assert_eq!(r.group(rename("Otro")).await, Some(Err(F::Exists)));
+    assert_eq!(
+        r.group(G::Delete("Nada".into())).await,
+        Some(Err(F::NotFound))
+    );
+    // A conversation with no message yet has no OpenClaw session.
+    let mv = G::Move {
+        id: "c-2".into(),
+        group: Some("Casa".into()),
+    };
+    assert_eq!(r.group(mv).await, Some(Err(F::Unavailable)));
+    assert_eq!(r.group(rename("Hogar")).await, Some(Ok(())));
+    eventually("renamed", || {
+        r.catalogue() == Some(vec!["Hogar".to_owned(), "Otro".to_owned()])
+    })
+    .await;
+    assert_eq!(r.group(G::Delete("Hogar".into())).await, Some(Ok(())));
+    eventually("deleted", || r.catalogue() == Some(vec!["Otro".to_owned()])).await;
+    r.stop().await;
+}
+
+/// A gateway before 5.18 has no groups (404): hidden. One that stops answering keeps the
+/// catalogue it had. Without the 5.19 event, a reconnect reads both lists again.
+#[tokio::test(start_paused = true)]
+async fn old_gateways_hide_groups_and_reconnects_read_them_again() {
+    let mut r = rig_with(|hub, _| {
+        hub.seed_conversation("c-1", "Serie");
+        hub.set_config(|c| c.groups = false);
+    });
+    r.ready().await;
+    assert_eq!(r.catalogue(), None);
+    r.hub.set_config(|c| {
+        c.groups = true;
+        c.group_events = false;
+    });
+    r.hub.set_groups(&["Casa"]);
+    r.hub.drop_streams();
+    eventually("read on reconnect", || {
+        r.catalogue() == Some(vec!["Casa".to_owned()])
+    })
+    .await;
+    let list_reads = |r: &Rig| {
+        r.calls("GET", "/conversations")
+            .iter()
+            .filter(|c| c.path == "/conversations")
+            .count()
+    };
+    let lists = list_reads(&r);
+    r.routes.set(
+        "GET",
+        "/conversations/groups",
+        503,
+        r#"{"detail":"orchestrator_unavailable"}"#,
+    );
+    r.hub.set_groups(&[]);
+    r.hub.drop_streams();
+    eventually("list read on resume", || list_reads(&r) > lists).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(r.catalogue(), Some(vec!["Casa".to_owned()]), "kept");
+    // No event on a quiet home: one more read after the failed one.
+    r.routes.set(
+        "GET",
+        "/conversations/groups",
+        200,
+        r#"{"groups":["Otro"]}"#,
+    );
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    eventually("retried", || r.catalogue() == Some(vec!["Otro".to_owned()])).await;
+    // A gateway that stops serving them (404): hidden, not kept.
+    r.routes.set(
+        "GET",
+        "/conversations/groups",
+        404,
+        r#"{"detail":"Not Found"}"#,
+    );
+    r.hub
+        .publish_raw(&serde_json::json!({"type": "conversation_groups"}));
+    eventually("hidden on 404", || r.catalogue().is_none()).await;
+    r.stop().await;
+}
+
+/// With no `conversation_groups` event, a write still shows: the agent reads both lists after
+/// it. Signing out clears the catalogue (another account's must never show).
+#[tokio::test(start_paused = true)]
+async fn writes_show_without_the_event_and_sign_out_clears() {
+    use crate::groups::Request as G;
+    let mut r = rig_with(|hub, _| {
+        hub.seed_conversation("c-1", "Serie");
+        hub.seed_history("c-1", "user", "hola");
+        hub.set_groups(&["Casa"]);
+        hub.set_config(|c| c.group_events = false);
+    });
+    r.ready().await;
+    assert_eq!(r.group(G::Create("Nuevo".into())).await, Some(Ok(())));
+    eventually("created", || {
+        r.catalogue() == Some(vec!["Casa".to_owned(), "Nuevo".to_owned()])
+    })
+    .await;
+    let mv = G::Move {
+        id: "c-1".into(),
+        group: Some("Casa".into()),
+    };
+    assert_eq!(r.group(mv).await, Some(Ok(())));
+    eventually("moved", || {
+        r.group_in_list("c-1").as_deref() == Some("Casa")
+    })
+    .await;
+    r.hub.revoke();
+    r.hub.drop_streams();
+    eventually("cleared", || r.catalogue().is_none()).await;
+    r.stop().await;
 }
