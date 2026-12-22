@@ -40,7 +40,7 @@ const MAX_HEAD_BYTES: usize = 8 * 1024;
 /// Adapter tuning.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HttpConfig {
-    /// Per resolved address (and for the name lookup).
+    /// For the name lookup, the last resolved address and the TLS handshake, each (see `dial`).
     pub connect_timeout: Duration,
     /// Whole call: resolve + connect + request + response.
     pub call_timeout: Duration,
@@ -49,9 +49,8 @@ pub struct HttpConfig {
 impl Default for HttpConfig {
     fn default() -> Self {
         Self {
-            // Below the core's 1-2 s probe deadline, so a dead first address still leaves time
-            // for the next one.
-            connect_timeout: Duration::from_secs(1),
+            // As `WsConfig::attempt_timeout`: with 1 s, a busy Mac lost its TLS handshakes.
+            connect_timeout: Duration::from_secs(3),
             call_timeout: Duration::from_secs(10),
         }
     }

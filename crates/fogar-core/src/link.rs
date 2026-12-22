@@ -12,8 +12,8 @@
 //!   `inbound_deadline`); `last_id` advances only once the engine accepted the event, survives
 //!   reconnects and is dropped when the account changes.
 //! - Rotation: the gateway ends every stream after ~25 s. A clean end after `ready` on a stream
-//!   that lasted `stable_stream` reopens at once with `Last-Event-ID`; if that reaches `ready`
-//!   within `rotation_grace`, nothing above the link sees it (no `Down`, no `Up`, no state or
+//!   that lasted `stable_stream` reopens at once with `Last-Event-ID` (tried again on the backoff
+//!   while it cannot connect); if that reaches `ready` within `rotation_grace`, nothing above the link sees it (no `Down`, no `Up`, no state or
 //!   status change). Anything else is a real `Down`, then the jittered backoff.
 //! - `resync` events and oversize events (skipped by the reader) ask the engine to re-fetch
 //!   (`Inbound::Resync`). Push `audio` is dropped here (counted): nothing plays until S4b.
@@ -571,7 +571,7 @@ impl<C: Clock, H: GatewayHttp> LinkCtx<C, H> {
             stream = match deadline(
                 &*self.clock,
                 self.cfg.rotation_grace,
-                self.open(record, *last_id, egress),
+                self.reopen(record, *last_id, egress),
             )
             .await
             {
@@ -596,6 +596,28 @@ impl<C: Clock, H: GatewayHttp> LinkCtx<C, H> {
             }
         }
         (outcome, stable)
+    }
+
+    /// [`Self::open`] for a planned rotation: one slow lookup or failed handshake is not an
+    /// outage. The caller bounds it with `rotation_grace`; the backoff's floor spaces the tries.
+    async fn reopen(
+        &self,
+        record: &AccountRecord,
+        last_id: Option<u64>,
+        egress: &CancellationToken,
+    ) -> Result<Stream<H::Body>, Outcome> {
+        let mut tries = 0;
+        loop {
+            match self.open(record, last_id, egress).await {
+                Err(Outcome::ConnectFailed) => Stats::inc(&self.stats.connect_failures),
+                done => return done,
+            }
+            // An account change ends the wait early: `open` sees it at once.
+            let d = self.backoff(&mut tries);
+            if !self.wait(d, egress).await {
+                return Err(Outcome::Shutdown);
+            }
+        }
     }
 
     /// Opens `/events` (resuming after `last_id`) and waits for its `ready`.
