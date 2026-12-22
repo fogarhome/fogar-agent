@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.15.0](https://github.com/fogarhome/fogar-agent/compare/v1.14.0...v1.15.0) (2026-12-22)
+
+### Features
+
+* grupos de conversaciones en la barra lateral del Mac (IPC v15) ([7c0264c](https://github.com/fogarhome/fogar-agent/commit/7c0264c45f89eec7163f3de4f802e795388ec868)), references [#101](https://github.com/fogarhome/fogar-agent/issues/101)
+* grupos de conversaciones en la barra lateral del Mac (IPC v15) ([#111](https://github.com/fogarhome/fogar-agent/issues/111)) ([e3be49a](https://github.com/fogarhome/fogar-agent/commit/e3be49ababba7093fd9ffc72e79bce492c69f92d)), references [fogar-gateway#587](https://github.com/fogar-gateway/issues/587)
+
 ## [1.14.0](https://github.com/fogarhome/fogar-agent/compare/v1.13.0...v1.14.0) (2026-12-22)
 
 ### Features

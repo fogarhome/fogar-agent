@@ -311,6 +311,7 @@ nonisolated func agenteConversacion(_ registro: Registro, inicial: WireConversat
         await conv.abrir("c2")
         #expect(conv.aviso == nil)
         #expect(await esperar { link.vista?.id == "c2" && link.lista.first?.running == true })
+        #expect(conv.abriendo == nil, "shown: nothing pending for the list")
         // Opening what is already open sends nothing.
         await conv.abrir("c2")
         #expect(registro.cuantos(.openConversation(WireOpen(id: "c2"))) == 1)
@@ -336,6 +337,20 @@ nonisolated func agenteConversacion(_ registro: Registro, inicial: WireConversat
         #expect(C.avisoLista(vivo: true, listo: false, estado: .failed, vacia: true) == .sinGateway)
         #expect(C.avisoLista(vivo: false, listo: true, estado: .loading, vacia: true) == .sinAgente)
         #expect(C.avisoLista(vivo: false, listo: true, estado: .loading, vacia: false) == nil)
+    }
+
+    /// A refused open leaves nothing pending: the list goes back to what is open.
+    @Test func abrirRechazadoNoQuedaPendiente() async throws {
+        let base = agenteConversacion(Registro())
+        let agent = try FakeAgent { req in
+            if case .openConversation = req { return [.refused(WireRefused(reason: "no"))] }
+            return base(req)
+        }
+        let (link, conv) = try await conectar(agent)
+        defer { link.stop() }
+        await conv.abrir("c9")
+        #expect(conv.abriendo == nil)
+        #expect(conv.aviso != nil)
     }
 
     /// The voice level and a system take's text (v14) are pushes: neither answers a request.
