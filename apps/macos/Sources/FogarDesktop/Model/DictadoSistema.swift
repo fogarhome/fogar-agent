@@ -24,7 +24,8 @@ final class DictadoSistema {
         case grabando(ModoDictado)
         case transcribiendo
         /// Shown for a moment; the next dictation replaces it.
-        case aviso(String, fallo: Bool = false)
+        /// `dicho`: the words themselves, when nobody knows if they were written.
+        case aviso(String, fallo: Bool = false, dicho: String? = nil)
     }
 
     /// What the panel shows (`reposo` = hidden).
@@ -51,16 +52,24 @@ final class DictadoSistema {
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private var gesto = GestoDictado()
     @ObservationIgnored private var grabador = GrabadorAtajo()
+    /// A lone key just read for a tap mode: the same one again makes it two taps.
+    @ObservationIgnored private var unToque: (atajo: AtajoDictado, plazo: Task<Void, Never>)?
     @ObservationIgnored private let teclas = TeclasGlobales()
     @ObservationIgnored private var activo = false
     /// The take in the agent, from the press until its text or its failure.
     @ObservationIgnored private var toma: TomaSistema?
+    /// It waits to see if a lone key is held: nothing is open yet.
+    @ObservationIgnored private var enEspera = false
+    /// Where the last one was pasted and the keys pressed until then; and whether this one goes right
+    /// after it, with nothing typed or clicked in between.
+    @ObservationIgnored private var ultimo: (app: pid_t, pulsaciones: UInt32)?
+    @ObservationIgnored private var seguido = false
     /// The app in front when it started: the only one the text is pasted in.
     @ObservationIgnored private var destino: pid_t?
     /// The take that is waiting for the person's answer about the microphone, if any.
     @ObservationIgnored private weak var pidiendoMicro: TomaSistema?
     @ObservationIgnored private let nuevaToma: (ModoDictado, UInt16, @escaping (TomaSistema.Suceso) -> Void) -> TomaSistema
-    @ObservationIgnored private let entregar: (String, pid_t?) -> Pegado.Resultado
+    @ObservationIgnored private let entregar: (String, pid_t?, Bool) -> Pegado.Resultado
     @ObservationIgnored private var suelta = TeclaSuelta()
     @ObservationIgnored private var monitoresSueltas: [Any] = []
     @ObservationIgnored private var monitoresTeclas: [Any] = []
@@ -75,7 +84,7 @@ final class DictadoSistema {
          nuevaToma: @escaping (ModoDictado, UInt16, @escaping (TomaSistema.Suceso) -> Void) -> TomaSistema = {
              TomaSistema($0, silencio: $1, alPasar: $2)
          },
-         entregar: @escaping (String, pid_t?) -> Pegado.Resultado = { Pegado.entregar($0, en: $1) }) {
+         entregar: @escaping (String, pid_t?, Bool) -> Pegado.Resultado = { Pegado.entregar($0, en: $1, seguido: $2) }) {
         self.defaults = defaults
         self.enPantalla = enPantalla
         self.nuevaToma = nuevaToma
@@ -103,7 +112,7 @@ final class DictadoSistema {
             return
         }
         guard leyendo == nil else { return }
-        fnOcupada = atajos.values.contains(.fn)
+        fnOcupada = atajos.values.contains { $0.deUnToque == .fn }
             && UserDefaults(suiteName: "com.apple.HIToolbox")?.object(forKey: "AppleFnUsageType") as? Int != 0
         let ahora = AXIsProcessTrusted()
         // A take is not thrown away for it: the next activation looks again.
@@ -203,6 +212,7 @@ final class DictadoSistema {
         guard leyendo != nil else { return }
         leyendo = nil
         problema = nil
+        olvidarToque()
         if let monitorLectura { NSEvent.removeMonitor(monitorLectura) }
         monitorLectura = nil
         arrancar()
@@ -218,14 +228,33 @@ final class DictadoSistema {
         switch r {
         case .cancela:
             dejarDeLeer()
+        case let .atajo(a) where a.esSuelta && m != .mantener:
+            if unToque?.atajo == a { return leido(m, a.deDosToques) }
+            olvidarToque()
+            unToque = (a, Task { [weak self] in
+                try? await Task.sleep(for: .milliseconds(500))
+                if !Task.isCancelled { self?.leido(m, a) }
+            })
         case let .atajo(a):
-            problema = cambiar(m, a)
-            if let problema { anunciar(problema) } else {
-                dejarDeLeer()
-                anunciar("\(m.titulo): \(a.nombre)")
-            }
+            leido(m, a)
         case nil:
             break
+        }
+        return true
+    }
+
+    private func olvidarToque() {
+        unToque?.plazo.cancel()
+        unToque = nil
+    }
+
+    @discardableResult
+    private func leido(_ m: ModoDictado, _ a: AtajoDictado) -> Bool {
+        olvidarToque()
+        problema = cambiar(m, a)
+        if let problema { anunciar(problema) } else {
+            dejarDeLeer()
+            anunciar("\(m.titulo): \(a.nombre)")
         }
         return true
     }
@@ -259,7 +288,8 @@ final class DictadoSistema {
 
     /// The event's key code is the key that changed; the flags also ride on the others' changes.
     private func modificadoras(_ e: NSEvent) {
-        guard let (m, a) = atajos.first(where: { $0.value.esSuelta && $0.value.tecla == e.keyCode }) else {
+        let suyos = atajos.filter { $0.value.esSuelta && $0.value.tecla == e.keyCode }
+        guard let a = suyos.first?.value else {
             // Another modifier while ours is held (right ⌘ + ⇧): the start of someone else's shortcut.
             suelta.otra().forEach { aplicar(gesto.on($0)) }
             return
@@ -272,7 +302,9 @@ final class DictadoSistema {
         ) { [weak self] e in
             self?.tecla(e) ?? false
         } : []
-        suelta.cambia(m, baja: baja).forEach { aplicar(gesto.on($0)) }
+        let k = TeclaSuelta.Tecla(codigo: a.tecla, simple: suyos.first { $0.value.doble != true }?.key,
+                                  doble: suyos.first { $0.value.doble == true }?.key)
+        suelta.cambia(k, baja: baja, en: e.timestamp, enCurso: gesto.enCurso).forEach { aplicar(gesto.on($0)) }
     }
 
     private func soltarSuelta() {
@@ -309,6 +341,11 @@ final class DictadoSistema {
     // MARK: The take
 
     private func empezar(_ m: ModoDictado) {
+        // The first of two taps, not opened yet.
+        if enEspera, fase == .transcribiendo {
+            toma?.cancelar()
+            toma = nil
+        }
         // The last one's words are still on their way: one at a time, like the agent.
         guard toma == nil else {
             _ = gesto.on(.tomaTerminada)
@@ -320,6 +357,8 @@ final class DictadoSistema {
         }
         fin?.cancel()
         destino = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        // A combination's own key counts as one more.
+        seguido = ultimo.map { $0.app == destino && Pegado.pulsaciones &- $0.pulsaciones <= (atajos[m]?.esSuelta == true ? 0 : 1) } ?? false
         nivel = 0
         abierta = false
         visible = false
@@ -337,7 +376,11 @@ final class DictadoSistema {
         toma = t
         // A lone key is also the start of other shortcuts (Fn + arrow, right ⌘ + C): held a moment
         // it is a dictation; before that nothing opens and nothing shows.
-        t.empezar(espera: m == .mantener && atajos[m]?.esSuelta == true ? .milliseconds(150) : .zero)
+        // With two taps on the same key, a tap must open nothing either.
+        let a = atajos[m]
+        enEspera = m == .mantener && a?.esSuelta == true
+        let espera = atajos.values.contains { $0 == a?.deDosToques } ? TeclaSuelta.toque : 0.15
+        t.empezar(espera: enEspera ? .seconds(espera) : .zero)
     }
 
     /// The person (or a limit) ended it: the text comes later, in `pasa`.
@@ -359,6 +402,7 @@ final class DictadoSistema {
     private func pasa(_ s: TomaSistema.Suceso) {
         switch s {
         case .abriendo:
+            enEspera = false
             visible = true
             panel?.mostrar()
         case .abierta:
@@ -379,10 +423,17 @@ final class DictadoSistema {
                 if parcial { avisar(Textos.dictadoFallido) } else if vista { anunciar("No he oído nada") }
                 return
             }
-            let r = entregar(texto, app)
+            let pulsaciones = Pegado.pulsaciones
+            let r = entregar(texto, app, seguido)
             guard r != .nada else { return avisar(Textos.dictadoSinCopiar, fallo: true) }
-            let avisos = [r == .pegado ? nil : Textos.dictadoCopiado, parcial ? Textos.dictadoIncompleto : nil].compactMap(\.self)
-            if avisos.isEmpty { anunciar("Dictado escrito") } else { avisar(avisos.joined(separator: " ")) }
+            let enviado = r == .pegado || r == .quiza
+            // The ⌘V just sent is counted too, a moment later.
+            ultimo = enviado ? app.map { ($0, pulsaciones &+ 1) } : nil
+            let avisos = [r == .pegado ? nil : enviado ? Textos.dictadoQuiza : Textos.dictadoCopiado,
+                          parcial ? Textos.dictadoIncompleto : nil].compactMap(\.self)
+            if avisos.isEmpty { anunciar("Dictado escrito") } else {
+                avisar(avisos.joined(separator: " "), dicho: r == .quiza || r == .copiado ? texto : nil)
+            }
         case .fallo(let motivo):
             pidiendoMicro = toma
             cerrar()
@@ -399,6 +450,7 @@ final class DictadoSistema {
         teclas.quitar(Self.idEscapeCombinada)
         toma?.cancelar()
         toma = nil
+        enEspera = false
         destino = nil
         // Only a take built the (lazy) panel: until the first one it is never created.
         if visible { panel?.ocultar() }
@@ -407,12 +459,14 @@ final class DictadoSistema {
         fase = .reposo
     }
 
-    private func avisar(_ texto: String, fallo: Bool = false) {
-        fase = .aviso(texto, fallo: fallo)
+    private func avisar(_ texto: String, fallo: Bool = false, dicho: String? = nil) {
+        fase = .aviso(texto, fallo: fallo, dicho: dicho)
         visible = true
         panel?.mostrar()
-        anunciar(texto)
-        despues(.seconds(fallo ? 6 : 4)) { $0.cerrar() }
+        anunciar([texto, dicho].compactMap(\.self).joined(separator: " "))
+        // Time to read it: some 18 characters a second.
+        let lectura = min(12, Double(dicho?.count ?? 0) / 18)
+        despues(.seconds(max(fallo ? 6 : 4, lectura))) { $0.cerrar() }
     }
 
     private func despues(_ d: Duration, _ f: @escaping (DictadoSistema) -> Void) {

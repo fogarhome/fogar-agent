@@ -152,9 +152,15 @@ import Testing
     @Test func withoutItsAppItIsOnlyCopied() {
         let p = NSPasteboard(name: NSPasteboard.Name("fogar-t-\(UUID().uuidString)"))
         defer { p.releaseGlobally() }
-        #expect(Pegado.entregar("hola", en: nil, portapapeles: p) == .copiado)
+        #expect(Pegado.entregar("hola", en: nil, portapapeles: p) == .oculto)
         #expect(p.string(forType: .string) == "hola")
         #expect(p.types?.contains(NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType")) == true)
+    }
+
+    @Test func twoDictationsInARowAreNotGlued() {
+        #expect(Pegado.pideEspacio(antes: ".", seguido: false) && Pegado.pideEspacio(antes: nil, seguido: true))
+        for antes in ["", " ", "\n", "\u{A0}", "(", "¿"] { #expect(!Pegado.pideEspacio(antes: antes, seguido: true)) }
+        #expect(!Pegado.pideEspacio(antes: nil, seguido: false))
     }
 
     @Test func theLayoutHasAV() { #expect(AtajoDictado.tecla(de: "V") != nil) }

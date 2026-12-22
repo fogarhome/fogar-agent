@@ -13,7 +13,7 @@ import Testing
         let d = UserDefaults(suiteName: "fogar-t-\(UUID().uuidString)")!
         return (DictadoSistema(defaults: d, enPantalla: false, nuevaToma: { m, s, f in
             TomaSistema(m, silencio: s, socketPath: agent.path, verificacion: .rutaYUsuario, alPasar: f)
-        }, entregar: { e.hechas.append(($0, $1)); return da }), e)
+        }, entregar: { texto, app, _ in e.hechas.append((texto, app)); return da }), e)
     }
 
     private func agente(_ texto: String, parcial: Bool = false, _ registro: Registro = Registro()) async throws -> FakeAgent {
@@ -40,11 +40,34 @@ import Testing
 
     /// Locked, asleep or another user: what was said is not pasted in whatever is in front later.
     @Test func aCutTakeIsNeverPasted() async throws {
-        let (m, e) = modelo(try await agente("algo privado"), da: .copiado)
+        let (m, e) = modelo(try await agente("algo privado"), da: .oculto)
         m.aplicar(.empieza(.manosLibres))
         m.cortar()
         #expect(await esperar { m.fase == .aviso(Textos.dictadoCopiado) })
         #expect(e.hechas.count == 1 && e.hechas.first?.app == nil)
+    }
+
+    /// Nobody knows if they were written: the words are shown.
+    @Test func unwrittenWordsAreShown() async throws {
+        for (r, aviso) in [(Pegado.Resultado.copiado, Textos.dictadoCopiado), (.quiza, Textos.dictadoQuiza)] {
+            let (m, _) = modelo(try await agente("compra leche"), da: r)
+            m.aplicar(.empieza(.manosLibres))
+            m.aplicar(.termina)
+            #expect(await esperar { m.fase == .aviso(aviso, dicho: "compra leche") })
+        }
+    }
+
+    /// 🌐 Fn twice: the first tap, still waiting to be a held one, gives way to hands free.
+    @Test func theFirstOfTwoTapsGivesWay() async throws {
+        let (m, e) = modelo(try await agente("dos toques"))
+        m.aplicar(.empieza(.mantener))
+        m.aplicar(.termina)
+        m.aplicar(.empieza(.manosLibres))
+        #expect(m.fase == .grabando(.manosLibres))
+        #expect(await esperar { m.abierta })
+        m.aplicar(.termina)
+        #expect(await esperar { m.fase == .reposo })
+        #expect(e.hechas.map(\.texto) == ["dos toques"])
     }
 
     @Test func cancelledWordsGoNowhere() async throws {
