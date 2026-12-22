@@ -60,11 +60,14 @@ struct EstadosGithubTests {
         try await a.soltar(nil) // no answer this time
         try await Self.esperar { a.esperando.isEmpty && e.estados.count == 2 }
         e.refrescar()
-        try await a.soltar(nil) // 1: no answer, «abierta» stays
-        try await a.soltar(.closed) // 3: now known
+        for n in 4...5 {
+            try await Self.esperar { a.pedidas.count == n && !a.esperando.isEmpty }
+            // In any order (a set's). 1: no answer, «abierta» stays; 3: now known.
+            try await a.soltar(a.pedidas.last == 1 ? nil : .closed)
+        }
         let (p1, p3) = (try pr(1), try pr(3))
         try await Self.esperar { e.estados[p3] == .closed }
-        #expect(a.pedidas == [1, 2, 3, 1, 3])
+        #expect(a.pedidas.prefix(3) == [1, 2, 3] && a.pedidas.dropFirst(3).sorted() == [1, 3])
         #expect(e.estados[p1] == .open)
     }
 

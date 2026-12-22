@@ -7,11 +7,14 @@ nonisolated struct AtajoDictado: Hashable, Codable, Sendable {
     var tecla: UInt16
     /// `NSEvent.ModifierFlags`, only ⌃⌥⇧⌘; 0 for a modifier key alone.
     var modificadoras: UInt = 0
+    /// `true`: that modifier key alone, tapped twice. Optional, never `false`: the shortcuts stored
+    /// before it existed have no such field.
+    var doble: Bool?
 
     static let fn = AtajoDictado(tecla: UInt16(kVK_Function))
     static let porDefecto: [ModoDictado: AtajoDictado] = [
         .mantener: fn,
-        .manosLibres: AtajoDictado(UInt16(kVK_Space), [.option]),
+        .manosLibres: fn.deDosToques,
         .hastaCallar: AtajoDictado(UInt16(kVK_Space), [.option, .shift]),
     ]
 
@@ -51,12 +54,15 @@ nonisolated struct AtajoDictado: Hashable, Codable, Sendable {
     var flags: NSEvent.ModifierFlags { .init(rawValue: modificadoras) }
     /// A modifier key alone: heard with an event monitor (Accessibility), not as a system hot key.
     var esSuelta: Bool { modificadoras == 0 && Self.sueltas[tecla] != nil }
+    /// The key itself: what one more tap of ends the take that two started.
+    var deUnToque: AtajoDictado { var a = self; a.doble = nil; return a }
+    var deDosToques: AtajoDictado { var a = self; a.doble = true; return a }
 
     /// Whether this lone modifier key is down, from a `flagsChanged` event's flags.
     func pulsada(en flags: UInt) -> Bool { flags & (Self.sueltas[tecla]?.bit ?? 0) != 0 }
 
     var nombre: String {
-        if modificadoras == 0, let s = Self.sueltas[tecla] { return s.nombre }
+        if modificadoras == 0, let s = Self.sueltas[tecla] { return doble == true ? "\(s.nombre) dos veces" : s.nombre }
         let signos: [(NSEvent.ModifierFlags, String)] = [(.control, "⌃"), (.option, "⌥"), (.shift, "⇧"), (.command, "⌘")]
         let codigo = Int(tecla)
         let letra = Self.funcion[codigo] ?? Self.conNombre[codigo] ?? Self.letra(tecla) ?? "tecla \(tecla)"
@@ -66,6 +72,7 @@ nonisolated struct AtajoDictado: Hashable, Codable, Sendable {
     /// Why it cannot be `modo`'s shortcut next to the others; `nil` if it can.
     func problema(para modo: ModoDictado, en atajos: [ModoDictado: AtajoDictado]) -> String? {
         if Self.delSistema.contains(self) { return "Ese atajo es de macOS. Elige otro." }
+        if doble == true, !esSuelta || modo == .mantener { return "Dos toques solo valen con una tecla sola y para empezar con un toque." }
         if !esSuelta, Self.funcion[Int(tecla)] == nil {
             // ⌃C, ⌥2 (@), ⌘⇧S… belong to the app in front, and a hot key would take them from it.
             let propias = Int(tecla) == kVK_Space
@@ -75,8 +82,15 @@ nonisolated struct AtajoDictado: Hashable, Codable, Sendable {
             if !propias { return "Las demás apps ya usan esa combinación. Prueba con dos de estas teclas: ⌃, ⌥ y ⌘." }
         }
         for (otro, a) in atajos where otro != modo {
-            if a == self { return "Ya lo usa «\(otro.titulo)»." }
-            if let f = [self, a].first(where: { $0.seEscribeConFn }), a == .fn || self == .fn {
+            if a == self {
+                let salida = esSuelta && doble != true && otro == .mantener ? " Púlsala dos veces seguidas para usar dos toques." : ""
+                return "Ya lo usa «\(otro.titulo)».\(salida)"
+            }
+            // One key, once and twice: only holding tells itself apart from the first tap at once.
+            if esSuelta, a.esSuelta, a.tecla == tecla, (doble == true ? otro : modo) != .mantener {
+                return "Choca con «\(otro.titulo)» (\(a.nombre)): empiezan con la misma tecla."
+            }
+            if let f = [self, a].first(where: { $0.seEscribeConFn }), a.deUnToque == .fn || deUnToque == .fn {
                 return "En un portátil, \(f.nombre) se pulsa con 🌐 Fn: choca con «\(otro.titulo)»."
             }
             // The lone key goes down first and would start its own take before the combination.
@@ -221,8 +235,8 @@ nonisolated extension ModoDictado {
     var explicacion: String {
         switch self {
         case .mantener: "Hablas mientras lo mantienes pulsado. Termina al soltarlo."
-        case .manosLibres: "Un toque empieza y otro toque termina. Las pausas no lo cortan."
-        case .hastaCallar: "Un toque empieza. Termina solo cuando te callas."
+        case .manosLibres: "Empieza al pulsar el atajo y termina con otro toque. Las pausas no lo cortan."
+        case .hastaCallar: "Empieza al pulsar el atajo. Termina solo cuando te callas."
         }
     }
 }

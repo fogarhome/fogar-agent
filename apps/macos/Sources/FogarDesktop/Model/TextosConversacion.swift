@@ -77,6 +77,7 @@ extension Textos {
     static let dictadoPideMicro = "Permite el micrófono a Fogar y vuelve a dictar."
     static let dictadoFallido = "No te he oído, o no se ha podido transcribir."
     static let dictadoCopiado = "Copiado. Pégalo con ⌘V."
+    static let dictadoQuiza = "Si no se ha escrito, pégalo con ⌘V."
     static let dictadoSinCopiar = "Otra app tiene ocupado el portapapeles y el texto se ha perdido. Vuelve a dictar."
     static let dictadoIncompleto = "Puede faltar el final: revisa el texto."
 

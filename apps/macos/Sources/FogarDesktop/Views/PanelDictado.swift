@@ -8,7 +8,7 @@ final class PanelDictado {
     private let panel: NSPanel
     private var salida: Task<Void, Never>?
     /// Room for the longest notice; the capsule inside takes what it needs.
-    private static let tamano = NSSize(width: 460, height: 116)
+    private static let tamano = NSSize(width: 460, height: 210)
 
     init(modelo: DictadoSistema) {
         panel = NSPanel(
@@ -94,7 +94,7 @@ struct ContenidoPanel: View {
                 LineaDeVoz(modelo: modelo).frame(width: 128, height: 24)
                 if modelo.fase == .grabando(.manosLibres), let a = modelo.atajos[.manosLibres] {
                     HStack(spacing: 4) {
-                        ForEach(a.nombre.split(separator: " "), id: \.self) { t in
+                        ForEach(a.deUnToque.nombre.split(separator: " "), id: \.self) { t in
                             Text(t).font(Tipo.texto(12, peso: 550)).foregroundStyle(Color.hueso)
                                 .padding(.horizontal, 6)
                                 .frame(minWidth: 20, minHeight: 20)
@@ -106,15 +106,21 @@ struct ContenidoPanel: View {
                     .transition(.opacity)
                 }
             }
-        case let .aviso(texto, fallo):
+        case let .aviso(texto, fallo, dicho):
             HStack(spacing: 10) {
                 if fallo { EstadoIcono(tono: .bad) }
-                Text(texto).font(Tipo.texto(14)).foregroundStyle(Color.hueso)
-                    .multilineTextAlignment(.leading).lineLimit(3)
-                    .fixedSize(horizontal: false, vertical: true)
+                VStack(alignment: .leading, spacing: 4) {
+                    if let dicho {
+                        Text(dicho).font(Tipo.texto(14)).foregroundStyle(Color.hueso).lineLimit(5)
+                    }
+                    Text(texto).font(Tipo.texto(dicho == nil ? 14 : 12))
+                        .foregroundStyle(dicho == nil ? Color.hueso : .huesoSuave).lineLimit(3)
+                }
+                .multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: true)
             }
             .frame(maxWidth: 400)
-            .fixedSize(horizontal: texto.count < 50, vertical: true)
+            .fixedSize(horizontal: max(texto.count, dicho?.count ?? 0) < 50, vertical: true)
         }
     }
 
@@ -126,7 +132,7 @@ struct ContenidoPanel: View {
         case .grabando(.manosLibres): "Dictando, manos libres"
         case .grabando(.hastaCallar): "Dictando, termina al callarte"
         case .transcribiendo: "Escribiendo lo que has dicho"
-        case .aviso(let texto, _): texto
+        case let .aviso(texto, _, dicho): [texto, dicho].compactMap(\.self).joined(separator: " ")
         }
     }
 }

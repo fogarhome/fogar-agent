@@ -147,6 +147,9 @@ Three kinds, one look each:
   opens, moving with the voice, with the flame running along it while the words come [Oficio].
 - **Words only when needed.** Hands-free shows the key that ends it, as nothing else would
   [Plataforma, HIG Feedback]. What went well shows nothing; a failure has its mark and its phrase.
+- **The words, if nobody knows they were written.** When no text field says it has the keyboard, the
+  panel shows what was said (five lines at most, for the time it takes to read) over how to paste
+  it. Never for a password field or a take cut by a locked screen.
 - **It never takes the focus or the clicks**, and it draws only during a take.
 - **Reduce Motion.** The line does not travel: only its height and colour follow the voice.
 
