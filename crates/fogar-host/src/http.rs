@@ -37,14 +37,10 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 /// Largest response head (status line + headers) accepted.
 const MAX_HEAD_BYTES: usize = 8 * 1024;
 
-/// Below the core's 1-2 s probe deadline, so a dead first address still leaves time for the next.
-const PROBE_CONNECT: Duration = Duration::from_secs(1);
-
 /// Adapter tuning.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HttpConfig {
-    /// Per resolved address (and for the name lookup and the TLS handshake). Discovery probes
-    /// wait [`PROBE_CONNECT`] at most.
+    /// For the name lookup, the last resolved address and the TLS handshake, each (see `dial`).
     pub connect_timeout: Duration,
     /// Whole call: resolve + connect + request + response.
     pub call_timeout: Duration,
@@ -122,16 +118,11 @@ impl<R: Resolver> HttpGateway<R> {
     ) -> Result<Conn, HttpError> {
         // Everything but discovery carries the password or the token.
         let secret = !matches!(call, HttpCall::WellKnown | HttpCall::WellKnownLegacy);
-        let wait = self.cfg.connect_timeout;
         let mut s = dial(
             &self.resolver,
             self.tls.as_ref(),
             addr,
-            if secret {
-                wait
-            } else {
-                wait.min(PROBE_CONNECT)
-            },
+            self.cfg.connect_timeout,
             secret,
         )
         .await

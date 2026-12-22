@@ -609,7 +609,7 @@ impl<C: Clock, H: GatewayHttp> LinkCtx<C, H> {
         let mut tries = 0;
         loop {
             match self.open(record, last_id, egress).await {
-                Err(Outcome::ConnectFailed) => {}
+                Err(Outcome::ConnectFailed) => Stats::inc(&self.stats.connect_failures),
                 done => return done,
             }
             // An account change ends the wait early: `open` sees it at once.
