@@ -1,5 +1,16 @@
 # Changelog
 
+## [1.19.0](https://github.com/fogarhome/fogar-agent/compare/v1.18.0...v1.19.0) (2026-12-22)
+
+### Features
+
+* el estado de las PR de GitHub en el chat, con sus colores (IPC v17) ([b6b3038](https://github.com/fogarhome/fogar-agent/commit/b6b30383e2286c0011b544b2049ddb85fd0216ac))
+* el estado de las PR de GitHub en el chat, con sus colores (IPC v17) ([#119](https://github.com/fogarhome/fogar-agent/issues/119)) ([57f6241](https://github.com/fogarhome/fogar-agent/commit/57f62412017279b261fc45caaa07816d5601bc16)), references [#115](https://github.com/fogarhome/fogar-agent/issues/115) [#115](https://github.com/fogarhome/fogar-agent/issues/115)
+
+### Bug Fixes
+
+* revisión de la PR del estado de GitHub ([c18c821](https://github.com/fogarhome/fogar-agent/commit/c18c821296326898b24c7970081de223c01f2087))
+
 ## [1.18.0](https://github.com/fogarhome/fogar-agent/compare/v1.17.0...v1.18.0) (2026-12-22)
 
 ### Features
