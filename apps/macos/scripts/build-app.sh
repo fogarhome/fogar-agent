@@ -49,7 +49,10 @@ fi
 cp Resources/Fonts/* "$app/Contents/Resources/Fonts/"
 # The accent colour (Info.plist NSAccentColorName) lives in an asset catalog: actool, from Xcode.
 xcrun actool Resources/Assets.xcassets --compile "$app/Contents/Resources" --platform macosx \
-  --minimum-deployment-target 14.0 --output-format human-readable-text --errors >/dev/null
+  --minimum-deployment-target 14.0 --output-format human-readable-text --errors --warnings
+# actool exits 0 on a broken catalog: check the colour is there.
+xcrun assetutil --info "$app/Contents/Resources/Assets.car" 2>/dev/null | grep -q '"AccentColor"' \
+  || { echo "error: Assets.car without AccentColor" >&2; exit 1; }
 
 # The agent (release only). Its Info.plist (identifier, microphone purpose string) is linked into
 # the binary's __TEXT,__info_plist section: a bare executable has no bundle of its own. The linker

@@ -1,11 +1,12 @@
 import FogarWire
 import SwiftUI
 
-/// The conversations, newest first, as the agent pushes them: «Nueva» on top, a native list (its
-/// selection, arrows, focus and VoiceOver are the system's, in the app's accent), and «en marcha» on any where Fogar is answering now, on this
-/// Mac or another device (it also moves to the top). With groups (IPC v15, OpenClaw's), one
-/// section per group; «Mover a grupo» in each row's menu; renaming and deleting a group, in its
-/// header's menu, only for an administrator (the gateway's `manage`). Nothing is kept by the app.
+/// The conversations, newest first, as the agent pushes them: «Nueva» on top, then a native
+/// sidebar list (its selection, arrows, focus and VoiceOver are the system's, in the app's accent),
+/// with «en marcha» on any where Fogar is answering now, on this Mac or another device (it also
+/// moves to the top). With groups (IPC v15, OpenClaw's), one section per group; «Mover a grupo» in
+/// each row's menu; renaming and deleting a group, in its header's menu, only for an administrator
+/// (the gateway's `manage`). Nothing is kept by the app.
 struct ListaConversaciones: View {
     @Environment(Conversacion.self) private var conv
     @Environment(AgentLink.self) private var agente
@@ -14,9 +15,6 @@ struct ListaConversaciones: View {
     @State private var nombre = ""
     @State private var borrando: String?
     @State private var error: String?
-    /// The conversation asked to open: selected until the agent shows it (or says no), so the
-    /// selection does not jump back while it answers.
-    @State private var pidiendo: String?
 
     /// Renaming and deleting rewrite everyone's conversations: administrators only.
     private var admin: Bool { agente.state.status?.account?.admin == true }
@@ -97,9 +95,6 @@ struct ListaConversaciones: View {
             }
             .listStyle(.sidebar)
             .scrollContentBackground(.hidden)
-            .animation(.easeOut(duration: Medida.base), value: conv.lista.map(\.id))
-            .onChange(of: abierta) { pidiendo = nil }
-            .onChange(of: conv.aviso) { pidiendo = nil }
         }
         .padding(.top, 20)
         .accessibilityElement(children: .contain)
@@ -131,9 +126,8 @@ struct ListaConversaciones: View {
 
     /// The selection is what is open (or being opened); choosing a row asks the agent to open it.
     private var seleccion: Binding<String?> {
-        Binding(get: { pidiendo ?? conv.vista?.id }, set: { nueva in
-            guard let id = Self.aAbrir(nueva, abierta: conv.vista?.id, vivo: conv.vivo) else { return }
-            pidiendo = id
+        Binding(get: { conv.abriendo ?? conv.vista?.id }, set: { nueva in
+            guard let id = Self.aAbrir(nueva, abierta: conv.abriendo ?? conv.vista?.id, vivo: conv.vivo) else { return }
             conv.abrirAhora(id)
         })
     }
@@ -150,6 +144,8 @@ struct ListaConversaciones: View {
             FilaConversacion(conversacion: c, primerMensaje: c.id == abierta ? conv.primerMensaje : nil)
                 .tag(c.id)
                 .selectionDisabled(!conv.vivo)
+                // Offline: dimmed, as the rows will not open.
+                .opacity(conv.vivo ? 1 : Medida.apagado)
                 .contextMenu { menuMover(c) }
         }
     }
@@ -274,8 +270,7 @@ private struct FilaConversacion: View {
             }
         }
         .padding(.vertical, 4)
-        .help(titulo)
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel(titulo + (conversacion.running ? ", en marcha" : ""))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(titulo + (conversacion.running ? ", en marcha" : !conversacion.private ? ", de toda la casa" : ""))
     }
 }

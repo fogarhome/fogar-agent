@@ -90,7 +90,9 @@ Three kinds, one look each:
 - **Selected.** Selected differs from hover by more than its fill, with 3:1 [Norma, WCAG 1.4.11].
   Both sidebar lists (sections, conversations) are native `List(selection:)`: the selection, the
   arrows, focus and VoiceOver are the system's [Plataforma, HIG Sidebars]. Focused, the fill is the
-  app's accent; unfocused (the box usually has the focus), the system's grey. Row text uses
+  app's accent; unfocused (the box usually has the focus), the system's grey,
+  which is ~1.3:1 on `noche`: an accepted exception, as the system draws it and the open
+  conversation is also on screen. Row text uses
   `.primary` / `.secondary`, so the system restyles it on the accent.
 - **Accent.** `AccentColor` (Resources/Assets.xcassets, `NSAccentColorName`): fogar-brand has no
   colour accent, so it is a slate from the tokens, with white text ≥4.5:1 on it and ≥3:1 against
