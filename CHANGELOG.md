@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.12.0](https://github.com/fogarhome/fogar-agent/compare/v1.11.0...v1.12.0) (2026-12-22)
+
+### Features
+
+* **app:** estados de los controles del chat (PR B1 del plan de UX) ([643ac9f](https://github.com/fogarhome/fogar-agent/commit/643ac9f18b9850b90e9f058b6931ddbf6f28559d))
+* **app:** estados de los controles del chat (PR B1 del plan de UX) ([#105](https://github.com/fogarhome/fogar-agent/issues/105)) ([bcc2c0b](https://github.com/fogarhome/fogar-agent/commit/bcc2c0b646b960098c5e868d0b39a3de0ebc240b)), references [#103](https://github.com/fogarhome/fogar-agent/issues/103)
+
+### Bug Fixes
+
+* **app:** revisión de la PR B1 ([af08094](https://github.com/fogarhome/fogar-agent/commit/af080947ead746e876e6542751590818ee1bf2b2))
+* el borrador del chat no sobrevive a la cuenta ([fad37aa](https://github.com/fogarhome/fogar-agent/commit/fad37aa002f1e00a2f16ffc1738b2505e3527efb))
+* el borrador del chat no sobrevive a la cuenta ([#107](https://github.com/fogarhome/fogar-agent/issues/107)) ([8544bb8](https://github.com/fogarhome/fogar-agent/commit/8544bb8f100646767e2dde9f08843b79c84533ea)), references [#101](https://github.com/fogarhome/fogar-agent/issues/101) [#101](https://github.com/fogarhome/fogar-agent/issues/101)
+
 ## [1.11.0](https://github.com/fogarhome/fogar-agent/compare/v1.10.0...v1.11.0) (2026-12-21)
 
 ### Features

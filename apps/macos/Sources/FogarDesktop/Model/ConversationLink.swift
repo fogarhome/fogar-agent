@@ -178,7 +178,7 @@ final class ConversationLink {
         case .event, .status, .subscribed, .conversationSubscribed, .listSubscribed:
             break // nothing asked for these on this connection
         case .captureLevel, .dictated:
-            break // pushes of a take (v14), never the answer to a request; the panel will use them
+            break // pushes of a take (v14), never the answer to a request; `TomaSistema` has its own connection
         default:
             // The answer to the oldest request waiting. An answer nobody waits for (one that came
             // after its request timed out cannot: that closes the connection) is ignored.
@@ -211,7 +211,7 @@ final class ConversationLink {
     }
 
     /// `hello`, then the process that answered is checked again before anything else is sent.
-    nonisolated private static func saludar(_ c: FramedConnection, _ v: VerificacionPar) async throws {
+    nonisolated static func saludar(_ c: FramedConnection, _ v: VerificacionPar) async throws {
         try await c.send(WireCodec.encode(WireRequest.hello(WireHello(version: ipcVersion))))
         let respuesta = try WireCodec.decodeResponse(await c.receive())
         try await c.reverificar(v)

@@ -40,7 +40,7 @@ struct ConversacionView: View {
         .onChange(of: conv.borradorNuevo) { cajaEnfocada = true }
         // Esc and Return in a take only count in this window (`Conversacion.admiteTeclasDeToma`).
         .background(VentanaAccesor { conv.ventana = $0 })
-        .onChange(of: conv.grabando) { _, g in
+        .onChange(of: conv.grabando && conv.enToma) { _, g in
             if g { AccessibilityNotification.Announcement("Grabando").post() }
         }
         // Heard as well as seen: an automatic cut, a lost phrase, a refusal.
@@ -60,11 +60,11 @@ struct ConversacionView: View {
         let listo = link.state.status?.phase == .ready
         return ZStack(alignment: .bottom) {
             // The fire warms up under the box while Fogar listens: the room's own light, no chrome.
-            FondoVivo(calor: conv.grabando ? 0.72 : 0.3, humo: 0.6)
+            FondoVivo(calor: (conv.grabando && conv.enToma) ? 0.72 : 0.3, humo: 0.6)
                 .frame(height: 320)
                 .mask(LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom))
                 .opacity(0.55)
-                .animation(.easeInOut(duration: 1.2), value: conv.grabando)
+                .animation(.easeInOut(duration: 1.2), value: conv.grabando && conv.enToma)
                 .ignoresSafeArea()
             VStack(spacing: 0) {
                 Hilo(vista: conv.vista)
@@ -596,13 +596,14 @@ private struct Composicion: View {
             .background(RoundedRectangle(cornerRadius: Medida.radioVidrio).fill(Color.piedra))
             .overlay {
                 // Recording wins over focus; the focus ring is 2 pt (WCAG 2.4.13), not animated.
-                let foco = cajaEnfocada.wrappedValue && !conv.grabando
+                let grabando = conv.grabando && conv.enToma
+                let foco = cajaEnfocada.wrappedValue && !grabando
                 RoundedRectangle(cornerRadius: Medida.radioVidrio)
-                    .strokeBorder(conv.grabando ? Color.llama.opacity(0.55) : foco ? Color.huesoSuave : Color.bordeControl,
+                    .strokeBorder(grabando ? Color.llama.opacity(0.55) : foco ? Color.huesoSuave : Color.bordeControl,
                                   lineWidth: foco ? 2 : 1)
             }
             .animation(reduce ? .easeOut(duration: Medida.rapido) : .spring(response: 0.32, dampingFraction: 0.86), value: enToma)
-            .animation(.easeOut(duration: Medida.base), value: conv.grabando)
+            .animation(.easeOut(duration: Medida.base), value: conv.grabando && conv.enToma)
             if micro == .pedirPermiso || micro == .denegado {
                 HStack(spacing: 10) {
                     if micro == .pedirPermiso {
@@ -639,7 +640,7 @@ private struct Composicion: View {
     @ViewBuilder private var contenido: some View {
         if conv.enToma {
             TomaVista().transition(cambio)
-        } else if conv.vista?.activity == .transcribing && conv.vivo {
+        } else if conv.transcribiendo {
             HStack(spacing: 10) {
                 Giro().frame(width: 14, height: 14).foregroundStyle(Color.huesoSuave)
                 Text("Transcribiendo…").font(Tipo.cuerpo).suave()

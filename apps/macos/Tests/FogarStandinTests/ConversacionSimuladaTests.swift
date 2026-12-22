@@ -112,6 +112,19 @@ import Testing
         #expect(c.terminarToma(.send, conexion: 1).enviar == "apaga la tele")
     }
 
+    /// A dictation from any app: its words go to its owner and never through the shared view.
+    @Test func elDictadoDeSistemaNoSeVeEnElChat() {
+        var c = ConversacionSimulada(mic: .granted, transcriber: .up)
+        _ = c.empezarToma(conexion: 1, suscrita: true, sistema: true)
+        c.parcial("algo privado")
+        #expect(c.vista.live.isEmpty && c.vista.activity == .recording)
+        #expect(c.terminarToma(.deliver, conexion: 1).enviar == "algo privado")
+        #expect(c.vista.draft == nil && c.entries.isEmpty && c.activity == .transcribing)
+        #expect(c.empezarToma(conexion: 2, suscrita: true) == .captureRefused(WireCaptureRefused(reason: .busy)))
+        c.entregada()
+        #expect(c.activity == .idle)
+    }
+
     @Test func uncorteAutomaticoNuncaEnvia() {
         var c = ConversacionSimulada(mic: .granted, transcriber: .up)
         _ = c.empezarToma(conexion: 1, suscrita: true)
