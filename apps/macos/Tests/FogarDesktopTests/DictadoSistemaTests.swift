@@ -54,6 +54,8 @@ import Testing
             m.aplicar(.empieza(.manosLibres))
             m.aplicar(.termina)
             #expect(await esperar { m.fase == .aviso(aviso, dicho: "compra leche") })
+            m.cortar() // Locked: not on the screen any more.
+            #expect(m.fase == .reposo && !m.visible)
         }
     }
 

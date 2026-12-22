@@ -100,6 +100,14 @@ import Testing
         #expect(fnDoble(nil, dos + [(true, 9), (false, 9.1), (true, 9.2), (false, 9.3)]) == [.empieza(.manosLibres), .termina])
     }
 
+    /// The take failed while the key that would end it was down.
+    @Test func theEndingTapOfALostTakeStartsNothing() {
+        var t = TeclaSuelta()
+        let k = TeclaSuelta.Tecla(codigo: 63, simple: .mantener, doble: .manosLibres)
+        #expect(t.cambia(k, baja: true, en: 9, enCurso: .manosLibres) == [])
+        #expect(t.cambia(k, baja: false, en: 9.1, enCurso: nil) == [])
+    }
+
     @Test func whatIsNotTwoQuickTapsIsNotHandsFree() {
         let dictados: [GestoDictado.Accion] = [.empieza(.mantener), .termina, .empieza(.mantener), .termina]
         // Too far apart; and the end of a dictation held, then another one.
@@ -198,6 +206,28 @@ import Testing
         #expect(g.tecla(53, []) == .cancela)
         #expect(g.modificadora(63, .function) == nil)
         #expect(g.modificadora(63, []) == .atajo(.fn))
+    }
+
+    private func opcion(_ baja: Bool) -> NSEvent {
+        NSEvent.keyEvent(with: .flagsChanged, location: .zero, modifierFlags: baja ? conOpcionDerecha : [], timestamp: 0,
+                         windowNumber: 0, context: nil, characters: "", charactersIgnoringModifiers: "",
+                         isARepeat: false, keyCode: opcionDerecha)!
+    }
+
+    @Test func theSettingsReadOneTapOrTwo() async throws {
+        let m = DictadoSistema(defaults: defaults(), enPantalla: false)
+        let derecha = AtajoDictado(tecla: opcionDerecha)
+        #expect(m.cambiar(.hastaCallar, nil) == nil)
+        m.leer(.manosLibres)
+        for baja in [true, false] { _ = m.leida(opcion(baja)) }
+        #expect(await esperar { m.leyendo == nil })
+        #expect(m.atajos[.manosLibres] == derecha)
+        m.leer(.manosLibres)
+        for baja in [true, false, true] { _ = m.leida(opcion(baja)) }
+        try await Task.sleep(for: .milliseconds(700)) // The second one, held longer than the wait.
+        #expect(m.leyendo == .manosLibres)
+        _ = m.leida(opcion(false))
+        #expect(m.leyendo == nil && m.atajos[.manosLibres] == derecha.deDosToques)
     }
 
     @Test func theLeftKeyIsNotTheRightOne() {

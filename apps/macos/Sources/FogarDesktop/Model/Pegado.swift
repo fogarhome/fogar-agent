@@ -25,9 +25,9 @@ enum Pegado {
         let separado = foco.map { !$0.otra && pideEspacio(antes: $0.antes, seguido: seguido) } ?? false
         let escrito = separado ? " " + texto : texto
         guard copiar(escrito, en: portapapeles) || copiar(escrito, en: portapapeles) else { return .nada }
-        guard let destino, let foco, !IsSecureEventInputEnabled() else { return .oculto }
+        guard let destino, let foco, !foco.secreto, !IsSecureEventInputEnabled() else { return .oculto }
         guard NSWorkspace.shared.frontmostApplication?.processIdentifier == destino,
-              AXIsProcessTrusted(), !foco.otra, let v = AtajoDictado.tecla(de: "V")
+              AXIsProcessTrusted(), !foco.otra, oyente().pid ?? destino == destino, let v = AtajoDictado.tecla(de: "V")
         else { return .copiado }
         let fuente = CGEventSource(stateID: .privateState)
         guard let baja = CGEvent(keyboardEventSource: fuente, virtualKey: v, keyDown: true),
@@ -44,28 +44,43 @@ enum Pegado {
     /// Who has the keyboard.
     /// `otra`: a panel that takes it without coming to the front (Spotlight, a launcher). An app
     /// that does not say who listens is taken at its word: it is the one in front.
-    /// `campo`: it says that it is a text field. `antes`: the character before the cursor, empty at
+    /// `secreto`: a password field. `campo`: it says that it is a text field. `antes`: the character before the cursor, empty at
     /// the start, `nil` if it does not say.
     /// shortcut: a read-only text view passes for a field (Terminal's looks the same), until one is
     /// seen to swallow a dictation.
-    private static func foco(_ destino: pid_t) -> (otra: Bool, campo: Bool, antes: String?) {
-        let sistema = AXUIElementCreateSystemWide()
-        AXUIElementSetMessagingTimeout(sistema, 0.25)
-        var pid: pid_t = 0
-        if let app = elemento(sistema, kAXFocusedApplicationAttribute), AXUIElementGetPid(app, &pid) == .success, pid != destino {
-            return (true, false, nil)
-        }
-        guard let e = elemento(sistema, kAXFocusedUIElementAttribute), let rol = valor(e, kAXRoleAttribute) as? String,
-              [kAXTextFieldRole, kAXTextAreaRole, kAXComboBoxRole].contains(rol) else { return (false, false, nil) }
+    private static func foco(_ destino: pid_t) -> (otra: Bool, secreto: Bool, campo: Bool, antes: String?) {
+        let (pid, colgada) = oyente()
+        if let pid, pid != destino { return (true, false, false, nil) }
+        // It does not answer: no more waiting for it.
+        guard !colgada, let e = elemento(sistema, kAXFocusedUIElementAttribute) else { return (false, false, false, nil) }
+        if valor(e, kAXSubroleAttribute) as? String == kAXSecureTextFieldSubrole { return (false, true, false, nil) }
+        guard let rol = valor(e, kAXRoleAttribute) as? String,
+              [kAXTextFieldRole, kAXTextAreaRole, kAXComboBoxRole].contains(rol) else { return (false, false, false, nil) }
         var r = CFRange()
         guard let seleccion = valor(e, kAXSelectedTextRangeAttribute), CFGetTypeID(seleccion) == AXValueGetTypeID(),
-              AXValueGetValue(seleccion as! AXValue, .cfRange, &r) else { return (false, true, nil) }
-        guard r.location > 0 else { return (false, true, "") }
+              AXValueGetValue(seleccion as! AXValue, .cfRange, &r) else { return (false, false, true, nil) }
+        guard r.location > 0 else { return (false, false, true, "") }
         r = CFRange(location: r.location - 1, length: 1)
         var antes: CFTypeRef?
         guard let rango = AXValueCreate(.cfRange, &r), AXUIElementCopyParameterizedAttributeValue(
-            e, kAXStringForRangeParameterizedAttribute as CFString, rango, &antes) == .success else { return (false, true, nil) }
-        return (false, true, antes as? String)
+            e, kAXStringForRangeParameterizedAttribute as CFString, rango, &antes) == .success else { return (false, false, true, nil) }
+        return (false, false, true, antes as? String)
+    }
+
+    private static let sistema = {
+        let s = AXUIElementCreateSystemWide()
+        AXUIElementSetMessagingTimeout(s, 0.25)
+        return s
+    }()
+
+    /// The app that has the keyboard, and whether the question got no answer in time.
+    private static func oyente() -> (pid: pid_t?, colgada: Bool) {
+        var v: CFTypeRef?
+        let r = AXUIElementCopyAttributeValue(sistema, kAXFocusedApplicationAttribute as CFString, &v)
+        var pid: pid_t = 0
+        guard r == .success, let v, CFGetTypeID(v) == AXUIElementGetTypeID(),
+              AXUIElementGetPid(v as! AXUIElement, &pid) == .success else { return (nil, r == .cannotComplete) }
+        return (pid, false)
     }
 
     private static func valor(_ e: AXUIElement, _ atributo: String) -> CFTypeRef? {

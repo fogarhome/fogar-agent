@@ -51,7 +51,7 @@ nonisolated struct TeclaSuelta: Equatable, Sendable {
             return eventos
         }
         pulsada = baja ? k : nil
-        return baja ? alBajar(k, t, enCurso) : era == k ? alSubir(k, t) : k.simple == .mantener ? [.suelta(.mantener)] : []
+        return baja ? alBajar(k, t, enCurso) : era == k ? alSubir(k, t, enCurso) : k.simple == .mantener ? [.suelta(.mantener)] : []
     }
 
     private mutating func alBajar(_ k: Tecla, _ t: TimeInterval, _ enCurso: ModoDictado?) -> [GestoDictado.Evento] {
@@ -73,10 +73,11 @@ nonisolated struct TeclaSuelta: Equatable, Sendable {
         return k.simple == .mantener ? [.pulsa(.mantener)] : []
     }
 
-    private mutating func alSubir(_ k: Tecla, _ t: TimeInterval) -> [GestoDictado.Evento] {
+    private mutating func alSubir(_ k: Tecla, _ t: TimeInterval, _ enCurso: ModoDictado?) -> [GestoDictado.Evento] {
         switch papel {
         case .empiezaDoble: return k.doble.map { [.suelta($0)] } ?? []
-        case .terminaDoble: return limpia ? k.doble.map { [.pulsa($0), .suelta($0)] } ?? [] : []
+        // Only if it is still open: the end of one that failed meanwhile must not start another.
+        case .terminaDoble: return limpia && enCurso == k.doble ? k.doble.map { [.pulsa($0), .suelta($0)] } ?? [] : []
         case .normal: break
         }
         if k.doble != nil, limpia, t - desde <= Self.toque { ultimo = (k.codigo, t) }

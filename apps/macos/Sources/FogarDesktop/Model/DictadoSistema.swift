@@ -1,5 +1,6 @@
 import AppKit
 import ApplicationServices
+import Carbon.HIToolbox
 
 /// Dictation from any app (spec S10): the person's shortcuts, one for each way to dictate
 /// (`ModoDictado`), the take in the agent (`TomaSistema`), the floating panel and the paste
@@ -60,10 +61,14 @@ final class DictadoSistema {
     @ObservationIgnored private var toma: TomaSistema?
     /// It waits to see if a lone key is held: nothing is open yet.
     @ObservationIgnored private var enEspera = false
-    /// Where the last one was pasted and the keys pressed until then; and whether this one goes right
-    /// after it, with nothing typed or clicked in between.
+    /// Where the last one was pasted and the keys pressed until then: with nothing typed or clicked
+    /// since, the next one goes right after it. `propias`: the presses of this one's own shortcut.
     @ObservationIgnored private var ultimo: (app: pid_t, pulsaciones: UInt32)?
-    @ObservationIgnored private var seguido = false
+    @ObservationIgnored private var propias: UInt32 = 0
+    /// It started in a password field: never shown.
+    @ObservationIgnored private var secreto = false
+    /// The keys pressed when a lone key was released.
+    @ObservationIgnored private var pulsacionesAlSoltar: UInt32 = 0
     /// The app in front when it started: the only one the text is pasted in.
     @ObservationIgnored private var destino: pid_t?
     /// The take that is waiting for the person's answer about the microphone, if any.
@@ -189,8 +194,11 @@ final class DictadoSistema {
     @objc func cortar() {
         soltarSuelta()
         destino = nil
-        guard case .grabando = fase else { return }
-        terminar()
+        switch fase {
+        case .grabando: terminar()
+        case .aviso: cerrar() // It may be showing what was said.
+        default: break
+        }
     }
 
     // MARK: The shortcuts' settings
@@ -218,29 +226,38 @@ final class DictadoSistema {
         arrancar()
     }
 
-    private func leida(_ e: NSEvent) -> Bool {
+    func leida(_ e: NSEvent) -> Bool {
         guard let m = leyendo else { return false }
         // The Return or Space that pressed the button, still down.
         if e.type == .keyDown, e.isARepeat { return true }
         let r = e.type == .keyDown
             ? grabador.tecla(e.keyCode, e.modifierFlags)
             : grabador.modificadora(e.keyCode, e.modifierFlags)
+        // Another press may be the second tap, however long it is held.
+        unToque?.plazo.cancel()
         switch r {
         case .cancela:
             dejarDeLeer()
         case let .atajo(a) where a.esSuelta && m != .mantener:
             if unToque?.atajo == a { return leido(m, a.deDosToques) }
-            olvidarToque()
-            unToque = (a, Task { [weak self] in
-                try? await Task.sleep(for: .milliseconds(500))
-                if !Task.isCancelled { self?.leido(m, a) }
-            })
+            esperarOtroToque(m, a)
         case let .atajo(a):
             leido(m, a)
         case nil:
-            break
+            // It was not one, and everything is up again.
+            if let a = unToque?.atajo, e.modifierFlags.isDisjoint(with: [.control, .option, .shift, .command, .function]) {
+                esperarOtroToque(m, a)
+            }
         }
         return true
+    }
+
+    private func esperarOtroToque(_ m: ModoDictado, _ a: AtajoDictado) {
+        olvidarToque()
+        unToque = (a, Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(500))
+            if !Task.isCancelled { self?.leido(m, a) }
+        })
     }
 
     private func olvidarToque() {
@@ -302,6 +319,9 @@ final class DictadoSistema {
         ) { [weak self] e in
             self?.tecla(e) ?? false
         } : []
+        // Nobody watches the other keys between the two taps: their count does.
+        if baja, Pegado.pulsaciones != pulsacionesAlSoltar { _ = suelta.otra() }
+        if !baja { pulsacionesAlSoltar = Pegado.pulsaciones }
         let k = TeclaSuelta.Tecla(codigo: a.tecla, simple: suyos.first { $0.value.doble != true }?.key,
                                   doble: suyos.first { $0.value.doble == true }?.key)
         suelta.cambia(k, baja: baja, en: e.timestamp, enCurso: gesto.enCurso).forEach { aplicar(gesto.on($0)) }
@@ -357,8 +377,8 @@ final class DictadoSistema {
         }
         fin?.cancel()
         destino = NSWorkspace.shared.frontmostApplication?.processIdentifier
-        // A combination's own key counts as one more.
-        seguido = ultimo.map { $0.app == destino && Pegado.pulsaciones &- $0.pulsaciones <= (atajos[m]?.esSuelta == true ? 0 : 1) } ?? false
+        propias = atajos[m]?.esSuelta == true ? 0 : m == .mantener ? 1 : 2
+        secreto = IsSecureEventInputEnabled()
         nivel = 0
         abierta = false
         visible = false
@@ -424,7 +444,7 @@ final class DictadoSistema {
                 return
             }
             let pulsaciones = Pegado.pulsaciones
-            let r = entregar(texto, app, seguido)
+            let r = entregar(texto, app, ultimo.map { $0.app == app && pulsaciones &- $0.pulsaciones <= propias } ?? false)
             guard r != .nada else { return avisar(Textos.dictadoSinCopiar, fallo: true) }
             let enviado = r == .pegado || r == .quiza
             // The ⌘V just sent is counted too, a moment later.
@@ -432,7 +452,7 @@ final class DictadoSistema {
             let avisos = [r == .pegado ? nil : enviado ? Textos.dictadoQuiza : Textos.dictadoCopiado,
                           parcial ? Textos.dictadoIncompleto : nil].compactMap(\.self)
             if avisos.isEmpty { anunciar("Dictado escrito") } else {
-                avisar(avisos.joined(separator: " "), dicho: r == .quiza || r == .copiado ? texto : nil)
+                avisar(avisos.joined(separator: " "), dicho: !secreto && (r == .quiza || r == .copiado) ? texto : nil)
             }
         case .fallo(let motivo):
             pidiendoMicro = toma
