@@ -1,5 +1,16 @@
 # Changelog
 
+## [1.16.0](https://github.com/fogarhome/fogar-agent/compare/v1.15.0...v1.16.0) (2026-12-22)
+
+### Features
+
+* **app:** listas nativas de la barra lateral con el acento de Fogar (PR B2 del plan de UX) ([b4d3e3e](https://github.com/fogarhome/fogar-agent/commit/b4d3e3e3df20667f29d7ca29a70d6424cdb59930))
+* **app:** listas nativas de la barra lateral con el acento de Fogar (PR B2 del plan de UX) ([#116](https://github.com/fogarhome/fogar-agent/issues/116)) ([472d8f4](https://github.com/fogarhome/fogar-agent/commit/472d8f4ae1da737e5d965369c0704c03fda495c7)), references [#111](https://github.com/fogarhome/fogar-agent/issues/111) [#111](https://github.com/fogarhome/fogar-agent/issues/111) [#103](https://github.com/fogarhome/fogar-agent/issues/103) [#105](https://github.com/fogarhome/fogar-agent/issues/105) [#111](https://github.com/fogarhome/fogar-agent/issues/111) [#5E6A70](https://github.com/fogarhome/fogar-agent/issues/5E6A70) [#4E5961](https://github.com/fogarhome/fogar-agent/issues/4E5961) [#66737A](https://github.com/fogarhome/fogar-agent/issues/66737A) [#353F43](https://github.com/fogarhome/fogar-agent/issues/353F43) [#111](https://github.com/fogarhome/fogar-agent/issues/111)
+
+### Bug Fixes
+
+* **app:** revisión de la PR B2 ([5e002c5](https://github.com/fogarhome/fogar-agent/commit/5e002c5f007c5ae6316d741f4be5e2a4a4609ccc))
+
 ## [1.15.0](https://github.com/fogarhome/fogar-agent/compare/v1.14.0...v1.15.0) (2026-12-22)
 
 ### Features

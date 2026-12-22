@@ -311,6 +311,7 @@ final class Conversacion {
     func olvidarCuenta() {
         cuenta += 1
         texto = ""
+        abriendo = nil
         reenvios = [:]
         aviso = nil
         link.olvidarCuenta()
