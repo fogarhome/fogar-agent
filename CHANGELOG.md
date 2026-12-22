@@ -1,5 +1,16 @@
 # Changelog
 
+## [1.20.0](https://github.com/fogarhome/fogar-agent/compare/v1.19.0...v1.20.0) (2026-12-22)
+
+### Features
+
+* **macos:** dictar con dos toques de Fn, ver lo dictado y separar los dictados ([#121](https://github.com/fogarhome/fogar-agent/issues/121)) ([4b13686](https://github.com/fogarhome/fogar-agent/commit/4b13686a187f149ab838cfba28aa10b3ba78b839))
+* **macos:** dictar con dos toques, ver lo dictado y separar los dictados ([e5c8947](https://github.com/fogarhome/fogar-agent/commit/e5c8947dd26f6044b5bfe8ea2f31799b1dfed778))
+
+### Bug Fixes
+
+* **macos:** lo que encontraron las revisiones del dictado con dos toques ([3d175f5](https://github.com/fogarhome/fogar-agent/commit/3d175f5c20bb02043039b315cd3338e4726e2a87))
+
 ## [1.19.0](https://github.com/fogarhome/fogar-agent/compare/v1.18.0...v1.19.0) (2026-12-22)
 
 ### Features
