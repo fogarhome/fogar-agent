@@ -1,6 +1,6 @@
 //! The mock gateway's `/speech/dictation` (S4 PR 5a), as gateway 5.0.0's `dictation_routes.py`
 //! runs it: handshake `{protocol, token}` with no `ready`, partials and finals, 1000 after `end`,
-//! 4901 with the STT off or a sentence left without its final, the 10 s / 120 s ends of a take,
+//! 4901 with the STT off or a sentence left without its final, the 10 s / 310 s ends of a take,
 //! and one dictation per device. Paused time over the in-memory link; one real socket.
 #![allow(
     clippy::unwrap_used,
@@ -204,7 +204,7 @@ async fn the_wait_after_the_take_hears_revocation_and_a_new_dictation() {
     );
 }
 
-/// 10 s without audio, or 120 s in all, end the take like `end` (final, then 1000).
+/// 10 s without audio, or 310 s in all, end the take like `end` (final, then 1000).
 #[tokio::test(start_paused = true)]
 async fn idle_and_the_maximum_end_the_take() {
     let t0 = tokio::time::Instant::now();
@@ -221,7 +221,7 @@ async fn idle_and_the_maximum_end_the_take() {
         idle >= Duration::from_secs(10) && idle < Duration::from_secs(12),
         "{idle:?}"
     );
-    // Audio every 5 s never idles: the 120 s maximum ends it.
+    // Audio every 5 s never idles: the 310 s maximum ends it.
     let link = FakeGatewayLink::new(MockConfig::default());
     let mut s = link
         .connect(&link.addr(), WsRoute::Dictation)
@@ -241,7 +241,7 @@ async fn idle_and_the_maximum_end_the_take() {
     assert_eq!(closed, 1000);
     let at = t0.elapsed();
     assert!(
-        at >= Duration::from_secs(120) && at < Duration::from_secs(126),
+        at >= Duration::from_secs(310) && at < Duration::from_secs(316),
         "{at:?}"
     );
 }

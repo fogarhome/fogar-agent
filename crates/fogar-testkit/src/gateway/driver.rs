@@ -65,7 +65,7 @@ pub struct MockConfig {
     /// `/speech/dictation` (5.0.0 `dictation_routes.py`): a take ends after this long without
     /// audio (`IDLE_S`, 10 s) ...
     pub dictation_idle: Duration,
-    /// ... or this long in all (`MAX_S`, 120 s).
+    /// ... or this long in all (`MAX_S`, 310 s; 120 s up to gateway 5.19).
     pub dictation_max: Duration,
     /// After the take, the wait for the final of a half-said sentence (`FINAL_S`, 10 s).
     pub dictation_final_wait: Duration,
@@ -102,7 +102,7 @@ impl Default for MockConfig {
             voice: true,
             missing_scope: false,
             dictation_idle: Duration::from_secs(10),
-            dictation_max: Duration::from_secs(120),
+            dictation_max: Duration::from_secs(310),
             dictation_final_wait: Duration::from_secs(10),
             dictation_id: None,
             dictation_settle: Duration::from_millis(1500),

@@ -23,7 +23,7 @@ not yet voted in fogar-brand.
 |---|---|---|---|
 | `noche` | #0B1012 | #F1ECE3 | the thread |
 | `piedra` | #12191B | #E7E1D6 | box, code, table header |
-| `piedraAlta` | #1A2325 | #DDD6C9 | person's bubble, selected row |
+| `piedraAlta` | #1A2325 | #DDD6C9 | person's bubble, the account block while its screen is open |
 | `veta` | #252F32 | #CBC3B4 | decorative lines |
 | `bordeControl` | #5E6A70 | #7D776C | outline of a control whose outline identifies it (≥3:1) |
 | `hueso` / `huesoSuave` / `huesoTenue` | #ECE6DC / #B8BEC2 / #8B969F | #0B1012 / #353F43 / #4E5961 | text, secondary, meta |
@@ -87,6 +87,18 @@ Three kinds, one look each:
   - Scale only on discs and pills (`Pildora`), to 0.97, and not under Reduce Motion. Never on rows,
     text actions or links [Oficio; HIG].
 - **Selected.** Selected differs from hover by more than its fill, with 3:1 [Norma, WCAG 1.4.11].
+  Both sidebar lists (sections, conversations) are native `List(selection:)`: the selection, the
+  arrows, focus and VoiceOver are the system's [Plataforma, HIG Sidebars]. Focused, the fill is the
+  app's accent; unfocused (the box usually has the focus), the system's grey,
+  which is ~1.3:1 on `noche`: an accepted exception, as the system draws it and the open
+  conversation is also on screen. Row text uses
+  `.primary` / `.secondary`, so the system restyles it on the accent.
+- **Accent.** `AccentColor` (Resources/Assets.xcassets, `NSAccentColorName`): fogar-brand has no
+  colour accent, so it is a slate from the tokens, with white text ≥4.5:1 on it and ≥3:1 against
+  `noche` — dark #5E6A70 (5.6 / 3.4), light #4E5961 (7.2 / 6.1), high contrast #66737A (4.9 / 3.9)
+  and #353F43 (10.8 / 9.2). Provisional until fogar-brand
+  decides a palette. It shows under the «Multicolour» system accent; a person who picks another
+  accent gets theirs [Plataforma, HIG Color].
 - **Focus.**
   - Use the system's focus where it works [Plataforma].
   - The text box: `bordeControl` 1 pt at rest; on focus a 2 pt `huesoSuave` ring, not animated

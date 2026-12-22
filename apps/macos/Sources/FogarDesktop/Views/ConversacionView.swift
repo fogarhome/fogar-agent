@@ -19,7 +19,9 @@ struct ConversacionView: View {
     var body: some View {
         HStack(spacing: 0) {
             ListaConversaciones()
-                .frame(width: 260)
+                .id(conv.cuenta) // another account: no group name half typed
+                // 280: the header holds the title, «Nueva», ⌄ and «Nuevo grupo» (IPC v15).
+                .frame(width: 280)
             Rectangle().fill(Color.veta).frame(width: 1).ignoresSafeArea()
             centro
         }
@@ -679,6 +681,7 @@ private struct CampoTexto: View {
             .padding(.horizontal, 6)
             .padding(.vertical, 7)
             .focused(cajaEnfocada)
+            .id(conv.cuenta)
             .onSubmit { conv.enviarAhora() }
             .accessibilityLabel("Mensaje para Fogar")
             .accessibilityHint("Intro envía. Opción e Intro añade una línea.")
