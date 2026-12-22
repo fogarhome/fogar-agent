@@ -349,7 +349,9 @@ async fn list_new_and_open_over_ipc() {
     );
     let id = loop {
         match l.next().await {
-            Some(IpcResponse::Conversations(list)) if !list.is_empty() => break list[0].id.clone(),
+            Some(IpcResponse::Conversations(list)) if !list.conversations.is_empty() => {
+                break list.conversations[0].id.clone();
+            }
             Some(IpcResponse::Conversations(_)) => {}
             other => panic!("{other:?}"),
         }

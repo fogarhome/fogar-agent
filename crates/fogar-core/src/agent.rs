@@ -77,7 +77,7 @@ pub struct HealthProbe {
     /// The conversation view the engine publishes (also the voice state for `StatusReport`).
     pub(crate) conversation: watch::Receiver<ConversationView>,
     /// The conversation list as the UI draws it (IPC v6 `Conversations`).
-    pub(crate) list: watch::Receiver<Vec<fogar_ports::ipc::ConversationSummary>>,
+    pub(crate) list: watch::Receiver<fogar_ports::ipc::ConversationList>,
     /// The account and OpenClaw for the status report (IPC v9).
     pub(crate) status: watch::Receiver<crate::engine::EngineStatus>,
     /// The home's state reads, for the connections that watch them (IPC v9).
@@ -210,7 +210,7 @@ impl<C: Clock> Agent<C> {
         // The conversation store (`queues`: watch, coalescing).
         let (chat_tx, chat_rx) = watch::channel(Chat::default());
         // The list as the UI draws it (`queues`: watch, coalescing).
-        let (list_tx, list_rx) = watch::channel(Vec::new());
+        let (list_tx, list_rx) = watch::channel(fogar_ports::ipc::ConversationList::default());
         // The account and OpenClaw (`queues`: watch, coalescing).
         let (status_tx, status_rx) = watch::channel(crate::engine::EngineStatus::default());
         // The home's state reads (`queues`: watch, coalescing, numbered).

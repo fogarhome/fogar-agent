@@ -11,8 +11,9 @@ import Foundation
 /// destination, `set_capture_mode`, `deliver`, the voice level and `dictated` pushes),
 /// 12 = the person's speech vocabulary (list/add/delete) and what the gateway learned of it
 /// (`WireConversation.learned`); 13 = the turn steps (`WireTurn.steps`, `step_io`),
-/// 14 = the core of 11: `capture_level` is pushed during every take, `dictated` ends a system one.
-public let ipcVersion: UInt32 = 14
+/// 14 = the core of 11: `capture_level` is pushed during every take, `dictated` ends a system one,
+/// 15 = the conversation groups, 16 = whether the list came (`WireConversations.state`).
+public let ipcVersion: UInt32 = 16
 
 public enum WireCodec {
     public static func encode(_ value: some Encodable) throws -> Data {

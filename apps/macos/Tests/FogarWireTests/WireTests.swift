@@ -85,10 +85,10 @@ import Testing
         #expect(io.found && io.turn == "t-3" && io.input == "ls -la\n\tcd /" && io.output == nil && io.cut)
         #expect(p.source == .push && p.outcome == .error)
         #expect(f.state == .failed && f.error_code == "missing_scope" && f.mine)
-        guard case .conversations(let l) = try WireCodec.decodeResponse(Data(#"{"type":"conversations","data":{"conversations":[{"id":"0b9d","title":"La serie","private":false,"last_turn_at":"2026-11-27T10:00:00Z","running":true},{"id":"c-2","title":null,"private":true,"last_turn_at":null,"running":false}]}}"#.utf8)) else {
+        guard case .conversations(let l) = try WireCodec.decodeResponse(Data(#"{"type":"conversations","data":{"conversations":[{"id":"0b9d","title":"La serie","private":false,"last_turn_at":"2026-11-27T10:00:00Z","running":true},{"id":"c-2","title":null,"private":true,"last_turn_at":null,"running":false}],"state":"failed"}}"#.utf8)) else {
             Issue.record("not conversations"); return
         }
-        #expect(l.conversations.count == 2 && l.conversations[0].running && l.conversations[1].private)
+        #expect(l.conversations.count == 2 && l.conversations[0].running && l.conversations[1].private && l.state == .failed)
         for (json, ok) in [(#"{"type":"list_subscribed"}"#, WireResponse.listSubscribed),
                            (#"{"type":"conversation_opened"}"#, .conversationOpened),
                            (#"{"type":"text_refused","data":{"reason":"missing_scope"}}"#,

@@ -40,9 +40,9 @@
 use fogar_ports::{
     audio::MicPermission,
     ipc::{
-        CONVERSATION_MAX_TEXT_BYTES, CONVERSATION_MAX_TURNS, ConversationSummary, ConversationView,
-        MessageState, MessageView, Notice, OlderPage, ProgressKind, TurnOutcome, TurnSource,
-        TurnView, ViewEntry,
+        CONVERSATION_MAX_TEXT_BYTES, CONVERSATION_MAX_TURNS, ConversationList, ConversationSummary,
+        ConversationView, ListState, MessageState, MessageView, Notice, OlderPage, ProgressKind,
+        TurnOutcome, TurnSource, TurnView, ViewEntry,
     },
 };
 use fogar_proto::{
@@ -386,6 +386,8 @@ pub struct Effect {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Chat {
     pub list: Vec<ConvItem>,
+    /// Whether `list` is what the gateway has (a failed read is not an empty list).
+    pub list_state: ListState,
     pub open: Option<OpenConv>,
     /// Conversations with a turn running, newest last (≤ `LIST_MAX`).
     running: VecDeque<String>,
@@ -1087,7 +1089,10 @@ impl Chat {
 
     /// Signed out: forget everything.
     pub fn clear(&mut self) -> bool {
-        let changed = !self.list.is_empty() || self.open.is_some() || !self.unsent.is_empty();
+        let changed = !self.list.is_empty()
+            || self.list_state != ListState::default()
+            || self.open.is_some()
+            || !self.unsent.is_empty();
         *self = Chat::default();
         changed
     }
@@ -1129,6 +1134,13 @@ impl Chat {
             .is_some_and(|c| set(&mut c.running, true))
     }
 
+    /// The list asked for did not come. `true` = that changes what is shown.
+    pub fn list_failed(&mut self) -> bool {
+        // One that came stays as it is: what it shows is still true, if not the latest.
+        let kept = self.list_state == ListState::Ready && !self.list.is_empty();
+        !kept && set(&mut self.list_state, ListState::Failed)
+    }
+
     /// `GET /conversations` (gateway order), the first [`LIST_MAX`] kept.
     pub fn set_list(&mut self, items: &[Conversation]) -> bool {
         let list: Vec<ConvItem> = items
@@ -1142,7 +1154,7 @@ impl Chat {
                 running: self.running.iter().any(|r| *r == bounded(&c.id)),
             })
             .collect();
-        set(&mut self.list, list)
+        set(&mut self.list, list) | set(&mut self.list_state, ListState::Ready)
     }
 
     /// `GET /conversations/{id}` arrived for the conversation being opened. `false` = not
@@ -1449,9 +1461,10 @@ impl Chat {
     }
 
     /// The list as the UI draws it. Compared before it is built: a token never allocates here.
-    pub fn render_list(&self, l: &mut Vec<ConversationSummary>) -> bool {
-        let same = l.len() == self.list.len()
-            && l.iter().zip(&self.list).all(|(a, b)| {
+    pub fn render_list(&self, l: &mut ConversationList) -> bool {
+        let same = l.state == self.list_state
+            && l.conversations.len() == self.list.len()
+            && l.conversations.iter().zip(&self.list).all(|(a, b)| {
                 a.id == b.id
                     && a.title == b.title
                     && a.private == b.private
@@ -1461,7 +1474,8 @@ impl Chat {
         if same {
             return false;
         }
-        *l = self
+        l.state = self.list_state;
+        l.conversations = self
             .list
             .iter()
             .map(|c| {
@@ -2330,15 +2344,38 @@ mod tests {
     #[test]
     fn list_render_only_on_change() {
         let mut c = opened(1, &[]);
-        let mut l = Vec::new();
+        let mut l = ConversationList::default();
         assert!(c.render_list(&mut l));
-        assert_eq!((l.len(), l[0].id.as_str(), l[0].running), (1, "c-1", false));
+        let shown = &l.conversations;
+        assert_eq!(
+            (shown.len(), shown[0].id.as_str(), shown[0].running),
+            (1, "c-1", false)
+        );
         assert!(!c.render_list(&mut l));
         c.on_event(Some(2), start("c-1", "t-1"));
         assert!(c.render_list(&mut l));
-        assert!(l[0].running);
+        assert!(l.conversations[0].running);
         c.on_event(Some(3), token("c-1", "t-1", "x"));
         assert!(!c.render_list(&mut l));
+    }
+
+    /// A refresh that fails does not take back a list that came; an empty one is in doubt (what
+    /// asks for a refresh is mostly a conversation the list does not have).
+    #[test]
+    fn a_failed_refresh_keeps_the_list_that_came() {
+        let state = |c: &Chat| {
+            let mut l = ConversationList::default();
+            c.render_list(&mut l);
+            l.state
+        };
+        let mut c = opened(1, &[]);
+        assert_eq!(state(&c), ListState::Ready);
+        assert!(!c.list_failed());
+        assert_eq!(state(&c), ListState::Ready);
+        c.set_list(&[]);
+        assert!(c.list_failed());
+        assert_eq!(state(&c), ListState::Failed);
+        assert!(!c.list_failed(), "once");
     }
 
     /// Review focus 5: the view stays within 48 KiB (and 20 turns) whatever arrives.

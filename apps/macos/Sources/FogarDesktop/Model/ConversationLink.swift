@@ -41,6 +41,8 @@ final class ConversationLink {
     private(set) var vista: WireConversation?
     /// The conversations, newest first, as the agent last pushed them (kept like `vista`).
     private(set) var lista: [WireSummary] = []
+    /// Whether `lista` is what the gateway has: one that did not come is not an empty one.
+    private(set) var estadoLista = WireListState.loading
     /// The home's state (IPC v9, administrators, while `vigilarCasa(true)` holds on this
     /// connection): the last read that parsed, and what went wrong with the latest one. An
     /// unparsable body counts as `unavailable`; `forbidden` (the agent stopped the watch) drops it.
@@ -115,6 +117,7 @@ final class ConversationLink {
         olvidoPendiente = false
         vista = nil
         lista = []
+        estadoLista = .loading
         casa = nil
         casaError = nil
     }
@@ -188,6 +191,7 @@ final class ConversationLink {
             olvidoPendiente = false
         case .conversations(let l):
             lista = l.conversations
+            estadoLista = l.state
         case .approvals(let a):
             permisos = a
         case .systemState(let s):

@@ -188,7 +188,7 @@ impl App {
     fn take(&mut self, r: IpcResponse) -> Option<IpcResponse> {
         match r {
             IpcResponse::Conversation(v) => self.view = v,
-            IpcResponse::Conversations(l) => self.list = l,
+            IpcResponse::Conversations(l) => self.list = l.conversations,
             IpcResponse::Event(_) | IpcResponse::CaptureLevel(_) => {}
             other => return Some(other),
         }

@@ -6,6 +6,7 @@ import SwiftUI
 /// Mac or another device (it also moves to the top). Nothing is kept by the app.
 struct ListaConversaciones: View {
     @Environment(Conversacion.self) private var conv
+    @Environment(AgentLink.self) private var link
 
     var body: some View {
         let abierta = conv.vista?.id
@@ -56,12 +57,20 @@ struct ListaConversaciones: View {
             .padding(.horizontal, 6)
             ScrollView {
                 LazyVStack(spacing: 2) {
-                    if conv.lista.isEmpty {
-                        Text(conv.vivo ? "Aún no hay conversaciones. Escribe y empieza una." : "Sin conexión con el agente.")
-                            .meta()
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.horizontal, 10)
-                            .padding(.top, 6)
+                    if let aviso = conv.avisoLista(listo: link.state.status?.phase == .ready) {
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            if aviso == .cargando {
+                                Giro().frame(width: 12, height: 12).foregroundStyle(Color.huesoSuave)
+                            } else if aviso == .fallida {
+                                EstadoIcono(tono: .bad, tam: 12)
+                            }
+                            Text(Textos.avisoLista(aviso)).meta()
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .accessibilityElement(children: .combine)
                     }
                     ForEach(conv.lista, id: \.id) { c in
                         FilaConversacion(conversacion: c, abierta: c.id == abierta,

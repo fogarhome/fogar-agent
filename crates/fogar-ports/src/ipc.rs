@@ -747,7 +747,7 @@ pub enum IpcResponse {
     /// `ListConversations` accepted; one `Conversations` follows, then one per change.
     ListSubscribed,
     /// Pushed WITHOUT a request after `ListConversations`: the latest list (watch, no backlog).
-    Conversations(Vec<ConversationSummary>),
+    Conversations(ConversationList),
     /// `OpenConversation` / `NewConversation` handled.
     ConversationOpened,
     /// Answer to `RequestMicPermission` (after the system prompt, if one was shown).
@@ -807,8 +807,9 @@ pub enum IpcResponse {
 /// `AddVocabularyTerm`, `AddVocabularyRule`, `DeleteVocabulary` and their answers) and what the
 /// gateway learned of it (`ConversationView::learned`); 13 = the turn steps (`TurnView::steps`,
 /// `StepIo`); 14 = the core of v11: system takes work and every take's owner is pushed
-/// `CaptureLevel` (an older app takes that push for the answer to a request).
-pub const IPC_VERSION: u32 = 14;
+/// `CaptureLevel` (an older app takes that push for the answer to a request); 15 = the
+/// conversation groups (their own PR); 16 = whether the list came (`ConversationList::state`).
+pub const IPC_VERSION: u32 = 16;
 
 /// The most `CaptureLevel` pushes a second (v11): enough for a wave, cheap for the app.
 pub const CAPTURE_LEVEL_HZ: u32 = 15;
@@ -1422,6 +1423,27 @@ impl std::fmt::Debug for MessageView {
 pub enum ViewEntry {
     Message(MessageView),
     Turn(TurnView),
+}
+
+/// Whether [`ConversationList`] is what the gateway has: no conversations and no answer are not
+/// the same (v16).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ListState {
+    /// It has not come yet (also while there is no link to ask through).
+    #[default]
+    Loading,
+    /// The last one asked for did not come (failed, refused, too large, unreadable) and there is
+    /// none from before to show.
+    Failed,
+    Ready,
+}
+
+/// The conversation list, newest first.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub struct ConversationList {
+    pub conversations: Vec<ConversationSummary>,
+    pub state: ListState,
 }
 
 /// One conversation of the list. `Debug` hides the title (derived from user text).

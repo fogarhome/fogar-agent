@@ -1125,10 +1125,10 @@ pub mod ipc_server {
     //! yields a client speaking the adapter's wire format through [`IpcTestClient`].
     use fogar_ports::audio::MicPermission;
     use fogar_ports::ipc::{
-        ActionRefusal, CaptureGesture, CaptureMode, CaptureThen, ConversationSummary,
-        ConversationView, GatewayInfo, IpcConn, IpcRequest, IpcResponse, IpcServer, LinkPhase,
-        LoginFailure, LoginForm, MessageState, MessageView, OlderPage, Password, PeerCheck,
-        StatusReport, TurnOutcome, TurnView, UserText, ViewEntry,
+        ActionRefusal, CaptureGesture, CaptureMode, CaptureThen, ConversationList,
+        ConversationSummary, ConversationView, GatewayInfo, IpcConn, IpcRequest, IpcResponse,
+        IpcServer, LinkPhase, ListState, LoginFailure, LoginForm, MessageState, MessageView,
+        OlderPage, Password, PeerCheck, StatusReport, TurnOutcome, TurnView, UserText, ViewEntry,
     };
     use std::{future::Future, time::Duration};
 
@@ -1304,15 +1304,18 @@ pub mod ipc_server {
         p
     }
 
-    /// IPC v6: the conversation list.
-    fn list() -> Vec<ConversationSummary> {
+    /// IPC v6: the conversation list (v16: with one that did not come).
+    fn list() -> ConversationList {
         let mut c = ConversationSummary::default();
         c.id = "c-9".into();
         c.title = Some(USER_TEXT.into());
         c.private = true;
         c.last_turn_at = Some("2026-11-27T10:00:00Z".into());
         c.running = true;
-        vec![c, ConversationSummary::default()]
+        let mut l = ConversationList::default();
+        l.conversations = vec![c, ConversationSummary::default()];
+        l.state = ListState::Failed;
+        l
     }
 
     /// IPC v4: every conversation request and answer crosses the adapter intact, including a
