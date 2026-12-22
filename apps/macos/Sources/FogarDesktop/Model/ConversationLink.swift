@@ -41,6 +41,8 @@ final class ConversationLink {
     private(set) var vista: WireConversation?
     /// The conversations, newest first, as the agent last pushed them (kept like `vista`).
     private(set) var lista: [WireSummary] = []
+    /// Whether `lista` is what the gateway has: one that did not come is not an empty one.
+    private(set) var estadoLista = WireListState.loading
     /// The group catalogue in OpenClaw's order (IPC v15), kept like `lista`; `nil` = this gateway
     /// has no groups (or the agent does not know yet): the list shows none.
     private(set) var grupos: [String]?
@@ -118,6 +120,7 @@ final class ConversationLink {
         olvidoPendiente = false
         vista = nil
         lista = []
+        estadoLista = .loading
         grupos = nil
         casa = nil
         casaError = nil
@@ -192,6 +195,7 @@ final class ConversationLink {
             olvidoPendiente = false
         case .conversations(let l):
             lista = l.conversations
+            estadoLista = l.state
         case .conversationGroups(let g):
             grupos = g.groups
         case .approvals(let a):

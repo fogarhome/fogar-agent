@@ -8,7 +8,7 @@
 //       [--mic granted|denied|not_determined|restricted] [--mic-deny] [--transcriber up|down|degraded]
 //       [--tts up|down] [--mic-prompt-secs N] [--no-mic]
 //       [--cuenta admin|miembro] [--openclaw up|reconnecting|down] [--casa ok|grande|caida|prohibido]
-//       [--permisos muchos]
+//       [--permisos muchos] [--lista ready|loading|failed]
 //
 // Never the real agent's socket: it refuses that path. The app trusts this unsigned stand-in only
 // in a debug build started with FOGAR_AGENT_UNSIGNED=1 (see the README).
@@ -83,6 +83,8 @@ struct Options {
     var openclaw = WireService.up
     var casa = "ok"
     var muchosPermisos = false
+    /// `loading` or `failed`: the conversation list never comes.
+    var lista = WireListState.ready
 
     init(_ args: [String]) {
         var it = args.dropFirst().makeIterator()
@@ -106,6 +108,7 @@ struct Options {
             case "--cuenta": admin = (it.next() ?? "admin") == "admin"
             case "--openclaw": openclaw = WireService(rawValue: it.next() ?? "") ?? openclaw
             case "--casa": casa = it.next() ?? casa
+            case "--lista": lista = WireListState(rawValue: it.next() ?? "") ?? lista
             case "--permisos": muchosPermisos = it.next() == "muchos"
             default: fail("unknown argument \(a)")
             }
@@ -536,7 +539,7 @@ actor StandIn {
 
     func suscribirLista(_ id: Int, _ c: FramedConnection) -> WireResponse {
         listas[id] = c
-        return .conversations(WireConversations(conversations: sim.lista))
+        return .conversations(WireConversations(conversations: options.lista == .ready ? sim.lista : [], state: options.lista))
     }
 
     /// The catalogue, sent before the first list like the core does.
@@ -571,7 +574,7 @@ actor StandIn {
         }
         if sim.lista != ultimaLista {
             ultimaLista = sim.lista
-            cambios.append(.conversations(WireConversations(conversations: sim.lista)))
+            cambios.append(.conversations(WireConversations(conversations: options.lista == .ready ? sim.lista : [], state: options.lista)))
         }
         for push in cambios {
             for (id, c) in listas {

@@ -109,6 +109,16 @@ extension Textos {
         }
     }
 
+    static func avisoLista(_ a: AvisoLista) -> String {
+        switch a {
+        case .ninguna: "Aún no hay conversaciones. Escribe y empieza una."
+        case .cargando: "Cargando tus conversaciones…"
+        case .fallida: "No se han podido cargar tus conversaciones."
+        case .sinAgente: "Sin conexión con el agente."
+        case .sinGateway: "Sin conexión con el gateway."
+        }
+    }
+
     /// The line under the box when the conversation itself is not available.
     static func enlace(_ e: EnlaceConversacion, listo: Bool) -> String? {
         switch e {

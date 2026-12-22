@@ -230,6 +230,7 @@ nonisolated final class Registro: @unchecked Sendable {
 /// after the answer (the core's order); otherwise before it. The app must handle both.
 nonisolated func agenteConversacion(_ registro: Registro, inicial: WireConversation = vista(),
                                     lista: [WireSummary] = [resumen("c1", "La serie")],
+                                    estadoLista: WireListState = .ready,
                                     captura: WireResponse = .captureStarted,
                                     texto: WireResponse = .textAccepted,
                                     cancelar: WireResponse = .turnCancelSent,
@@ -242,7 +243,7 @@ nonisolated func agenteConversacion(_ registro: Registro, inicial: WireConversat
         switch req {
         case .hello: return [.hello(WireHello(version: ipcVersion))]
         case .subscribeConversation: return [.conversationSubscribed, .conversation(inicial)]
-        case .listConversations: return [.listSubscribed, .conversations(WireConversations(conversations: lista))]
+        case .listConversations: return [.listSubscribed, .conversations(WireConversations(conversations: lista, state: estadoLista))]
         case .openConversation(let o): return con(vista(id: o.id), .conversationOpened)
         case .newConversation: return con(vista(id: nil), .conversationOpened)
         case .sendText: return con(vista(activity: .awaitingReply), texto)
@@ -300,7 +301,7 @@ nonisolated func agenteConversacion(_ registro: Registro, inicial: WireConversat
         let agent = try FakeAgent { req in
             if case .openConversation = req {
                 registro.anotar(req)
-                return [.conversations(WireConversations(conversations: [resumen("c2", "Nueva", enMarcha: true)])),
+                return [.conversations(WireConversations(conversations: [resumen("c2", "Nueva", enMarcha: true)], state: .ready)),
                         .conversationOpened, .conversation(vista(id: "c2"))]
             }
             return base(req)
@@ -314,6 +315,28 @@ nonisolated func agenteConversacion(_ registro: Registro, inicial: WireConversat
         // Opening what is already open sends nothing.
         await conv.abrir("c2")
         #expect(registro.cuantos(.openConversation(WireOpen(id: "c2"))) == 1)
+    }
+
+    /// v16: a list that has not come, or failed, is not «no conversations».
+    @Test(arguments: [(WireListState.loading, AvisoLista.cargando), (.failed, .fallida), (.ready, .ninguna)])
+    func laListaQueNoLlegaNoEsUnaListaVacia(estado: WireListState, aviso: AvisoLista) async throws {
+        let agent = try FakeAgent(agenteConversacion(Registro(), lista: [], estadoLista: estado))
+        let (link, conv) = try await conectar(agent)
+        defer { link.stop() }
+        #expect(await esperar { conv.avisoLista(listo: true) == aviso })
+        #expect(conv.lista.isEmpty)
+    }
+
+    @Test func elAvisoDeLaLista() {
+        typealias C = Conversacion
+        // One started meanwhile is shown, and the rest is still said to be missing.
+        #expect(C.avisoLista(vivo: true, listo: true, estado: .failed, vacia: false) == .fallida)
+        #expect(C.avisoLista(vivo: true, listo: true, estado: .ready, vacia: false) == nil)
+        // Without the gateway nothing is loading: no spinner that never ends.
+        #expect(C.avisoLista(vivo: true, listo: false, estado: .loading, vacia: true) == .sinGateway)
+        #expect(C.avisoLista(vivo: true, listo: false, estado: .failed, vacia: true) == .sinGateway)
+        #expect(C.avisoLista(vivo: false, listo: true, estado: .loading, vacia: true) == .sinAgente)
+        #expect(C.avisoLista(vivo: false, listo: true, estado: .loading, vacia: false) == nil)
     }
 
     /// A refused open leaves nothing pending: the list goes back to what is open.
@@ -1330,6 +1353,7 @@ nonisolated func agenteConversacion(_ registro: Registro, inicial: WireConversat
 
         conv.olvidarCuenta()
         #expect(link.vista == nil && link.lista.isEmpty && link.grupos == nil && conv.anteriores.isEmpty)
+        #expect(link.estadoLista == .loading, "unknown again, not empty")
         link.start()
         #expect(await esperar { link.lista == [resumen("c1", "La serie")] && link.vista != nil })
     }

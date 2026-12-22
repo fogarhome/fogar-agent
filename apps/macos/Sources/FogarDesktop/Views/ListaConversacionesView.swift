@@ -78,10 +78,19 @@ struct ListaConversaciones: View {
             }
             .padding(.horizontal, 14)
             List(selection: seleccion) {
-                if conv.lista.isEmpty {
-                    Text(conv.vivo ? "Aún no hay conversaciones. Escribe y empieza una." : "Sin conexión con el agente.")
-                        .meta()
-                        .selectionDisabled()
+                if let aviso = conv.avisoLista(listo: agente.state.status?.phase == .ready) {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        if aviso == .cargando {
+                            Giro().frame(width: 12, height: 12).foregroundStyle(Color.huesoSuave)
+                        } else if aviso == .fallida {
+                            EstadoIcono(tono: .bad, tam: 12)
+                        }
+                        Text(Textos.avisoLista(aviso)).meta()
+                            .lineLimit(nil) // a sidebar list cuts its rows at one line
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .accessibilityElement(children: .combine)
+                    .selectionDisabled()
                 }
                 let secciones = Conversacion.secciones(conv.lista, catalogo: conv.grupos)
                 ForEach(secciones) { seccion in

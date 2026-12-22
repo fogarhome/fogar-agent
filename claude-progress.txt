@@ -685,3 +685,12 @@ ws:// LAN + wss:// rustls, macOS UDS IPC with peer check, SwiftUI menu-bar app i
   event and after each write; one retry after a failed read; 404 = old gateway, hidden.
 - App: sections, create, move in/out; rename/delete for admins; nothing for read-only accounts.
 - Verified / NOT verified: see features.json conversation-groups-mac.
+
+## 2026-12-22 · «No conversations» is no longer said of a list that did not come (IPC v16)
+- `Conversations` carries `ConversationList{conversations, state}`: loading | failed | ready. Core:
+  any read that gives no list (failed, 403, over the cap, unreadable) is `failed`, unless one with
+  conversations came before; a fresh link or a sign-out is `loading`. Retries stay as they were.
+- Core: a list in flight when a conversation is created is read again (an older, empty one would
+  take the new conversation out).
+- App: the list says loading, could not load, no gateway or none. v15 is the groups' (PR #111).
+- Verified / NOT verified: see features.json conversation-list-state.
