@@ -26,18 +26,13 @@ import Testing
     }
 
     @Test func listasYEncabezados() {
-        let a = RespuestaMarkdown.texto("## Hoy\n- leche\n* **huevos**\n  + pan\n1. uno\n---")
-        #expect(String(a.characters) == "Hoy\n• leche\n• huevos\n  • pan\n1. uno\n---")
-        #expect(intencion(a, "Hoy")?.contains(.stronglyEmphasized) == true)
-        #expect(intencion(a, "huevos")?.contains(.stronglyEmphasized) == true)
+        #expect(plano("## Hoy\n- leche\n* **huevos**\n  + pan\n1. uno\n---") == "Hoy\n• leche\n• huevos\n• pan\n1. uno")
         #expect(plano("#sin espacio") == "#sin espacio", "not a heading")
         #expect(plano("**negrita** al empezar") == "negrita al empezar", "not a list item")
     }
 
     @Test func codigoEntreVallas() {
-        let a = RespuestaMarkdown.texto("Mira:\n```\nlet x = **1**\n```\nfin")
-        #expect(String(a.characters) == "Mira:\nlet x = **1**\nfin")
-        #expect(intencion(a, "let x")?.contains(.code) == true)
+        #expect(plano("Mira:\n```\nlet x = **1**\n```\nfin") == "Mira:\nlet x = **1**\nfin")
     }
 
     @Test func soloEnlacesWeb() {
@@ -46,6 +41,7 @@ import Testing
         #expect(a.runs.compactMap { $0.link } == [URL(string: "https://fogar.example/a")!])
         #expect(RespuestaMarkdown.esWeb(URL(string: "HTTP://x.example")!))
         #expect(!RespuestaMarkdown.esWeb(URL(string: "mailto:a@b.example")!))
+        #expect(!RespuestaMarkdown.esWeb(URL(string: "https://banco.example@otra.example")!))
     }
 
     /// A link whose text names another address shows where it really goes; one whose text is a
@@ -58,6 +54,8 @@ import Testing
         #expect(plano("[banco.example/acceso](https://otra.example)") == "https://otra.example")
         #expect(plano("[la web](https://otra.example)") == "la web (otra.example)", "a word is not an address")
         #expect(plano("[www.fogar.example](https://fogar.example/a)") == "www.fogar.example", "same host")
+        #expect(plano("[Entra en banca.es ya](https://a.es)") == "Entra en banca.es ya (a.es)")
+        #expect(plano("[Ve a fogar.example.](https://www.fogar.example)") == "Ve a fogar.example.")
         #expect(plano("[**https://banco.example**](https://otra.example)") == "https://otra.example")
     }
 

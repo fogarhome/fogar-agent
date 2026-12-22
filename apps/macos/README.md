@@ -126,8 +126,8 @@ whether it went cannot be told); once delivered it takes its place in the thread
 queue's buttons only with System Settings → Keyboard → «Navegación con teclado» on; VoiceOver always
 has them as actions of the row. «Enviar ya» next to the box cuts the reply (`interrupted`)
 for the text in the box; «Cancelar» withdraws what waits (it disappears). Replies read Markdown
-(bold, italic, code, web links; headings in bold, list items with «•», fenced code in monospace;
-what does not parse stays plain text): text with «markdown» gets such a reply, and «largo» the same,
+(bold, italic, code, web links, headings, nested lists, quotes, tables and code blocks with
+«Copiar»; what does not parse stays plain text): text with «markdown» gets such a reply, and «largo» the same,
 slow (time to queue texts); `pendientes` on stdin starts one and queues a text of yours and
 one of «Cocina» behind it. «Lista de la compra» has older history that loads when you scroll to the top (pages of 20),
 and Ajustes → General switches this Mac as the notification device. Text with «error» or «lento» ends in an error or a
