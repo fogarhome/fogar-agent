@@ -83,18 +83,19 @@ struct BarraLateral: View {
     @Environment(AgentLink.self) private var link
 
     var body: some View {
-        // Drawn like BarraLateral.vue: the selected section sits on piedra alta. A native List would
-        // paint the selection in the person's system accent colour, which is not Fogar's.
-        VStack(spacing: 2) {
+        // A native sidebar list: selection, arrows, focus and VoiceOver are the system's, in the
+        // app's accent (AccentColor). Ajustes and Iniciar sesión are not rows: nothing selected then.
+        List(selection: Binding(get: { Seccion.barra.contains(seleccion) ? seleccion : nil },
+                                set: { if let s = $0 { seleccion = s } })) {
             ForEach(Seccion.barra) { s in
-                FilaSeccion(seccion: s, activa: s == seleccion) { seleccion = s }
+                Label(s.titulo, systemImage: s.icono)
+                    .font(Tipo.texto(15, peso: 550))
+                    .tag(s)
+                    .help(s.atajo.map { "\(s.titulo) (⌘\(String($0.character)))" } ?? s.titulo)
             }
-            Spacer(minLength: 0)
         }
-        .padding(.horizontal, 12)
-        .padding(.top, 8)
-        .frame(maxHeight: .infinity, alignment: .top)
-        .accessibilityElement(children: .contain)
+        .listStyle(.sidebar)
+        .scrollContentBackground(.hidden)
         .accessibilityLabel("Secciones")
         .safeAreaInset(edge: .top, spacing: 18) {
             HStack(alignment: .center, spacing: 8) {
@@ -113,38 +114,6 @@ struct BarraLateral: View {
                 .padding(.horizontal, 12)
                 .padding(.bottom, 12)
         }
-    }
-}
-
-private struct FilaSeccion: View {
-    let seccion: Seccion
-    let activa: Bool
-    let elegir: () -> Void
-    @State private var hover = false
-
-    var body: some View {
-        Button(action: elegir) {
-            HStack(spacing: 12) {
-                Image(systemName: seccion.icono)
-                    .font(.system(size: 14, weight: .regular))
-                    .frame(width: 18)
-                Text(seccion.titulo).font(Tipo.texto(15, peso: 550))
-                Spacer(minLength: 0)
-            }
-            .foregroundStyle(activa || hover ? Color.hueso : Color.huesoSuave)
-            .padding(.horizontal, 10)
-            .frame(height: 36)
-            .background {
-                RoundedRectangle(cornerRadius: 10)
-                    .fill(activa ? Color.piedraAlta : hover ? Color.velo.opacity(0.5) : .clear)
-            }
-            .contentShape(RoundedRectangle(cornerRadius: 10))
-        }
-        .buttonStyle(.plain)
-        .onHover { hover = $0 }
-        .animation(.easeOut(duration: Medida.rapido), value: hover)
-        .accessibilityAddTraits(activa ? .isSelected : [])
-        .help(seccion.atajo.map { "\(seccion.titulo) (⌘\(String($0.character)))" } ?? seccion.titulo)
     }
 }
 
@@ -191,7 +160,7 @@ private struct BloqueCuenta: View {
         }
     }
 
-    /// Drawn like FilaSeccion: piedra alta when its screen is open, a veil on hover.
+    /// Not a list row: piedra alta when its screen is open, a veil on hover.
     private func fila(icono: String, titulo: String, detalle: String, estado: EstadoAgente, menu: Bool) -> some View {
         HStack(spacing: 10) {
             Image(systemName: icono)
