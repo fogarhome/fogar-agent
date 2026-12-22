@@ -3568,7 +3568,8 @@ async fn old_gateways_hide_groups_and_reconnects_read_them_again() {
         404,
         r#"{"detail":"Not Found"}"#,
     );
-    r.hub.drop_streams();
+    r.hub
+        .publish_raw(&serde_json::json!({"type": "conversation_groups"}));
     eventually("hidden on 404", || r.catalogue().is_none()).await;
     r.stop().await;
 }
