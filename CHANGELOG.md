@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.16.1](https://github.com/fogarhome/fogar-agent/compare/v1.16.0...v1.16.1) (2026-12-22)
+
+### Bug Fixes
+
+* **app:** nada de la cuenta anterior queda a la vista ([df364b6](https://github.com/fogarhome/fogar-agent/commit/df364b6d3358bb455464ffdebc481f3adafce714))
+* **core:** la lista de chats se vuelve a pedir si falla ([ac0c8e5](https://github.com/fogarhome/fogar-agent/commit/ac0c8e55692b11ead9a426ee9a67f4c0ce6e1983))
+* **core:** una revocación olvida la cuenta en el acto ([f36763c](https://github.com/fogarhome/fogar-agent/commit/f36763c8854cf26a6b83290c386fac7ced7cca60))
+* nada de la cuenta anterior queda a la vista, y los chats vuelven ([#109](https://github.com/fogarhome/fogar-agent/issues/109)) ([70a3361](https://github.com/fogarhome/fogar-agent/commit/70a3361d19e88c26ccec2c8d7bc54b8a99fae926)), references [#111](https://github.com/fogarhome/fogar-agent/issues/111) [#110](https://github.com/fogarhome/fogar-agent/issues/110) [#111](https://github.com/fogarhome/fogar-agent/issues/111) [#110](https://github.com/fogarhome/fogar-agent/issues/110) [#111](https://github.com/fogarhome/fogar-agent/issues/111) [#107](https://github.com/fogarhome/fogar-agent/issues/107) [#115](https://github.com/fogarhome/fogar-agent/issues/115)
+* una lista rechazada no se repite al reanudar; sin aviso de la cuenta anterior ([92a29eb](https://github.com/fogarhome/fogar-agent/commit/92a29eb12e798141567ca3ce48b10520ac20b8b2))
+
 ## [1.16.0](https://github.com/fogarhome/fogar-agent/compare/v1.15.0...v1.16.0) (2026-12-22)
 
 ### Features
