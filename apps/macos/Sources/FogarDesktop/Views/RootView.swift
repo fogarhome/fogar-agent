@@ -49,7 +49,8 @@ struct RootView: View {
         .onAppear {
             guard NSApp.activationPolicy() == .accessory else { return }
             NSApp.setActivationPolicy(.regular)
-            NSApp.activate()
+            // On the next turn: activated in the same one, the app's menus may stay dead.
+            DispatchQueue.main.async { NSApp.activate() }
         }
         .onDisappear { NSApp.setActivationPolicy(.accessory) }
         .onChange(of: link.state.status?.phase) { old, new in
