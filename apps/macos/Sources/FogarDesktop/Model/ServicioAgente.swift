@@ -110,7 +110,10 @@ final class ServicioAgente {
     func refrescar() async {
         let generacion = cambios
         let leido = await leer()
-        if !trabajando, generacion == cambios { estado = leido }
+        guard !trabajando, generacion == cambios else { return }
+        // Changed in System Settings: what failed here before no longer describes it.
+        if estado != leido { error = nil }
+        estado = leido
     }
 
     func registrar() async { await cambiar { try $0.registrar() } }

@@ -340,8 +340,10 @@ nonisolated final class ListasDelGateway: @unchecked Sendable {
         await voc.borrar(reglaDe(2, "mina", "main"))
         #expect(voc.deshechaSeq == 1 && voc.palabras == [main] && voc.reglas.count == 1 && voc.aviso != nil)
 
+        voc.borrador.palabra = "a medias"
         let antes = voc.cuenta
         voc.olvidarCuenta()
+        #expect(voc.borrador == Vocabulario.Borrador())
         #expect(voc.palabras.isEmpty && voc.reglas.isEmpty && voc.aviso == nil && voc.estado == .sinPedir)
         #expect(voc.deshechaSeq == nil && voc.errorDeshacer == nil)
         #expect(voc.cuenta != antes, "the view starts over")

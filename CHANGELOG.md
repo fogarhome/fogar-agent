@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.17.0](https://github.com/fogarhome/fogar-agent/compare/v1.16.1...v1.17.0) (2026-12-22)
+
+### Features
+
+* **app:** el chat ocupa el ancho de la ventana ([2a57aef](https://github.com/fogarhome/fogar-agent/commit/2a57aefd36abd58cb2d426a69f1b008f866f1c26))
+* **app:** el chat ocupa el ancho de la ventana ([#118](https://github.com/fogarhome/fogar-agent/issues/118)) ([ce42f49](https://github.com/fogarhome/fogar-agent/commit/ce42f4972e1409ec022290b8ad0719c0b45d23bd)), references [#116](https://github.com/fogarhome/fogar-agent/issues/116)
+
 ## [1.16.1](https://github.com/fogarhome/fogar-agent/compare/v1.16.0...v1.16.1) (2026-12-22)
 
 ### Bug Fixes
