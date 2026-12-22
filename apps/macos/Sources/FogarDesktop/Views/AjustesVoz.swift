@@ -167,7 +167,7 @@ private struct BotonAtajo: ButtonStyle {
 }
 
 /// A shortcut drawn as its keys.
-private struct Teclas: View {
+struct Teclas: View {
     let teclas: [String]
 
     var body: some View {

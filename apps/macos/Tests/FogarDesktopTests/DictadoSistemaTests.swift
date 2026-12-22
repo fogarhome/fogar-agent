@@ -59,6 +59,22 @@ import Testing
         }
     }
 
+    /// The menu bar's list: the latest five, and never what went to a password field.
+    @Test func theLatestDictationsAreKeptButNotTheHiddenOnes() async throws {
+        for (r, quedan) in [(Pegado.Resultado.pegado, 5), (.copiado, 5), (.oculto, 0), (.nada, 0)] {
+            let (m, e) = modelo(try await agente("compra leche"), da: r)
+            for n in 1...6 {
+                m.dictarManosLibres()
+                #expect(m.fase == .grabando(.manosLibres))
+                m.dictarManosLibres() // Like its shortcut: the second one ends it.
+                #expect(await esperar { e.hechas.count == n })
+            }
+            #expect(m.recientes.map(\.texto) == Array(repeating: "compra leche", count: quedan))
+            m.olvidarRecientes()
+            #expect(m.recientes.isEmpty)
+        }
+    }
+
     /// 🌐 Fn twice: the first tap, still waiting to be a held one, gives way to hands free.
     @Test func theFirstOfTwoTapsGivesWay() async throws {
         let (m, e) = modelo(try await agente("dos toques"))
