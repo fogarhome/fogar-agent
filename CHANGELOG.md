@@ -1,5 +1,16 @@
 # Changelog
 
+## [1.23.0](https://github.com/fogarhome/fogar-agent/compare/v1.22.0...v1.23.0) (2026-12-22)
+
+### Features
+
+* **macos:** tablas y Markdown completo en el chat ([#125](https://github.com/fogarhome/fogar-agent/issues/125)) ([7489ace](https://github.com/fogarhome/fogar-agent/commit/7489ace1c680f7ab43c7a50eb35e45523e6a99ee))
+* **macos:** tablas y Markdown completo en las respuestas del chat ([11ef4ee](https://github.com/fogarhome/fogar-agent/commit/11ef4ee6df2868f095b37b5fc183c66c804e7afe))
+
+### Bug Fixes
+
+* **macos:** tabla dentro de una lista, topes y enlaces de las tablas con VoiceOver ([343c52a](https://github.com/fogarhome/fogar-agent/commit/343c52abe6a84a3f613718064d1fd9294bc62c3e))
+
 ## [1.22.0](https://github.com/fogarhome/fogar-agent/compare/v1.21.1...v1.22.0) (2026-12-22)
 
 ### Features
