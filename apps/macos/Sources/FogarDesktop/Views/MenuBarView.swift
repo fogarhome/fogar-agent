@@ -93,7 +93,7 @@ struct MenuBarView: View {
                 .keyboardShortcut("q")
         }
         .padding(18)
-        .frame(width: 320)
+        .frame(width: 340)
         .background {
             ZStack {
                 Color.noche
