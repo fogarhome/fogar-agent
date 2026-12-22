@@ -167,12 +167,14 @@ pub enum IpcRequest {
     /// v11: `mode` says how the take ends (it may change with `SetCaptureMode`); `then` is where
     /// the transcript goes when the core ends the take itself (an `Auto` silence or a cut). The
     /// chat sends `Review`; system dictation (S10) sends `Deliver`, or `Send` for its «send to
-    /// Fogar» key. A cut (silence 5 s, safety 115 s, the gateway's own) never sends: `Send`
-    /// falls back to `Review`, `Deliver` delivers marked `partial`. An `Auto` silence end is the
+    /// Fogar» key. The 5 s silence cut is for the chat's takes (`then: Review`) and for `Auto`:
+    /// any other `Hold` or `HandsFree` take waits for the person through any pause. No take lasts
+    /// more than 5 minutes. A cut (silence, safety, the gateway's own) never sends: `Send` falls
+    /// back to `Review`, `Deliver` delivers marked `partial`. An `Auto` silence end is the
     /// person's own end, like `CaptureEnd { then }` (with `Send`: only a clean, non-empty take is
-    /// sent, as for `CaptureEnd { Send }`). It counts the audio
-    /// since the last voice or new words, so it never ends a take in which nobody has spoken yet
-    /// (the 5 s cut does), nor one whose microphone stalled.
+    /// sent, as for `CaptureEnd { Send }`). It counts the audio since the last voice or new
+    /// words, so it never ends a take in which nobody has spoken yet (the 5 s cut does), nor one
+    /// whose microphone stalled.
     ///
     /// A take started with `then: Deliver` is a *system take*, whatever ends it:
     /// - its words never reach the shared `ConversationView`: no `live` partials, no `draft`, no
@@ -199,9 +201,8 @@ pub enum IpcRequest {
     /// take that ended already while its words are on their way (`Transcribing`; v14): with
     /// `Auto` the core ends it, and the person may still change their mind.
     CaptureEnd { then: CaptureThen },
-    /// v11: the take's gesture became known (one tap = `Auto`, two = `HandsFree`). Only the
-    /// connection that owns the open take; answered with `CaptureModeSet`, or `Refused` when it
-    /// owns none.
+    /// v11: changes how the open take ends. Only the connection that owns it; answered with
+    /// `CaptureModeSet`, or `Refused` when it owns none.
     SetCaptureMode { mode: CaptureMode },
     /// Cancel button. Answered with `TurnCancelSent`.
     CancelTurn,
@@ -1100,7 +1101,7 @@ pub enum CaptureMode {
     Hold,
     /// The core ends it after this much silence (`AUTO_SILENCE_MS`), as the person's own end.
     Auto { silence_ms: u16 },
-    /// The person ends it with the key again; only the cuts end it otherwise.
+    /// The person ends it with the key again; a silence does not, only the safety cut (5 min).
     HandsFree,
 }
 
