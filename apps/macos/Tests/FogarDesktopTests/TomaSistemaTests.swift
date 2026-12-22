@@ -8,7 +8,7 @@ import Testing
 @Suite struct TomaSistemaTests {
     private func toma(_ agent: FakeAgent, _ modo: ModoDictado = .manosLibres,
                       _ f: @escaping (TomaSistema.Suceso) -> Void) -> TomaSistema {
-        TomaSistema(modo, silencio: 2000, socketPath: agent.path, verificacion: .rutaYUsuario, alPasar: f)
+        TomaSistema(modo, silencio: 2000, reserva: ReservaToma(socketPath: agent.path, verificacion: .rutaYUsuario), alPasar: f)
     }
 
     private func agente(_ registro: Registro, _ responde: @escaping @Sendable (WireRequest) -> [WireResponse]?) throws -> FakeAgent {
@@ -54,6 +54,67 @@ import Testing
         #expect(sucesos == [.abriendo])
         t.terminar()
         #expect(await esperar { sucesos == [.abriendo, .abierta, .texto("ya", parcial: false)] })
+    }
+
+    /// The agent closes on a request with another one behind it («no ha contestado a tiempo»).
+    @Test func theMicrophoneIsAskedForOnlyOnceSubscribed() async throws {
+        let registro = Registro()
+        let agent = try agente(registro) { if case .subscribeConversation = $0 { [] } else { nil } }
+        try await Task.sleep(for: .milliseconds(200))
+        let t = toma(agent) { _ in }
+        t.empezar()
+        #expect(await esperar { registro.pedidos.last == .subscribeConversation })
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(registro.pedidos.last == .subscribeConversation)
+        t.cancelar()
+    }
+
+    /// The connection is ready before the shortcut, and another one after each take.
+    @Test func aReadyConnectionIsUsedAndReplaced() async throws {
+        let registro = Registro()
+        let agent = try agente(registro) { req in
+            guard case .captureEnd = req else { return nil }
+            return [.captureEnded, .dictated(WireDictated(text: "ya", partial: false))]
+        }
+        try await Task.sleep(for: .milliseconds(200))
+        let reserva = ReservaToma(socketPath: agent.path, verificacion: .rutaYUsuario)
+        reserva.activar()
+        for n in 1...2 {
+            #expect(await esperar { registro.pedidos.filter { $0 == .subscribeConversation }.count == n })
+            #expect(!registro.pedidos.dropFirst(registro.pedidos.count - 2).contains { if case .captureStart = $0 { true } else { false } })
+            reserva.activar() // One is enough.
+            var sucesos: [TomaSistema.Suceso] = []
+            let t = TomaSistema(.manosLibres, silencio: 2000, reserva: reserva) { sucesos.append($0) }
+            t.empezar()
+            #expect(await esperar { sucesos == [.abriendo, .abierta] })
+            #expect(agent.accepted == n)
+            t.terminar()
+            #expect(await esperar { sucesos.last == .texto("ya", parcial: false) })
+        }
+        #expect(await esperar { agent.accepted == 3 })
+        reserva.desactivar()
+    }
+
+    /// The agent started again: the ready one is dead, and the take opens its own.
+    @Test func aDeadReadyConnectionIsNotUsed() async throws {
+        let reserva: ReservaToma
+        let base = agenteConversacion(Registro())
+        let agent = try FakeAgent(cerrarTras: { [veces = Registro()] req in
+            guard case .subscribeConversation = req else { return false }
+            veces.anotar(req)
+            return veces.pedidos.count == 1
+        }, base)
+        try await Task.sleep(for: .milliseconds(200))
+        reserva = ReservaToma(socketPath: agent.path, verificacion: .rutaYUsuario)
+        reserva.activar()
+        try await Task.sleep(for: .milliseconds(800))
+        var sucesos: [TomaSistema.Suceso] = []
+        let t = TomaSistema(.manosLibres, silencio: 2000, reserva: reserva) { sucesos.append($0) }
+        t.empezar()
+        #expect(await esperar { sucesos == [.abriendo, .abierta] })
+        #expect(agent.accepted == 2)
+        reserva.desactivar()
+        t.cancelar()
     }
 
     /// Fn on its own way to something else.
@@ -143,9 +204,23 @@ import Testing
 
 @Suite struct PegadoTests {
     @Test func whatIsPastedNeverRunsACommand() {
-        #expect(Pegado.limpio("  rm -rf\n\u{1B}[2J hola\r\n") == "rm -rf [2J hola")
+        #expect(Pegado.enUnaLinea(Pegado.limpio("  rm -rf\n\n\u{1B}[2J hola\r\n")) == "rm -rf [2J hola")
+        #expect(["com.apple.Terminal", "dev.warp.Warp-Stable", "com.microsoft.VSCode"].allSatisfy(Pegado.tieneTerminal))
+        #expect(!["com.anthropic.claudefordesktop", "com.apple.Notes"].contains(where: Pegado.tieneTerminal))
         #expect(Pegado.limpio("¿qué tal, señor?") == "¿qué tal, señor?")
         #expect(Pegado.limpio("\n\t ").isEmpty)
+    }
+
+    @Test func aDictatedListKeepsItsLines() {
+        #expect(Pegado.limpio("Compra:\r\n1. Pan \n2.\u{7}Leche\n\n\n\nY ya\n") == "Compra:\n1. Pan\n2. Leche\n\nY ya")
+    }
+
+    /// The panel's y grows down, the screen's up.
+    @Test func onlyTheCloseButtonTakesTheClick() {
+        let ventana = CGRect(x: 100, y: 50, width: 460, height: 210), zona = CGRect(x: 400, y: 120, width: 28, height: 28)
+        #expect(PanelDictado.toca(CGPoint(x: 510, y: 130), zona, en: ventana))
+        #expect(!PanelDictado.toca(CGPoint(x: 510, y: 180), zona, en: ventana))
+        #expect(!PanelDictado.toca(CGPoint(x: 510, y: 130), .zero, en: ventana))
     }
 
     /// Without an app to paste in it stays on the clipboard, marked for the clipboard managers.

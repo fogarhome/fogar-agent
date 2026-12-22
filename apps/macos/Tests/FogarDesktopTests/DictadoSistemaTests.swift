@@ -6,14 +6,17 @@ import Testing
 
 /// What the shortcuts' actions do with a take and its text (the keys are `GestoDictadoTests`').
 @Suite(.serialized) struct DictadoSistemaTests {
-    private final class Entregas { var hechas: [(texto: String, app: pid_t?)] = [] }
+    private final class Entregas {
+        var hechas: [(texto: String, app: pid_t?)] = []
+        let agent: FakeAgent // Gone, it stops listening.
+        init(_ agent: FakeAgent) { self.agent = agent }
+    }
 
     private func modelo(_ agent: FakeAgent, da: Pegado.Resultado = .pegado) -> (DictadoSistema, Entregas) {
-        let e = Entregas()
+        let e = Entregas(agent)
         let d = UserDefaults(suiteName: "fogar-t-\(UUID().uuidString)")!
-        return (DictadoSistema(defaults: d, enPantalla: false, nuevaToma: { m, s, f in
-            TomaSistema(m, silencio: s, socketPath: agent.path, verificacion: .rutaYUsuario, alPasar: f)
-        }, entregar: { texto, app, _ in e.hechas.append((texto, app)); return da }), e)
+        return (DictadoSistema(defaults: d, enPantalla: false, reserva: ReservaToma(socketPath: agent.path, verificacion: .rutaYUsuario),
+        entregar: { texto, app, _ in e.hechas.append((texto, app)); return da }), e)
     }
 
     /// Each take gives the next text.
@@ -66,6 +69,13 @@ import Testing
             m.aplicar(.termina)
             #expect(await esperar { m.fase == .aviso(aviso, dicho: "compra leche") })
             m.cortar() // Locked: not on the screen any more.
+            #expect(m.fase == .reposo && !m.visible)
+            m.aplicar(.empieza(.manosLibres))
+            m.cerrarAviso() // Only a notice is closed, never a take.
+            #expect(m.fase == .grabando(.manosLibres))
+            m.aplicar(.termina)
+            #expect(await esperar { m.fase == .aviso(aviso, dicho: "compra leche") })
+            m.cerrarAviso()
             #expect(m.fase == .reposo && !m.visible)
         }
     }

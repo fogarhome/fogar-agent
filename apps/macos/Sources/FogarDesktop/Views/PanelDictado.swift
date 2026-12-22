@@ -3,9 +3,12 @@ import SwiftUI
 
 /// The dictation panel (spec S10): small, floating over every app and Space (full screen too),
 /// and it never takes the focus, so the text can be pasted where the person was typing. Clicks go
-/// through it. Shown at the foot of the screen under the pointer.
+/// through it, but for a notice's ✕. Shown at the foot of the screen under the pointer.
 final class PanelDictado {
     private let panel: NSPanel
+    private var monitores: [Any] = []
+    /// Where the ✕ is, from the top left of the panel; empty without one.
+    private var cierre = CGRect.zero
     private var salida: Task<Void, Never>?
     /// Room for the longest notice; the capsule inside takes what it needs.
     private static let tamano = NSSize(width: 460, height: 210)
@@ -25,7 +28,10 @@ final class PanelDictado {
         panel.hasShadow = false
         panel.ignoresMouseEvents = true
         panel.hidesOnDeactivate = false
-        panel.contentView = NSHostingView(rootView: ContenidoPanel(modelo: modelo))
+        panel.contentView = Vista(rootView: ContenidoPanel(modelo: modelo) { [weak self] in
+            self?.cierre = $0
+            self?.vigilarRaton()
+        })
     }
 
     func mostrar() {
@@ -36,6 +42,32 @@ final class PanelDictado {
             panel.setFrameOrigin(NSPoint(x: zona.midX - Self.tamano.width / 2, y: zona.minY + 16))
         }
         panel.orderFrontRegardless()
+    }
+
+    /// The first click counts, though the app in front is another.
+    private final class Vista: NSHostingView<ContenidoPanel> {
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    }
+
+    /// The window takes clicks only while the pointer is on the ✕: all the rest of it, also what
+    /// is transparent, would take them from the app below.
+    private func vigilarRaton() {
+        monitores.forEach(NSEvent.removeMonitor)
+        monitores = []
+        atender()
+        guard !cierre.isEmpty else { return }
+        let mira: (NSEvent) -> Void = { [weak self] _ in MainActor.assumeIsolated { self?.atender() } }
+        monitores = [NSEvent.addGlobalMonitorForEvents(matching: .mouseMoved, handler: mira),
+                     NSEvent.addLocalMonitorForEvents(matching: .mouseMoved) { mira($0); return $0 }].compactMap(\.self)
+    }
+
+    private func atender() {
+        panel.ignoresMouseEvents = !Self.toca(NSEvent.mouseLocation, cierre, en: panel.frame)
+    }
+
+    /// `punto` and `ventana` count from the bottom of the screen, `zona` from the top of the window.
+    static func toca(_ punto: CGPoint, _ zona: CGRect, en ventana: CGRect) -> Bool {
+        zona.contains(CGPoint(x: punto.x - ventana.minX, y: ventana.maxY - punto.y))
     }
 
     /// The content fades by itself when the take ends; the window goes after it.
@@ -53,6 +85,7 @@ final class PanelDictado {
 /// come. Hands-free also shows the key that ends it: nothing else on screen would.
 struct ContenidoPanel: View {
     let modelo: DictadoSistema
+    var alCambiarCierre: (CGRect) -> Void = { _ in }
     @Environment(\.accessibilityReduceMotion) private var reduce
     @Environment(\.accessibilityReduceTransparency) private var opaco
 
@@ -75,6 +108,7 @@ struct ContenidoPanel: View {
                     .shadow(color: .black.opacity(0.28), radius: 12, y: 4)
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel(etiqueta)
+                    .accessibilityAction(named: "Cerrar el aviso") { modelo.cerrarAviso() }
                     .transition(reduce ? .opacity : .opacity.combined(with: .offset(y: 6)))
             }
         }
@@ -118,6 +152,17 @@ struct ContenidoPanel: View {
                 }
                 .multilineTextAlignment(.leading)
                 .fixedSize(horizontal: false, vertical: true)
+                Button { modelo.cerrarAviso() } label: {
+                    Image(systemName: "xmark").font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(Color.huesoSuave)
+                        .frame(width: 28, height: 28)
+                        .background(Circle().fill(Color.veloAlto))
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .help("Cerrar")
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { alCambiarCierre($0) }
+                .onDisappear { alCambiarCierre(.zero) }
             }
             .frame(maxWidth: 400)
             .fixedSize(horizontal: max(texto.count, dicho?.count ?? 0) < 50, vertical: true)

@@ -22,6 +22,9 @@ enum Pegado {
                          portapapeles: NSPasteboard = .general) -> Resultado {
         // The slow questions first (they may wait): the rest is checked right before ⌘V.
         let foco = destino.map(foco)
+        // A line break pasted in a terminal may run a command.
+        let texto = destino.flatMap { NSRunningApplication(processIdentifier: $0)?.bundleIdentifier }
+            .map(tieneTerminal) == true ? enUnaLinea(texto) : texto
         let separado = foco.map { !$0.otra && pideEspacio(antes: $0.antes, seguido: seguido) } ?? false
         let escrito = separado ? " " + texto : texto
         guard copiar(escrito, en: portapapeles) || copiar(escrito, en: portapapeles) else { return .nada }
@@ -117,9 +120,27 @@ enum Pegado {
         return p.writeObjects([i])
     }
 
-    /// One line, without control characters: a line break pasted in a terminal runs a command.
+    /// Without control characters; the line breaks (a dictated list) stay, one empty line at most.
     static func limpio(_ texto: String) -> String {
-        texto.components(separatedBy: .controlCharacters.union(.newlines)).filter { !$0.isEmpty }.joined(separator: " ")
-            .trimmingCharacters(in: .whitespaces)
+        texto.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).map { linea in
+            linea.components(separatedBy: .controlCharacters).filter { !$0.isEmpty }.joined(separator: " ")
+                .trimmingCharacters(in: .whitespaces)
+        }
+        .reduce(into: [String]()) { if !($1.isEmpty && $0.last?.isEmpty != false) { $0.append($1) } }
+        .joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    static func enUnaLinea(_ texto: String) -> String {
+        texto.split(whereSeparator: \.isNewline).joined(separator: " ")
+    }
+
+    /// Terminals, and editors with one inside: from outside, their terminal is one more text field.
+    /// shortcut: a list by hand. In one that is missing, only the shell's bracketed paste (zsh, fish
+    /// and bash 5.1 have it on) keeps the lines from running.
+    static func tieneTerminal(_ id: String) -> Bool {
+        ["com.apple.Terminal", "com.googlecode.iterm2", "com.mitchellh.ghostty", "com.github.wez.wezterm",
+         "net.kovidgoyal.kitty", "org.alacritty", "io.alacritty", "co.zeit.hyper", "org.tabby", "dev.warp.",
+         "com.microsoft.VSCode", "com.vscodium", "com.todesktop.", "com.exafunction.windsurf", "dev.zed.",
+         "com.jetbrains."].contains { id.hasPrefix($0) }
     }
 }
