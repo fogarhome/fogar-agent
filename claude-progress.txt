@@ -686,6 +686,15 @@ ws:// LAN + wss:// rustls, macOS UDS IPC with peer check, SwiftUI menu-bar app i
 - App: sections, create, move in/out; rename/delete for admins; nothing for read-only accounts.
 - Verified / NOT verified: see features.json conversation-groups-mac.
 
+## 2026-12-22 · Fogar Desktop updates without compiling (S8, free account)
+- macos-app.yml: on every published release, builds the app on macOS signed ad hoc, attests it and
+  attaches fogar-desktop-<version>-arm64-macos.zip. No certificate in GitHub.
+- apps/macos/scripts/update-app.sh: download, attestation, local signature, swap with rollback,
+  agent restart. check-app.sh: the signature checks, moved out of build-app.sh.
+- Verified: test-update-app.sh on the owner's Mac (real identity, copies, stand-ins for gh/launchctl).
+- NOT verified: the workflow on GitHub, a real attested zip, launchd restarting the swapped agent,
+  TCC and Keychain after it.
+
 ## 2026-12-22 · «No conversations» is no longer said of a list that did not come (IPC v16)
 - `Conversations` carries `ConversationList{conversations, state}`: loading | failed | ready. Core:
   any read that gives no list (failed, 403, over the cap, unreadable) is `failed`, unless one with
