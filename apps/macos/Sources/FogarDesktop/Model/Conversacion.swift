@@ -277,6 +277,14 @@ final class Conversacion {
         reenviosACaja()
     }
 
+    /// Signed out, or another account: the text of whoever was here goes. `ultimoBorrador` stays:
+    /// a late view still carrying their draft must not copy it again.
+    func olvidarCuenta() {
+        texto = ""
+        reenvios = [:]
+        aviso = nil
+    }
+
     // MARK: Older entries
 
     /// What the agent's bounded view left out between two views of the same conversation: the
