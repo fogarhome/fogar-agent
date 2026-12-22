@@ -47,7 +47,7 @@ import Testing
     private func suelta(_ m: ModoDictado, _ pasos: [Bool?]) -> [GestoDictado.Accion?] {
         var t = TeclaSuelta()
         var g = GestoDictado()
-        return pasos.flatMap { p in (p.map { t.cambia(m, baja: $0) } ?? t.otra()).map { g.on($0) } }
+        return pasos.flatMap { p in (p.map { t.cambia(.init(codigo: 1, simple: m), baja: $0) } ?? t.otra()).map { g.on($0) } }
     }
 
     /// `true`/`false`: the lone key down/up; `nil`: another key.
@@ -66,13 +66,61 @@ import Testing
 
     @Test func twoLoneKeysAtOnceAreNobodysTap() {
         var t = TeclaSuelta()
-        #expect(t.cambia(.mantener, baja: true) == [.pulsa(.mantener)])
-        #expect(t.cambia(.manosLibres, baja: true) == [.otraTecla])
-        #expect(t.cambia(.manosLibres, baja: false) == [])
-        _ = t.cambia(.mantener, baja: false)
+        let fn = TeclaSuelta.Tecla(codigo: 63, simple: .mantener)
+        let opcion = TeclaSuelta.Tecla(codigo: 61, simple: .manosLibres)
+        #expect(t.cambia(fn, baja: true) == [.pulsa(.mantener)])
+        #expect(t.cambia(opcion, baja: true) == [.otraTecla])
+        #expect(t.cambia(opcion, baja: false) == [])
+        _ = t.cambia(fn, baja: false)
         // Even if a release was lost, the next tap works.
-        #expect(t.cambia(.manosLibres, baja: true) == [])
-        #expect(t.cambia(.manosLibres, baja: false) == [.pulsa(.manosLibres), .suelta(.manosLibres)])
+        #expect(t.cambia(opcion, baja: true) == [])
+        #expect(t.cambia(opcion, baja: false) == [.pulsa(.manosLibres), .suelta(.manosLibres)])
+    }
+
+    /// 🌐 Fn held and tapped twice, at the times given; `nil`: another key.
+    private func fnDoble(_ simple: ModoDictado?, _ pasos: [(Bool?, Double)]) -> [GestoDictado.Accion] {
+        var t = TeclaSuelta()
+        var g = GestoDictado()
+        let k = TeclaSuelta.Tecla(codigo: 63, simple: simple, doble: .manosLibres)
+        return pasos.flatMap { baja, cuando in
+            let eventos = baja.map { t.cambia(k, baja: $0, en: cuando, enCurso: g.enCurso) } ?? t.otra()
+            return eventos.compactMap { g.on($0) }
+        }
+    }
+
+    @Test func twoTapsStartHandsFreeAndOneMoreEndsIt() {
+        let toque: [(Bool?, Double)] = [(true, 0), (false, 0.1)]
+        let dos: [(Bool?, Double)] = toque + [(true, 0.3), (false, 0.4)]
+        #expect(fnDoble(.mantener, dos) == [.empieza(.mantener), .termina, .empieza(.manosLibres)])
+        #expect(fnDoble(.mantener, dos + [(true, 9), (false, 9.1)]) == [.empieza(.mantener), .termina, .empieza(.manosLibres), .termina])
+        // The key only for two taps: one does nothing.
+        #expect(fnDoble(nil, toque) == [])
+        #expect(fnDoble(nil, dos + [(true, 9), (false, 9.1)]) == [.empieza(.manosLibres), .termina])
+        // The tap that ends it is not the first of another two.
+        #expect(fnDoble(nil, dos + [(true, 9), (false, 9.1), (true, 9.2), (false, 9.3)]) == [.empieza(.manosLibres), .termina])
+    }
+
+    /// The take failed while the key that would end it was down.
+    @Test func theEndingTapOfALostTakeStartsNothing() {
+        var t = TeclaSuelta()
+        let k = TeclaSuelta.Tecla(codigo: 63, simple: .mantener, doble: .manosLibres)
+        #expect(t.cambia(k, baja: true, en: 9, enCurso: .manosLibres) == [])
+        #expect(t.cambia(k, baja: false, en: 9.1, enCurso: nil) == [])
+    }
+
+    @Test func whatIsNotTwoQuickTapsIsNotHandsFree() {
+        let dictados: [GestoDictado.Accion] = [.empieza(.mantener), .termina, .empieza(.mantener), .termina]
+        // Too far apart; and the end of a dictation held, then another one.
+        #expect(fnDoble(.mantener, [(true, 0), (false, 0.1), (true, 0.6), (false, 0.7)]) == dictados)
+        #expect(fnDoble(.mantener, [(true, 0), (false, 3), (true, 3.1), (false, 5)]) == dictados)
+        // Fn + arrow, twice; and a key typed between the two taps.
+        #expect(fnDoble(nil, [(true, 0), (nil, 0.05), (false, 0.1), (true, 0.2), (nil, 0.25), (false, 0.3)]) == [])
+        #expect(fnDoble(nil, [(true, 0), (false, 0.1), (nil, 0.2), (true, 0.3), (false, 0.4)]) == [])
+        // The second press was for another shortcut.
+        #expect(fnDoble(nil, [(true, 0), (false, 0.1), (true, 0.2), (nil, 0.3), (false, 0.4)]) == [.empieza(.manosLibres), .cancela])
+        // Hands free, Fn + arrow moves the cursor and the take goes on.
+        #expect(fnDoble(nil, [(true, 0), (false, 0.1), (true, 0.2), (false, 0.3), (true, 5), (nil, 5.1), (false, 5.2)])
+            == [.empieza(.manosLibres)])
     }
 
     @Test func aHeldKeyWhoseReleaseWasLostEndsOnTheNextPress() {
@@ -102,7 +150,8 @@ import Testing
     }
 
     @Test func whatWouldBreakOtherKeysIsRefused() {
-        let otros = AtajoDictado.porDefecto
+        let otros: [ModoDictado: AtajoDictado] = [.mantener: .fn, .manosLibres: AtajoDictado(espacio, [.option]),
+                                                  .hastaCallar: AtajoDictado(espacio, [.option, .shift])]
         // ⌘C, a letter, a left-hand modifier alone.
         #expect(AtajoDictado(8, [.command]).problema(para: .mantener, en: otros) != nil)
         #expect(AtajoDictado(8, []).problema(para: .mantener, en: otros) != nil)
@@ -125,6 +174,23 @@ import Testing
         #expect(AtajoDictado(espacio, [.control]).problema(para: .manosLibres, en: [.mantener: derecha]) == nil)
     }
 
+    @Test func twoTapsFitOnlyNextToTheHeldOne() throws {
+        let doble = AtajoDictado.fn.deDosToques
+        #expect(doble.nombre == "🌐 Fn dos veces" && doble.teclas == ["🌐 Fn", "🌐 Fn"])
+        #expect(doble.problema(para: .manosLibres, en: [.mantener: .fn]) == nil)
+        #expect(AtajoDictado.fn.problema(para: .mantener, en: [.manosLibres: doble]) == nil)
+        // One tap would always come before the two.
+        #expect(doble.problema(para: .manosLibres, en: [.hastaCallar: .fn]) != nil)
+        #expect(AtajoDictado.fn.problema(para: .hastaCallar, en: [.manosLibres: doble]) != nil)
+        #expect(doble.problema(para: .hastaCallar, en: [.manosLibres: doble]) != nil)
+        #expect(doble.problema(para: .mantener, en: [:]) != nil)
+        #expect(AtajoDictado(espacio, [.option]).deDosToques.problema(para: .manosLibres, en: [:]) != nil)
+        // Stored before two taps existed.
+        let viejo = Data(#"{"tecla":63,"modificadoras":0}"#.utf8)
+        #expect(try JSONDecoder().decode(AtajoDictado.self, from: viejo) == .fn)
+        #expect(try JSONDecoder().decode(AtajoDictado.self, from: JSONEncoder().encode(doble)) == doble)
+    }
+
     @Test func theReaderTellsALoneModifierFromACombination() {
         var g = GrabadorAtajo()
         #expect(g.modificadora(opcionDerecha, conOpcionDerecha) == nil)
@@ -140,6 +206,28 @@ import Testing
         #expect(g.tecla(53, []) == .cancela)
         #expect(g.modificadora(63, .function) == nil)
         #expect(g.modificadora(63, []) == .atajo(.fn))
+    }
+
+    private func opcion(_ baja: Bool) -> NSEvent {
+        NSEvent.keyEvent(with: .flagsChanged, location: .zero, modifierFlags: baja ? conOpcionDerecha : [], timestamp: 0,
+                         windowNumber: 0, context: nil, characters: "", charactersIgnoringModifiers: "",
+                         isARepeat: false, keyCode: opcionDerecha)!
+    }
+
+    @Test func theSettingsReadOneTapOrTwo() async throws {
+        let m = DictadoSistema(defaults: defaults(), enPantalla: false)
+        let derecha = AtajoDictado(tecla: opcionDerecha)
+        #expect(m.cambiar(.hastaCallar, nil) == nil)
+        m.leer(.manosLibres)
+        for baja in [true, false] { _ = m.leida(opcion(baja)) }
+        #expect(await esperar { m.leyendo == nil })
+        #expect(m.atajos[.manosLibres] == derecha)
+        m.leer(.manosLibres)
+        for baja in [true, false, true] { _ = m.leida(opcion(baja)) }
+        try await Task.sleep(for: .milliseconds(700)) // The second one, held longer than the wait.
+        #expect(m.leyendo == .manosLibres)
+        _ = m.leida(opcion(false))
+        #expect(m.leyendo == nil && m.atajos[.manosLibres] == derecha.deDosToques)
     }
 
     @Test func theLeftKeyIsNotTheRightOne() {
