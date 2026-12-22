@@ -26,7 +26,7 @@ enum EnlaceConversacion: Equatable {
 /// wait on a gateway call in the agent.)
 ///
 /// No request ids on the wire: the agent answers a connection's requests in order, and the only
-/// frames it sends unasked here are `conversation` and `conversations`. So every other frame
+/// frames it sends unasked here are `conversation`, `conversations` and `conversation_groups`. So every other frame
 /// answers the oldest request still waiting. A request that gets no answer in time (counted from when its frame was written)
 /// closes the connection (the order could no longer be trusted) and every waiting request fails;
 /// the loop reconnects.
@@ -41,6 +41,9 @@ final class ConversationLink {
     private(set) var vista: WireConversation?
     /// The conversations, newest first, as the agent last pushed them (kept like `vista`).
     private(set) var lista: [WireSummary] = []
+    /// The group catalogue in OpenClaw's order (IPC v15), kept like `lista`; `nil` = this gateway
+    /// has no groups (or the agent does not know yet): the list shows none.
+    private(set) var grupos: [String]?
     /// The home's state (IPC v9, administrators, while `vigilarCasa(true)` holds on this
     /// connection): the last read that parsed, and what went wrong with the latest one. An
     /// unparsable body counts as `unavailable`; `forbidden` (the agent stopped the watch) drops it.
@@ -115,6 +118,7 @@ final class ConversationLink {
         olvidoPendiente = false
         vista = nil
         lista = []
+        grupos = nil
         casa = nil
         casaError = nil
     }
@@ -188,6 +192,8 @@ final class ConversationLink {
             olvidoPendiente = false
         case .conversations(let l):
             lista = l.conversations
+        case .conversationGroups(let g):
+            grupos = g.groups
         case .approvals(let a):
             permisos = a
         case .systemState(let s):
@@ -346,7 +352,7 @@ final class ConversationLink {
             return try await withDeadline(plazo) {
                 while true {
                     switch try WireCodec.decodeResponseTolerante(await c.receive()) {
-                    case .event, .status, .conversation, .conversations, .systemState, .approvals, .captureLevel, .dictated: continue // never the answer
+                    case .event, .status, .conversation, .conversations, .conversationGroups, .systemState, .approvals, .captureLevel, .dictated: continue // never the answer
                     case let answer: return answer
                     }
                 }

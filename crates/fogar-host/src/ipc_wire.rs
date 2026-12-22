@@ -17,12 +17,13 @@ use fogar_ports::{
         AUTO_SILENCE_MS, AccountInfo, ActionRefusal, ApprovalDecision, ApprovalKind,
         ApprovalOutcome, ApprovalResolution, ApprovalRisk, ApprovalView, ApprovalsView,
         CaptureGesture, CaptureMode, CaptureRefusal, CaptureThen, ConversationSummary,
-        ConversationView, Dictation, GatewayCandidate, GatewayInfo, IpcError, IpcRequest,
-        IpcResponse, LearnedView, LinkPhase, ListenState, ListenView, LoginFailure, LoginForm,
-        MAX_FRAME_BYTES, MessageState, MessageView, Notice, OlderPage, Password, PeerCheck,
-        ProgressKind, ServiceState, StatusReport, StepIo, StepState, StepView, SystemStateError,
-        SystemStateUpdate, TextRefusal, TurnOutcome, TurnSource, TurnView, UserActivity, UserText,
-        ViewEntry, VocabularyEntry, VocabularyFailure, VocabularyKind, VocabularyList,
+        ConversationView, Dictation, GatewayCandidate, GatewayInfo, GroupFailure, GroupNames,
+        IpcError, IpcRequest, IpcResponse, LearnedView, LinkPhase, ListenState, ListenView,
+        LoginFailure, LoginForm, MAX_FRAME_BYTES, MessageState, MessageView, Notice, OlderPage,
+        Password, PeerCheck, ProgressKind, ServiceState, StatusReport, StepIo, StepState, StepView,
+        SystemStateError, SystemStateUpdate, TextRefusal, TurnOutcome, TurnSource, TurnView,
+        UserActivity, UserText, ViewEntry, VocabularyEntry, VocabularyFailure, VocabularyKind,
+        VocabularyList,
     },
 };
 use secrecy::zeroize::{Zeroize, Zeroizing};
@@ -108,6 +109,99 @@ pub enum WireRequest {
     WatchApprovals,
     AnswerApproval(WireAnswerApproval),
     StepIo(WireStepIoRequest),
+    CreateGroup(WireGroupName),
+    MoveToGroup(WireMoveToGroup),
+    RenameGroup(WireRenameGroup),
+    DeleteGroup(WireGroupName),
+}
+
+// ---- conversation groups (v15, gateway 5.18 §14). Names are people's words: `Debug` shows
+// sizes. ----
+
+/// `create_group` / `delete_group`: one group name.
+#[cfg_attr(typeshare, typeshare)]
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WireGroupName {
+    pub name: String,
+}
+
+impl std::fmt::Debug for WireGroupName {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "WireGroupName({} B)", self.name.len())
+    }
+}
+
+/// `move_to_group`: a conversation of the list into `group`, or out of any (`null`).
+#[cfg_attr(typeshare, typeshare)]
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WireMoveToGroup {
+    pub id: String,
+    pub group: Option<String>,
+}
+
+impl std::fmt::Debug for WireMoveToGroup {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let g = self.group.as_ref().map(String::len);
+        write!(f, "WireMoveToGroup({}, {g:?} B)", self.id)
+    }
+}
+
+/// `rename_group`: the group as the list names it, and its new name.
+#[cfg_attr(typeshare, typeshare)]
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WireRenameGroup {
+    pub name: String,
+    pub to: String,
+}
+
+impl std::fmt::Debug for WireRenameGroup {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "WireRenameGroup({} B, {} B)",
+            self.name.len(),
+            self.to.len()
+        )
+    }
+}
+
+/// The group catalogue in OpenClaw's order; `groups: null` = this gateway has no groups (or not
+/// known yet): the app hides them.
+#[cfg_attr(typeshare, typeshare)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WireConversationGroups {
+    pub groups: Option<Vec<String>>,
+}
+
+impl std::fmt::Debug for WireConversationGroups {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let n = self.groups.as_ref().map(Vec::len);
+        write!(f, "WireConversationGroups({n:?})")
+    }
+}
+
+#[cfg_attr(typeshare, typeshare)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WireGroupFailure {
+    Invalid,
+    NotFound,
+    Exists,
+    TooMany,
+    Forbidden,
+    Unavailable,
+    NotReady,
+}
+
+#[cfg_attr(typeshare, typeshare)]
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WireGroupRefused {
+    pub reason: WireGroupFailure,
 }
 
 // ---- turn steps (v13): the commands the agent ran and what they printed (user content). ----
@@ -973,6 +1067,8 @@ pub struct WireSummary {
     pub private: bool,
     pub last_turn_at: Option<String>,
     pub running: bool,
+    /// v15: its group as the agent shows it; `null` = none.
+    pub group: Option<String>,
 }
 
 impl std::fmt::Debug for WireSummary {
@@ -1147,6 +1243,9 @@ pub enum WireResponse {
     Approvals(WireApprovals),
     ApprovalAnswered(WireApprovalAnswered),
     StepIo(WireStepIo),
+    ConversationGroups(WireConversationGroups),
+    GroupDone,
+    GroupRefused(WireGroupRefused),
 }
 
 // ---- framing -----------------------------------------------------------------------------
@@ -1296,6 +1395,20 @@ pub fn decode_request(body: &[u8]) -> Result<IpcRequest, IpcError> {
                 kind: vocab_kind_from_wire(d.kind),
                 id: d.id,
             },
+            WireRequest::CreateGroup(g) => IpcRequest::CreateGroup {
+                name: UserText(g.name),
+            },
+            WireRequest::MoveToGroup(m) => IpcRequest::MoveToGroup {
+                id: m.id,
+                group: m.group.map(UserText),
+            },
+            WireRequest::RenameGroup(r) => IpcRequest::RenameGroup {
+                name: UserText(r.name),
+                to: UserText(r.to),
+            },
+            WireRequest::DeleteGroup(g) => IpcRequest::DeleteGroup {
+                name: UserText(g.name),
+            },
             WireRequest::WatchApprovals => IpcRequest::WatchApprovals,
             WireRequest::AnswerApproval(a) => IpcRequest::AnswerApproval {
                 id: a.id,
@@ -1400,6 +1513,20 @@ pub fn encode_request(r: &IpcRequest) -> Result<Zeroizing<Vec<u8>>, IpcError> {
                 id: *id,
             })
         }
+        IpcRequest::CreateGroup { name } => WireRequest::CreateGroup(WireGroupName {
+            name: name.0.clone(),
+        }),
+        IpcRequest::MoveToGroup { id, group } => WireRequest::MoveToGroup(WireMoveToGroup {
+            id: id.clone(),
+            group: group.as_ref().map(|g| g.0.clone()),
+        }),
+        IpcRequest::RenameGroup { name, to } => WireRequest::RenameGroup(WireRenameGroup {
+            name: name.0.clone(),
+            to: to.0.clone(),
+        }),
+        IpcRequest::DeleteGroup { name } => WireRequest::DeleteGroup(WireGroupName {
+            name: name.0.clone(),
+        }),
         IpcRequest::WatchApprovals => WireRequest::WatchApprovals,
         IpcRequest::AnswerApproval { id, approve } => {
             WireRequest::AnswerApproval(WireAnswerApproval {
@@ -1815,6 +1942,7 @@ fn summary_to_wire(c: ConversationSummary) -> WireSummary {
         private: c.private,
         last_turn_at: c.last_turn_at,
         running: c.running,
+        group: c.group,
     }
 }
 
@@ -1825,6 +1953,7 @@ fn summary_from_wire(c: WireSummary) -> ConversationSummary {
     s.private = c.private;
     s.last_turn_at = c.last_turn_at;
     s.running = c.running;
+    s.group = c.group;
     s
 }
 
@@ -2261,6 +2390,49 @@ fn encode_list(mut c: WireConversations) -> Result<Vec<u8>, IpcError> {
     }
 }
 
+/// Encodes the catalogue so the frame always fits (it does by its bounds; this only guards a
+/// change of them): the last groups go first.
+fn encode_groups(mut g: WireConversationGroups) -> Result<Vec<u8>, IpcError> {
+    loop {
+        let body = serde_json::to_vec(&WireResponse::ConversationGroups(g.clone()))
+            .map_err(|_| IpcError::Malformed)?;
+        if body.len() <= MAX_FRAME_BYTES {
+            return Ok(body);
+        }
+        if g.groups.as_mut().and_then(Vec::pop).is_none() {
+            return Err(IpcError::TooLarge {
+                len: body.len(),
+                max: MAX_FRAME_BYTES,
+            });
+        }
+    }
+}
+
+fn group_failure_to_wire(f: GroupFailure) -> WireGroupFailure {
+    match f {
+        GroupFailure::Invalid => WireGroupFailure::Invalid,
+        GroupFailure::NotFound => WireGroupFailure::NotFound,
+        GroupFailure::Exists => WireGroupFailure::Exists,
+        GroupFailure::TooMany => WireGroupFailure::TooMany,
+        GroupFailure::Forbidden => WireGroupFailure::Forbidden,
+        GroupFailure::Unavailable => WireGroupFailure::Unavailable,
+        // NotReady and any future reason: «try again».
+        _ => WireGroupFailure::NotReady,
+    }
+}
+
+fn group_failure_from_wire(f: WireGroupFailure) -> GroupFailure {
+    match f {
+        WireGroupFailure::Invalid => GroupFailure::Invalid,
+        WireGroupFailure::NotFound => GroupFailure::NotFound,
+        WireGroupFailure::Exists => GroupFailure::Exists,
+        WireGroupFailure::TooMany => GroupFailure::TooMany,
+        WireGroupFailure::Forbidden => GroupFailure::Forbidden,
+        WireGroupFailure::Unavailable => GroupFailure::Unavailable,
+        WireGroupFailure::NotReady => GroupFailure::NotReady,
+    }
+}
+
 fn status_to_wire(s: StatusReport) -> WireStatus {
     WireStatus {
         link: s.link,
@@ -2546,6 +2718,15 @@ pub fn encode_response(r: IpcResponse) -> Result<Vec<u8>, IpcError> {
                 reason: vocab_failure_to_wire(f),
             })
         }
+        IpcResponse::ConversationGroups(g) => {
+            return encode_groups(WireConversationGroups {
+                groups: g.map(|g| g.0),
+            });
+        }
+        IpcResponse::GroupDone => WireResponse::GroupDone,
+        IpcResponse::GroupRefused(f) => WireResponse::GroupRefused(WireGroupRefused {
+            reason: group_failure_to_wire(f),
+        }),
         IpcResponse::ApprovalsSubscribed => WireResponse::ApprovalsSubscribed,
         IpcResponse::Approvals(v) => return encode_approvals(approvals_to_wire(v)),
         IpcResponse::ApprovalAnswered(o) => WireResponse::ApprovalAnswered(WireApprovalAnswered {
@@ -2650,6 +2831,13 @@ pub fn decode_response(body: &[u8]) -> Result<IpcResponse, IpcError> {
             WireResponse::VocabularyDeleted => IpcResponse::VocabularyDeleted,
             WireResponse::VocabularyRefused(r) => {
                 IpcResponse::VocabularyRefused(vocab_failure_from_wire(r.reason))
+            }
+            WireResponse::ConversationGroups(g) => {
+                IpcResponse::ConversationGroups(g.groups.map(GroupNames))
+            }
+            WireResponse::GroupDone => IpcResponse::GroupDone,
+            WireResponse::GroupRefused(r) => {
+                IpcResponse::GroupRefused(group_failure_from_wire(r.reason))
             }
             WireResponse::ApprovalsSubscribed => IpcResponse::ApprovalsSubscribed,
             WireResponse::Approvals(v) => IpcResponse::Approvals(approvals_from_wire(v)),
@@ -2982,10 +3170,60 @@ mod tests {
         a.title = Some("La serie".into());
         a.last_turn_at = Some("2026-11-27T10:00:00Z".into());
         a.running = true;
+        a.group = Some("Casa / 2026".into());
         let mut b = ConversationSummary::default();
         b.id = "c-2".into();
         b.private = true;
         vec![a, b]
+    }
+
+    fn v15_requests() -> Vec<IpcRequest> {
+        vec![
+            IpcRequest::CreateGroup {
+                name: UserText("Casa".into()),
+            },
+            IpcRequest::MoveToGroup {
+                id: "0b9d".into(),
+                group: Some(UserText("Casa".into())),
+            },
+            IpcRequest::MoveToGroup {
+                id: "0b9d".into(),
+                group: None,
+            },
+            IpcRequest::RenameGroup {
+                name: UserText("Casa".into()),
+                to: UserText("Hogar".into()),
+            },
+            IpcRequest::DeleteGroup {
+                name: UserText("Hogar".into()),
+            },
+        ]
+    }
+
+    fn v15_responses() -> Vec<IpcResponse> {
+        [
+            IpcResponse::ConversationGroups(Some(GroupNames(vec![
+                "Casa".into(),
+                "Trabajo \"2026\"".into(),
+            ]))),
+            IpcResponse::ConversationGroups(Some(GroupNames::default())),
+            IpcResponse::ConversationGroups(None),
+            IpcResponse::GroupDone,
+        ]
+        .into_iter()
+        .chain(
+            [
+                GroupFailure::Invalid,
+                GroupFailure::NotFound,
+                GroupFailure::Exists,
+                GroupFailure::TooMany,
+                GroupFailure::Forbidden,
+                GroupFailure::Unavailable,
+                GroupFailure::NotReady,
+            ]
+            .map(IpcResponse::GroupRefused),
+        )
+        .collect()
     }
 
     fn v11_requests() -> Vec<IpcRequest> {
@@ -3100,6 +3338,7 @@ mod tests {
         .chain(v10_requests())
         .chain(v11_requests())
         .chain(v12_requests())
+        .chain(v15_requests())
         {
             assert_eq!(decode_request(&encode_request(&r).unwrap()).unwrap(), r);
         }
@@ -3281,6 +3520,7 @@ mod tests {
         ]
         .into_iter()
         .chain(v10_responses())
+        .chain(v15_responses())
         .chain(
             [
                 ApprovalOutcome::Done,
@@ -3997,7 +4237,7 @@ mod tests {
             ),
             (
                 IpcResponse::Conversations(list()),
-                r#"{"type":"conversations","data":{"conversations":[{"id":"0b9d","title":"La serie","private":false,"last_turn_at":"2026-11-27T10:00:00Z","running":true},{"id":"c-2","title":null,"private":true,"last_turn_at":null,"running":false}]}}"#,
+                r#"{"type":"conversations","data":{"conversations":[{"id":"0b9d","title":"La serie","private":false,"last_turn_at":"2026-11-27T10:00:00Z","running":true,"group":"Casa / 2026"},{"id":"c-2","title":null,"private":true,"last_turn_at":null,"running":false,"group":null}]}}"#,
             ),
             (
                 IpcResponse::TextRefused(TextRefusal::MissingScope),
@@ -4143,6 +4383,64 @@ mod tests {
                 std::str::from_utf8(&encode_request(req).unwrap()).unwrap(),
                 json
             );
+        }
+        // v15: the conversation groups.
+        for (req, json) in v15_requests().iter().zip([
+            r#"{"type":"create_group","data":{"name":"Casa"}}"#,
+            r#"{"type":"move_to_group","data":{"id":"0b9d","group":"Casa"}}"#,
+            r#"{"type":"move_to_group","data":{"id":"0b9d","group":null}}"#,
+            r#"{"type":"rename_group","data":{"name":"Casa","to":"Hogar"}}"#,
+            r#"{"type":"delete_group","data":{"name":"Hogar"}}"#,
+        ]) {
+            assert_eq!(
+                std::str::from_utf8(&encode_request(req).unwrap()).unwrap(),
+                json
+            );
+        }
+        for (resp, json) in v15_responses().into_iter().zip([
+            r#"{"type":"conversation_groups","data":{"groups":["Casa","Trabajo \"2026\""]}}"#,
+            r#"{"type":"conversation_groups","data":{"groups":[]}}"#,
+            r#"{"type":"conversation_groups","data":{"groups":null}}"#,
+            r#"{"type":"group_done"}"#,
+            r#"{"type":"group_refused","data":{"reason":"invalid"}}"#,
+            r#"{"type":"group_refused","data":{"reason":"not_found"}}"#,
+            r#"{"type":"group_refused","data":{"reason":"exists"}}"#,
+            r#"{"type":"group_refused","data":{"reason":"too_many"}}"#,
+            r#"{"type":"group_refused","data":{"reason":"forbidden"}}"#,
+            r#"{"type":"group_refused","data":{"reason":"unavailable"}}"#,
+            r#"{"type":"group_refused","data":{"reason":"not_ready"}}"#,
+        ]) {
+            assert_eq!(
+                String::from_utf8(encode_response(resp).unwrap()).unwrap(),
+                json
+            );
+        }
+        // Swift leaves a nil group out: that is «out of any group», like `null`.
+        assert_eq!(
+            decode_request(br#"{"type":"move_to_group","data":{"id":"0b9d"}}"#).unwrap(),
+            v15_requests()[2]
+        );
+        // A group name never shows in `Debug`.
+        for r in [
+            format!(
+                "{:?}",
+                IpcResponse::ConversationGroups(Some(GroupNames(vec!["sentinel".into()])))
+            ),
+            format!(
+                "{:?}",
+                IpcRequest::RenameGroup {
+                    name: UserText("sentinel".into()),
+                    to: UserText("sentinel".into())
+                }
+            ),
+            format!("{:?}", IpcResponse::Conversations(list())),
+            format!(
+                "{:?}",
+                decode_request(br#"{"type":"move_to_group","data":{"id":"c","group":"sentinel"}}"#)
+                    .unwrap()
+            ),
+        ] {
+            assert!(!r.contains("sentinel") && !r.contains("Casa"), "{r}");
         }
         // v12: the person's vocabulary.
         for (req, json) in v12_requests().iter().zip([

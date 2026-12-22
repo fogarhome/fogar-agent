@@ -1126,9 +1126,9 @@ pub mod ipc_server {
     use fogar_ports::audio::MicPermission;
     use fogar_ports::ipc::{
         ActionRefusal, CaptureGesture, CaptureMode, CaptureThen, ConversationSummary,
-        ConversationView, GatewayInfo, IpcConn, IpcRequest, IpcResponse, IpcServer, LinkPhase,
-        LoginFailure, LoginForm, MessageState, MessageView, OlderPage, Password, PeerCheck,
-        StatusReport, TurnOutcome, TurnView, UserText, ViewEntry,
+        ConversationView, GatewayInfo, GroupFailure, GroupNames, IpcConn, IpcRequest, IpcResponse,
+        IpcServer, LinkPhase, LoginFailure, LoginForm, MessageState, MessageView, OlderPage,
+        Password, PeerCheck, StatusReport, TurnOutcome, TurnView, UserText, ViewEntry,
     };
     use std::{future::Future, time::Duration};
 
@@ -1237,6 +1237,9 @@ pub mod ipc_server {
                 IpcRequest::CancelTurn => IpcResponse::TurnCancelSent,
                 IpcRequest::ListConversations => {
                     conn.send(IpcResponse::ListSubscribed).await.expect("send");
+                    conn.send(IpcResponse::ConversationGroups(Some(groups())))
+                        .await
+                        .expect("push the catalogue");
                     conn.send(IpcResponse::Conversations(list()))
                         .await
                         .expect("push the list");
@@ -1252,6 +1255,15 @@ pub mod ipc_server {
                 IpcRequest::RequestMicPermission => {
                     IpcResponse::MicPermission(MicPermission::NotDetermined)
                 }
+                // v15
+                IpcRequest::CreateGroup { name } if name.0 == USER_TEXT => IpcResponse::GroupDone,
+                IpcRequest::MoveToGroup { id, group: None } if id == "c-9" => {
+                    IpcResponse::GroupRefused(GroupFailure::NotFound)
+                }
+                IpcRequest::RenameGroup { name, to } if name.0 == "Casa" && to.0 == USER_TEXT => {
+                    IpcResponse::GroupRefused(GroupFailure::Forbidden)
+                }
+                IpcRequest::DeleteGroup { name } if name.0 == "Casa" => IpcResponse::GroupDone,
                 _ => IpcResponse::Refused {
                     reason: "unsupported request",
                 },
@@ -1312,7 +1324,12 @@ pub mod ipc_server {
         c.private = true;
         c.last_turn_at = Some("2026-11-27T10:00:00Z".into());
         c.running = true;
+        c.group = Some(USER_TEXT.into());
         vec![c, ConversationSummary::default()]
+    }
+
+    fn groups() -> GroupNames {
+        GroupNames(vec![USER_TEXT.into(), "Casa".into()])
     }
 
     /// IPC v4: every conversation request and answer crosses the adapter intact, including a
@@ -1402,9 +1419,42 @@ pub mod ipc_server {
             ] {
                 assert_eq!(c.request(req).await, Some(want));
             }
+            let user = || UserText(USER_TEXT.into());
+            for (req, want) in [
+                (
+                    IpcRequest::CreateGroup { name: user() },
+                    IpcResponse::GroupDone,
+                ),
+                (
+                    IpcRequest::MoveToGroup {
+                        id: "c-9".into(),
+                        group: None,
+                    },
+                    IpcResponse::GroupRefused(GroupFailure::NotFound),
+                ),
+                (
+                    IpcRequest::RenameGroup {
+                        name: UserText("Casa".into()),
+                        to: user(),
+                    },
+                    IpcResponse::GroupRefused(GroupFailure::Forbidden),
+                ),
+                (
+                    IpcRequest::DeleteGroup {
+                        name: UserText("Casa".into()),
+                    },
+                    IpcResponse::GroupDone,
+                ),
+            ] {
+                assert_eq!(c.request(req).await, Some(want));
+            }
             assert_eq!(
                 c.request(IpcRequest::ListConversations).await,
                 Some(IpcResponse::ListSubscribed)
+            );
+            assert_eq!(
+                c.next().await,
+                Some(IpcResponse::ConversationGroups(Some(groups())))
             );
             assert_eq!(c.next().await, Some(IpcResponse::Conversations(list())));
             drop(c);
