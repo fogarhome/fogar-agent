@@ -1,5 +1,42 @@
 # Changelog
 
+## [1.16.0](https://github.com/fogarhome/fogar-agent/compare/v1.15.0...v1.16.0) (2026-12-22)
+
+### Features
+
+* **app:** listas nativas de la barra lateral con el acento de Fogar (PR B2 del plan de UX) ([b4d3e3e](https://github.com/fogarhome/fogar-agent/commit/b4d3e3e3df20667f29d7ca29a70d6424cdb59930))
+* **app:** listas nativas de la barra lateral con el acento de Fogar (PR B2 del plan de UX) ([#116](https://github.com/fogarhome/fogar-agent/issues/116)) ([472d8f4](https://github.com/fogarhome/fogar-agent/commit/472d8f4ae1da737e5d965369c0704c03fda495c7)), references [#111](https://github.com/fogarhome/fogar-agent/issues/111) [#111](https://github.com/fogarhome/fogar-agent/issues/111) [#103](https://github.com/fogarhome/fogar-agent/issues/103) [#105](https://github.com/fogarhome/fogar-agent/issues/105) [#111](https://github.com/fogarhome/fogar-agent/issues/111) [#5E6A70](https://github.com/fogarhome/fogar-agent/issues/5E6A70) [#4E5961](https://github.com/fogarhome/fogar-agent/issues/4E5961) [#66737A](https://github.com/fogarhome/fogar-agent/issues/66737A) [#353F43](https://github.com/fogarhome/fogar-agent/issues/353F43) [#111](https://github.com/fogarhome/fogar-agent/issues/111)
+
+### Bug Fixes
+
+* **app:** revisión de la PR B2 ([5e002c5](https://github.com/fogarhome/fogar-agent/commit/5e002c5f007c5ae6316d741f4be5e2a4a4609ccc))
+
+## [1.15.0](https://github.com/fogarhome/fogar-agent/compare/v1.14.0...v1.15.0) (2026-12-22)
+
+### Features
+
+* grupos de conversaciones en la barra lateral del Mac (IPC v15) ([7c0264c](https://github.com/fogarhome/fogar-agent/commit/7c0264c45f89eec7163f3de4f802e795388ec868)), references [#101](https://github.com/fogarhome/fogar-agent/issues/101)
+* grupos de conversaciones en la barra lateral del Mac (IPC v15) ([#111](https://github.com/fogarhome/fogar-agent/issues/111)) ([e3be49a](https://github.com/fogarhome/fogar-agent/commit/e3be49ababba7093fd9ffc72e79bce492c69f92d)), references [fogar-gateway#587](https://github.com/fogar-gateway/issues/587)
+
+## [1.14.0](https://github.com/fogarhome/fogar-agent/compare/v1.13.0...v1.14.0) (2026-12-22)
+
+### Features
+
+* **core:** S10 · las pausas no cortan el dictado y 5 minutos como máximo ([#110](https://github.com/fogarhome/fogar-agent/issues/110)) ([1ab3f45](https://github.com/fogarhome/fogar-agent/commit/1ab3f45af9c4b227db43606b5a37f9099bc5a79e)), references [fogarhome/fogar-gateway#589](https://github.com/fogarhome/fogar-gateway/issues/589)
+* **core:** S10 a pause does not end a held or hands-free dictation; 5 min at most ([89f450f](https://github.com/fogarhome/fogar-agent/commit/89f450f4458c10b85971524ac69e118f3bc1ecde))
+
+## [1.13.0](https://github.com/fogarhome/fogar-agent/compare/v1.12.0...v1.13.0) (2026-12-22)
+
+### Features
+
+* **macos:** S10 · dictar en cualquier app, con la línea de Fogar ([#108](https://github.com/fogarhome/fogar-agent/issues/108)) ([812bf63](https://github.com/fogarhome/fogar-agent/commit/812bf63fe9ebeeb5fc98332794d1cf65deb91f8e)), references [#110](https://github.com/fogarhome/fogar-agent/issues/110)
+* **macos:** S10 · dictar en cualquier app: grabar con el agente, onda real y pegar ([ad3d541](https://github.com/fogarhome/fogar-agent/commit/ad3d541059b81494e49243d32544213712152bac))
+
+### Bug Fixes
+
+* **macos:** S10 · revisión del dictado y panel con la línea de Fogar ([cfc8703](https://github.com/fogarhome/fogar-agent/commit/cfc8703dfda102f627426badedc73ad140afe846))
+* **macos:** S10 · segunda revisión del dictado ([1332f33](https://github.com/fogarhome/fogar-agent/commit/1332f33e38b22c405027584645b7dfa9b42d14c8))
+
 ## [1.12.0](https://github.com/fogarhome/fogar-agent/compare/v1.11.0...v1.12.0) (2026-12-22)
 
 ### Features

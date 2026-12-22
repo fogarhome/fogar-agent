@@ -26,7 +26,7 @@ enum EnlaceConversacion: Equatable {
 /// wait on a gateway call in the agent.)
 ///
 /// No request ids on the wire: the agent answers a connection's requests in order, and the only
-/// frames it sends unasked here are `conversation` and `conversations`. So every other frame
+/// frames it sends unasked here are `conversation`, `conversations` and `conversation_groups`. So every other frame
 /// answers the oldest request still waiting. A request that gets no answer in time (counted from when its frame was written)
 /// closes the connection (the order could no longer be trusted) and every waiting request fails;
 /// the loop reconnects.
@@ -41,6 +41,9 @@ final class ConversationLink {
     private(set) var vista: WireConversation?
     /// The conversations, newest first, as the agent last pushed them (kept like `vista`).
     private(set) var lista: [WireSummary] = []
+    /// The group catalogue in OpenClaw's order (IPC v15), kept like `lista`; `nil` = this gateway
+    /// has no groups (or the agent does not know yet): the list shows none.
+    private(set) var grupos: [String]?
     /// The home's state (IPC v9, administrators, while `vigilarCasa(true)` holds on this
     /// connection): the last read that parsed, and what went wrong with the latest one. An
     /// unparsable body counts as `unavailable`; `forbidden` (the agent stopped the watch) drops it.
@@ -73,6 +76,11 @@ final class ConversationLink {
     /// The side-request lane (`pedirAparte`): one runs, the rest wait in order. Bounded by the
     /// model (one page, one notice switch, one withdraw per pending message on screen).
     @ObservationIgnored private var aparteOcupado = false
+    /// Bumped when the account changes: what the one before left waiting in the lane is not sent.
+    @ObservationIgnored private var cuenta = 0
+    /// Forgotten on a live connection that has not pushed a view since: if it ends first, what is
+    /// on show goes then.
+    @ObservationIgnored private var olvidoPendiente = false
     @ObservationIgnored private var aparteEsperan: [CheckedContinuation<Void, Never>] = []
 
     init(socketPath: String = AgentLink.defaultSocketPath, verificacion: VerificacionPar = AgentLink.verificacionPorDefecto) {
@@ -94,6 +102,25 @@ final class ConversationLink {
     /// Cuts the backoff short (the agent came back, the person pressed «Reintentar»).
     func retryNow() {
         nap?.cancel()
+    }
+
+    /// Signed out, or another account: what the last connection left on show goes. Only without a
+    /// connection: on a live one the agent pushes the emptied view and list itself, and it may have
+    /// pushed the next person's already (it pushes on change only: emptied here, they would not
+    /// come back).
+    func olvidarCuenta() {
+        cuenta += 1
+        olvidoPendiente = enlace == .viva
+        if !olvidoPendiente { vaciar() }
+    }
+
+    private func vaciar() {
+        olvidoPendiente = false
+        vista = nil
+        lista = []
+        grupos = nil
+        casa = nil
+        casaError = nil
     }
 
     // MARK: Subscription
@@ -162,8 +189,11 @@ final class ConversationLink {
             // Before `vista` moves on: the model compares the new view with the one it replaces.
             alCambiar(v)
             vista = v
+            olvidoPendiente = false
         case .conversations(let l):
             lista = l.conversations
+        case .conversationGroups(let g):
+            grupos = g.groups
         case .approvals(let a):
             permisos = a
         case .systemState(let s):
@@ -200,6 +230,7 @@ final class ConversationLink {
         plazos.removeAll()
         for p in fallidos { p.k.resume(throwing: CommandError.noAnswer) }
         if enlace == .viva { enlace = .buscando }
+        if olvidoPendiente { vaciar() }
         alPerder()
     }
 
@@ -296,6 +327,7 @@ final class ConversationLink {
     /// the agent's `IPC_MAX_CONNS`; the microphone prompt, which waits on the person, goes apart.
     func pedirAparte(_ request: WireRequest, plazo: Duration, enFila: Bool = true) async throws(CommandError) -> WireResponse {
         guard enFila else { return try await aparte(request, plazo: plazo) }
+        let quien = cuenta
         if aparteOcupado {
             await withCheckedContinuation { aparteEsperan.append($0) }
         }
@@ -303,6 +335,7 @@ final class ConversationLink {
         defer {
             if aparteEsperan.isEmpty { aparteOcupado = false } else { aparteEsperan.removeFirst().resume() }
         }
+        guard cuenta == quien else { throw .noAnswer }
         return try await aparte(request, plazo: plazo)
     }
 
@@ -319,7 +352,7 @@ final class ConversationLink {
             return try await withDeadline(plazo) {
                 while true {
                     switch try WireCodec.decodeResponseTolerante(await c.receive()) {
-                    case .event, .status, .conversation, .conversations, .systemState, .approvals, .captureLevel, .dictated: continue // never the answer
+                    case .event, .status, .conversation, .conversations, .conversationGroups, .systemState, .approvals, .captureLevel, .dictated: continue // never the answer
                     case let answer: return answer
                     }
                 }

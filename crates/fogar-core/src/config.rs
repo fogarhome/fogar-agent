@@ -64,7 +64,7 @@ pub struct Config {
     /// Capture rate the engine streams as-is (f32le 16 kHz mono is all v1 accepts). The adapter
     /// resamples; a capture delivered at another format is closed and the take refused.
     pub upload_rate_hz: u32,
-    /// A take is cut (outcome `Review`, never sent) when no new non-empty
+    /// A chat or `Auto` take is cut (outcome `Review`, never sent) when no new non-empty
     /// `transcription_partial` arrived for this long. Gateway 5.0's silence watchdog only warns
     /// and never closes, so this is the only guard there. A 4.x gateway still closes at ~6 s with
     /// its defaults (`silence_timeout_s` 2 s x `max_silence_turns` 3); 5 s beats it by ~1 s, but an
@@ -72,8 +72,9 @@ pub struct Config {
     /// «Límites de una toma»).
     pub capture_silence_cut: Duration,
     /// Privacy net for a forgotten take that keeps hearing something (a TV): cut with `Review`.
-    /// Below `/speech/dictation`'s own 120 s maximum (Sito, S4 PR 5b): the agent cuts first, and
-    /// the gateway's close at 120 s (or at 10 s without audio) counts as this cut too.
+    /// 5 minutes at most for any take (Sito, 2026-12-22: a key left pressed). Below
+    /// `/speech/dictation`'s own 310 s maximum: the agent cuts first, and the gateway's close (at
+    /// 120 s before that change, or at 10 s without audio) counts as this cut too.
     pub capture_safety_cut: Duration,
     /// A take shorter than this is discarded whatever the person asked (a slip of the finger).
     pub capture_min: Duration,
@@ -122,7 +123,7 @@ impl Default for Config {
             upload_rate_hz: fogar_proto::audio::UPLOAD_RATE_HZ,
             heartbeat_every: Duration::from_secs(10),
             capture_silence_cut: Duration::from_secs(5),
-            capture_safety_cut: Duration::from_secs(115),
+            capture_safety_cut: Duration::from_secs(300),
             capture_min: Duration::from_millis(250),
             mic_permission_wait: Duration::from_secs(60),
             dictation_end_wait: Duration::from_secs(15),

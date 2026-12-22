@@ -193,7 +193,7 @@ impl Dictation {
                     break Ended::Gone;
                 }
                 // Before the client: a client that always has a frame ready cannot hold off the
-                // 120 s maximum (the gateway checks `left` on every loop).
+                // maximum (the gateway checks `left` on every loop).
                 () = tokio::time::sleep_until(idle) => break Ended::Take,
                 inp = t.recv() => inp,
             };

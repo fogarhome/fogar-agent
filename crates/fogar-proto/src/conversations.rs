@@ -37,6 +37,11 @@ pub struct Conversation {
     /// Only when created with `message`.
     #[serde(default)]
     pub message_id: Option<String>,
+    /// Its OpenClaw group (gateway 5.18, §14), exactly as sent: the name IS the group's
+    /// identity (rename, delete, move), so it is never cleaned here. `None` = no group, or
+    /// OpenClaw did not answer.
+    #[serde(default)]
+    pub group: Option<String>,
 }
 
 impl fmt::Debug for Conversation {
@@ -54,7 +59,48 @@ impl fmt::Debug for Conversation {
             .field("title", &self.title.as_ref().map(|_| "<redacted>"))
             .field("owner_user_id", &self.owner_user_id)
             .field("message_id", &self.message_id)
+            .field("group", &self.group.as_ref().map(|_| "<redacted>"))
             .finish()
+    }
+}
+
+/// `GET /conversations/groups` and the `200`/`201` of a catalogue write (gateway 5.18, §14):
+/// every group name, in OpenClaw's order. Names are people's words: `Debug` shows the count.
+#[derive(Clone, PartialEq, Eq, Deserialize)]
+pub struct Groups {
+    pub groups: Vec<String>,
+}
+
+impl fmt::Debug for Groups {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Groups({})", self.groups.len())
+    }
+}
+
+/// `POST /conversations/groups {"name"}` and `PATCH /conversations/groups/{name} {"name"}`.
+/// `Debug` hides the name.
+#[derive(Clone, PartialEq, Eq, Serialize)]
+pub struct GroupName<'a> {
+    pub name: Cow<'a, str>,
+}
+
+impl fmt::Debug for GroupName<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("GroupName(<redacted>)")
+    }
+}
+
+/// `PUT /conversations/{id}/group {"group": x | null}`: `group` is required, so `None` is sent
+/// as `null` (no group). `Debug` hides the name.
+#[derive(Clone, PartialEq, Eq, Serialize)]
+pub struct SetGroup<'a> {
+    pub group: Option<Cow<'a, str>>,
+}
+
+impl fmt::Debug for SetGroup<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let g = self.group.as_ref().map(|_| "<redacted>");
+        write!(f, "SetGroup({g:?})")
     }
 }
 
