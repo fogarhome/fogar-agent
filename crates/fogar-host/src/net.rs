@@ -74,7 +74,7 @@ pub(crate) enum DialError {
 }
 
 /// Resolves `addr` once and connects to the first resolved address that answers within
-/// `per_attempt`; for `Scheme::Tls` then runs the handshake (also within `per_attempt`).
+/// `per_attempt` (at most `SKIP_ADDR_AFTER` while others are left); for `Scheme::Tls` then runs the handshake (also within `per_attempt`).
 /// `secret` = the call carries the password or the token: clear text then needs EVERY resolved
 /// address to be loopback or tailnet ([`secret_cleartext_allowed`], option B), never the LAN.
 pub(crate) async fn dial<R: Resolver>(
@@ -164,10 +164,20 @@ pub(crate) async fn dial<R: Resolver>(
 const MAX_HANDSHAKES: usize = 16;
 static HANDSHAKES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(MAX_HANDSHAKES);
 
+/// Longest wait for an address with another one after it: below the core's 1-2 s probe deadline,
+/// so a dead first address still leaves time for the next.
+const SKIP_ADDR_AFTER: Duration = Duration::from_secs(1);
+
 async fn connect_any(ips: Vec<SocketAddr>, per_attempt: Duration) -> Result<TcpStream, DialError> {
     let mut last = io::Error::new(io::ErrorKind::NotFound, "name resolved to no address");
-    for ip in ips {
-        match tokio::time::timeout(per_attempt, TcpStream::connect(ip)).await {
+    let n = ips.len();
+    for (i, ip) in ips.into_iter().enumerate() {
+        let wait = if i + 1 < n {
+            per_attempt.min(SKIP_ADDR_AFTER)
+        } else {
+            per_attempt
+        };
+        match tokio::time::timeout(wait, TcpStream::connect(ip)).await {
             Ok(Ok(s)) => {
                 // Small request/response exchanges: do not wait for Nagle.
                 let _ = s.set_nodelay(true);

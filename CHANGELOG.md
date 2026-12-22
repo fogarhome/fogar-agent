@@ -1,5 +1,25 @@
 # Changelog
 
+## [1.22.0](https://github.com/fogarhome/fogar-agent/compare/v1.21.1...v1.22.0) (2026-12-22)
+
+### Features
+
+* **macos:** dictar y ver los últimos dictados desde el menú de arriba ([#124](https://github.com/fogarhome/fogar-agent/issues/124)) ([bada757](https://github.com/fogarhome/fogar-agent/commit/bada757b865cbab74967b68002fc0c9bdfc4fa6c))
+* **macos:** el menú de arriba dicta, enseña los atajos y guarda los últimos dictados ([49d1575](https://github.com/fogarhome/fogar-agent/commit/49d1575d6a89364e81d4e3ae552ce0aab40793af))
+
+### Bug Fixes
+
+* **macos:** el menú cierra antes de acabar un dictado y no deja empezar dos ([da0f5a7](https://github.com/fogarhome/fogar-agent/commit/da0f5a7b9581d571c6ddf79cb2da3de1ba7b991c))
+* **macos:** el menú, 20 puntos más ancho para que quepa «Hasta que te calles» ([c82afaa](https://github.com/fogarhome/fogar-agent/commit/c82afaa862a26016712a098c4fb6bad27cfd5afe))
+
+## [1.21.1](https://github.com/fogarhome/fogar-agent/compare/v1.21.0...v1.21.1) (2026-12-22)
+
+### Bug Fixes
+
+* **core:** el enlace reintenta al rotar en vez de cortarse ([#123](https://github.com/fogarhome/fogar-agent/issues/123)) ([4dd050e](https://github.com/fogarhome/fogar-agent/commit/4dd050e89be8323a34c16b7deefa6cd325d4a2cb)), references [#121](https://github.com/fogarhome/fogar-agent/issues/121) [#122](https://github.com/fogarhome/fogar-agent/issues/122)
+* **core:** una rotación que no conecta a la primera se reintenta ([3b84c6d](https://github.com/fogarhome/fogar-agent/commit/3b84c6dd0a091c9ccb437c32ee024b2003aef167))
+* **host:** 1 s por dirección solo si queda otra; los reintentos se cuentan ([538a55c](https://github.com/fogarhome/fogar-agent/commit/538a55c2105926dea986b7dfe812c3f77cd10ac6))
+
 ## [1.21.0](https://github.com/fogarhome/fogar-agent/compare/v1.20.0...v1.21.0) (2026-12-22)
 
 ### Features

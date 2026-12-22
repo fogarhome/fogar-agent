@@ -30,14 +30,15 @@ struct FogarDesktopApp: App {
         c.start()
         let conv = Conversacion(link: c)
         let voc = Vocabulario(link: c)
-        l.alCambiarCuenta = { [weak conv, weak voc] in
+        // Started here, not from a view: a hidden menu bar item must not leave the key deaf.
+        let d = DictadoSistema()
+        l.alCambiarCuenta = { [weak conv, weak voc, weak d] in
             conv?.olvidarCuenta()
             voc?.olvidarCuenta()
+            d?.olvidarRecientes()
         }
         // ⌘. (and Esc / Return in a take) handled by the app itself, not by a button (#33).
         conv.escucharTeclado()
-        // Started here, not from a view: a hidden menu bar item must not leave the key deaf.
-        let d = DictadoSistema()
         d.arrancar()
         _dictado = State(initialValue: d)
         _conversacion = State(initialValue: conv)

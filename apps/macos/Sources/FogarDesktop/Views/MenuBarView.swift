@@ -2,7 +2,8 @@ import AppKit
 import FogarWire
 import SwiftUI
 
-/// The menu bar quick view: the state at a glance and a way into the window. Never animates.
+/// The menu bar quick view: the state at a glance, the dictation from any app and a way into the
+/// window. Never animates.
 struct MenuBarView: View {
     @Environment(AgentLink.self) private var link
     @Environment(Conversacion.self) private var conversacion
@@ -10,6 +11,7 @@ struct MenuBarView: View {
     @Environment(Navegacion.self) private var nav
     @Environment(Bandeja.self) private var bandeja
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         let t = Textos.titular(link.state, retirado: link.accesoRetirado)
@@ -24,10 +26,9 @@ struct MenuBarView: View {
             VStack(alignment: .leading, spacing: 6) {
                 Estado(tono: t.tono, texto: t.titulo)
                     .font(Tipo.texto(15, peso: 600)).foregroundStyle(Color.hueso)
-                Text(t.sub).font(Tipo.texto(13)).suave()
-                    .fixedSize(horizontal: false, vertical: true)
-                if let g = link.state.status?.gateway, link.state.status?.phase != .notPaired {
-                    Text("\(Textos.cuenta(g)) · versión \(g.version)").meta()
+                // All well needs one line; the account and the version are in Estado.
+                if t.tono != .ok {
+                    Text(t.sub).font(Tipo.texto(13)).suave()
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
@@ -57,17 +58,21 @@ struct MenuBarView: View {
                     } else if conversacion.grabando {
                         // Like the box: stop, and the text waits in the box. A dictation from any app
                         // ends as with its shortcut.
-                        Button { if conversacion.enToma { conversacion.parar() } else { dictado.aplicar(.termina) } } label: { Text("Parar") }
+                        Button { if conversacion.enToma { conversacion.parar() } else { cerrar { dictado.aplicar(.termina) } } } label: { Text("Parar") }
                             .buttonStyle(Pildora(pequena: true))
                     }
                 }
             }
 
+            DictadoMenu(ocupado: ocupado, recientes: bandeja.items.isEmpty) { cerrar { if !ocupado { dictado.dictarManosLibres() } } }
+
             VStack(alignment: .leading, spacing: 8) {
-                Button { abrir(.conversacion) } label: { Text("Hablar con Fogar") }
-                    .buttonStyle(Pildora(variante: .principal, pequena: true, ancho: true))
-                Button { abrir(.estado) } label: { Text("Ver el estado") }
-                    .buttonStyle(Pildora(pequena: true, ancho: true))
+                HStack(spacing: 8) {
+                    Button { abrir(.conversacion) } label: { Text("Hablar con Fogar") }
+                        .buttonStyle(Pildora(variante: .principal, pequena: true, ancho: true))
+                    Button { abrir(.estado) } label: { Text("Estado") }
+                        .buttonStyle(Pildora(pequena: true))
+                }
                 switch link.state {
                 case .live(let s) where s.phase == .notPaired:
                     Button { abrir(.iniciarSesion) } label: { Text("Iniciar sesión…") }
@@ -88,7 +93,7 @@ struct MenuBarView: View {
                 .keyboardShortcut("q")
         }
         .padding(18)
-        .frame(width: 320)
+        .frame(width: 340)
         .background {
             ZStack {
                 Color.noche
@@ -96,12 +101,126 @@ struct MenuBarView: View {
             }
         }
         .tint(.hueso)
+        // The Accessibility grant may have arrived without this app coming to the front.
+        .onAppear { dictado.arrancar() }
+    }
+
+    /// Recording, or the last words still on their way: one take at a time.
+    private var ocupado: Bool {
+        switch dictado.fase {
+        case .grabando, .transcribiendo: true
+        default: conversacion.grabando
+        }
+    }
+
+    /// This panel has the keyboard: it closes first, so the words go to the app behind it (and a
+    /// password field there is seen as one).
+    private func cerrar(_ despues: @escaping () -> Void) {
+        dismiss()
+        Task {
+            try? await Task.sleep(for: .milliseconds(150))
+            if let panel = NSApp.windows.first(where: { $0.isVisible && $0.className.contains("MenuBarExtra") }) {
+                panel.close()
+                try? await Task.sleep(for: .milliseconds(150))
+            }
+            despues()
+        }
     }
 
     private func abrir(_ s: Seccion) {
         nav.seccion = s
         openWindow(id: "main")
         NSApp.activate()
+    }
+}
+
+/// Dictation from any app, at hand: on or off, its shortcuts, a take without them and the latest ones.
+private struct DictadoMenu: View {
+    @Environment(DictadoSistema.self) private var dictado
+    /// Something is recording: that row has its own button.
+    let ocupado: Bool
+    /// Not under pending approvals: the panel would not fit a small screen.
+    let recientes: Bool
+    let dictar: () -> Void
+    @Environment(\.openURL) private var openURL
+    @State private var copiado: UUID?
+
+    var body: some View {
+        Grupo {
+            FilaInterruptor(titulo: "Dictar en cualquier app",
+                            encendido: Binding(get: { dictado.encendido }, set: { dictado.encender($0) }))
+            if dictado.encendido {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(ModoDictado.allCases, id: \.self) { m in
+                        if let a = dictado.atajos[m] {
+                            HStack(spacing: 8) {
+                                Text(m.titulo).font(Tipo.texto(13)).suave()
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                Teclas(teclas: a.teclas).fixedSize()
+                            }
+                            .accessibilityElement(children: .ignore)
+                            .accessibilityLabel("\(m.titulo): \(a.nombre)")
+                        }
+                    }
+                    if !dictado.confiada {
+                        FraseFallo(texto: "Falta el permiso de Accesibilidad.")
+                        Button("Dar permiso…") {
+                            URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility").map { openURL($0) }
+                        }.buttonStyle(Pildora(pequena: true, ancho: true))
+                    }
+                    if !ocupado {
+                        Button("Dictar con manos libres", action: dictar)
+                            .buttonStyle(Pildora(pequena: true, ancho: true))
+                            .padding(.top, 4)
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.bottom, 14)
+            }
+        }
+        if recientes, !dictado.recientes.isEmpty {
+            Grupo(titulo: "Últimos dictados", pie: "Púlsalos para copiarlos. Se borran al salir.") {
+                ForEach(dictado.recientes) { d in
+                    if d != dictado.recientes.first { Separador() }
+                    FilaDicho(texto: d.texto, copiado: copiado == d.id) {
+                        guard Pegado.copiar(d.texto, en: .general) else { return }
+                        copiado = d.id
+                        AccessibilityNotification.Announcement("Copiado").post()
+                    }
+                }
+            }
+            .task(id: copiado) {
+                try? await Task.sleep(for: .seconds(2))
+                if !Task.isCancelled { copiado = nil }
+            }
+        }
+    }
+}
+
+private struct FilaDicho: View {
+    let texto: String
+    let copiado: Bool
+    let copiar: () -> Void
+    @State private var hover = false
+
+    var body: some View {
+        Button(action: copiar) {
+            HStack(spacing: 10) {
+                Text(texto).font(Tipo.texto(13)).foregroundStyle(Color.hueso).lineLimit(1)
+                Spacer(minLength: 0)
+                Image(systemName: copiado ? "checkmark" : "doc.on.doc").font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(copiado ? Color.hueso : Color.huesoTenue).frame(width: 14)
+            }
+            .padding(.horizontal, 16)
+            .frame(maxWidth: .infinity, minHeight: 32)
+            .background(hover ? Color.velo : .clear)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hover = $0 }
+        .help(texto)
+        .accessibilityLabel(texto)
+        .accessibilityHint("Copia el dictado")
     }
 }
 

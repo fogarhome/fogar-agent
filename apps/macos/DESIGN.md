@@ -153,6 +153,15 @@ Three kinds, one look each:
 - **It never takes the focus or the clicks**, and it draws only during a take.
 - **Reduce Motion.** The line does not travel: only its height and colour follow the voice.
 
+## The menu bar panel (`Views/MenuBarView.swift`)
+
+- **One line when all is well.** The state's second sentence only comes when something is off
+  [Plataforma, HIG Menu bar extras: keep it brief]. The account and the version live in Estado.
+- **What is used several times a day is here**: dictation on or off, its shortcuts, a hands-free
+  take and the latest dictations. Changing a shortcut stays in Ajustes.
+- **The latest dictations** (five) live in memory only, never include one that began or ended in a
+  password field, and go when the app quits or the account changes.
+
 ## Thread rhythm and measure
 
 These values are bets [Oficio]:

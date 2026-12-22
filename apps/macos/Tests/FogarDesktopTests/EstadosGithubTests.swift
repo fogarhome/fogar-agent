@@ -29,7 +29,8 @@ struct EstadosGithubTests {
     }
 
     static func esperar(_ cond: () -> Bool) async throws {
-        for _ in 0..<500 where !cond() { await Task.yield() }
+        // Real time: on a busy machine 500 yields ran out before the answer came back.
+        for _ in 0..<500 where !cond() { try await Task.sleep(for: .milliseconds(10)) }
         try #require(cond(), "timed out")
     }
 
