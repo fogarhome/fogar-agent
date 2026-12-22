@@ -20,7 +20,8 @@ struct ConversacionView: View {
         HStack(spacing: 0) {
             ListaConversaciones()
                 .id(conv.cuenta) // another account: no group name half typed
-                .frame(width: 260)
+                // 280: the header holds the title, «Nueva», ⌄ and «Nuevo grupo» (IPC v15).
+                .frame(width: 280)
             Rectangle().fill(Color.veta).frame(width: 1).ignoresSafeArea()
             centro
         }

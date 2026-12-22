@@ -35,6 +35,9 @@
 	     (S2 step 0 spike), so the string must be here as well as in the agent's own Info.plist. -->
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Fogar escucha solo mientras grabas un mensaje para el asistente de tu casa.</string>
+	<!-- Fogar's accent (Resources/Assets.xcassets): the sidebar lists' selection. -->
+	<key>NSAccentColorName</key>
+	<string>AccentColor</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
 	<key>NSPrincipalClass</key>

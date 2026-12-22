@@ -98,6 +98,9 @@ final class Conversacion {
     @ObservationIgnored private var ultimoBorrador: String?
     /// Bumped when the draft lands in the box (the view focuses the field).
     private(set) var borradorNuevo = 0
+    /// The conversation asked to open, until the agent shows it or says no: the list keeps it
+    /// selected meanwhile (a later request replaces it, so fast arrows never jump back).
+    private(set) var abriendo: String?
     /// The open conversation's older entries this app already showed, oldest first: the pages of
     /// older history loaded and what the agent's bounded view left out since. Memory only.
     private(set) var anteriores: [WireEntry] = []
@@ -231,6 +234,7 @@ final class Conversacion {
 
     /// Called before `link.vista` moves on to `v` (so `vista` is still the previous view).
     private func actualizar(_ v: WireConversation) {
+        if v.id == abriendo { abriendo = nil }
         var releida = false
         if let antes = vista, antes.id == v.id, v.id != nil, !Self.releida(v.entries, anteriores: anteriores),
            let caidas = Self.caidas(antes: antes.entries, ahora: v.entries) {
@@ -285,6 +289,7 @@ final class Conversacion {
     func olvidarCuenta() {
         cuenta += 1
         texto = ""
+        abriendo = nil
         reenvios = [:]
         aviso = nil
         link.olvidarCuenta()
@@ -672,9 +677,15 @@ final class Conversacion {
 
     /// Show conversation `id` (from the list); its history arrives in the next views.
     func abrir(_ id: String) async {
-        guard vivo, vista?.id != id else { return }
+        guard vivo, vista?.id != id else {
+            // Back on the open one (or offline): nothing pending to show.
+            abriendo = nil
+            return
+        }
         aviso = nil
-        await pedirSimple(.openConversation(WireOpen(id: id)))
+        abriendo = id
+        let ok = await pedirSimple(.openConversation(WireOpen(id: id)))
+        if !ok, abriendo == id { abriendo = nil }
     }
 
     /// «Nueva»: nothing open; the next text starts a conversation, with `agente` (one of
@@ -687,10 +698,11 @@ final class Conversacion {
     }
 
     /// A request answered `conversation_opened`; anything else is said in the line.
-    private func pedirSimple(_ r: WireRequest) async {
+    @discardableResult
+    private func pedirSimple(_ r: WireRequest) async -> Bool {
         do {
             switch try await link.pedir(r) {
-            case .conversationOpened: break
+            case .conversationOpened: return true
             case .actionRefused(let x): aviso = Textos.rechazoAccion(x.reason)
             case .refused(let x): aviso = Textos.rechazo(x.reason)
             default: aviso = Textos.fallo(CommandError.unexpected)
@@ -698,6 +710,7 @@ final class Conversacion {
         } catch {
             aviso = Textos.fallo(error)
         }
+        return false
     }
 
     // MARK: Text
