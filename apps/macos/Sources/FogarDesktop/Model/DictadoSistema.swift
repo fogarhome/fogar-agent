@@ -67,14 +67,17 @@ final class DictadoSistema {
     @ObservationIgnored private var monitorLectura: Any?
     @ObservationIgnored private var observadores: [NSObjectProtocol] = []
     @ObservationIgnored private var fin: Task<Void, Never>?
-    @ObservationIgnored private lazy var panel = PanelDictado(modelo: self)
+    /// Off in the tests: they must not draw over whoever is using the Mac, nor take their Esc.
+    @ObservationIgnored private let enPantalla: Bool
+    @ObservationIgnored private lazy var panel = enPantalla ? PanelDictado(modelo: self) : nil
 
-    init(defaults: UserDefaults = .standard,
+    init(defaults: UserDefaults = .standard, enPantalla: Bool = true,
          nuevaToma: @escaping (ModoDictado, UInt16, @escaping (TomaSistema.Suceso) -> Void) -> TomaSistema = {
              TomaSistema($0, silencio: $1, alPasar: $2)
          },
          entregar: @escaping (String, pid_t?) -> Pegado.Resultado = { Pegado.entregar($0, en: $1) }) {
         self.defaults = defaults
+        self.enPantalla = enPantalla
         self.nuevaToma = nuevaToma
         self.entregar = entregar
         encendido = defaults.bool(forKey: Self.claveEncendido)
@@ -322,8 +325,8 @@ final class DictadoSistema {
         visible = false
         fase = .grabando(m)
         // Esc as a hot key, only during the take: it cancels and the app in front never sees it.
-        _ = teclas.registrar(Self.idEscape, AtajoDictado(tecla: Self.teclaEscape))
-        if let a = atajos[m], a.modificadoras != 0, a.flags != [.option, .command] {
+        if enPantalla { _ = teclas.registrar(Self.idEscape, AtajoDictado(tecla: Self.teclaEscape)) }
+        if enPantalla, let a = atajos[m], a.modificadoras != 0, a.flags != [.option, .command] {
             // The combination's own modifiers may still be down when Esc is pressed (⌥⌘Esc is
             // the system's «Forzar salida»).
             _ = teclas.registrar(Self.idEscapeCombinada, AtajoDictado(Self.teclaEscape, a.flags))
@@ -357,7 +360,7 @@ final class DictadoSistema {
         switch s {
         case .abriendo:
             visible = true
-            panel.mostrar()
+            panel?.mostrar()
         case .abierta:
             abierta = true
             if case .grabando(let m) = fase { anunciar(m == .manosLibres ? "Dictando, manos libres" : "Dictando") }
@@ -398,7 +401,7 @@ final class DictadoSistema {
         toma = nil
         destino = nil
         // Only a take built the (lazy) panel: until the first one it is never created.
-        if visible { panel.ocultar() }
+        if visible { panel?.ocultar() }
         visible = false
         nivel = 0
         fase = .reposo
@@ -407,7 +410,7 @@ final class DictadoSistema {
     private func avisar(_ texto: String, fallo: Bool = false) {
         fase = .aviso(texto, fallo: fallo)
         visible = true
-        panel.mostrar()
+        panel?.mostrar()
         anunciar(texto)
         despues(.seconds(fallo ? 6 : 4)) { $0.cerrar() }
     }

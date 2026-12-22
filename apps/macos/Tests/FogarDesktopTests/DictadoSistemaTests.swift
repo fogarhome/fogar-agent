@@ -11,7 +11,7 @@ import Testing
     private func modelo(_ agent: FakeAgent, da: Pegado.Resultado = .pegado) -> (DictadoSistema, Entregas) {
         let e = Entregas()
         let d = UserDefaults(suiteName: "fogar-t-\(UUID().uuidString)")!
-        return (DictadoSistema(defaults: d, nuevaToma: { m, s, f in
+        return (DictadoSistema(defaults: d, enPantalla: false, nuevaToma: { m, s, f in
             TomaSistema(m, silencio: s, socketPath: agent.path, verificacion: .rutaYUsuario, alPasar: f)
         }, entregar: { e.hechas.append(($0, $1)); return da }), e)
     }
