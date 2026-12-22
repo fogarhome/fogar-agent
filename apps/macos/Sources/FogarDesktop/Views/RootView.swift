@@ -44,6 +44,15 @@ struct RootView: View {
         .background(Color.noche)
         .tint(.hueso)
         .vigilaVisibilidad()
+        // In the Dock only while there is a window (minimised counts); closed, the app lives in the
+        // menu bar and the shortcuts go on.
+        .onAppear {
+            guard NSApp.activationPolicy() == .accessory else { return }
+            NSApp.setActivationPolicy(.regular)
+            // On the next turn: activated in the same one, the app's menus may stay dead.
+            DispatchQueue.main.async { NSApp.activate() }
+        }
+        .onDisappear { NSApp.setActivationPolicy(.accessory) }
         .onChange(of: link.state.status?.phase) { old, new in
             if Navegacion.irAIniciarSesion(antes: old, despues: new, en: nav.seccion, retirado: link.accesoRetirado) {
                 nav.seccion = .iniciarSesion
