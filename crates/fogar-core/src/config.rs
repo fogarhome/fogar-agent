@@ -41,7 +41,8 @@ pub struct Config {
     /// gateway ends each one after ~25 s): reopen at once. Shorter streams back off. GUESSED.
     pub stable_stream: Duration,
     /// A planned rotation that reaches `ready` again within this is invisible above the link;
-    /// a slower one is a real `Down`. GUESSED.
+    /// a slower one is a real `Down`. Below the 10 s the gateway keeps the old stream's place
+    /// (`EVENTS_GRACE_S`): room for more than one try, as a busy Mac needs.
     pub rotation_grace: Duration,
     /// Each REST call to the gateway, and reading a non-2xx body.
     pub http_timeout: Duration,
@@ -111,7 +112,7 @@ impl Default for Config {
             ready_timeout: Duration::from_secs(10),
             events_read_timeout: Duration::from_secs(40),
             stable_stream: Duration::from_secs(5),
-            rotation_grace: Duration::from_secs(3),
+            rotation_grace: Duration::from_secs(8),
             http_timeout: Duration::from_secs(10),
             write_timeout: Duration::from_secs(5),
             close_timeout: Duration::from_secs(1),

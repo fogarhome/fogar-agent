@@ -139,6 +139,49 @@ async fn send_during_rotation_gap_is_accepted() {
     assert!(rig.agent.shutdown(Duration::from_secs(4)).await.clean);
 }
 
+/// The gateway cannot be reached right when a stream rotates (a slow name lookup, a TLS handshake
+/// that fails): tried again within the grace, invisible above the link. Past it, a real `Down`.
+#[tokio::test(start_paused = true)]
+async fn a_failed_reopen_is_tried_again_within_the_grace() {
+    for (outage, sessions) in [(3, 1), (30, 2)] {
+        let mut rig = rig();
+        rig.hub.seed_conversation("c-1", "Serie");
+        wait_ready(&mut rig.health).await;
+        let mut h = rig.health.clone();
+        let left_ready = tokio::spawn(async move {
+            h.wait_link(|v| !matches!(v.state, LinkState::Ready { .. }))
+                .await
+        });
+        tokio::time::sleep(Duration::from_millis(24_900)).await;
+        rig.routes.set("GET", "/events", 502, "");
+        tokio::time::sleep(Duration::from_secs(outage)).await;
+        let tried = opens(&rig.routes).len();
+        assert!((3..=20).contains(&tried), "{outage} s: {tried} opens");
+        rig.hub.other_device_send("c-1", "hola");
+        rig.routes.unset("GET", "/events");
+        eventually(Duration::from_secs(60), || {
+            rig.health.snapshot().stats.events_received == 5
+        })
+        .await;
+        let s = rig.health.snapshot().stats;
+        assert_eq!(s.sessions_started, sessions, "{outage} s: {s:?}");
+        assert_eq!(left_ready.is_finished(), sessions > 1, "{outage} s");
+        left_ready.abort();
+        assert!(rig.agent.shutdown(Duration::from_secs(4)).await.clean);
+    }
+}
+
+/// Shutdown does not wait for the reopen being tried again.
+#[tokio::test(start_paused = true)]
+async fn shutdown_during_a_failing_rotation_is_prompt() {
+    let mut rig = rig();
+    wait_ready(&mut rig.health).await;
+    tokio::time::sleep(Duration::from_millis(24_900)).await;
+    rig.routes.set("GET", "/events", 502, "");
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert!(rig.agent.shutdown(Duration::from_secs(4)).await.clean);
+}
+
 /// Review focus 1: events published before, during and between rotations all arrive, once.
 #[tokio::test(start_paused = true)]
 async fn rotation_resumes_without_gaps() {
