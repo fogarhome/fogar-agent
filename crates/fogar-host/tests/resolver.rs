@@ -217,3 +217,25 @@ fn http_falls_back_to_the_next_resolved_address() {
         assert_eq!(r.status, 200);
     })
 }
+
+/// The same with a first address that says nothing: it costs 1 s, not the whole
+/// `connect_timeout`. Where the network answers "unreachable" at once, this only checks the fallback.
+#[test]
+fn http_gives_a_silent_address_one_second_when_another_is_left() {
+    run_async(async {
+        let s = MockHttpServer::start(HttpRoutes::fogar()).await.unwrap();
+        let addr = GatewayAddr::parse(&format!("green-house:{}", s.addr().port())).unwrap();
+        let h = HttpGateway::with_resolver(
+            HttpConfig::default(),
+            Fixed::new(&["10.255.255.1", "127.0.0.1"]),
+        );
+        let r = tokio::time::timeout(
+            Duration::from_millis(2500),
+            h.request(&addr, &HttpCall::WellKnown, None, None),
+        )
+        .await
+        .expect("fallback after about 1 s")
+        .unwrap();
+        assert_eq!(r.status, 200);
+    })
+}

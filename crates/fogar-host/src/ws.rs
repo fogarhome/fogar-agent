@@ -37,7 +37,7 @@ const CLOSE_NO_STATUS: u16 = 1005;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WsConfig {
     pub max_frame: usize,
-    /// Per resolved address (and for the name lookup).
+    /// For the name lookup, the last resolved address and the TLS handshake, each (see `dial`).
     pub attempt_timeout: Duration,
 }
 
