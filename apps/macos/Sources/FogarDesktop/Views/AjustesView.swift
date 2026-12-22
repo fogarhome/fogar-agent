@@ -20,8 +20,6 @@ enum ApartadoAjustes: String, CaseIterable, Identifiable {
 struct AjustesView: View {
     @Environment(Navegacion.self) private var nav
     @Environment(ServicioAgente.self) private var servicio
-    @Environment(Vocabulario.self) private var voc
-    @Environment(AgentLink.self) private var link
     @AppStorage("apartadoAjustes") private var apartado = ApartadoAjustes.general
     @State private var enVocabulario = false
     /// «Cerrar sesión» on its way, and how the last one went: here, so a look at another part
@@ -67,18 +65,6 @@ struct AjustesView: View {
             nav.verCuenta = false
             apartado = .cuenta
         }
-        // The vocabulary, read on entering Voz and again when the connection comes back or the
-        // account changes (what was shown may be another account's). Here, not in Voz: its page in
-        // and out reads nothing.
-        .task(id: apartado == .voz ? "\(voc.vivo)|\(voc.cuenta)" : nil) { if apartado == .voz { await voc.cargar() } }
-        // And when the gateway can answer, if it could not before (signing in takes a moment).
-        .onChange(of: link.state.status?.phase == .ready) { _, lista in
-            if lista, apartado == .voz, voc.estado != .listo { Task { await voc.cargar() } }
-        }
-        // And, without clearing the lists or the fields, when the gateway learns something new.
-        .onChange(of: voc.seqAprendido) { _, s in
-            if s != nil, apartado == .voz { Task { await voc.cargar(limpiando: false) } }
-        }
         // The selector always lands on the part itself, not on the page left open inside it.
         .onChange(of: apartado) { _, a in if a != .voz { enVocabulario = false } }
     }
@@ -97,7 +83,6 @@ struct AjustesView: View {
                 .help("Volver a Voz")
                 .accessibilityLabel("Volver a Voz")
                 .padding(.leading, -8)
-                Text(Textos.vocabularioTitulo).titularFogar(26)
             }
             .padding(.leading, 16)
         } else {
@@ -139,5 +124,18 @@ struct AjustesView: View {
 private struct Columna: ViewModifier {
     func body(content: Content) -> some View {
         content.frame(maxWidth: 640, alignment: .leading).padding(.horizontal, 32).frame(maxWidth: .infinity)
+    }
+}
+
+/// A titled section, in the parts not drawn as groups yet.
+struct Bloque<Content: View>: View {
+    let titulo: String
+    @ViewBuilder let content: Content
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(titulo).font(Tipo.h2).foregroundStyle(Color.hueso).accessibilityAddTraits(.isHeader)
+            content
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }

@@ -156,6 +156,3 @@ These values are bets [Oficio]:
   what it is, what it does, its control on the right; what failed goes under it, in its own row.
 - **`Interruptor`**: ours, because the system's tinted bone looks nearly the same on and off. Fill,
   outline and side change (HIG Toggles: not by colour alone).
-- **Shortcuts** are drawn as keys, and the keys are the button that changes them. The flame's edge
-  only while the keyboard is being read.
-- A missing permission is a row with its button, right under the switch that needs it.
