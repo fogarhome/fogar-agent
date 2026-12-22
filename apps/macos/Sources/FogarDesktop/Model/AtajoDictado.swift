@@ -101,8 +101,13 @@ nonisolated struct AtajoDictado: Hashable, Codable, Sendable {
         return otro.flags.contains(mia.flag)
     }
 
+    /// The key that makes ⌘ + `letra` on the current keyboard layout («Dvorak - QWERTY ⌘» moves it).
+    static func tecla(de letra: String) -> UInt16? {
+        (0..<UInt16(kVK_ANSI_KeypadDecimal)).first { Self.letra($0, UInt32(cmdKey >> 8)) == letra }
+    }
+
     /// The key's letter on the current keyboard layout.
-    private static func letra(_ tecla: UInt16) -> String? {
+    private static func letra(_ tecla: UInt16, _ modificadoras: UInt32 = 0) -> String? {
         guard let fuente = TISCopyCurrentASCIICapableKeyboardLayoutInputSource()?.takeRetainedValue(),
               let p = TISGetInputSourceProperty(fuente, kTISPropertyUnicodeKeyLayoutData)
         else { return nil }
@@ -113,7 +118,7 @@ nonisolated struct AtajoDictado: Hashable, Codable, Sendable {
         var letras = [UniChar](repeating: 0, count: 4)
         let r = datos.withUnsafeBytes { b -> OSStatus in
             guard let mapa = b.bindMemory(to: UCKeyboardLayout.self).baseAddress else { return OSStatus(paramErr) }
-            return UCKeyTranslate(mapa, tecla, UInt16(kUCKeyActionDisplay), 0, UInt32(LMGetKbdType()),
+            return UCKeyTranslate(mapa, tecla, UInt16(kUCKeyActionDisplay), modificadoras, UInt32(LMGetKbdType()),
                                   OptionBits(kUCKeyTranslateNoDeadKeysMask), &muertas, letras.count, &n, &letras)
         }
         let s = String(utf16CodeUnits: letras, count: n).trimmingCharacters(in: .whitespacesAndNewlines.union(.controlCharacters))

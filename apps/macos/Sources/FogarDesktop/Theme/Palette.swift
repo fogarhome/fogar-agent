@@ -22,6 +22,11 @@ extension Color {
     static let sobreAccion = dyn(0x0B1012, 0xF1ECE3)
     static let velo = dyn(0xECE6DC, 0x0B1012, alpha: 0.08, lightAlpha: 0.06, altoAlpha: 0.24)
     static let veloAlto = dyn(0xECE6DC, 0x0B1012, alpha: 0.12, lightAlpha: 0.10, altoAlpha: 0.32)
+    /// A text action while pressed: one step over its hover.
+    static let veloPulsado = dyn(0xECE6DC, 0x0B1012, alpha: 0.18, lightAlpha: 0.15, altoAlpha: 0.42)
+    /// The outline of a control whose outline is what identifies it (the text box): 3:1 on `noche`
+    /// and `piedra` (WCAG 1.4.11).
+    static let bordeControl = dyn(0x5E6A70, 0x7D776C, alto: (0xB8BEC2, 0x353F43))
     /// Links, and only links (HIG Color: one colour, one meaning): the brand's sky blue, always
     /// underlined (it is under 3:1 against the text around it, WCAG 1.4.1).
     static let enlace = dyn(0x78B8F0, 0x1A5C96)
@@ -77,4 +82,6 @@ enum Medida {
     static let pulsar = 0.12
     static let rapido = 0.16
     static let base = 0.24
+    /// A disabled control: dimmed, its shape kept.
+    static let apagado = 0.42
 }

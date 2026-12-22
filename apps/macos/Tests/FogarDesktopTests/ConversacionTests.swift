@@ -679,6 +679,51 @@ nonisolated func agenteConversacion(_ registro: Registro, inicial: WireConversat
         #expect(!registro.pedidos.contains { if case .captureEnd = $0 { true } else { false } })
     }
 
+    /// The agent would not end it: it still listens, so Stop must stay.
+    @Test func siNoSePuedePararSigueElBoton() async throws {
+        let base = agenteConversacion(Registro())
+        let agent = try FakeAgent { req in
+            guard case .captureEnd = req else { return base(req) }
+            return [.refused(WireRefused(reason: "busy"))]
+        }
+        let (link, conv) = try await conectar(agent)
+        defer { link.stop() }
+        conv.grabar()
+        #expect(await esperar { conv.toma == .abierta && conv.grabando })
+        conv.parar()
+        #expect(await esperar { conv.aviso != nil })
+        #expect(conv.toma == .abierta && conv.enToma)
+    }
+
+    /// The chat's own take, from the microphone to «Transcribiendo…», without the box in between.
+    @Test func laTomaDelChatSeTranscribeEnElChat() async throws {
+        let base = agenteConversacion(Registro())
+        let agent = try FakeAgent { req in
+            guard case .captureEnd = req else { return base(req) }
+            return [.captureEnded, .conversation(vista(activity: .transcribing))]
+        }
+        let (link, conv) = try await conectar(agent)
+        defer { link.stop() }
+        conv.grabar()
+        #expect(await esperar { conv.toma == .abierta && conv.grabando })
+        conv.parar()
+        #expect(await esperar { conv.transcribiendo && !conv.enToma })
+    }
+
+    /// A dictation from any app may be on its way to this very box: it stays, and its keys too.
+    @Test func elDictadoDeOtraAppNoQuitaLaCaja() async throws {
+        let registro = Registro()
+        for a in [WireActivity.recording, .transcribing] {
+            let agent = try FakeAgent(agenteConversacion(registro, inicial: vista(activity: a)))
+            let (link, conv) = try await conectar(agent)
+            defer { link.stop() }
+            conv.aLaVista = true
+            #expect(await esperar { conv.vista?.activity == a })
+            #expect(!conv.enToma && !conv.transcribiendo && !conv.tecla(.intro) && !conv.tecla(.escape))
+        }
+        #expect(!registro.pedidos.contains { if case .captureEnd = $0 { true } else { false } })
+    }
+
     /// #33: ⌘. cancels while Fogar answers, whatever has focus and even with the conversation out
     /// of sight (menu bar panel, another section): the app itself sends `cancel_turn`. Before, ⌘.
     /// lived only on an in-window button and nothing in the app reached the agent.

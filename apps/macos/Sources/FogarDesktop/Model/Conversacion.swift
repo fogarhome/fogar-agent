@@ -82,6 +82,8 @@ final class Conversacion {
     /// the person before.
     private(set) var cuenta = 0
     private(set) var toma: Toma = .ninguna
+    /// The take the agent works on is this chat's, not a dictation for another app.
+    @ObservationIgnored private var tomaPropia = false
     /// One sentence about the last thing that went wrong (cleared by the next action).
     private(set) var aviso: String?
     /// A text is on its way (from the box or an «Enviar ya» sent again): one at a time.
@@ -132,6 +134,9 @@ final class Conversacion {
     /// The agent's microphone is open (its own word, never this app's guess).
     var grabando: Bool { vivo && vista?.activity == .recording }
 
+    /// This chat's take is being transcribed.
+    var transcribiendo: Bool { vivo && vista?.activity == .transcribing && tomaPropia }
+
     /// A turn of the open conversation runs (on any device) or a message waits: «Cancelar» makes
     /// sense.
     var cancelable: Bool {
@@ -174,7 +179,7 @@ final class Conversacion {
     /// Text that may be sent now (trimmed, within the agent's limit, no take open).
     var puedeEnviar: Bool {
         let t = texto.trimmingCharacters(in: .whitespacesAndNewlines)
-        return !t.isEmpty && vivo && !grabando && toma == .ninguna && !enviando
+        return !t.isEmpty && vivo && toma == .ninguna && !enviando
     }
 
     /// «Enviar ya»: text to send while Fogar answers in the open conversation (the answer is cut).
@@ -260,6 +265,7 @@ final class Conversacion {
             case .abierta, .cerrando: toma = .ninguna
             default: break
             }
+            if v.activity != .transcribing, toma == .ninguna { tomaPropia = false }
         }
         // A view read again carries its history without the gateway's ids: «gone» cannot be told
         // from «delivered» by id, and sending again would cut the reply to that same message.
@@ -270,6 +276,7 @@ final class Conversacion {
     /// views after it are read again, so an «Enviar ya» on its way goes back to the box.
     private func perdido() {
         toma = .ninguna
+        tomaPropia = false
         reenviosACaja()
     }
 
@@ -740,7 +747,7 @@ final class Conversacion {
     /// The microphone button (click, Space or VoiceOver): start a take. Like Claude's box, the take
     /// then ends with one of its two buttons: send, or stop and leave the text in the box.
     func grabar() {
-        guard toma == .ninguna, !grabando else { return }
+        guard !enToma else { return }
         aviso = nil
         toma = .abriendo(fin: nil)
         lanzar { [weak self] in
@@ -762,8 +769,9 @@ final class Conversacion {
     /// Esc: throw the take away (`discard`).
     func descartar() { terminar(.discard) }
 
-    /// The person's hands are in a take (opening, open or closing) or the agent records.
-    var enToma: Bool { grabando || toma != .ninguna }
+    /// The person's hands are in this chat's take (opening, open or closing). A dictation from any
+    /// app is not: the box stays, as its words may be coming to it.
+    var enToma: Bool { toma != .ninguna || (grabando && tomaPropia) }
 
     /// The conversation left the screen with a take open: never keep listening unseen, and never
     /// send what nobody reviewed. The transcript goes to the box.
@@ -780,6 +788,7 @@ final class Conversacion {
         case .captureStarted:
             // Not opening any more: the link dropped meanwhile (the agent discarded it with it).
             guard case .abriendo(let fin) = toma else { return }
+            tomaPropia = true
             if let fin {
                 toma = .cerrando
                 enviarFin(fin)
@@ -807,8 +816,6 @@ final class Conversacion {
             toma = .abriendo(fin: then)
         case .abriendo:
             break // the first way out wins, as with an open take
-        case .ninguna where grabando:
-            enviarFin(then)
         default:
             break
         }
@@ -845,7 +852,10 @@ final class Conversacion {
             do {
                 switch try await self.link.pedir(.captureEnd(WireCaptureEnd(then: then))) {
                 case .captureEnded: break
-                case .refused(let r): self.aviso = Textos.rechazo(r.reason)
+                case .refused(let r):
+                    self.aviso = Textos.rechazo(r.reason)
+                    // Still listening: the way out stays on screen.
+                    if self.grabando { self.toma = .abierta }
                 default: self.aviso = Textos.fallo(CommandError.unexpected)
                 }
             } catch {

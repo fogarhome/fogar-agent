@@ -25,6 +25,7 @@ not yet voted in fogar-brand.
 | `piedra` | #12191B | #E7E1D6 | box, code, table header |
 | `piedraAlta` | #1A2325 | #DDD6C9 | person's bubble, selected row |
 | `veta` | #252F32 | #CBC3B4 | decorative lines |
+| `bordeControl` | #5E6A70 | #7D776C | outline of a control whose outline identifies it (≥3:1) |
 | `hueso` / `huesoSuave` / `huesoTenue` | #ECE6DC / #B8BEC2 / #8B969F | #0B1012 / #353F43 / #4E5961 | text, secondary, meta |
 | `enlace` | #78B8F0 | #1A5C96 | links, and only links |
 | `error` | #FF8DB4 | #A51F55 | only what failed |
@@ -39,8 +40,8 @@ Rules:
   - pink is a failure;
   - flame is work happening now.
 - **High contrast.** HIG Color asks for a high-contrast variant of each custom colour. Today
-  `dyn(…, alto:)` strengthens `veta`, `velo` and `veloAlto` under Increase Contrast, and the
-  control outline token comes with PR B [Plataforma].
+  `dyn(…, alto:)` strengthens `veta`, the veils and `bordeControl` under Increase Contrast
+  [Plataforma].
 
 ## State marks (`Theme/Components.swift`, the dashboard's status-marks)
 
@@ -62,26 +63,46 @@ Rules:
 - **GitHub badges.** A badge is a link like any other. Words followed by their badge form one
   piece: the space between them is part of the link.
 
-## Controls (PR B)
+## Controls (`Theme/Components.swift`)
 
-- **Hover.**
-  - A borderless control gets a fill or outline on hover [Plataforma, WWDC20 10104].
-  - The fill is the `velo` veil at 8 % [Dato, Material 3].
-  - Text goes up one step on hover: tenue → suave → hueso.
+Three kinds, one look each:
+
+- **Discs** (send, cancel, mic, «Parar y revisar»): `Pulsable`.
+- **Text actions** (Quitar, Enviar ya, Deshacer, Borrar, Escuchar): `AccionTexto`.
+- **Buttons that go somewhere**, inside a sentence (Abrir Ítems de inicio, the vocabulary):
+  `EnlaceBoton`, drawn as a link.
+
+| State | Text action | Disc |
+|---|---|---|
+| Rest | `velo` pill (8 % dark / 6 % light), `huesoSuave` text. Escuchar has no pill: its icon already signals it | `accion` or `velo`; the mic has no fill at rest |
+| Hover | `veloAlto` (12 / 10 %), text to `hueso` | `accionAlta` or `veloAlto` |
+| Pressed | `veloPulsado` (18 / 15 %) **at once** | scale 0.97 **at once** |
+| Disabled | its shape at 42 %, no reaction | at 42 % |
+
+- **Hover.** A borderless control gets a fill or outline on hover [Plataforma, WWDC20 10104]. The
+  steps of the M3 state layers (8 → 10–12 %) are the reference [Dato, Material 3].
 - **Press.**
   - Every custom button has a pressed state [Plataforma, HIG Buttons].
-  - The veil goes to 10 % **at once** when pressed [WWDC18 803; Material 3].
-  - On release it goes back in 120–150 ms ease-out.
-  - Scale to 0.97 only on the round discs (send, mic). Never on rows or links [Oficio; HIG].
+  - It shows the moment the button goes down [Plataforma, WWDC18 803] and goes back in 120 ms
+    ease-out.
+  - Scale only on discs and pills (`Pildora`), to 0.97, and not under Reduce Motion. Never on rows,
+    text actions or links [Oficio; HIG].
 - **Selected.** Selected differs from hover by more than its fill, with 3:1 [Norma, WCAG 1.4.11].
 - **Focus.**
   - Use the system's focus where it works [Plataforma].
-  - Text fields have a focus ring [Plataforma].
-  - A custom focus ring is at least 2 pt and 3:1 [WCAG 2.4.7 / 2.4.13].
-- **Disabled.** Dimmed with its shape kept. It says why [Plataforma].
-- **Target size.** At least 24 pt; the default is 28 pt [Norma, WCAG 2.5.8; HIG].
+  - The text box: `bordeControl` 1 pt at rest; on focus a 2 pt `huesoSuave` ring, not animated
+    [WCAG 2.4.7 / 2.4.13]. While recording, the `llama` edge wins.
+- **Disabled.** Dimmed to 42 % with its shape kept (`Medida.apagado`). It says why [Plataforma].
+- **Target size.** At least 24 pt [Norma, WCAG 2.5.8]: text actions and step rows have a 24 pt
+  minimum height; discs are 34 pt.
+- **Icons.** One meaning per glyph: `stop.fill` cancels Fogar's answer, `checkmark` ends a take and
+  keeps the text, and «Parar» under a reply stops the voice next to its own word.
+- **Steps.** The chevron sits on the right in a slot every row keeps, so durations line up. A row
+  that unfolds gets the `velo` hover and a tooltip.
+- **Cursor.** The hand only on `EnlaceBoton`. Links inside Fogar's text get what SwiftUI's `Text`
+  gives them; a per-link hand needs the C1 renderer.
 - **Hover-only actions.** Anything that only appears on hover is also in the context menu
-  [Plataforma, HIG 2026].
+  [Plataforma, HIG 2026]. None today; the list rows (PR B2) will have one.
 
 ## Motion
 
@@ -97,6 +118,15 @@ Rules:
 - **Reduce Motion.**
   - Removed: scale, offsets, rotation and loops.
   - Kept: colour and opacity [Norma, HIG Accessibility].
+
+## The dictation panel (`Views/PanelDictado.swift`)
+
+- **One line says it all.** Fogar's own line, not bars and spinners: flat while the microphone
+  opens, moving with the voice, with the flame running along it while the words come [Oficio].
+- **Words only when needed.** Hands-free shows the key that ends it, as nothing else would
+  [Plataforma, HIG Feedback]. What went well shows nothing; a failure has its mark and its phrase.
+- **It never takes the focus or the clicks**, and it draws only during a take.
+- **Reduce Motion.** The line does not travel: only its height and colour follow the voice.
 
 ## Thread rhythm and measure
 
