@@ -49,9 +49,9 @@ final class Vocabulario {
     /// In the gateway's order (by row id, so a new row is last).
     private(set) var palabras: [WireVocabularyEntry] = []
     private(set) var reglas: [WireVocabularyEntry] = []
-    /// One sentence about the last delete that did not go through, and the list its row is in
+    /// One sentence about the last delete that did not go through, and its row
     /// (cleared by the next add or delete). A refused add is the sentence `anadirPalabra` returns.
-    private(set) var aviso: (kind: WireVocabularyKind, texto: String)?
+    private(set) var aviso: (kind: WireVocabularyKind, id: Int, texto: String)?
     /// An add is on its way (one at a time), and the rows whose delete is.
     private(set) var anadiendo = false
     private(set) var borrando: Set<WireVocabularyEntry> = []
@@ -266,7 +266,7 @@ final class Vocabulario {
         aviso = nil
         defer { borrando.remove(e) }
         if let texto = await borrarFila(e) {
-            aviso = (e.kind, texto)
+            aviso = (e.kind, e.id, texto)
             return
         }
         quitar(e)

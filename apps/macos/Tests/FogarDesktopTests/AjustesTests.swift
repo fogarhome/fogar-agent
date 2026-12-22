@@ -12,6 +12,12 @@ import Testing
         #expect(AtajoDictado(200, [.control, .option]).teclas == ["⌃", "⌥", "tecla 200"])
     }
 
+    @Test func elResumenDelVocabularioCuentaEnSingular() {
+        #expect(Textos.vocabularioResumen(palabras: 1, correcciones: 0) == "1 palabra, 0 correcciones")
+        #expect(Textos.vocabularioResumen(palabras: 0, correcciones: 0) == nil)
+        #expect(Textos.vocabularioResumen(palabras: 4, correcciones: 1) == "4 palabras, 1 corrección")
+    }
+
     @Test func registradoNoEsLoMismoQueEnMarcha() {
         // It answers, with another version: not «parado», and not «en marcha» either.
         let otra = Textos.agenteTitulo(.activo, enlace: .versionMismatch(agent: 1))
