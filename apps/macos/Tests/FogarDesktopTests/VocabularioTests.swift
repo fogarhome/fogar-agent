@@ -320,6 +320,83 @@ nonisolated final class ListasDelGateway: @unchecked Sendable {
         #expect(voc.aviso?.texto == Textos.vocabulario(.tooManyWrites) && voc.aviso?.kind == .term)
     }
 
+    /// Another person signs in: the words, the rules, «Deshecho» and what went wrong are gone at once.
+    @Test func elVocabularioNoSobreviveALaCuenta() async throws {
+        let main = palabraDe(1, "main")
+        let conAviso = vista(aprendido: WireLearned(seq: 1, entries: [main]))
+        let agent = try FakeAgent(agenteVocabulario(Registro(), inicial: conAviso) { req in
+            switch req {
+            case .listVocabulary(let l): .vocabularyList(WireVocabularyList(kind: l.kind, entries: l.kind == .term ? [main] : [reglaDe(2, "mina", "main")]))
+            case .deleteVocabulary(let d) where d.kind == .term: .vocabularyDeleted
+            default: rechazoVocabulario(.notReady)
+            }
+        })
+        let (link, _) = try await conectar(agent)
+        defer { link.stop() }
+        let voc = Vocabulario(link: link)
+        #expect(await esperar { voc.aprendido != nil })
+        await voc.deshacer()
+        await voc.cargar()
+        await voc.borrar(reglaDe(2, "mina", "main"))
+        #expect(voc.deshechaSeq == 1 && voc.palabras == [main] && voc.reglas.count == 1 && voc.aviso != nil)
+
+        let antes = voc.cuenta
+        voc.olvidarCuenta()
+        #expect(voc.palabras.isEmpty && voc.reglas.isEmpty && voc.aviso == nil && voc.estado == .sinPedir)
+        #expect(voc.deshechaSeq == nil && voc.errorDeshacer == nil)
+        #expect(voc.cuenta != antes, "the view starts over")
+        // The view no longer holds the notice: neither does the copy kept for «Deshecho».
+        link.alCambiar(vista(id: nil))
+        link.stop()
+        #expect(await esperar { !voc.vivo })
+        link.olvidarCuenta()
+        #expect(voc.aprendido == nil)
+    }
+
+    /// The answer to a read, an add or an undo asked by the person before never lands in the next
+    /// one's list, and an undo half way deletes nothing more.
+    @Test func loPedidoPorLaCuentaAnteriorNoLlegaALaSiguiente() async throws {
+        let main = palabraDe(1, "main")
+        let dos = palabraDe(2, "rebase")
+        let registro = Registro()
+        let responder = agenteVocabulario(registro, inicial: vista(aprendido: WireLearned(seq: 1, entries: [main, dos]))) { req in
+            switch req {
+            case .listVocabulary(let l): .vocabularyList(WireVocabularyList(kind: l.kind, entries: l.kind == .term ? [main] : []))
+            case .addVocabularyTerm: .vocabularyAdded(main)
+            default: .vocabularyDeleted
+            }
+        }
+        let agent = try FakeAgent(pausa: { req in
+            switch req {
+            case .listVocabulary, .addVocabularyTerm, .deleteVocabulary: .milliseconds(300)
+            default: nil
+            }
+        }, responder)
+        let (link, _) = try await conectar(agent)
+        defer { link.stop() }
+        let voc = Vocabulario(link: link)
+        #expect(await esperar { voc.aprendido != nil })
+
+        async let leida: Void = voc.cargar()
+        #expect(await esperar { voc.estado == .cargando })
+        voc.olvidarCuenta()
+        await leida
+        #expect(voc.palabras.isEmpty && voc.estado == .sinPedir)
+
+        async let anadida = voc.anadirPalabra("main")
+        #expect(await esperar { voc.anadiendo })
+        voc.olvidarCuenta()
+        _ = await anadida
+        #expect(voc.palabras.isEmpty)
+
+        async let deshecho: Void = voc.deshacer()
+        #expect(await esperar { voc.deshaciendo })
+        voc.olvidarCuenta()
+        await deshecho
+        #expect(voc.deshechaSeq == nil && voc.errorDeshacer == nil)
+        #expect(borrados(registro).count <= 1)
+    }
+
     /// Without an agent the list says so, in its own words, and never stays «cargando».
     @Test func sinAgenteLaListaDiceQueNo() async {
         let link = ConversationLink(socketPath: NSTemporaryDirectory() + "fogar-t-sin-agente/a.sock", verificacion: .rutaYUsuario)

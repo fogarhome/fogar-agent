@@ -69,6 +69,7 @@ use crate::{
     config::Config,
     conversation::{self, Chat, Effect, HISTORY_LIMIT},
     dictation::{self, Ending, Finish, Outcome},
+    groups,
     link::{Api, HttpClass, Inbound, classify_http},
     listen,
     playback::PlaybackGate,
@@ -249,6 +250,9 @@ pub(crate) enum Command {
     },
     /// The person's vocabulary (list, add, delete); answered after the gateway did.
     Vocabulary(vocabulary::Request, oneshot::Sender<vocabulary::Answer>),
+    /// A conversation group request (create, move, rename, delete); answered after the gateway
+    /// did.
+    Groups(groups::Request, oneshot::Sender<groups::Answer>),
 }
 
 /// Redacting `Debug`: the text is the user's.
@@ -293,6 +297,7 @@ impl std::fmt::Debug for Command {
                 )
             }
             Command::Vocabulary(r, _) => write!(f, "Vocabulary({r:?})"),
+            Command::Groups(r, _) => write!(f, "Groups({r:?})"),
         }
     }
 }
@@ -313,6 +318,8 @@ pub(crate) struct Engine<C, H, L> {
     pub(crate) chat: watch::Sender<Chat>,
     /// The list as the UI draws it (its own watch: a token never wakes a list subscriber).
     pub(crate) list: watch::Sender<Vec<ConversationSummary>>,
+    /// The group catalogue (IPC v15); `None` = this gateway has no groups, or not known yet.
+    pub(crate) groups: watch::Sender<Option<fogar_ports::ipc::GroupNames>>,
     /// This Mac is the notification device: the link opens `/events?audio=1`. Push audio is
     /// still dropped by the link (S4b); nothing here feeds the playback gate.
     pub(crate) audio: watch::Sender<Option<String>>,
@@ -369,6 +376,14 @@ enum Job {
         forget: Option<(fogar_ports::ipc::VocabularyKind, u64)>,
         reply: oneshot::Sender<vocabulary::Answer>,
     },
+    /// `GET /conversations/groups`: replaces the catalogue.
+    Groups,
+    /// A group write for the app; answered when the gateway did. `manage`: a rename or delete,
+    /// whose `403` is about the request, not the account's write scope.
+    Group {
+        manage: bool,
+        reply: oneshot::Sender<groups::Answer>,
+    },
     /// `GET /system/state`, for the watchers in `State`.
     SystemState,
     /// `GET /approvals`: replaces the tray.
@@ -390,6 +405,7 @@ impl Job {
                 | Job::Withdraw { .. }
                 | Job::UpdateMe
                 | Job::Answer { .. }
+                | Job::Group { .. }
         ) || matches!(self, Job::Vocab { shape, .. } if shape.is_write())
     }
 }
@@ -494,6 +510,8 @@ struct State {
     list_in_flight: bool,
     list_again: bool,
     list_at: Option<Mono>,
+    /// The last list asked for has not come (it failed, or there was no link to ask through).
+    list_missing: bool,
     /// One `/auth/me` at a time (`queues`); one asked meanwhile runs after it.
     me_in_flight: bool,
     me_again: bool,
@@ -560,6 +578,11 @@ struct State {
     /// A vocabulary list read is in flight: reads are not writes (outside `REST_IN_FLIGHT`), but
     /// only one runs at a time.
     vocab_read: bool,
+    /// The group catalogue read is in flight; one asked meanwhile runs once after it.
+    groups_in_flight: bool,
+    groups_again: bool,
+    /// One more catalogue read after a failed one (a quiet home may send no event for hours).
+    groups_retry: Retry,
 }
 
 fn decode<T: serde::de::DeserializeOwned>(r: &HttpReply) -> Option<T> {
@@ -636,6 +659,7 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
             list_in_flight: false,
             list_again: false,
             list_at: None,
+            list_missing: false,
             me_in_flight: false,
             me_again: false,
             agents_in_flight: false,
@@ -671,6 +695,9 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
             learned_seq: 0,
             learned_until: None,
             vocab_read: false,
+            groups_in_flight: false,
+            groups_again: false,
+            groups_retry: Retry::Unused,
         };
         self.refresh_mic(&st);
         // No IPC (or it stopped): the closed channel must not turn the branch into a hot loop.
@@ -678,7 +705,7 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
         loop {
             let retry_at = min_opt(
                 min_opt(st.me_retry.at(), st.agents_retry.at()),
-                st.appr_retry.at(),
+                min_opt(st.appr_retry.at(), st.groups_retry.at()),
             );
             let wake_at = min_opt(
                 min_opt(
@@ -1248,6 +1275,58 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
         }
         Stats::inc(&self.stats.list_refreshes);
         st.list_in_flight = self.call(st, Job::List, HttpCall::ListConversations, None);
+        st.list_missing |= !st.list_in_flight;
+    }
+
+    /// `GET /conversations/groups`; folded like the list.
+    fn refresh_groups(&self, st: &mut State) {
+        if st.groups_in_flight {
+            st.groups_again = true;
+            return;
+        }
+        st.groups_in_flight = self.call(st, Job::Groups, HttpCall::ListGroups, None);
+    }
+
+    /// A group request of the app: one REST call, answered when the gateway did. A read-only
+    /// account and an offline link are answered without a call. The names were validated at the
+    /// IPC (`Conn::groups`).
+    fn group(&self, st: &mut State, req: groups::Request, reply: oneshot::Sender<groups::Answer>) {
+        use fogar_ports::ipc::GroupFailure as F;
+        if st.write_denied {
+            let _ = reply.send(Err(F::Forbidden));
+            return;
+        }
+        let Some((call, body)) = req.call() else {
+            let _ = reply.send(Err(F::Invalid));
+            return;
+        };
+        let job = Job::Group {
+            manage: req.needs_manage(),
+            reply,
+        };
+        if let Err(Job::Group { reply, .. }) = self.try_call(st, job, call, body) {
+            let _ = reply.send(Err(F::NotReady));
+        }
+    }
+
+    /// The catalogue arrived (or did not): a 404 is a gateway without groups (hidden), anything
+    /// unreadable keeps what was known.
+    fn on_groups_read(&self, st: &mut State, reply: Option<&HttpReply>) {
+        st.groups_in_flight = false;
+        if let Some(read) = groups::read(reply) {
+            let read = read.map(fogar_ports::ipc::GroupNames);
+            self.groups.send_if_modified(|g| {
+                let changed = *g != read;
+                *g = read;
+                changed
+            });
+        } else {
+            Stats::inc(&self.stats.rest_failures);
+            st.groups_retry.failed(self.clock.now());
+        }
+        if std::mem::take(&mut st.groups_again) {
+            self.refresh_groups(st);
+        }
     }
 
     /// `/auth/me` (the write scope); one asked while one runs is folded into one more after it.
@@ -1411,6 +1490,9 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
         }
         if st.agents_retry.due(now) {
             self.refresh_agents(st);
+        }
+        if st.groups_retry.due(now) {
+            self.refresh_groups(st);
         }
         if st.stt_down_until.is_some_and(|t| t.0 <= now.0) {
             st.stt_down_until = None;
@@ -1765,6 +1847,11 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
             Command::Vocabulary(req, reply) => {
                 if !reply.is_closed() {
                     self.vocabulary(st, req, reply);
+                }
+            }
+            Command::Groups(req, reply) => {
+                if !reply.is_closed() {
+                    self.group(st, req, reply);
                 }
             }
         }
@@ -2184,12 +2271,20 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
                     st.appr_retry = Retry::Unused;
                     st.appr_unsupported = false;
                     st.list_in_flight = false;
+                    st.list_missing = false;
+                    st.groups_in_flight = false;
+                    st.groups_again = false;
+                    st.groups_retry = Retry::Unused;
                     st.me_in_flight = false;
                     st.me_again = false;
                     st.agents_in_flight = false;
                     st.agents_again = false;
                     st.me_retry = Retry::Unused;
                     st.agents_retry = Retry::Unused;
+                    if other {
+                        // Another account's (or gateway's) catalogue must not show.
+                        self.groups.send_if_modified(|g| g.take().is_some());
+                    }
                     // The «Nueva» choice stays: the create checks it against the new list.
                     // The page of a lost epoch is never answered (its call is dropped).
                     st.older_in_flight = None;
@@ -2210,7 +2305,15 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
                     if let Some(id) = open {
                         self.open(st, &id);
                     }
-                } else if st.open_step.is_none()
+                } else {
+                    // A resumed stream replays what was missed, but OpenClaw may drop a groups
+                    // change (§14): both lists are read again on every reconnect.
+                    st.list_missing = false;
+                    self.refresh_list(st);
+                }
+                self.refresh_groups(st);
+                if resumed
+                    && st.open_step.is_none()
                     && self
                         .chat
                         .borrow()
@@ -2247,6 +2350,10 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
                 st.appr_unsupported = false;
                 st.list_in_flight = false;
                 st.list_again = false;
+                st.groups_in_flight = false;
+                st.groups_again = false;
+                st.groups_retry = Retry::Unused;
+                self.groups.send_if_modified(|g| g.take().is_some());
                 st.me_in_flight = false;
                 st.me_again = false;
                 st.agents_in_flight = false;
@@ -2314,6 +2421,13 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
                     self.on_learned(st, l);
                     return;
                 }
+                if matches!(ev, Event::ConversationGroups) {
+                    // §14: no data; both lists are read again (each folded if one runs).
+                    drop(charge);
+                    self.refresh_list(st);
+                    self.refresh_groups(st);
+                    return;
+                }
                 match &ev {
                     Event::TurnStart(_) => Stats::inc(&self.stats.turns_started),
                     Event::TurnEnd(_) => Stats::inc(&self.stats.turns_completed),
@@ -2371,8 +2485,14 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
             if job.is_write() {
                 Stats::inc(&self.stats.rest_stale_writes);
             }
-            if let Job::Answer { reply, .. } = job {
-                let _ = reply.send(ApprovalOutcome::NotReady);
+            match job {
+                Job::Answer { reply, .. } => {
+                    let _ = reply.send(ApprovalOutcome::NotReady);
+                }
+                Job::Group { reply, .. } => {
+                    let _ = reply.send(Err(fogar_ports::ipc::GroupFailure::NotReady));
+                }
+                _ => {}
             }
             return;
         }
@@ -2386,15 +2506,22 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
             failure_code(class)
         };
         let ok = class == HttpClass::Ok;
+        if matches!(job, Job::Groups) {
+            self.on_groups_read(st, reply.as_ref());
+            return;
+        }
         // A vocabulary job counts its own failures below: a 404 on a delete, a 409, 422 or 429 is
         // the person's answer, not a REST failure.
-        if !ok && !matches!(job, Job::Vocab { .. }) {
+        if !ok && !matches!(job, Job::Vocab { .. } | Job::Group { .. }) {
             Stats::inc(&self.stats.rest_failures);
         }
         // A missing scope on a write is the account's (the gateway's `/me/vocabulary` writes need
         // `conversations:write`); on a vocabulary read it is not (the account may still write).
         // An approval's 403 is about that approval (high risk), not the account's write scope.
-        if class == HttpClass::MissingScope && job.is_write() && !matches!(job, Job::Answer { .. })
+        // A rename or delete asks `manage`: its 403 says nothing of the account's write scope.
+        if class == HttpClass::MissingScope
+            && job.is_write()
+            && !matches!(job, Job::Answer { .. } | Job::Group { manage: true, .. })
         {
             Stats::inc(&self.stats.writes_missing_scope);
             st.write_denied = true;
@@ -2433,6 +2560,24 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
             self.on_answer(st, &id, reply.as_ref(), answer);
             return;
         }
+        if let Job::Group { reply: answer, .. } = job {
+            let result = groups::answer(reply.as_ref());
+            if result == Err(fogar_ports::ipc::GroupFailure::NotReady) {
+                Stats::inc(&self.stats.rest_failures);
+            }
+            // Done, or refused because the lists are not what the app saw: both are read again
+            // (an event may never come: an older gateway, or a move only this account sees).
+            if !matches!(
+                result,
+                Err(fogar_ports::ipc::GroupFailure::NotReady
+                    | fogar_ports::ipc::GroupFailure::Unavailable)
+            ) {
+                self.refresh_list(st);
+                self.refresh_groups(st);
+            }
+            let _ = answer.send(result);
+            return;
+        }
         if matches!(job, Job::Approvals) {
             self.on_approvals_read(st, reply.as_ref());
             return;
@@ -2458,7 +2603,22 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
             Job::List => {
                 st.list_in_flight = false;
                 if let Some(list) = reply.as_ref().and_then(decode::<Vec<Conversation>>) {
+                    st.list_missing = false;
                     self.store(|c| ((), c.set_list(&list)));
+                } else {
+                    // An empty list reads as «there are no conversations»: asked again until it
+                    // comes, slower after the first retry (or at once if it came but cannot be
+                    // read). Offline, the next `Up` asks. Too large stays too large.
+                    let after = if st.list_missing || ok {
+                        UNKNOWN_REFRESH_EVERY
+                    } else {
+                        FETCH_RETRY_AFTER
+                    };
+                    // A refusal stays one too.
+                    st.list_missing = !too_large && (ok || class == HttpClass::Retry);
+                    if st.online && st.list_missing {
+                        st.list_at = Some(self.clock.now().saturating_add(after));
+                    }
                 }
                 if std::mem::take(&mut st.list_again) {
                     self.refresh_list(st);
@@ -2637,6 +2797,8 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
             // Handled above (`on_system_state`).
             Job::Cancel
             | Job::SystemState
+            | Job::Groups
+            | Job::Group { .. }
             | Job::Vocab { .. }
             | Job::Approvals
             | Job::Answer { .. } => {}
