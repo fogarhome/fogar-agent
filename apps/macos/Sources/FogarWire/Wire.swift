@@ -496,11 +496,19 @@ public struct WireSummary: Codable, Sendable, Equatable, Hashable {
 	}
 }
 
+public enum WireListState: String, Codable, Sendable, Equatable, Hashable {
+	case loading
+	case failed
+	case ready
+}
+
 public struct WireConversations: Codable, Sendable, Equatable, Hashable {
 	public let conversations: [WireSummary]
+	public let state: WireListState
 
-	public init(conversations: [WireSummary]) {
+	public init(conversations: [WireSummary], state: WireListState) {
 		self.conversations = conversations
+		self.state = state
 	}
 }
 

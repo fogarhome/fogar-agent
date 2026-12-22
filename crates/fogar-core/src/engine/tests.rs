@@ -15,7 +15,7 @@ use fogar_ports::{
     gateway::GatewayAddr,
     ipc::{
         APPROVAL_SUMMARY_MAX_BYTES, APPROVAL_TITLE_MAX_BYTES, ApprovalRisk, CaptureGesture,
-        MessageState, TurnOutcome, TurnSource, ViewEntry,
+        ListState, MessageState, TurnOutcome, TurnSource, ViewEntry,
     },
 };
 use fogar_proto::events::decode_event;
@@ -466,6 +466,7 @@ async fn list_marks_running_and_moves_to_top() {
         .health
         .list
         .borrow()
+        .conversations
         .iter()
         .map(|c| (c.id.clone(), c.running))
         .collect();
@@ -838,6 +839,8 @@ struct Alone {
     in_tx: mpsc::Sender<Inbound>,
     cmd_tx: mpsc::Sender<Command>,
     chat: watch::Receiver<Chat>,
+    /// The list as the app is told it.
+    list: watch::Receiver<ConversationList>,
     conv: watch::Receiver<ConversationView>,
     /// What the engine asks of the link (`/events?audio=1`).
     audio: watch::Receiver<Option<String>>,
@@ -861,7 +864,7 @@ fn alone(routes: &HttpRoutes) -> Alone {
     let (cmd_tx, cmd_rx) = mpsc::channel::<Command>(queues::ENGINE_COMMANDS);
     let (conv_tx, conv) = watch::channel(ConversationView::default());
     let (chat_tx, chat) = watch::channel(Chat::default());
-    let (list_tx, _list) = watch::channel(Vec::new());
+    let (list_tx, list) = watch::channel(ConversationList::default());
     let (audio_tx, audio) = watch::channel(None);
     let (status_tx, status) = watch::channel(EngineStatus::default());
     let (system_tx, system) = watch::channel((0, None));
@@ -901,6 +904,7 @@ fn alone(routes: &HttpRoutes) -> Alone {
         in_tx,
         cmd_tx,
         chat,
+        list,
         conv,
         audio,
         status,
@@ -1138,7 +1142,7 @@ async fn no_gateway_sequence_opens_the_microphone_or_sounds() {
         let (cmd_tx, cmd_rx) = mpsc::channel::<Command>(queues::ENGINE_COMMANDS);
         let (conv_tx, _conv) = watch::channel(ConversationView::default());
         let (chat_tx, _chat) = watch::channel(Chat::default());
-        let (list_tx, _list) = watch::channel(Vec::new());
+        let (list_tx, _list) = watch::channel(ConversationList::default());
         let engine = Engine {
             clock,
             cfg: cfg.clone(),
@@ -2074,6 +2078,84 @@ async fn a_list_lost_offline_is_asked_when_the_stream_resumes() {
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(a.chat.borrow().list.len(), 1);
     a.stop().await;
+}
+
+/// What the app is told of the list: one that failed, was refused, is too large or cannot be read
+/// is never «there are no conversations», and an empty one that did come is.
+#[tokio::test(start_paused = true)]
+async fn the_app_can_tell_no_conversations_from_no_list() {
+    let shown = |r: &Rig| {
+        let l = r.health.list.borrow();
+        (l.state, l.conversations.len())
+    };
+    for (status, body) in [
+        (503, Vec::new()),
+        (403, br#"{"detail":"forbidden"}"#.to_vec()),
+        (200, too_big()),
+        (200, b"{".to_vec()),
+    ] {
+        let mut r = rig_with(|_, routes| routes.set("GET", "/conversations", status, body));
+        assert_eq!(shown(&r), (ListState::Loading, 0));
+        r.ready().await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(shown(&r), (ListState::Failed, 0), "{status}");
+        r.stop().await;
+    }
+
+    let mut r = rig_with(|_, routes| routes.set("GET", "/conversations", 200, "[]"));
+    r.ready().await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(shown(&r), (ListState::Ready, 0), "really none");
+    r.stop().await;
+
+    // The retry that brings an empty list says so, though no conversation changed.
+    let mut r = rig_with(|_, routes| routes.set("GET", "/conversations", 503, ""));
+    r.ready().await;
+    r.routes.set("GET", "/conversations", 200, "[]");
+    tokio::time::sleep(FETCH_RETRY_AFTER * 2).await;
+    assert_eq!(shown(&r), (ListState::Ready, 0));
+    r.stop().await;
+}
+
+/// A list asked for before a conversation was started here does not have it: another one is read,
+/// so the app never says there are none beside the one just started.
+#[tokio::test(start_paused = true)]
+async fn a_list_older_than_a_create_is_read_again() {
+    let mut r = rig_with(|_, routes| {
+        let late = Duration::from_secs(5);
+        routes.set_delayed("GET", "/conversations", 200, "[]", late);
+    });
+    r.ready().await;
+    assert_eq!(r.send("hola").await, Some(Ok(())));
+    eventually("created", || r.health.chat().list.len() == 1).await;
+    let id = r.health.chat().list[0].id.clone();
+    let listed = format!(r#"[{{"id":"{id}","agent":"main","created_at":"2026-12-22T10:00:00Z"}}]"#);
+    r.routes.set("GET", "/conversations", 200, listed);
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    let list = r.health.list.borrow().clone();
+    assert_eq!(
+        (list.state, list.conversations.len()),
+        (ListState::Ready, 1)
+    );
+    r.stop().await;
+}
+
+/// Signed out, the list is unknown again, also when there was nothing in it.
+#[tokio::test(start_paused = true)]
+async fn signing_out_makes_the_list_unknown_again() {
+    for status in [200, 503] {
+        let routes = HttpRoutes::fogar();
+        EventsHub::new().install(&routes);
+        routes.set("GET", "/conversations", status, "[]");
+        let a = alone(&routes);
+        a.in_tx.send(fresh_up()).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_ne!(a.list.borrow().state, ListState::Loading);
+        a.in_tx.send(Inbound::SignedOut).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(a.list.borrow().state, ListState::Loading);
+        a.stop().await;
+    }
 }
 
 /// Sito: signing out forgets what is shown, never the person's conversations: signed in again
@@ -3536,9 +3618,12 @@ impl Rig {
         self.health.groups.borrow().clone().map(|g| g.0)
     }
     fn group_in_list(&self, id: &str) -> Option<String> {
-        let mut l = Vec::new();
+        let mut l = ConversationList::default();
         self.health.chat().render_list(&mut l);
-        l.into_iter().find(|c| c.id == id).and_then(|c| c.group)
+        l.conversations
+            .into_iter()
+            .find(|c| c.id == id)
+            .and_then(|c| c.group)
     }
 }
 

@@ -285,7 +285,10 @@ private struct YaConSesion: View {
             HStack(spacing: 12) {
                 Button("Ver el estado") { nav.seccion = .estado }
                     .buttonStyle(Pildora(variante: .principal))
-                Button("Ir a Ajustes") { nav.seccion = .ajustes }
+                Button("Ir a Ajustes") {
+                    nav.verCuenta = true
+                    nav.seccion = .ajustes
+                }
                     .buttonStyle(Pildora())
             }
         }

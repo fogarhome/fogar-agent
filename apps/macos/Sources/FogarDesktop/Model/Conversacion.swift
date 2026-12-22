@@ -20,6 +20,15 @@ enum EstadoMicro: Equatable {
     case desconocido
 }
 
+/// What the conversation list says besides its rows. One sentence each in `Textos`.
+enum AvisoLista: Equatable {
+    case ninguna
+    case cargando
+    case fallida
+    case sinAgente
+    case sinGateway
+}
+
 /// The take as this app drives it. The agent's `activity` is the truth about the microphone; this
 /// only remembers what the person asked for.
 enum Toma: Equatable {
@@ -157,6 +166,19 @@ final class Conversacion {
             case .message(let m): m.state == .pending
             }
         }
+    }
+
+    func avisoLista(listo: Bool) -> AvisoLista? {
+        Self.avisoLista(vivo: vivo, listo: listo, estado: link.estadoLista, vacia: lista.isEmpty)
+    }
+
+    /// `listo`: the agent's status says the link to the gateway is ready (without it the list
+    /// cannot come, and «loading» would never end).
+    static func avisoLista(vivo: Bool, listo: Bool, estado: WireListState, vacia: Bool) -> AvisoLista? {
+        guard vivo else { return vacia ? .sinAgente : nil }
+        if estado == .ready { return vacia ? .ninguna : nil }
+        guard listo else { return vacia ? .sinGateway : nil }
+        return estado == .failed ? .fallida : .cargando
     }
 
     func estadoMicro(listo: Bool) -> EstadoMicro {

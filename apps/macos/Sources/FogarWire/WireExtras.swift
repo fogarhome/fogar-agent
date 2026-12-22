@@ -13,8 +13,8 @@ import Foundation
 /// (`WireConversation.learned`); 13 = the turn steps (`WireTurn.steps`, `step_io`),
 /// 14 = the core of 11: `capture_level` is pushed during every take, `dictated` ends a system one;
 /// 15 = the conversation groups (`WireSummary.group`, `conversation_groups`, `create_group`,
-/// `move_to_group`, `rename_group`, `delete_group`).
-/// 17 = a GitHub link's state (`ask_github_state`, `github_state`); 16 is left to #115.
+/// `move_to_group`, `rename_group`, `delete_group`); 16 = whether the list came
+/// (`WireConversations.state`); 17 = a GitHub link's state (`ask_github_state`, `github_state`).
 public let ipcVersion: UInt32 = 17
 
 public enum WireCodec {

@@ -4,8 +4,8 @@ fogar-agent — progress log (honest status; update at the end of every agent se
 ------------------------------------------------------------------------------------------
 The agent asks the gateway's `/links/preview` (built from validated parts, never a forwarded URL)
 and answers the app's `ask_github_state`; the app colours a finished reply's PR badges as GitHub
-does and says the state in words. v16 is taken by the open #115 (list loading state): whichever
-merges second keeps its number above the other's. Gates and tests: see the PR.
+does and says the state in words. v16 is #115's list loading state, merged into this branch
+before it lands. Gates and tests: see the PR.
 
 2026-12-21  Vocabulary A1 moves to IPC v12 (merge of main with S10's v11, branch chore/merge-main-a1)
 ------------------------------------------------------------------------------------------
@@ -692,3 +692,12 @@ ws:// LAN + wss:// rustls, macOS UDS IPC with peer check, SwiftUI menu-bar app i
   event and after each write; one retry after a failed read; 404 = old gateway, hidden.
 - App: sections, create, move in/out; rename/delete for admins; nothing for read-only accounts.
 - Verified / NOT verified: see features.json conversation-groups-mac.
+
+## 2026-12-22 · «No conversations» is no longer said of a list that did not come (IPC v16)
+- `Conversations` carries `ConversationList{conversations, state}`: loading | failed | ready. Core:
+  any read that gives no list (failed, 403, over the cap, unreadable) is `failed`, unless one with
+  conversations came before; a fresh link or a sign-out is `loading`. Retries stay as they were.
+- Core: a list in flight when a conversation is created is read again (an older, empty one would
+  take the new conversation out).
+- App: the list says loading, could not load, no gateway or none. v15 is the groups' (PR #111).
+- Verified / NOT verified: see features.json conversation-list-state.
