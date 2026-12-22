@@ -82,6 +82,9 @@ enum Medida {
     static let pulsar = 0.12
     static let rapido = 0.16
     static let base = 0.24
+    /// The chat's widest reply line and person's bubble (DESIGN.md, Thread rhythm and measure).
+    static let prosa: CGFloat = 880
+    static let burbuja: CGFloat = 680
     /// A disabled control: dimmed, its shape kept.
     static let apagado = 0.42
 }
