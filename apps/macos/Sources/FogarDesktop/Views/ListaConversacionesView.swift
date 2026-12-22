@@ -1,8 +1,8 @@
 import FogarWire
 import SwiftUI
 
-/// The conversations, newest first, as the agent pushes them: «Nueva» on top, the open one on piedra
-/// alta (like the sidebar's sections), and «en marcha» on any where Fogar is answering now, on this
+/// The conversations, newest first, as the agent pushes them: «Nueva» on top, a native list (its
+/// selection, arrows, focus and VoiceOver are the system's, in the app's accent), and «en marcha» on any where Fogar is answering now, on this
 /// Mac or another device (it also moves to the top). With groups (IPC v15, OpenClaw's), one
 /// section per group; «Mover a grupo» in each row's menu; renaming and deleting a group, in its
 /// header's menu, only for an administrator (the gateway's `manage`). Nothing is kept by the app.
@@ -14,6 +14,9 @@ struct ListaConversaciones: View {
     @State private var nombre = ""
     @State private var borrando: String?
     @State private var error: String?
+    /// The conversation asked to open: selected until the agent shows it (or says no), so the
+    /// selection does not jump back while it answers.
+    @State private var pidiendo: String?
 
     /// Renaming and deleting rewrite everyone's conversations: administrators only.
     private var admin: Bool { agente.state.status?.account?.admin == true }
@@ -27,7 +30,7 @@ struct ListaConversaciones: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 6) {
                 // The title never wraps nor gives way: «Nueva» is an icon (named for VoiceOver and
-                // in its tooltip), so both fit the list's fixed width (260).
+                // in its tooltip), so they all fit the list's fixed width (280).
                 Text("Conversaciones").font(Tipo.etiqueta).suave()
                     .lineLimit(1)
                     .fixedSize()
@@ -75,35 +78,29 @@ struct ListaConversaciones: View {
                     .help("Crear un grupo de conversaciones")
                 }
             }
-            .padding(.horizontal, 6)
-            ScrollView {
-                LazyVStack(spacing: 2) {
-                    if conv.lista.isEmpty {
-                        Text(conv.vivo ? "Aún no hay conversaciones. Escribe y empieza una." : "Sin conexión con el agente.")
-                            .meta()
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.horizontal, 10)
-                            .padding(.top, 6)
-                    }
-                    let secciones = Conversacion.secciones(conv.lista, catalogo: conv.grupos)
-                    ForEach(secciones) { seccion in
-                        // One unnamed section is the list as it was: no header.
-                        if secciones.count > 1 || seccion.grupo != nil {
-                            encabezado(seccion.grupo)
-                        }
-                        ForEach(seccion.conversaciones, id: \.id) { c in
-                            FilaConversacion(conversacion: c, abierta: c.id == abierta,
-                                             primerMensaje: c.id == abierta ? conv.primerMensaje : nil) { conv.abrirAhora(c.id) }
-                                .disabled(!conv.vivo)
-                                .contextMenu { menuMover(c) }
-                        }
+            .padding(.horizontal, 14)
+            List(selection: seleccion) {
+                if conv.lista.isEmpty {
+                    Text(conv.vivo ? "Aún no hay conversaciones. Escribe y empieza una." : "Sin conexión con el agente.")
+                        .meta()
+                        .selectionDisabled()
+                }
+                let secciones = Conversacion.secciones(conv.lista, catalogo: conv.grupos)
+                ForEach(secciones) { seccion in
+                    // One unnamed section is the list as it was: no header.
+                    if secciones.count > 1 || seccion.grupo != nil {
+                        Section { filas(seccion.conversaciones, abierta: abierta) } header: { encabezado(seccion.grupo) }
+                    } else {
+                        filas(seccion.conversaciones, abierta: abierta)
                     }
                 }
-                .animation(.easeOut(duration: Medida.base), value: conv.lista.map(\.id))
             }
-            .scrollIndicators(.automatic)
+            .listStyle(.sidebar)
+            .scrollContentBackground(.hidden)
+            .animation(.easeOut(duration: Medida.base), value: conv.lista.map(\.id))
+            .onChange(of: abierta) { pidiendo = nil }
+            .onChange(of: conv.aviso) { pidiendo = nil }
         }
-        .padding(.horizontal, 12)
         .padding(.top, 20)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Conversaciones")
@@ -132,15 +129,37 @@ struct ListaConversaciones: View {
         }
     }
 
+    /// The selection is what is open (or being opened); choosing a row asks the agent to open it.
+    private var seleccion: Binding<String?> {
+        Binding(get: { pidiendo ?? conv.vista?.id }, set: { nueva in
+            guard let id = Self.aAbrir(nueva, abierta: conv.vista?.id, vivo: conv.vivo) else { return }
+            pidiendo = id
+            conv.abrirAhora(id)
+        })
+    }
+
+    /// What a new selection opens: nothing for a click on empty space, the open one, or offline.
+    static func aAbrir(_ nueva: String?, abierta: String?, vivo: Bool) -> String? {
+        guard vivo, let nueva, nueva != abierta else { return nil }
+        return nueva
+    }
+
+    @ViewBuilder
+    private func filas(_ conversaciones: [WireSummary], abierta: String?) -> some View {
+        ForEach(conversaciones, id: \.id) { c in
+            FilaConversacion(conversacion: c, primerMensaje: c.id == abierta ? conv.primerMensaje : nil)
+                .tag(c.id)
+                .selectionDisabled(!conv.vivo)
+                .contextMenu { menuMover(c) }
+        }
+    }
+
     /// A group's name over its conversations (or «Sin grupo»); its menu renames and deletes it.
     @ViewBuilder
     private func encabezado(_ grupo: String?) -> some View {
         let texto = Text(grupo ?? Textos.sinGrupo).font(Tipo.etiqueta).suave()
             .lineLimit(1)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 10)
-            .padding(.top, 12)
-            .padding(.bottom, 2)
             .help(grupo ?? Textos.sinGrupo)
             .accessibilityAddTraits(.isHeader)
         if let grupo, admin {
@@ -231,44 +250,32 @@ private enum DialogoGrupo: Equatable {
     }
 }
 
+/// A row: the title, and under it «en marcha» or «De toda la casa». Hierarchical colours, so the
+/// system's selection (accent fill, white text) restyles them.
 private struct FilaConversacion: View {
     let conversacion: WireSummary
-    let abierta: Bool
     /// Names it while the gateway has no title (the open one only).
     let primerMensaje: String?
-    let elegir: () -> Void
-    @State private var hover = false
 
     var body: some View {
         let titulo = Textos.tituloConversacion(conversacion, primerMensaje: primerMensaje)
-        Button(action: elegir) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(titulo)
-                    .font(Tipo.texto(14, peso: 550))
-                    .lineLimit(1)
-                    .foregroundStyle(abierta || hover ? Color.hueso : Color.huesoSuave)
-                if conversacion.running {
-                    HStack(spacing: 6) {
-                        Brasa(tam: 6)
-                        Text("en marcha").meta()
-                    }
-                } else if !conversacion.private {
-                    Text("De toda la casa").meta()
+        VStack(alignment: .leading, spacing: 3) {
+            Text(titulo)
+                .font(Tipo.texto(14, peso: 550))
+                .lineLimit(1)
+                .foregroundStyle(.primary)
+            if conversacion.running {
+                HStack(spacing: 6) {
+                    Brasa(tam: 6)
+                    Text("en marcha").font(Tipo.meta).foregroundStyle(.secondary)
                 }
+            } else if !conversacion.private {
+                Text("De toda la casa").font(Tipo.meta).foregroundStyle(.secondary)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 8)
-            .background {
-                RoundedRectangle(cornerRadius: 10)
-                    .fill(abierta ? Color.piedraAlta : hover ? Color.velo.opacity(0.5) : .clear)
-            }
-            .contentShape(RoundedRectangle(cornerRadius: 10))
         }
-        .buttonStyle(.plain)
-        .onHover { hover = $0 }
-        .animation(.easeOut(duration: Medida.rapido), value: hover)
+        .padding(.vertical, 4)
+        .help(titulo)
+        .accessibilityElement(children: .combine)
         .accessibilityLabel(titulo + (conversacion.running ? ", en marcha" : ""))
-        .accessibilityAddTraits(abierta ? .isSelected : [])
     }
 }

@@ -47,6 +47,9 @@ if [ "$config" = debug ]; then
     "$app/Contents/Info.plist"
 fi
 cp Resources/Fonts/* "$app/Contents/Resources/Fonts/"
+# The accent colour (Info.plist NSAccentColorName) lives in an asset catalog: actool, from Xcode.
+xcrun actool Resources/Assets.xcassets --compile "$app/Contents/Resources" --platform macosx \
+  --minimum-deployment-target 14.0 --output-format human-readable-text --errors >/dev/null
 
 # The agent (release only). Its Info.plist (identifier, microphone purpose string) is linked into
 # the binary's __TEXT,__info_plist section: a bare executable has no bundle of its own. The linker
