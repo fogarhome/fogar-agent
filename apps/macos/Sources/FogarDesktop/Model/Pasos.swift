@@ -29,11 +29,11 @@ enum Pasos {
         let largo = reply.utf16.count
         // Stable by position: steps keep their start order within one place.
         let grupos = Dictionary(grouping: pasos) { min(Int($0.at), largo) }
-        let vallas = Self.vallas(reply)
+        let enteros = Self.enteros(reply)
         var salida: [PiezaTurno] = []
         var desde = reply.startIndex
         for at in grupos.keys.sorted() {
-            let hasta = max(corte(reply, at, vallas: vallas), desde)
+            let hasta = max(corte(reply, at, enteros: enteros), desde)
             if let t = texto(reply[desde..<hasta]) { salida.append(t) }
             desde = hasta
             // Steps that land on the same cut go in one group.
@@ -47,20 +47,14 @@ enum Pasos {
         return salida
     }
 
-    /// The ``` fenced blocks: from the opening line to the end of the closing one (or the end).
-    private static func vallas(_ s: String) -> [Range<String.Index>] {
-        var bloques: [Range<String.Index>] = []
-        var abierta: String.Index?
-        var i = s.startIndex
-        while i < s.endIndex {
-            let fin = finDeLinea(s, i)
-            if s[i..<fin].drop(while: { $0 == " " }).hasPrefix("```") {
-                if let a = abierta { bloques.append(a..<fin); abierta = nil } else { abierta = i }
+    /// The blocks that only read whole: code, tables and quotes. A list goes on after a step.
+    private static func enteros(_ s: String) -> [Range<String.Index>] {
+        BloquesMarkdown.tramos(s).compactMap { t in
+            switch t.bloque {
+            case .codigo, .tabla, .cita: t.rango
+            case .parrafo, .titulo, .lista, .regla: nil
             }
-            i = fin
         }
-        if let a = abierta { bloques.append(a..<s.endIndex) }
-        return bloques
     }
 
     private static func finDeLinea(_ s: String, _ i: String.Index) -> String.Index {
@@ -68,13 +62,13 @@ enum Pasos {
     }
 
     /// Where a step at `utf16` cuts the reply: never inside a character, a line (a link, a
-    /// bold run) or a ``` fence, so each piece reads as Markdown on its own: on to the end of its
-    /// line, and past the fence's closing line when it falls inside one.
-    private static func corte(_ s: String, _ utf16: Int, vallas: [Range<String.Index>]) -> String.Index {
+    /// bold run) or a block of `enteros`, so each piece reads as Markdown on its own: on to the end
+    /// of its line, and past the block when it falls inside one.
+    private static func corte(_ s: String, _ utf16: Int, enteros: [Range<String.Index>]) -> String.Index {
         var i = s.utf16.index(s.startIndex, offsetBy: utf16)
         while i > s.startIndex, i.samePosition(in: s) == nil { i = s.utf16.index(before: i) }
         if i > s.startIndex, s[s.index(before: i)] != "\n" { i = finDeLinea(s, i) }
-        if let v = vallas.first(where: { $0.lowerBound < i && i < $0.upperBound }) { i = v.upperBound }
+        if let v = enteros.first(where: { $0.lowerBound < i && i < $0.upperBound }) { i = v.upperBound }
         return i
     }
 

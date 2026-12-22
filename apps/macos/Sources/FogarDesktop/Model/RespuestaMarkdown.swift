@@ -1,60 +1,61 @@
 import Foundation
 
-/// A reply's Markdown as the conversation shows it, with no dependency: Foundation's parser for the
-/// inline marks (bold, italic, code, links), line by line so line breaks stay; headings in bold,
-/// list items with «•» and fenced code in monospace, so a reply reads well without a Markdown
-/// engine. Never breaks the view: a line that does not parse stays plain text. Only http(s) links
-/// stay links (anything else keeps its text and loses the link).
+/// The inline marks of a reply's Markdown (its blocks are `BloquesMarkdown`'s), with no dependency:
+/// Foundation's parser for bold, italic, code and links, line by line so line breaks stay. Never
+/// breaks the view: a line that does not parse stays plain text. Only http(s) links stay links
+/// (anything else keeps its text and loses the link).
 ///
 /// Links as the gateway's dashboard shows them (`web/src/components/MarkdownTexto.ts`): a link with
 /// its own words gets its host after it, so where it leads shows; with `tarjetas` (a finished reply:
 /// mid-stream a URL may be cut), a GitHub PR, issue or repo becomes a badge, `repo#n`, read from the
 /// URL alone, with no request. The view draws both from the `Pieza` attribute.
 enum RespuestaMarkdown {
-    /// The last replies read, so a render asking two or three times (text, VoiceOver, the listen
-    /// hint, the announcement) parses once per token. Bounded: emptied when full.
+    /// The last lines read: a reply is drawn again with every token, and only its last line is new.
+    /// Bounded: emptied when full.
     private static var leidas: [String: AttributedString] = [:]
-    static let leidasMax = 32
+    static let leidasMax = 1024
 
     static func texto(_ s: String, tarjetas: Bool = false) -> AttributedString {
+        var salida = AttributedString()
+        for (n, l) in s.split(separator: "\n", omittingEmptySubsequences: false).enumerated() {
+            if n > 0 { salida += AttributedString("\n") }
+            salida += linea(String(l), tarjetas: tarjetas)
+        }
+        return salida
+    }
+
+    private static func linea(_ s: String, tarjetas: Bool) -> AttributedString {
+        guard s.utf8.count <= BloquesMarkdown.lineaMax else { return AttributedString(s) }
         let clave = (tarjetas ? "1" : "0") + s
         if let a = leidas[clave] { return a }
-        let a = leer(s, tarjetas: tarjetas)
+        let a = enLinea(s, tarjetas: tarjetas)
         if leidas.count >= leidasMax { leidas.removeAll(keepingCapacity: true) }
         leidas[clave] = a
         return a
     }
 
-    private static func leer(_ s: String, tarjetas: Bool) -> AttributedString {
-        var lineas: [AttributedString] = []
-        var enCodigo = false
-        for linea in s.split(separator: "\n", omittingEmptySubsequences: false) {
-            if linea.drop(while: { $0 == " " }).hasPrefix("```") {
-                enCodigo.toggle() // the fence itself is not shown
-                continue
+    /// The reply as plain text (VoiceOver, announcements): what the person sees, without the marks.
+    static func plano(_ s: String) -> String { plano(BloquesMarkdown.leer(s)) }
+
+    private static func plano(_ bloques: [Bloque]) -> String {
+        bloques.compactMap { b in
+            switch b {
+            case .parrafo(let t), .titulo(_, let t): String(texto(t).characters)
+            case .lista(let items): items.map { "\($0.marca) \(String(texto($0.texto).characters))" }.joined(separator: "\n")
+            case .cita(let dentro): plano(dentro)
+            case .codigo(_, let c): c
+            case let .tabla(cabecera, _, filas): filas.map { fila($0, cabecera) }.joined(separator: "\n")
+            case .regla: nil
             }
-            if enCodigo {
-                var c = AttributedString(String(linea))
-                c.inlinePresentationIntent = .code
-                lineas.append(c)
-            } else if let titulo = encabezado(linea) {
-                lineas.append(negrita(enLinea(String(titulo), tarjetas: tarjetas)))
-            } else if let v = vineta(linea) {
-                lineas.append(AttributedString(v.sangria + "• ") + enLinea(String(v.resto), tarjetas: tarjetas))
-            } else {
-                lineas.append(enLinea(String(linea), tarjetas: tarjetas))
-            }
-        }
-        var salida = AttributedString()
-        for (n, l) in lineas.enumerated() {
-            if n > 0 { salida += AttributedString("\n") }
-            salida += l
-        }
-        return salida
+        }.joined(separator: "\n")
     }
 
-    /// The reply as plain text (VoiceOver, announcements): what the person sees, without the marks.
-    static func plano(_ s: String) -> String { String(texto(s).characters) }
+    /// A table's row, said: «PR: #1, Estado: abierta».
+    static func fila(_ celdas: [String], _ cabecera: [String]) -> String {
+        zip(cabecera, celdas).filter { !$1.isEmpty }.map { c, v in
+            [c, v].filter { !$0.isEmpty }.map { hablado(texto($0)) }.joined(separator: ": ")
+        }.joined(separator: ", ")
+    }
 
     /// What VoiceOver reads: the text, with each badge said as what it is («PR fogar-gateway#527»).
     static func hablado(_ a: AttributedString) -> String {
@@ -136,33 +137,18 @@ enum RespuestaMarkdown {
 
     static func esWeb(_ url: URL) -> Bool {
         guard let s = url.scheme?.lowercased() else { return false }
-        return s == "http" || s == "https"
+        // `https://banco.example@otra.example` reads like another place.
+        return (s == "http" || s == "https") && url.user == nil
     }
 
-    /// `# Título` … `###### Título` (up to three spaces before): the title.
-    static func encabezado(_ l: Substring) -> Substring? {
+    /// `# Título` … `###### Título` (up to three spaces before).
+    nonisolated static func encabezado(_ l: Substring) -> (nivel: Int, texto: Substring)? {
         let sangria = l.prefix(while: { $0 == " " })
         guard sangria.count <= 3 else { return nil }
         let resto = l.dropFirst(sangria.count)
         let marcas = resto.prefix(while: { $0 == "#" })
         guard (1...6).contains(marcas.count), resto.dropFirst(marcas.count).first == " " else { return nil }
-        return resto.dropFirst(marcas.count).drop(while: { $0 == " " })
-    }
-
-    /// `- uno`, `* uno`, `+ uno` (any indentation, kept): the indentation and the item.
-    static func vineta(_ l: Substring) -> (sangria: String, resto: Substring)? {
-        let sangria = l.prefix(while: { $0 == " " || $0 == "\t" })
-        let resto = l.dropFirst(sangria.count)
-        guard let c = resto.first, c == "-" || c == "*" || c == "+", resto.dropFirst().first == " " else { return nil }
-        return (String(sangria), resto.dropFirst(2))
-    }
-
-    static func negrita(_ a: AttributedString) -> AttributedString {
-        var b = a
-        for r in a.runs {
-            b[r.range].inlinePresentationIntent = (r.inlinePresentationIntent ?? []).union(.stronglyEmphasized)
-        }
-        return b
+        return (marcas.count, resto.dropFirst(marcas.count).drop(while: { $0 == " " }))
     }
 }
 

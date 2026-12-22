@@ -419,23 +419,25 @@ private struct TurnoVista: View {
                     // GitHub badges once the reply is finished (mid-stream a URL may be cut): they
                     // fade in where the link was.
                     let terminado = turno.outcome != nil
-                    let md = RespuestaMarkdown.texto(reply, tarjetas: terminado)
-                    RespuestaTexto(md: md)
-                        .font(Tipo.texto(16))
+                    RespuestaBloques(bloques: BloquesMarkdown.leer(reply), tarjetas: terminado)
                         .foregroundStyle(Color.hueso)
-                        .lineSpacing(6)
-                        .textSelection(.enabled)
                         // Grows with the window up to ~105 characters a line: past that, the eye
                         // loses the next line (WCAG 1.4.8 AAA asks for 80; Sito prefers less margin).
                         .frame(maxWidth: Medida.prosa, alignment: .leading)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .contentTransition(.opacity)
                         .animation(.easeOut(duration: Medida.base), value: terminado)
-                        .accessibilityLabel("Fogar: \(RespuestaMarkdown.hablado(md))")
+                        .accessibilityElement(children: .contain)
+                        .accessibilityLabel("Fogar")
                     }
                 }
-                if escuchar {
-                    BotonEscuchar(turno: turno, estado: escucha)
+                if turno.outcome != nil, !turno.reply.isEmpty {
+                    HStack(alignment: .top, spacing: 8) {
+                        if escuchar { BotonEscuchar(turno: turno, estado: escucha) }
+                        // As it was written: a list or a table stays one where it is pasted.
+                        BotonCopiar(texto: turno.reply, que: "la respuesta")
+                            .padding(.leading, escuchar ? 0 : -8)
+                    }
                 }
                 if turno.outcome == nil, let p = turno.progress {
                     HStack(spacing: 10) {
@@ -458,67 +460,6 @@ private struct TurnoVista: View {
                     .accessibilityElement(children: .combine)
                 }
             }
-        }
-    }
-}
-
-/// A reply's text with its pieces drawn: a link's host quiet after it, a GitHub badge as its glyph
-/// and `repo#n` in the link's place. Still one `Text`, so it wraps, selects and reads as prose.
-private struct RespuestaTexto: View {
-    let md: AttributedString
-    @Environment(Conversacion.self) private var conv
-
-    /// The GitHub links of a reply, to ask for their state.
-    static func refs(_ md: AttributedString) -> [RefGithub] {
-        md.runs[Pieza.self].compactMap { p, _ in if case .github(let g)? = p { g } else { nil } }
-    }
-
-    var body: some View {
-        let estados = conv.github.estados
-        return md.runs[Pieza.self].reduce(Text("")) { t, par in
-            let (pieza, r) = par
-            let trozo = AttributedString(md[r])
-            switch pieza {
-            case nil:
-                return Text("\(t)\(Text(Self.conEnlace(trozo)))")
-            case .anfitrion:
-                return Text("\(t)\(Text(trozo).font(Tipo.texto(13)).foregroundStyle(Color.huesoTenue))")
-            case .github(let g):
-                // A link like any other (blue, underlined). A pull request's glyph takes GitHub's
-                // colour for its state once the gateway says it (Sito, 2026-12-22: an exception to
-                // the status-marks), and the state follows in words: colour is never alone.
-                // Kept on one line: no break after the glyph or at a hyphen.
-                var nombre = AttributedString(String(trozo.characters).replacingOccurrences(of: "-", with: "\u{2011}"),
-                                              attributes: trozo.runs.first?.attributes ?? AttributeContainer())
-                nombre = Self.conEnlace(nombre)
-                let estado = estados[g]
-                let glifo = Text(Image(systemName: Self.glifo(g.tipo, estado)))
-                    .foregroundStyle(estado.map(Color.github) ?? Color.enlace)
-                let insignia = Text("\(t)\(glifo)\u{202F}\(Text(nombre).fontWeight(.medium).monospacedDigit())")
-                guard let estado else { return insignia }
-                return Text("\(insignia)\(Text(" " + Textos.github(estado)).font(Tipo.texto(13)).foregroundStyle(Color.huesoTenue))")
-            }
-        }
-        // Badges exist only once the reply is finished: only whole URLs are asked about.
-        .task(id: md) { conv.github.pedir(Self.refs(md)) }
-    }
-
-    /// A link looks like one: the link colour and an underline (it is under 3:1 against the text
-    /// around it, so colour alone fails WCAG 1.4.1; AppKit draws links the same way).
-    static func conEnlace(_ a: AttributedString) -> AttributedString {
-        var a = a
-        for r in a.runs where r.link != nil {
-            a[r.range].foregroundColor = Color.enlace
-            a[r.range].underlineStyle = .single
-        }
-        return a
-    }
-
-    static func glifo(_ t: RefGithub.Tipo, _ estado: WireGithubState? = nil) -> String {
-        switch t {
-        case .pr: estado == .merged ? "arrow.triangle.merge" : "arrow.triangle.pull"
-        case .issue: "smallcircle.filled.circle"
-        case .repo: "book.closed"
         }
     }
 }

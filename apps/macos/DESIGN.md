@@ -165,6 +165,19 @@ These values are bets [Oficio]:
   less empty margin, and stop where the eye starts losing the next line.
 - **Body.** 16 pt Figtree with line spacing 6.
 
+## Replies (`Views/RespuestaBloques.swift`)
+
+A reply is read as blocks (`Model/BloquesMarkdown.swift`, like the dashboard) and never as HTML:
+
+- **Headings.** 20, 18 and 16 pt; 20 pt above and 6 below. Small on purpose: it is a chat, not a page.
+- **Lists.** Hanging indent, 22 pt a level (four at most), numbers aligned on their right edge.
+- **Quotes.** A 2 pt bar and `huesoSuave`; no box.
+- **Code and tables.** `piedra`, a `veta` border, radius 12. What is wider than the thread scrolls
+  sideways inside; the window never grows. A cell is up to 260 pt wide, then it wraps.
+- **VoiceOver.** Headings are headings, and a table is read row by row, each value after its
+  column's name.
+- **Copying.** A selection stays inside one block, so «Copiar» copies the whole reply as written.
+
 ## Ajustes (`Theme/Ajustes.swift`)
 
 - **Four parts**, their selector always in sight and the last one remembered (HIG Settings). At
