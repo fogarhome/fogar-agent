@@ -49,6 +49,10 @@ final class DictadoSistema {
     /// The way whose new shortcut is being read, and why the last one tried was refused.
     private(set) var leyendo: ModoDictado?
     private(set) var problema: String?
+    /// The latest dictations, newest first, for the menu bar. Only in memory, and never one that
+    /// started or ended in a password field.
+    private(set) var recientes: [Dicho] = []
+    struct Dicho: Identifiable, Equatable { let id = UUID(); let texto: String }
 
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private var gesto = GestoDictado()
@@ -349,6 +353,19 @@ final class DictadoSistema {
         cancelar()
     }
 
+    /// The menu bar's button: like the hands-free shortcut, which also ends it.
+    func dictarManosLibres() {
+        dejarDeLeer()
+        aplicar(gesto.on(.pulsa(.manosLibres)))
+        aplicar(gesto.on(.suelta(.manosLibres)))
+    }
+
+    /// Another account on this Mac: the last one's words are not its business.
+    func olvidarRecientes() {
+        recientes = []
+        secreto = true // Nor those still on their way; the next take says again.
+    }
+
     func aplicar(_ accion: GestoDictado.Accion?) {
         switch accion {
         case let .empieza(m): empezar(m)
@@ -446,6 +463,7 @@ final class DictadoSistema {
             let pulsaciones = Pegado.pulsaciones
             let r = entregar(texto, app, ultimo.map { $0.app == app && pulsaciones &- $0.pulsaciones <= propias } ?? false)
             guard r != .nada else { return avisar(Textos.dictadoSinCopiar, fallo: true) }
+            if !secreto, r != .oculto { recientes = Array(([Dicho(texto: texto)] + recientes).prefix(5)) }
             let enviado = r == .pegado || r == .quiza
             // The ⌘V just sent is counted too, a moment later.
             ultimo = enviado ? app.map { ($0, pulsaciones &+ 1) } : nil
