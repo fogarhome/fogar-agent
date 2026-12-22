@@ -6,12 +6,12 @@ import SwiftUI
 struct AjustesVoz: View {
     @Environment(Vocabulario.self) private var voc
     @Binding var enVocabulario: Bool
-    @Binding var borrador: BorradorVocabulario
 
     var body: some View {
         VStack(alignment: .leading, spacing: 24) {
             if enVocabulario {
-                PaginaVocabulario(borrador: $borrador)
+                // Another account: new fields, without what was half typed in them (⌘Z included).
+                PaginaVocabulario().id(voc.cuenta)
             } else {
                 DictadoBloque()
                 Grupo {

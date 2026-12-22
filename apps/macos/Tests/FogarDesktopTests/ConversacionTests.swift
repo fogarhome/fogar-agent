@@ -34,7 +34,7 @@ nonisolated func pasado(_ texto: String) -> WireEntry {
 }
 
 nonisolated func resumen(_ id: String, _ titulo: String?, enMarcha: Bool = false) -> WireSummary {
-    WireSummary(id: id, title: titulo, private: true, last_turn_at: nil, running: enMarcha)
+    WireSummary(id: id, title: titulo, private: true, last_turn_at: nil, running: enMarcha, group: nil)
 }
 
 /// «Escuchar» (v8): which replies offer it, and which one the view's `listen` names.
@@ -310,9 +310,24 @@ nonisolated func agenteConversacion(_ registro: Registro, inicial: WireConversat
         await conv.abrir("c2")
         #expect(conv.aviso == nil)
         #expect(await esperar { link.vista?.id == "c2" && link.lista.first?.running == true })
+        #expect(conv.abriendo == nil, "shown: nothing pending for the list")
         // Opening what is already open sends nothing.
         await conv.abrir("c2")
         #expect(registro.cuantos(.openConversation(WireOpen(id: "c2"))) == 1)
+    }
+
+    /// A refused open leaves nothing pending: the list goes back to what is open.
+    @Test func abrirRechazadoNoQuedaPendiente() async throws {
+        let base = agenteConversacion(Registro())
+        let agent = try FakeAgent { req in
+            if case .openConversation = req { return [.refused(WireRefused(reason: "no"))] }
+            return base(req)
+        }
+        let (link, conv) = try await conectar(agent)
+        defer { link.stop() }
+        await conv.abrir("c9")
+        #expect(conv.abriendo == nil)
+        #expect(conv.aviso != nil)
     }
 
     /// The voice level and a system take's text (v14) are pushes: neither answers a request.
@@ -1149,7 +1164,7 @@ nonisolated func agenteConversacion(_ registro: Registro, inicial: WireConversat
 /// app has it, else the day of its last turn, never «sin título».
 @Suite struct TituloSinTitulo {
     func sinTitulo(_ cuando: String?) -> WireSummary {
-        WireSummary(id: "w", title: nil, private: true, last_turn_at: cuando, running: false)
+        WireSummary(id: "w", title: nil, private: true, last_turn_at: cuando, running: false, group: nil)
     }
     let utc = TimeZone(identifier: "UTC")!
 
@@ -1297,6 +1312,98 @@ nonisolated func agenteConversacion(_ registro: Registro, inicial: WireConversat
         #expect(conv.texto == "enciende la luz")
     }
 
+    /// With the connection down, the last view, the list and the older entries are the person's
+    /// before: they go. Signed in again, the agent brings the conversations back.
+    @Test func loUltimoVistoNoSobreviveALaCuentaSinConexion() async throws {
+        let base = agenteConversacion(Registro(), inicial: vista([turno("t1"), turno("t2")]))
+        let agent = try FakeAgent { req in
+            if case .listConversations = req { base(req) + [.conversationGroups(WireConversationGroups(groups: ["Casa"]))] } else { base(req) }
+        }
+        let (link, conv) = try await conectar(agent)
+        defer { link.stop() }
+        #expect(await esperar { !link.lista.isEmpty && link.grupos == ["Casa"] })
+        link.alCambiar(vista([turno("t2")]))
+        #expect(conv.anteriores.count == 1)
+        link.stop()
+        #expect(await esperar { !conv.vivo })
+        #expect(link.vista != nil && !link.lista.isEmpty, "the same person still sees it, as stale")
+
+        conv.olvidarCuenta()
+        #expect(link.vista == nil && link.lista.isEmpty && link.grupos == nil && conv.anteriores.isEmpty)
+        link.start()
+        #expect(await esperar { link.lista == [resumen("c1", "La serie")] && link.vista != nil })
+    }
+
+    /// On a live connection the agent says what there is: the list it already sent for whoever just
+    /// signed in is not emptied by the end of the signed-out state (it would not be sent again).
+    @Test func laListaDeQuienEntraNoSeVacia() async throws {
+        let agent = try FakeAgent(agenteConversacion(Registro()))
+        let (link, conv) = try await conectar(agent)
+        defer { link.stop() }
+        #expect(await esperar { !link.lista.isEmpty })
+        conv.olvidarCuenta()
+        #expect(link.lista == [resumen("c1", "La serie")] && link.vista != nil)
+    }
+
+    /// Signed out on a live connection that ends before the agent pushes the emptied view: what is
+    /// on show goes with it.
+    @Test func loUltimoVistoSeVaSiElEnlaceCaeDespues() async throws {
+        let agent = try FakeAgent(agenteConversacion(Registro()))
+        let (link, conv) = try await conectar(agent)
+        defer { link.stop() }
+        #expect(await esperar { !link.lista.isEmpty })
+        conv.olvidarCuenta()
+        link.stop()
+        #expect(await esperar { !conv.vivo })
+        #expect(link.vista == nil && link.lista.isEmpty)
+    }
+
+    /// An «Enviar ya» refused after the account changed does not reach the box of whoever is next.
+    @Test func unReenvioTardioNoLlegaALaCajaDeOtro() async throws {
+        let registro = Registro()
+        let mio = mensaje("luego", .pending)
+        let base = agenteConversacion(registro, inicial: vista([turno("t1")], entradas: [.message(mio)]),
+                                      texto: .textRefused(WireTextRefused(reason: .notReady)))
+        let agent = try FakeAgent(pausa: { req in if case .sendText = req { .milliseconds(300) } else { nil } }) { req in
+            if case .withdraw = req { [.withdrawn] } else { base(req) }
+        }
+        let (link, conv) = try await conectar(agent)
+        defer { link.stop() }
+        #expect(await esperar { conv.puedeEnviarYa(pendiente: mio) })
+        await conv.enviarYa(pendiente: mio)
+        link.alCambiar(vista([turno("t1")]))
+        #expect(conv.reenvios.isEmpty)
+        #expect(await esperar { conv.enviando })
+        conv.olvidarCuenta()
+        #expect(await esperar { !conv.enviando })
+        #expect(enviado(registro) && conv.texto.isEmpty && conv.aviso == nil)
+    }
+
+    /// What the account before left waiting behind another side request is never sent.
+    @Test func loQueEsperabaEnLaColaNoSeEnvia() async throws {
+        let registro = Registro()
+        let base = agenteConversacion(registro)
+        let agent = try FakeAgent(pausa: { req in if case .withdraw = req { .milliseconds(300) } else { nil } }) { req in
+            guard case .withdraw = req else { return base(req) }
+            registro.anotar(req)
+            return [.withdrawn]
+        }
+        let (link, conv) = try await conectar(agent)
+        defer { link.stop() }
+        func retirar(_ id: String) -> Task<WireResponse?, Never> {
+            Task { try? await link.pedirAparte(.withdraw(WireWithdraw(message_id: id)), plazo: .seconds(5)) }
+        }
+        let primera = retirar("m1")
+        let segunda = retirar("m2")
+        try await Task.sleep(for: .milliseconds(100))
+        conv.olvidarCuenta()
+        _ = await primera.value
+        #expect(await segunda.value == nil)
+        #expect(!registro.pedidos.contains(.withdraw(WireWithdraw(message_id: "m2"))))
+        // The lane is free for the next person.
+        #expect(await retirar("m3").value == .withdrawn)
+    }
+
     func enviado(_ r: Registro) -> Bool { r.pedidos.contains { if case .sendText = $0 { true } else { false } } }
 
     /// A view read again (resync, overflow, a turn taken from history) carries its history without
@@ -1392,5 +1499,50 @@ nonisolated func agenteConversacion(_ registro: Registro, inicial: WireConversat
         try await Task.sleep(for: .milliseconds(300))
         #expect(registro.cuantos(.cancelTurn) == 1)
         #expect(!enviado(registro))
+    }
+}
+
+
+/// IPC v15: the list by OpenClaw's groups.
+@Suite struct Grupos {
+    private func c(_ id: String, _ g: String?, cuando: String? = "t") -> WireSummary {
+        WireSummary(id: id, title: id, private: true, last_turn_at: cuando, running: false, group: g)
+    }
+
+    @Test func sinGruposEsLaListaDeSiempre() {
+        let l = [c("a", nil), c("b", "Casa")]
+        #expect(Conversacion.secciones(l, catalogo: nil) == [SeccionGrupo(grupo: nil, conversaciones: l)])
+        #expect(Conversacion.secciones([], catalogo: []) == [SeccionGrupo(grupo: nil, conversaciones: [])])
+    }
+
+    @Test func ordenDelCatalogoVaciosYSueltasAlFinal() {
+        let l = [c("a", nil), c("b", "Trabajo"), c("c", "Casa"), c("d", "Nuevo"), c("e", "Casa")]
+        let s = Conversacion.secciones(l, catalogo: ["Casa", "Trabajo", "Vacío"])
+        #expect(s.map(\.grupo) == ["Casa", "Trabajo", "Vacío", "Nuevo", nil])
+        #expect(s[0].conversaciones.map(\.id) == ["c", "e"])
+        #expect(s[2].conversaciones.isEmpty)
+        #expect(s[4].conversaciones.map(\.id) == ["a"])
+        // All grouped: no «Sin grupo».
+        #expect(Conversacion.secciones([c("b", "Casa")], catalogo: ["Casa"]).map(\.grupo) == ["Casa"])
+    }
+
+    @Test func nombres() {
+        #expect(Conversacion.nombreGrupo("  Casa  ") == "Casa")
+        #expect(Conversacion.nombreGrupo("Trabajo/2026 é🔥") == "Trabajo/2026 é🔥")
+        for malo in ["", "   ", "a\u{202E}b", "a\u{200B}b", "a\nb", String(repeating: "x", count: 129)] {
+            #expect(Conversacion.nombreGrupo(malo) == nil, "\(malo.debugDescription)")
+        }
+        #expect(Conversacion.nombreGrupo(String(repeating: "é", count: 64)) != nil) // 128 bytes
+        #expect(Conversacion.nombreGrupo(String(repeating: "é", count: 65)) == nil)
+    }
+
+    @Test func soloSeMueveConMensajes() {
+        #expect(Conversacion.movible(c("a", nil)))
+        #expect(!Conversacion.movible(c("a", nil, cuando: nil)))
+    }
+
+    @Test func cadaFalloTieneSuFrase() {
+        let todos: [WireGroupFailure] = [.invalid, .notFound, .exists, .tooMany, .forbidden, .unavailable, .notReady]
+        #expect(Set(todos.map(Textos.grupo)).count == todos.count)
     }
 }

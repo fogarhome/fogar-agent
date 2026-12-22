@@ -339,6 +339,8 @@ struct OpenTake {
     stream: EventStream<AudioChunk>,
     owner: Owner,
     gesture: CaptureGesture,
+    /// The chat's take (it started with `Review`): the silence cut always applies.
+    chat: bool,
     started: Mono,
     /// Last time something new was heard (open time until the first partial).
     heard_at: Mono,
@@ -587,11 +589,15 @@ impl CaptureGate {
         }
     }
 
-    /// The gesture became known. Only changes how an open take ends: never opens one (`false`).
-    pub(crate) fn set_mode(&mut self, mode: CaptureMode) -> bool {
+    /// Only changes how an open take ends: never opens one (`false`). The silence cut of the new
+    /// mode counts from now: the pause before it was allowed.
+    pub(crate) fn set_mode(&mut self, mode: CaptureMode, now: Mono) -> bool {
         match &mut self.take {
             Take::Open(t) => {
                 t.mode = mode;
+                if !t.chat {
+                    t.heard_at = now;
+                }
                 true
             }
             _ => false,
@@ -659,7 +665,10 @@ impl CaptureGate {
             Take::Open(t) => {
                 let silence = t.heard_at.saturating_add(self.silence_cut);
                 let safety = t.started.saturating_add(self.safety_cut);
-                Some(if safety <= silence {
+                // Dictating with a held key or hands free, only the person ends it: a pause to
+                // think is not an end (Sito, 2026-12-22). The safety cut stays.
+                let pauses = !t.chat && !matches!(t.mode, CaptureMode::Auto { .. });
+                Some(if pauses || safety <= silence {
                     (safety, Cut::Safety)
                 } else {
                     (silence, Cut::Silence)
@@ -889,6 +898,7 @@ impl CaptureGate {
             stream,
             owner,
             gesture: start.gesture(),
+            chat: start.then() == CaptureThen::Review,
             started: now,
             heard_at: now,
             last_partial: String::new(),

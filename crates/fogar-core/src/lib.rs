@@ -24,6 +24,7 @@ mod capture;
 mod dictation;
 mod discovery;
 mod engine;
+mod groups;
 mod ipc;
 mod link;
 mod listen;

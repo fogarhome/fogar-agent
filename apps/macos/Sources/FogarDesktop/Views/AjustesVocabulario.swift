@@ -1,20 +1,13 @@
 import FogarWire
 import SwiftUI
 
-/// What is typed in «Mi vocabulario» and not added yet.
-struct BorradorVocabulario {
-    var palabra = ""
-    var oido = ""
-    var escrito = ""
-}
-
 /// «Mi vocabulario»: the person's words and corrections, each list with its add form as the first
-/// row. `AjustesVoz` reads them from the gateway.
+/// row. `AjustesView` reads them from the gateway.
 struct PaginaVocabulario: View {
     @Environment(Vocabulario.self) private var voc
-    @Binding var borrador: BorradorVocabulario
 
     var body: some View {
+        @Bindable var voc = voc
         VStack(alignment: .leading, spacing: 24) {
             switch voc.estado {
             case .sinPedir, .cargando:
@@ -33,10 +26,10 @@ struct PaginaVocabulario: View {
                 }
             case .listo:
                 lista(Textos.palabrasTitulo, voc.palabras, vacio: Textos.sinPalabras) {
-                    AnadirPalabraFila(texto: $borrador.palabra)
+                    AnadirPalabraFila(texto: $voc.borrador.palabra)
                 }
                 lista(Textos.reglasTitulo, voc.reglas, vacio: Textos.sinReglas) {
-                    AnadirCorreccionFila(oido: $borrador.oido, escrito: $borrador.escrito)
+                    AnadirCorreccionFila(oido: $voc.borrador.oido, escrito: $voc.borrador.escrito)
                 }
             }
         }
@@ -178,10 +171,11 @@ private struct AnadirPalabraFila: View {
     }
 
     private func anadir() {
-        let enviado = texto
+        let (enviado, cuenta) = (texto, voc.cuenta)
         Task {
             error = await voc.anadirPalabra(enviado)
-            guard error == nil else { return }
+            // Another account meanwhile: nothing to tell it, nor to clear in its fields.
+            guard error == nil, voc.cuenta == cuenta else { return }
             anunciar(enviado)
             // Not what was typed while the gateway answered.
             if texto == enviado { texto = "" }
@@ -210,10 +204,11 @@ private struct AnadirCorreccionFila: View {
     }
 
     private func anadir() {
-        let (de, a) = (oido, escrito)
+        let (de, a, cuenta) = (oido, escrito, voc.cuenta)
         Task {
             error = await voc.anadirRegla(oido: de, escrito: a)
-            guard error == nil else { return }
+            // Another account meanwhile: nothing to tell it, nor to clear in its fields.
+            guard error == nil, voc.cuenta == cuenta else { return }
             anunciar("\(de) → \(a)")
             guard oido == de, escrito == a else { return }
             oido = ""
