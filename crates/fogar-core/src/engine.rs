@@ -1826,7 +1826,7 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
             }
             Command::SetCaptureMode(mode, reply) => {
                 if !reply.is_closed() {
-                    let _ = reply.send(st.capture.set_mode(mode));
+                    let _ = reply.send(st.capture.set_mode(mode, self.clock.now()));
                 }
             }
             Command::CaptureEnd(then, reply) => {
@@ -2148,7 +2148,7 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
         let (mut then, cut) = d.ended.unwrap_or((Cut::Safety.then(d.then), None));
         let mut notice = cut.and_then(Cut::notice);
         match ending {
-            // The gateway ended the take itself (10 s without audio, its 120 s maximum): a cut.
+            // The gateway ended the take itself (10 s without audio, its own maximum): a cut.
             Ending::Closed(1000) if !sent_end => {
                 if recording {
                     Stats::inc(&self.stats.captures_safety_cut);
@@ -2172,14 +2172,14 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
             Ending::TimedOut => Stats::inc(&self.stats.transcriptions_timed_out),
             Ending::Closed(_) | Ending::Failed => Stats::inc(&self.stats.dictation_failures),
         }
-        // Only a dictation that ended cleanly after our `end`, with every sentence finished, may
-        // send; anything else goes at most to the text box, half-said sentence included.
+        // Only a dictation that ended cleanly after our `end`, whole and with every sentence
+        // finished, may send; anything else goes at most to the text box, half-said sentence included.
         let clean = sent_end && ending == Ending::Closed(1000) && hanging.is_empty();
         if !clean {
             truncated |= !dictation::join(&mut text, &hanging);
-            if then == CaptureThen::Send {
-                then = CaptureThen::Review;
-            }
+        }
+        if (!clean || truncated) && then == CaptureThen::Send {
+            then = CaptureThen::Review;
         }
         if recording {
             // The gateway (or a failure) ended it first: the device closes too.

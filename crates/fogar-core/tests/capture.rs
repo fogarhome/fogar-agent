@@ -304,11 +304,11 @@ async fn the_safety_cut_closes_a_take_that_keeps_hearing() {
     assert!(rig.agent.shutdown(Duration::from_secs(5)).await.clean);
 }
 
-/// The safety cut sits below the gateway's own 120 s maximum (Sito, S4 PR 5b).
+/// 5 minutes at most (Sito, 2026-12-22), below the gateway's own maximum.
 #[test]
 fn the_safety_cut_comes_before_the_gateways_maximum() {
     let c = fogar_core::Config::default();
-    assert_eq!(c.capture_safety_cut, Duration::from_secs(115));
+    assert_eq!(c.capture_safety_cut, Duration::from_secs(300));
     assert!(c.capture_safety_cut < MockConfig::default().dictation_max);
     assert!(c.dictation_end_wait > MockConfig::default().dictation_final_wait);
 }
@@ -373,7 +373,7 @@ async fn several_finals_are_joined_and_capped() {
     assert!(rig.agent.shutdown(Duration::from_secs(5)).await.clean);
 }
 
-/// The gateway ends a take on its own (10 s without audio, or 120 s): that is a cut, never a
+/// The gateway ends a take on its own (10 s without audio, or its maximum): that is a cut, never a
 /// send, and the device closes.
 #[tokio::test(start_paused = true)]
 async fn the_gateway_ending_the_take_is_a_cut_to_review() {
@@ -1161,16 +1161,16 @@ async fn auto_ends_on_silence_as_the_persons_own_end() {
     assert!(rig.agent.shutdown(Duration::from_secs(5)).await.clean);
 }
 
-/// R6, R8: the 5 s cut still ends every mode; a cut never sends, and it marks the words partial.
+/// R6, R8: the 5 s cut ends an `Auto` take whose silence never comes (here, a stalled microphone
+/// would do the same); a cut never sends, and it marks the words partial.
 #[tokio::test(start_paused = true)]
-async fn the_cuts_still_end_every_mode_and_never_send() {
+async fn the_silence_cut_ends_auto_and_never_sends() {
     let mut rig = rig_with(MockConfig::default()).start();
     wait_ready(&mut rig.health).await;
     let (mut app, _) = subscribe(&rig).await;
     for (mode, then) in [
-        (CaptureMode::HandsFree, CaptureThen::Deliver),
         (CaptureMode::Auto { silence_ms: 1000 }, CaptureThen::Deliver),
-        (CaptureMode::HandsFree, CaptureThen::Send),
+        (CaptureMode::Auto { silence_ms: 1000 }, CaptureThen::Send),
     ] {
         assert_eq!(
             ask(&mut app, start(mode, then)).await,
@@ -1188,7 +1188,41 @@ async fn the_cuts_still_end_every_mode_and_never_send() {
         no_dictation_left(&rig).await;
     }
     assert!(posted(&rig).is_empty());
-    assert_eq!(rig.health.snapshot().stats.captures_silence_cut, 3);
+    assert_eq!(rig.health.snapshot().stats.captures_silence_cut, 2);
+    assert!(rig.agent.shutdown(Duration::from_secs(5)).await.clean);
+}
+
+/// Sito, 2026-12-22: hands free or with the key held, only the person ends the take, however
+/// long the pause; the safety cut stays.
+#[tokio::test(start_paused = true)]
+async fn a_pause_does_not_end_a_held_or_hands_free_take() {
+    let mut rig = rig_with(MockConfig::default()).start();
+    wait_ready(&mut rig.health).await;
+    let (mut app, _) = subscribe(&rig).await;
+    for (mode, then) in [
+        (CaptureMode::HandsFree, CaptureThen::Deliver),
+        (CaptureMode::Hold, CaptureThen::Deliver),
+        (CaptureMode::HandsFree, CaptureThen::Send),
+    ] {
+        ask(&mut app, start(mode, then)).await;
+        let (_, ()) = heard(&mut app, Duration::ZERO, speak(&rig, 500)).await;
+        let (got, ()) = heard(&mut app, Duration::ZERO, hush(&rig, 120_000)).await;
+        assert!(rig.mic.is_open(), "{mode:?}");
+        assert_eq!(dictated(&got), []);
+        // Left open, the safety cut ends it, and it never sends.
+        let (got, ()) = heard(&mut app, Duration::ZERO, hush(&rig, 185_000)).await;
+        assert!(!rig.mic.is_open(), "{mode:?}");
+        if then == CaptureThen::Deliver {
+            assert_eq!(dictated(&got), [("pon la serie", true)], "{mode:?}");
+        }
+        no_dictation_left(&rig).await;
+    }
+    assert!(posted(&rig).is_empty());
+    let stats = rig.health.snapshot().stats;
+    assert_eq!(
+        (stats.captures_silence_cut, stats.captures_safety_cut),
+        (0, 3)
+    );
     assert!(rig.agent.shutdown(Duration::from_secs(5)).await.clean);
 }
 
@@ -1213,7 +1247,7 @@ async fn the_mode_changes_only_on_the_owners_open_take() {
         ask(&mut app, set(CaptureMode::HandsFree)).await,
         IpcResponse::CaptureModeSet
     );
-    let (_, ()) = heard(&mut app, Duration::ZERO, hush(&rig, 2000)).await;
+    let (_, ()) = heard(&mut app, Duration::ZERO, hush(&rig, 20_000)).await;
     assert!(rig.mic.is_open(), "hands free: a pause does not end it");
     assert_eq!(ask(&mut app, set(auto)).await, IpcResponse::CaptureModeSet);
     let (got, ()) = heard(&mut app, Duration::from_secs(5), hush(&rig, 100)).await;
@@ -1321,6 +1355,39 @@ async fn a_long_dictation_is_cut_and_marked_partial() {
         panic!("not one partial Dictated");
     };
     assert!(text.len() <= SEND_TEXT_MAX_BYTES && text.len() > SEND_TEXT_MAX_BYTES - 4);
+    assert!(rig.agent.shutdown(Duration::from_secs(5)).await.clean);
+}
+
+/// Words cut at the limit are never sent as if they were all: they go back to the owner.
+#[tokio::test(start_paused = true)]
+async fn a_dictation_cut_at_the_limit_is_not_sent() {
+    let mut rig = rig_with(MockConfig {
+        transcript: "ñ".repeat(3000),
+        dictation_final_every_frames: Some(20),
+        ..MockConfig::default()
+    })
+    .start();
+    wait_ready(&mut rig.health).await;
+    let (mut app, _) = subscribe(&rig).await;
+    ask(&mut app, start(CaptureMode::Hold, CaptureThen::Deliver)).await;
+    let (_, ()) = heard(&mut app, Duration::ZERO, speak(&rig, 1500)).await;
+    tx(&mut app, &end(CaptureThen::Send)).await;
+    let (got, ()) = heard(&mut app, Duration::from_secs(20), async {}).await;
+    assert!(matches!(dictated(&got)[..], [(_, true)]));
+    assert!(posted(&rig).is_empty());
+    assert!(rig.agent.shutdown(Duration::from_secs(5)).await.clean);
+}
+
+/// The chat's take keeps its 5 s cut whatever its mode.
+#[tokio::test(start_paused = true)]
+async fn the_chats_take_keeps_its_silence_cut_hands_free() {
+    let mut rig = rig_with(MockConfig::default()).start();
+    wait_ready(&mut rig.health).await;
+    let (mut app, _) = subscribe(&rig).await;
+    ask(&mut app, start(CaptureMode::HandsFree, CaptureThen::Review)).await;
+    let (_, ()) = heard(&mut app, Duration::ZERO, hush(&rig, 5500)).await;
+    assert!(!rig.mic.is_open());
+    assert_eq!(rig.health.snapshot().stats.captures_silence_cut, 1);
     assert!(rig.agent.shutdown(Duration::from_secs(5)).await.clean);
 }
 

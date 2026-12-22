@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.13.0](https://github.com/fogarhome/fogar-agent/compare/v1.12.0...v1.13.0) (2026-12-22)
+
+### Features
+
+* **macos:** S10 · dictar en cualquier app, con la línea de Fogar ([#108](https://github.com/fogarhome/fogar-agent/issues/108)) ([812bf63](https://github.com/fogarhome/fogar-agent/commit/812bf63fe9ebeeb5fc98332794d1cf65deb91f8e)), references [#110](https://github.com/fogarhome/fogar-agent/issues/110)
+* **macos:** S10 · dictar en cualquier app: grabar con el agente, onda real y pegar ([ad3d541](https://github.com/fogarhome/fogar-agent/commit/ad3d541059b81494e49243d32544213712152bac))
+
+### Bug Fixes
+
+* **macos:** S10 · revisión del dictado y panel con la línea de Fogar ([cfc8703](https://github.com/fogarhome/fogar-agent/commit/cfc8703dfda102f627426badedc73ad140afe846))
+* **macos:** S10 · segunda revisión del dictado ([1332f33](https://github.com/fogarhome/fogar-agent/commit/1332f33e38b22c405027584645b7dfa9b42d14c8))
+
 ## [1.12.0](https://github.com/fogarhome/fogar-agent/compare/v1.11.0...v1.12.0) (2026-12-22)
 
 ### Features
