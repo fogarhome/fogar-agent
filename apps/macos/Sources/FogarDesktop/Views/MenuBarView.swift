@@ -58,13 +58,13 @@ struct MenuBarView: View {
                     } else if conversacion.grabando {
                         // Like the box: stop, and the text waits in the box. A dictation from any app
                         // ends as with its shortcut.
-                        Button { if conversacion.enToma { conversacion.parar() } else { dictado.aplicar(.termina) } } label: { Text("Parar") }
+                        Button { if conversacion.enToma { conversacion.parar() } else { cerrar { dictado.aplicar(.termina) } } } label: { Text("Parar") }
                             .buttonStyle(Pildora(pequena: true))
                     }
                 }
             }
 
-            DictadoMenu(ocupado: conversacion.grabando, dictar: dictar) { abrir(.ajustes) }
+            DictadoMenu(ocupado: ocupado, recientes: bandeja.items.isEmpty) { cerrar { if !ocupado { dictado.dictarManosLibres() } } }
 
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 8) {
@@ -105,13 +105,25 @@ struct MenuBarView: View {
         .onAppear { dictado.arrancar() }
     }
 
-    /// This panel has the keyboard: it closes first, so the words go to the app behind it.
-    private func dictar() {
+    /// Recording, or the last words still on their way: one take at a time.
+    private var ocupado: Bool {
+        switch dictado.fase {
+        case .grabando, .transcribiendo: true
+        default: conversacion.grabando
+        }
+    }
+
+    /// This panel has the keyboard: it closes first, so the words go to the app behind it (and a
+    /// password field there is seen as one).
+    private func cerrar(_ despues: @escaping () -> Void) {
         dismiss()
         Task {
             try? await Task.sleep(for: .milliseconds(150))
-            NSApp.windows.first { $0.isVisible && $0.className.contains("MenuBarExtra") }?.close()
-            dictado.dictarManosLibres()
+            if let panel = NSApp.windows.first(where: { $0.isVisible && $0.className.contains("MenuBarExtra") }) {
+                panel.close()
+                try? await Task.sleep(for: .milliseconds(150))
+            }
+            despues()
         }
     }
 
@@ -127,8 +139,10 @@ private struct DictadoMenu: View {
     @Environment(DictadoSistema.self) private var dictado
     /// Something is recording: that row has its own button.
     let ocupado: Bool
+    /// Not under pending approvals: the panel would not fit a small screen.
+    let recientes: Bool
     let dictar: () -> Void
-    let darPermiso: () -> Void
+    @Environment(\.openURL) private var openURL
     @State private var copiado: UUID?
 
     var body: some View {
@@ -140,7 +154,7 @@ private struct DictadoMenu: View {
                     ForEach(ModoDictado.allCases, id: \.self) { m in
                         if let a = dictado.atajos[m] {
                             HStack(spacing: 8) {
-                                Text(m.titulo).font(Tipo.texto(13)).suave().lineLimit(1)
+                                Text(m.titulo).font(Tipo.texto(13)).suave()
                                     .frame(maxWidth: .infinity, alignment: .leading)
                                 Teclas(teclas: a.teclas).fixedSize()
                             }
@@ -150,7 +164,9 @@ private struct DictadoMenu: View {
                     }
                     if !dictado.confiada {
                         FraseFallo(texto: "Falta el permiso de Accesibilidad.")
-                        Button("Dar permiso…", action: darPermiso).buttonStyle(Pildora(pequena: true, ancho: true))
+                        Button("Dar permiso…") {
+                            URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility").map { openURL($0) }
+                        }.buttonStyle(Pildora(pequena: true, ancho: true))
                     }
                     if !ocupado {
                         Button("Dictar con manos libres", action: dictar)
@@ -162,7 +178,7 @@ private struct DictadoMenu: View {
                 .padding(.bottom, 14)
             }
         }
-        if !dictado.recientes.isEmpty {
+        if recientes, !dictado.recientes.isEmpty {
             Grupo(titulo: "Últimos dictados", pie: "Púlsalos para copiarlos. Se borran al salir.") {
                 ForEach(dictado.recientes) { d in
                     if d != dictado.recientes.first { Separador() }

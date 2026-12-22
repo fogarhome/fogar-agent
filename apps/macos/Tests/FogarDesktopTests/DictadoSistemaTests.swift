@@ -16,6 +16,17 @@ import Testing
         }, entregar: { texto, app, _ in e.hechas.append((texto, app)); return da }), e)
     }
 
+    /// Each take gives the next text.
+    private func agente(_ textos: [String]) async throws -> FakeAgent {
+        let registro = Registro()
+        let base = agenteConversacion(Registro())
+        return try FakeAgent { req in
+            guard case .captureEnd = req else { return base(req) }
+            registro.anotar(req)
+            return [.captureEnded, .dictated(WireDictated(text: textos[registro.pedidos.count - 1], partial: false))]
+        }
+    }
+
     private func agente(_ texto: String, parcial: Bool = false, _ registro: Registro = Registro()) async throws -> FakeAgent {
         let base = agenteConversacion(Registro())
         let a = try FakeAgent { req in
@@ -62,17 +73,24 @@ import Testing
     /// The menu bar's list: the latest five, and never what went to a password field.
     @Test func theLatestDictationsAreKeptButNotTheHiddenOnes() async throws {
         for (r, quedan) in [(Pegado.Resultado.pegado, 5), (.copiado, 5), (.oculto, 0), (.nada, 0)] {
-            let (m, e) = modelo(try await agente("compra leche"), da: r)
+            let (m, e) = modelo(try await agente((1...6).map { "dicho \($0)" }), da: r)
             for n in 1...6 {
                 m.dictarManosLibres()
                 #expect(m.fase == .grabando(.manosLibres))
                 m.dictarManosLibres() // Like its shortcut: the second one ends it.
                 #expect(await esperar { e.hechas.count == n })
             }
-            #expect(m.recientes.map(\.texto) == Array(repeating: "compra leche", count: quedan))
+            #expect(m.recientes.map(\.texto) == (1...6).reversed().map { "dicho \($0)" }.prefix(quedan) + [])
             m.olvidarRecientes()
             #expect(m.recientes.isEmpty)
         }
+        // The account changes while the words are on their way.
+        let (m, e) = modelo(try await agente("compra leche"))
+        m.dictarManosLibres()
+        m.dictarManosLibres()
+        m.olvidarRecientes()
+        #expect(await esperar { e.hechas.count == 1 && m.fase == .reposo })
+        #expect(m.recientes.isEmpty)
     }
 
     /// 🌐 Fn twice: the first tap, still waiting to be a held one, gives way to hands free.

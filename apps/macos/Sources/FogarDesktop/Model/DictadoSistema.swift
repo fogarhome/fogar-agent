@@ -355,12 +355,16 @@ final class DictadoSistema {
 
     /// The menu bar's button: like the hands-free shortcut, which also ends it.
     func dictarManosLibres() {
+        dejarDeLeer()
         aplicar(gesto.on(.pulsa(.manosLibres)))
         aplicar(gesto.on(.suelta(.manosLibres)))
     }
 
     /// Another account on this Mac: the last one's words are not its business.
-    func olvidarRecientes() { recientes = [] }
+    func olvidarRecientes() {
+        recientes = []
+        secreto = true // Nor those still on their way; the next take says again.
+    }
 
     func aplicar(_ accion: GestoDictado.Accion?) {
         switch accion {
