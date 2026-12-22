@@ -86,6 +86,7 @@ struct ListaConversaciones: View {
                             EstadoIcono(tono: .bad, tam: 12)
                         }
                         Text(Textos.avisoLista(aviso)).meta()
+                            .lineLimit(nil) // a sidebar list cuts its rows at one line
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     .accessibilityElement(children: .combine)
