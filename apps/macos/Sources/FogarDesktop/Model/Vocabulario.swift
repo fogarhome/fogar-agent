@@ -33,6 +33,12 @@ final class Vocabulario {
         let texto: String
     }
 
+    struct Borrador: Equatable {
+        var palabra = ""
+        var oido = ""
+        var escrito = ""
+    }
+
     /// `fogar_ports::ipc::VOCABULARY_TERM_MAX_BYTES` and `VOCABULARY_RULE_MAX_BYTES`.
     static let palabraMaxBytes = 40
     static let reglaMaxBytes = 60
@@ -53,9 +59,12 @@ final class Vocabulario {
     /// In the gateway's order (by row id, so a new row is last).
     private(set) var palabras: [WireVocabularyEntry] = []
     private(set) var reglas: [WireVocabularyEntry] = []
-    /// One sentence about the last delete that did not go through, and the list its row is in
+    /// One sentence about the last delete that did not go through, and its row
     /// (cleared by the next add or delete). A refused add is the sentence `anadirPalabra` returns.
-    private(set) var aviso: (kind: WireVocabularyKind, texto: String)?
+    private(set) var aviso: (kind: WireVocabularyKind, id: Int, texto: String)?
+    /// What is typed in the page and not added yet: here, so leaving it keeps the text and another
+    /// account does not find it.
+    var borrador = Borrador()
     /// An add is on its way (one at a time), and the rows whose delete is.
     private(set) var anadiendo = false
     private(set) var borrando: Set<WireVocabularyEntry> = []
@@ -95,6 +104,7 @@ final class Vocabulario {
         palabras = []
         reglas = []
         aviso = nil
+        borrador = Borrador()
         retenida = nil
         deshechaSeq = nil
         errorDeshacer = nil
@@ -292,7 +302,7 @@ final class Vocabulario {
         let error = await borrarFila(e)
         guard cuenta == de else { return }
         if let texto = error {
-            aviso = (e.kind, texto)
+            aviso = (e.kind, e.id, texto)
             return
         }
         quitar(e)

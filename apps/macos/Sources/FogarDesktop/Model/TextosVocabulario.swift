@@ -10,8 +10,8 @@ extension Textos {
         case .unsupported: "Este gateway todavía no aprende vocabulario."
         case .personRequired: "Entra con tu cuenta para ver tu vocabulario."
         case .tooManyWrites: "Has hecho muchos cambios seguidos. Espera un minuto y prueba otra vez."
-        case .full: "Tu vocabulario está lleno. Borra alguna palabra o regla para añadir más."
-        case .conflict: "Ya tienes una regla para esas palabras con otro texto. Bórrala primero."
+        case .full: "Tu vocabulario está lleno. Borra alguna palabra o corrección para añadir más."
+        case .conflict: "Ya tienes una corrección para esas palabras con otro texto. Bórrala primero."
         case .invalid: "Eso no se puede guardar. Prueba con otro texto."
         case .missingScope: "Tu cuenta no puede cambiar su vocabulario. Pídeselo a quien administra Fogar."
         case .notReady: "El gateway no ha contestado. Prueba otra vez en un momento."
@@ -58,23 +58,27 @@ extension Textos {
     // MARK: Mi vocabulario
 
     static let vocabularioTitulo = "Mi vocabulario"
-    static let vocabularioIntro = "Palabras y reglas que Fogar usa para escribir bien lo que dictas. Las aprende de cómo corriges, o las añades tú."
+    static let vocabularioIntro = "Nombres y palabras que Fogar aprende de cómo corriges, o que añades tú."
     static let vocabularioCargando = "Cargando tu vocabulario…"
+    static let vocabularioNoCarga = "No se ha podido cargar tu vocabulario"
+    /// «4 palabras, 1 corrección», for the row that opens it; `nil` when it is empty.
+    static func vocabularioResumen(palabras p: Int, correcciones c: Int) -> String? {
+        p + c == 0 ? nil : "\(p) \(p == 1 ? "palabra" : "palabras"), \(c) \(c == 1 ? "corrección" : "correcciones")"
+    }
     static let vocabularioReintentar = "Reintentar"
     static let palabrasTitulo = "Palabras"
-    static let reglasTitulo = "Reglas"
-    static let reglasAyuda = "oído → escrito"
+    static let reglasTitulo = "Correcciones"
     static let sinPalabras = "Aún no hay palabras."
-    static let sinReglas = "Aún no hay reglas."
-    static let vocabularioAprendida = "aprendida"
+    static let sinReglas = "Aún no hay correcciones."
+    static let vocabularioAprendida = "Aprendida"
     static let vocabularioBorrar = "Borrar"
     static let anadirPalabraEtiqueta = "Añadir una palabra"
-    static let anadirPalabraPista = "Un nombre, una marca o un término que Fogar suele escribir mal."
+    static let anadirPalabraPista = "Un nombre, una marca, un término"
     static let anadirPalabraBoton = "Añadir palabra"
     static let reglaOidoEtiqueta = "Lo que Fogar oye"
     static let reglaEscritoEtiqueta = "Lo que debe escribir"
     static let reglaPista = "Cada vez que oiga lo primero, escribirá lo segundo."
-    static let anadirReglaBoton = "Añadir regla"
+    static let anadirReglaBoton = "Añadir corrección"
 
     /// What is wrong with a text before it is sent (the gateway has the last word on the rest).
     static func textoNoValido(_ e: Vocabulario.TextoNoValido) -> String {
