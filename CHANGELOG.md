@@ -1,5 +1,16 @@
 # Changelog
 
+## [1.21.0](https://github.com/fogarhome/fogar-agent/compare/v1.20.0...v1.21.0) (2026-12-22)
+
+### Features
+
+* **macos:** la app sale del Dock al cerrar la ventana ([541d4d2](https://github.com/fogarhome/fogar-agent/commit/541d4d2f27ff0658a7ae5d4b5238584d8541a1cc))
+* **macos:** la app sale del Dock al cerrar la ventana ([#122](https://github.com/fogarhome/fogar-agent/issues/122)) ([e707830](https://github.com/fogarhome/fogar-agent/commit/e707830534eaf1df22fb6ffa0e2d5fdab8cb682f))
+
+### Bug Fixes
+
+* **macos:** activar la app un turno después de volver al Dock ([4d5f350](https://github.com/fogarhome/fogar-agent/commit/4d5f350f63198af6cbbcf9f125c05c9a72a4db1e))
+
 ## [1.20.0](https://github.com/fogarhome/fogar-agent/compare/v1.19.0...v1.20.0) (2026-12-22)
 
 ### Features
