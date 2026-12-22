@@ -131,6 +131,13 @@ impl HttpRoutes {
             },
         );
     }
+    /// Drops a scripted reply: the hub (if installed) answers the path again.
+    pub fn unset(&self, method: &str, path: &str) {
+        self.routes
+            .lock()
+            .unwrap()
+            .remove(&(method.into(), path.into()));
+    }
     /// Replies after `delay` (cancellation tests).
     pub fn set_delayed(
         &self,
