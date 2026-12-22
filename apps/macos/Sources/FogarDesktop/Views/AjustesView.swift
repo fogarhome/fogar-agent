@@ -232,7 +232,7 @@ private struct InicioSesion: View {
                     HStack(spacing: 6) {
                         Text("Falta tu permiso en Ajustes del Sistema.")
                         Button("Abrir Ítems de inicio") { SMAppService.openSystemSettingsLoginItems() }
-                            .buttonStyle(.link)
+                            .buttonStyle(EnlaceBoton())
                     }
                 } else {
                     Text("Solo abre esta app; el agente se arranca aparte.")

@@ -1606,7 +1606,7 @@ pub fn set_transcriber(v: &mut ConversationView, s: fogar_ports::ipc::ServiceSta
 }
 
 /// A take opened: the live line starts empty, and the last notice and an old draft go (a new
-/// action).
+/// action). Also when the account changes: they belong to whoever dictated them.
 pub fn take_started(v: &mut ConversationView) -> bool {
     let changed = !v.live.is_empty() || v.notice.is_some() || v.draft.is_some();
     v.live.clear();

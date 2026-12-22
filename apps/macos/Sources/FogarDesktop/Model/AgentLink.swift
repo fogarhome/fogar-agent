@@ -59,6 +59,10 @@ final class AgentLink {
     private(set) var accesoRetirado = false
     /// Set before this app's own `logout` goes out: its `not_paired` event can beat the answer.
     @ObservationIgnored private var cerrandoSesion = false
+    /// Called when the signed-out state begins, changes or ends: what a person left in the app
+    /// must not reach the next one. At both ends because the agent says `not_paired` before its
+    /// conversation forgets the account, so something of theirs can still arrive in between.
+    @ObservationIgnored var alCambiarCuenta: () -> Void = {}
 
     @ObservationIgnored let socketPath: String
     @ObservationIgnored let verificacion: VerificacionPar
@@ -166,7 +170,9 @@ final class AgentLink {
         accesoRetirado = Self.retirado(antes: state, despues: new, cerrandoSesion: cerrandoSesion, yaRetirado: accesoRetirado)
         if new.status?.phase == .notPaired { cerrandoSesion = false }
         if new.phaseKey != state.phaseKey { since = Date() }
+        let sinSesion = state.status?.phase == .notPaired || new.status?.phase == .notPaired
         state = new
+        if sinSesion { alCambiarCuenta() }
     }
 
     /// Whether the notice «se retiró el acceso» holds after `antes` → `despues`.
