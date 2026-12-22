@@ -78,6 +78,9 @@ final class Conversacion {
     let link: ConversationLink
     /// The text box.
     var texto = ""
+    /// Bumped when the account changes: the box is a new field, or ⌘Z would bring back the text of
+    /// the person before.
+    private(set) var cuenta = 0
     private(set) var toma: Toma = .ninguna
     /// The take the agent works on is this chat's, not a dictation for another app.
     @ObservationIgnored private var tomaPropia = false
@@ -284,9 +287,13 @@ final class Conversacion {
     /// Signed out, or another account: the text of whoever was here goes. `ultimoBorrador` stays:
     /// a late view still carrying their draft must not copy it again.
     func olvidarCuenta() {
+        cuenta += 1
         texto = ""
+        abriendo = nil
         reenvios = [:]
         aviso = nil
+        link.olvidarCuenta()
+        empezarAnteriores()
     }
 
     // MARK: Older entries
@@ -482,7 +489,7 @@ final class Conversacion {
             case .nada: reenvios[id] = nil
             case .enviar:
                 reenvios[id] = nil
-                lanzar { [weak self] in await self?.reenviar(r) }
+                lanzar { [weak self, cuenta] in await self?.reenviar(r, de: cuenta) }
             case .caja:
                 reenvios[id] = nil
                 aCaja(r.texto)
@@ -507,8 +514,9 @@ final class Conversacion {
     }
 
     /// `send_text` names no conversation and this runs in its own task: only while the one it
-    /// came from is still open, else it goes to the box.
-    private func reenviar(_ r: Reenvio) async {
+    /// came from is still open, else it goes to the box. Never to the box of the next account.
+    private func reenviar(_ r: Reenvio, de quien: Int) async {
+        guard cuenta == quien else { return }
         let t = r.texto
         guard Self.reenviable(r, vivo: vivo, abierta: vista?.id) else {
             aCaja(t)
@@ -518,13 +526,16 @@ final class Conversacion {
         envios += 1
         defer { envios -= 1 }
         do {
-            switch try await link.pedir(.sendText(WireSendText(text: t, interrupt: true))) {
+            let r = try await link.pedir(.sendText(WireSendText(text: t, interrupt: true)))
+            guard cuenta == quien else { return }
+            switch r {
             case .textAccepted: return
             case .textRefused(let x): aviso = Textos.rechazoTexto(x.reason)
             case .refused(let x): aviso = Textos.rechazo(x.reason)
             default: aviso = Textos.fallo(CommandError.unexpected)
             }
         } catch {
+            guard cuenta == quien else { return }
             aviso = Textos.fallo(error)
         }
         // Withdrawn and not sent: never lost, it waits in the box.

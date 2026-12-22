@@ -43,6 +43,10 @@ final class Vocabulario {
 
     let link: ConversationLink
 
+    /// Bumped when the account changes: an answer to the one before is dropped, and the view starts
+    /// over (its half-typed fields too).
+    private(set) var cuenta = 0
+
     // MARK: The list
 
     private(set) var estado: Estado = .sinPedir
@@ -82,6 +86,19 @@ final class Vocabulario {
 
     /// The agent's conversation connection is up (and with it, a link to ask the gateway through).
     var vivo: Bool { link.enlace == .viva }
+
+    /// Signed out, or another account: the words, the notice and what went wrong with them were
+    /// that person's. `descartada` stays: a late view still carrying their notice must not show it.
+    func olvidarCuenta() {
+        cuenta += 1
+        estado = .sinPedir
+        palabras = []
+        reglas = []
+        aviso = nil
+        retenida = nil
+        deshechaSeq = nil
+        errorDeshacer = nil
+    }
 
     // MARK: Pure rules
 
@@ -179,6 +196,7 @@ final class Vocabulario {
     /// shortcut: a delete or an add that went through while the read was on its way may be undone
     /// in the lists until the next read; rare, and the gateway has the truth.
     private func leer(limpiando: Bool) async {
+        let de = cuenta
         let callada = !limpiando && estado == .listo
         if !callada {
             estado = .cargando
@@ -189,7 +207,9 @@ final class Vocabulario {
         var nuevasPalabras: [WireVocabularyEntry] = []
         var nuevasReglas: [WireVocabularyEntry] = []
         for kind in [WireVocabularyKind.term, .rule] {
-            switch await pedir(.listVocabulary(WireListVocabulary(kind: kind))) {
+            let respuesta = await pedir(.listVocabulary(WireListVocabulary(kind: kind)))
+            guard cuenta == de else { return }
+            switch respuesta {
             case .ok(.vocabularyList(let l)) where l.kind == kind:
                 let filas = l.entries.filter { $0.kind == kind && Textos.entrada($0) != nil }
                 if kind == .term { nuevasPalabras = filas } else { nuevasReglas = filas }
@@ -230,10 +250,13 @@ final class Vocabulario {
 
     private func anadir(_ r: WireRequest) async -> String? {
         guard !anadiendo else { return Textos.vocabulario(.busy) }
+        let de = cuenta
         anadiendo = true
         aviso = nil
         defer { anadiendo = false }
-        switch await pedir(r) {
+        let respuesta = await pedir(r)
+        guard cuenta == de else { return nil }
+        switch respuesta {
         case .ok(.vocabularyAdded(let e)):
             // Added twice, or already there: the gateway answers the row it has (a learned one
             // the person typed is now theirs), where the list already has it. A new row goes last:
@@ -262,10 +285,13 @@ final class Vocabulario {
     /// «Borrar» on a row of the list.
     func borrar(_ e: WireVocabularyEntry) async {
         guard !borrando.contains(e) else { return }
+        let de = cuenta
         borrando.insert(e)
         aviso = nil
         defer { borrando.remove(e) }
-        if let texto = await borrarFila(e) {
+        let error = await borrarFila(e)
+        guard cuenta == de else { return }
+        if let texto = error {
             aviso = (e.kind, texto)
             return
         }
@@ -278,12 +304,15 @@ final class Vocabulario {
     /// dropped what was deleted from it), with what went wrong, so the person may try again.
     func deshacer() async {
         guard !deshaciendo, let a = aprendido, deshechaSeq != a.seq else { return }
+        let de = cuenta
         deshaciendo = true
         errorDeshacer = nil
         retenida = a
         defer { deshaciendo = false }
         for e in a.entradas {
-            if let texto = await borrarFila(e) {
+            let error = await borrarFila(e)
+            guard cuenta == de else { return }
+            if let texto = error {
                 errorDeshacer = (a.seq, Textos.noSePudoDeshacer(texto))
                 retenida = nil
                 return

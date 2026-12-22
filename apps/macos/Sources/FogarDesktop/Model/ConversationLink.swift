@@ -76,6 +76,11 @@ final class ConversationLink {
     /// The side-request lane (`pedirAparte`): one runs, the rest wait in order. Bounded by the
     /// model (one page, one notice switch, one withdraw per pending message on screen).
     @ObservationIgnored private var aparteOcupado = false
+    /// Bumped when the account changes: what the one before left waiting in the lane is not sent.
+    @ObservationIgnored private var cuenta = 0
+    /// Forgotten on a live connection that has not pushed a view since: if it ends first, what is
+    /// on show goes then.
+    @ObservationIgnored private var olvidoPendiente = false
     @ObservationIgnored private var aparteEsperan: [CheckedContinuation<Void, Never>] = []
 
     init(socketPath: String = AgentLink.defaultSocketPath, verificacion: VerificacionPar = AgentLink.verificacionPorDefecto) {
@@ -97,6 +102,25 @@ final class ConversationLink {
     /// Cuts the backoff short (the agent came back, the person pressed «Reintentar»).
     func retryNow() {
         nap?.cancel()
+    }
+
+    /// Signed out, or another account: what the last connection left on show goes. Only without a
+    /// connection: on a live one the agent pushes the emptied view and list itself, and it may have
+    /// pushed the next person's already (it pushes on change only: emptied here, they would not
+    /// come back).
+    func olvidarCuenta() {
+        cuenta += 1
+        olvidoPendiente = enlace == .viva
+        if !olvidoPendiente { vaciar() }
+    }
+
+    private func vaciar() {
+        olvidoPendiente = false
+        vista = nil
+        lista = []
+        grupos = nil
+        casa = nil
+        casaError = nil
     }
 
     // MARK: Subscription
@@ -165,6 +189,7 @@ final class ConversationLink {
             // Before `vista` moves on: the model compares the new view with the one it replaces.
             alCambiar(v)
             vista = v
+            olvidoPendiente = false
         case .conversations(let l):
             lista = l.conversations
         case .conversationGroups(let g):
@@ -205,6 +230,7 @@ final class ConversationLink {
         plazos.removeAll()
         for p in fallidos { p.k.resume(throwing: CommandError.noAnswer) }
         if enlace == .viva { enlace = .buscando }
+        if olvidoPendiente { vaciar() }
         alPerder()
     }
 
@@ -301,6 +327,7 @@ final class ConversationLink {
     /// the agent's `IPC_MAX_CONNS`; the microphone prompt, which waits on the person, goes apart.
     func pedirAparte(_ request: WireRequest, plazo: Duration, enFila: Bool = true) async throws(CommandError) -> WireResponse {
         guard enFila else { return try await aparte(request, plazo: plazo) }
+        let quien = cuenta
         if aparteOcupado {
             await withCheckedContinuation { aparteEsperan.append($0) }
         }
@@ -308,6 +335,7 @@ final class ConversationLink {
         defer {
             if aparteEsperan.isEmpty { aparteOcupado = false } else { aparteEsperan.removeFirst().resume() }
         }
+        guard cuenta == quien else { throw .noAnswer }
         return try await aparte(request, plazo: plazo)
     }
 
