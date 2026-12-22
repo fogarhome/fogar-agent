@@ -65,7 +65,7 @@
 
 use crate::{
     approvals::{self, Added, Change, Tray},
-    capture::{CaptureGate, Cut, GateEvent, Owner, Readiness, Reply, Start},
+    capture::{CaptureGate, Cut, Dictated, GateEvent, Outlet, Owner, Readiness, Reply, Start},
     config::Config,
     conversation::{self, Chat, Effect, HISTORY_LIMIT},
     dictation::{self, Ending, Finish, Outcome},
@@ -84,7 +84,7 @@ use fogar_ports::{
     gateway::GatewayLink,
     gateway_http::{GatewayHttp, HttpCall, HttpError, HttpReply, PathId},
     ipc::{
-        AccountInfo, ActionRefusal, ApprovalDecision, ApprovalOutcome, ApprovalsView,
+        AccountInfo, ActionRefusal, ApprovalDecision, ApprovalOutcome, ApprovalsView, CaptureMode,
         CaptureRefusal, CaptureThen, ConversationSummary, ConversationView, ListenState,
         ListenView, Notice, OlderPage, SYSTEM_STATE_EVERY, SYSTEM_STATE_TOO_LARGE_EVERY,
         ServiceState, SystemStateError, SystemStateUpdate, TextRefusal, UserActivity,
@@ -220,8 +220,11 @@ pub(crate) enum Command {
     CaptureStart {
         start: Start,
         owner: Owner,
+        outlet: Outlet,
         reply: Reply,
     },
+    /// The open take's gesture became known; `false`: no take is open.
+    SetCaptureMode(CaptureMode, oneshot::Sender<bool>),
     CaptureEnd(CaptureThen, oneshot::Sender<()>),
     RequestMicPermission(oneshot::Sender<MicPermission>),
     /// «Escuchar» a finished reply of the open conversation. `owner` closes when the connection
@@ -272,6 +275,7 @@ impl std::fmt::Debug for Command {
             }
             Command::SetNotify(on, _) => write!(f, "SetNotify({on})"),
             Command::CaptureStart { start, .. } => write!(f, "CaptureStart({start:?})"),
+            Command::SetCaptureMode(mode, _) => write!(f, "SetCaptureMode({mode:?})"),
             Command::CaptureEnd(then, _) => write!(f, "CaptureEnd({then:?})"),
             Command::RequestMicPermission(_) => f.write_str("RequestMicPermission"),
             Command::Listen {
@@ -436,11 +440,25 @@ struct Dictation {
     audio: mpsc::Sender<Vec<u8>>,
     /// Taken when the take ends with `Send`/`Review` (dropping it discards the dictation).
     finish: Option<oneshot::Sender<Finish>>,
-    /// `None` while recording; then what the person asked and the take's notice.
-    ended: Option<(CaptureThen, Option<Notice>)>,
+    /// `None` while recording; then where the words go and the cut that ended it (`None`: the
+    /// person did).
+    ended: Option<(CaptureThen, Option<Cut>)>,
+    /// Where the words go when the core ends the take itself.
+    then: CaptureThen,
+    /// A system take's one answer to its owner. Dropped with the handle, it tells the owner the
+    /// take failed (always before the view leaves `Recording`/`Transcribing`); of any other
+    /// take, only that it is over.
+    dictated: Option<Dictated>,
     /// Dropping the handle (discard, link down, sign-out, agent stop) stops the task in any
     /// phase: it closes its socket within `close_timeout` and ends.
     _stop: tokio_util::sync::DropGuard,
+}
+
+impl Dictation {
+    /// Dictated for another app (S10): nothing of it may reach the shared view but `activity`.
+    fn system(&self) -> bool {
+        self.then == CaptureThen::Deliver
+    }
 }
 
 /// The reply being listened to.
@@ -880,10 +898,12 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
 
     /// Forgets the account shown (sign-out, another account): it is unknown until `/auth/me`.
     fn forget_account(&self, st: &mut State) {
-        // What belongs to the person: a take's id waiting for its message, and what was learned.
+        // What belongs to the person: a take's id waiting for its message, what was learned, and
+        // what the last take left in the view (live line, notice, draft).
         st.dictation_id = None;
         st.learned_until = None;
-        self.conv.send_if_modified(conversation::clear_learned);
+        self.conv
+            .send_if_modified(|v| conversation::clear_learned(v) | conversation::take_started(v));
         st.admin = None;
         self.stop_system_state(st);
         st.tray.clear();
@@ -1776,6 +1796,7 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
             Command::CaptureStart {
                 start,
                 owner,
+                outlet,
                 reply,
             } => {
                 // The IPC gave up (and counted it as busy): never open the microphone late.
@@ -1794,7 +1815,7 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
                     transcriber: self.conv.borrow().transcriber,
                 };
                 st.capture
-                    .start(start, ready, owner, reply, self.clock.now());
+                    .start(start, ready, owner, outlet, reply, self.clock.now());
                 // Accepted (opening): the microphone must not hear a reply being listened to. A
                 // refused take leaves it playing (no listen runs beside an older take).
                 if st.capture.is_active() {
@@ -1803,10 +1824,16 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
                 // A refusal may come from a permission changed in System Settings.
                 self.refresh_mic(st);
             }
+            Command::SetCaptureMode(mode, reply) => {
+                if !reply.is_closed() {
+                    let _ = reply.send(st.capture.set_mode(mode));
+                }
+            }
             Command::CaptureEnd(then, reply) => {
-                // Ending is always safe: done even if the IPC already gave up waiting.
-                let _ = reply.send(());
+                // Ending is always safe: done even if the IPC already gave up waiting. Before
+                // the answer: no level may follow it.
                 self.end_take(st, then, None);
+                let _ = reply.send(());
             }
             Command::RequestMicPermission(reply) => {
                 if !reply.is_closed() {
@@ -1896,7 +1923,11 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
                 let _ = reply.send(Err(why));
                 self.refresh_mic(st);
             }
-            GateEvent::Opened { reply } => {
+            GateEvent::Opened {
+                reply,
+                then,
+                dictated,
+            } => {
                 let Some(api) = st.api.clone().filter(|_| st.online) else {
                     // The link dropped meanwhile (`Down` closes takes; defensive).
                     st.capture.close(self.clock.now(), CaptureRefusal::NotReady);
@@ -1905,8 +1936,12 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
                     return;
                 };
                 st.take_seq += 1;
-                // A new take: the id of the one before (never sent) is not this one's.
-                st.dictation_id = None;
+                let system = then == CaptureThen::Deliver;
+                if !system {
+                    // A new take: the id of the one before (never sent) is not this one's. (A
+                    // system take leaves the chat's draft, and so its id, alone.)
+                    st.dictation_id = None;
+                }
                 let (audio, audio_rx) = mpsc::channel(queues::DICTATION_AUDIO);
                 let (finish, finish_rx) = oneshot::channel();
                 let stop = CancellationToken::new();
@@ -1935,13 +1970,15 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
                     audio,
                     finish: Some(finish),
                     ended: None,
+                    then,
+                    dictated: Some(dictated),
                     _stop: stop.drop_guard(),
                 });
                 Stats::inc(&self.stats.dictations_started);
                 // Issue #26: the recording view is published BEFORE `CaptureStarted` goes back,
                 // so no push of an older view can follow the answer.
                 self.conv.send_if_modified(|v| {
-                    conversation::take_started(v)
+                    (!system && conversation::take_started(v))
                         | conversation::set_activity(v, UserActivity::Recording)
                 });
                 if reply.send(Ok(())).is_err() {
@@ -1951,6 +1988,7 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
             }
             GateEvent::Chunk(c) => {
                 Stats::inc(&self.stats.mic_chunks);
+                let silence = st.capture.on_chunk(&c.samples, self.clock.now());
                 let Some(d) = st.dictation.as_ref().filter(|d| d.ended.is_none()) else {
                     return;
                 };
@@ -1960,16 +1998,18 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
                 // ended already, its outcome ends the take.
                 if let Err(mpsc::error::TrySendError::Full(_)) = d.audio.try_send(buf) {
                     Stats::inc(&self.stats.dictation_audio_cuts);
-                    self.end_take(st, CaptureThen::Review, None);
+                    self.cut_take(st, Cut::Backlog);
+                } else if silence {
+                    self.cut_take(st, Cut::Auto);
                 }
             }
             GateEvent::Cut(cut) => {
                 match cut {
                     Cut::Silence => Stats::inc(&self.stats.captures_silence_cut),
                     Cut::Safety => Stats::inc(&self.stats.captures_safety_cut),
-                    Cut::OwnerGone | Cut::DeviceEnded => {}
+                    Cut::OwnerGone | Cut::DeviceEnded | Cut::Backlog | Cut::Auto => {}
                 }
-                self.end_take(st, cut.then(), cut.notice());
+                self.cut_take(st, cut);
             }
             GateEvent::Permission(p, waiters) => {
                 for w in waiters {
@@ -1980,12 +2020,28 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
         }
     }
 
+    /// The core ends the take (if any) itself.
+    fn cut_take(&self, st: &mut State, cut: Cut) {
+        let asked = st
+            .dictation
+            .as_ref()
+            .map_or(CaptureThen::Discard, |d| d.then);
+        self.end_take(st, cut.then(asked), Some(cut));
+    }
+
     /// Closes the take (if any): the device is closed by a gate task. A take shorter than
     /// `capture_min` is discarded whatever was asked. `Discard` drops the dictation (closed
-    /// without `end`); `Send`/`Review` send `end` and wait for its outcome (`Transcribing`).
-    fn end_take(&self, st: &mut State, then: CaptureThen, notice: Option<Notice>) {
+    /// without `end`); the rest send `end` and wait for its outcome (`Transcribing`). A system
+    /// take's words never go to the text box, nor a chat take's to another app.
+    fn end_take(&self, st: &mut State, then: CaptureThen, cut: Option<Cut>) {
         let now = self.clock.now();
         let Some(closed) = st.capture.close(now, CaptureRefusal::Busy) else {
+            // Already waiting for its transcript: the person may still throw it away.
+            if then == CaptureThen::Discard
+                && let Some(d) = st.dictation.take()
+            {
+                self.discard(st, d);
+            }
             return;
         };
         let then = if closed.duration < self.cfg.capture_min {
@@ -1993,38 +2049,69 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
         } else {
             then
         };
+        let system = st.dictation.as_ref().is_some_and(Dictation::system);
+        let then = match then {
+            CaptureThen::Review if system => CaptureThen::Deliver,
+            CaptureThen::Deliver if !system => CaptureThen::Discard,
+            then => then,
+        };
         if then == CaptureThen::Discard {
-            Stats::inc(&self.stats.captures_discarded);
-            if let Some(f) = st.dictation.take().and_then(|mut d| d.finish.take()) {
-                let _ = f.send(Finish::Discard);
+            if let Some(d) = st.dictation.take() {
+                self.discard(st, d);
+                return;
             }
         } else if let Some(d) = &mut st.dictation {
             if let Some(f) = d.finish.take() {
                 let _ = f.send(Finish::End);
             }
-            d.ended = Some((then, notice));
+            d.ended = Some((then, cut));
         }
+        self.show_take_ended(st, system, cut.and_then(Cut::notice));
+    }
+
+    /// Throws a take away: its dictation closes without `end` (or stops waiting for its close).
+    fn discard(&self, st: &State, mut d: Dictation) {
+        Stats::inc(&self.stats.captures_discarded);
+        let system = d.system();
+        if let Some(f) = d.finish.take() {
+            let _ = f.send(Finish::Discard);
+        }
+        if let Some(owner) = d.dictated.take().filter(|_| system) {
+            let _ = owner.send(Some(fogar_ports::ipc::Dictation::default()));
+        }
+        drop(d);
+        self.show_take_ended(st, system, None);
+    }
+
+    /// The view of a take that stopped recording or transcribing. Of a system take only the
+    /// activity shows.
+    fn show_take_ended(&self, st: &State, system: bool, notice: Option<Notice>) {
         let a = activity(st);
         self.conv.send_if_modified(|v| {
-            conversation::take_ended(v, notice) | conversation::set_activity(v, a)
+            (!system && conversation::take_ended(v, notice)) | conversation::set_activity(v, a)
         });
     }
 
     /// A partial of the take still recording: the live line, and something new was heard.
     fn on_partial(&self, st: &mut State, take: u64, text: &str) {
-        let live = st
+        let Some(d) = st
             .dictation
             .as_ref()
-            .is_some_and(|d| d.take == take && d.ended.is_none());
-        if live && st.capture.is_open() {
+            .filter(|d| d.take == take && d.ended.is_none())
+        else {
+            return;
+        };
+        if st.capture.is_open() {
             st.capture.on_partial(text, self.clock.now());
-            self.conv
-                .send_if_modified(|v| conversation::partial(v, text));
+            if !d.system() {
+                self.conv
+                    .send_if_modified(|v| conversation::partial(v, text));
+            }
         }
     }
 
     /// The take's dictation ended: what it heard goes out (`Send`, only after a clean end), to
-    /// the text box, or nowhere. One that was discarded (or replaced) changes nothing.
+    /// the text box, to the app that dictated, or nowhere. One that was discarded (or replaced) changes nothing.
     fn on_dictation(
         &self,
         st: &mut State,
@@ -2034,16 +2121,32 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
             Ok((id, o)) => (id, Some(o)),
             Err(e) => (e.id(), None),
         };
-        let Some(d) = st.dictation.take_if(|d| d.task == id) else {
+        let Some(mut d) = st.dictation.take_if(|d| d.task == id) else {
             return;
         };
-        let (ending, sent_end, mut text, hanging, dictation_id) = match o {
-            Some(o) => (o.ending, o.sent_end, o.text, o.hanging, o.dictation_id),
-            None => (Ending::Failed, false, String::new(), String::new(), None),
+        let (ending, sent_end, mut text, mut truncated, hanging, dictation_id) = match o {
+            Some(o) => (
+                o.ending,
+                o.sent_end,
+                o.text,
+                o.truncated,
+                o.hanging,
+                o.dictation_id,
+            ),
+            None => (
+                Ending::Failed,
+                false,
+                String::new(),
+                false,
+                String::new(),
+                None,
+            ),
         };
         let now = self.clock.now();
         let recording = d.ended.is_none();
-        let (mut then, mut notice) = d.ended.unwrap_or((CaptureThen::Review, None));
+        let system = d.system();
+        let (mut then, cut) = d.ended.unwrap_or((Cut::Safety.then(d.then), None));
+        let mut notice = cut.and_then(Cut::notice);
         match ending {
             // The gateway ended the take itself (10 s without audio, its 120 s maximum): a cut.
             Ending::Closed(1000) if !sent_end => {
@@ -2073,7 +2176,7 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
         // send; anything else goes at most to the text box, half-said sentence included.
         let clean = sent_end && ending == Ending::Closed(1000) && hanging.is_empty();
         if !clean {
-            dictation::join(&mut text, &hanging);
+            truncated |= !dictation::join(&mut text, &hanging);
             if then == CaptureThen::Send {
                 then = CaptureThen::Review;
             }
@@ -2082,10 +2185,31 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
             // The gateway (or a failure) ended it first: the device closes too.
             st.capture.close(now, CaptureRefusal::Busy);
         }
-        let a = activity(st);
-        self.conv.send_if_modified(|v| {
-            conversation::take_ended(v, notice) | conversation::set_activity(v, a)
-        });
+        if system {
+            let partial = !clean || truncated || cut.is_some_and(|c| c != Cut::Auto);
+            let words = if then == CaptureThen::Send && !text.is_empty() {
+                // The id of the chat's own draft stays with it.
+                let draft_id = std::mem::replace(
+                    &mut st.dictation_id,
+                    dictation_id.map(|id| (id, now.saturating_add(DICTATION_ID_TTL))),
+                );
+                let sent = self.send_text(st, text, false);
+                st.dictation_id = draft_id;
+                match sent {
+                    TextOutcome::Accepted => None,
+                    TextOutcome::Refused(_, text) | TextOutcome::Busy(text) => Some(text),
+                }
+            } else {
+                Some(text)
+            };
+            if let Some(owner) = d.dictated.take() {
+                let _ =
+                    owner.send(words.map(|text| fogar_ports::ipc::Dictation::new(text, partial)));
+            }
+            self.show_take_ended(st, true, None);
+            return;
+        }
+        self.show_take_ended(st, false, notice);
         if text.is_empty() {
             return;
         }
@@ -2125,6 +2249,8 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
                     // A reply being listened to plays on (`/speech` does not ride on `/events`),
                     // unless the account changed: B must not hear A's reply.
                     if other {
+                        // Defensive (`Down` closes it): one account's words never go to another.
+                        self.close_take(st);
                         self.stop_listen(st);
                         // Who is signed in, and whether they may see the home, is asked again.
                         self.forget_account(st);
@@ -2320,12 +2446,10 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
             .capture
             .close(self.clock.now(), CaptureRefusal::NotReady)
             .is_some();
-        let dictating = st.dictation.take().is_some();
-        if took || dictating {
-            let a = activity(st);
-            self.conv.send_if_modified(|v| {
-                conversation::take_ended(v, None) | conversation::set_activity(v, a)
-            });
+        // A system take's owner is told by the drop.
+        let system = st.dictation.take().map(|d| d.system());
+        if took || system.is_some() {
+            self.show_take_ended(st, system.unwrap_or(false), None);
         }
         // Silence, and release the output device while offline (energy); once a listen ends,
         // the gate's idle close releases it.

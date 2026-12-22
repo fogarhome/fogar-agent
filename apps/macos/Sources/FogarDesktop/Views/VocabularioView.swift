@@ -42,7 +42,6 @@ private struct FilaAprendido: View {
         let error = voc.errorDeshacer.flatMap { $0.seq == aviso.seq ? $0.texto : nil }
         VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .firstTextBaseline, spacing: 10) {
-                EstadoIcono(tono: deshecho ? .ok : .off, tam: 12)
                 Text(deshecho ? Textos.deshecho : aviso.texto)
                     .font(Tipo.texto(14))
                     .foregroundStyle(Color.hueso)
@@ -53,8 +52,7 @@ private struct FilaAprendido: View {
                 if !deshecho {
                     if voc.deshaciendo { Giro().frame(width: 11, height: 11).foregroundStyle(Color.huesoSuave) }
                     Button(Textos.deshacer) { Task { await voc.deshacer() } }
-                        .buttonStyle(.link)
-                        .font(Tipo.texto(13))
+                        .buttonStyle(AccionTexto())
                         .disabled(voc.deshaciendo)
                         .help(Textos.deshacerAyuda)
                         .accessibilityHint(Textos.deshacerAyuda)
@@ -62,8 +60,9 @@ private struct FilaAprendido: View {
             }
             if let error, !deshecho {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    EstadoIcono(tono: .warn, tam: 12)
-                    Text(error).meta().fixedSize(horizontal: false, vertical: true)
+                    EstadoIcono(tono: .bad, tam: 12)
+                    Text(error).font(Tipo.texto(13, peso: 550)).foregroundStyle(Color.error)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 .accessibilityElement(children: .combine)
             }
@@ -74,7 +73,7 @@ private struct FilaAprendido: View {
                         nav.verVocabulario = true
                         nav.seccion = .ajustes
                     }
-                    .buttonStyle(.link)
+                    .buttonStyle(EnlaceBoton())
                     .font(Tipo.texto(13))
                 }
                 .padding(.leading, 22)
@@ -129,8 +128,8 @@ struct MiVocabulario: View {
                 .accessibilityElement(children: .combine)
             case .error(let texto):
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    EstadoIcono(tono: .warn, tam: 12)
-                    Text(texto).font(Tipo.cuerpo).foregroundStyle(Color.hueso)
+                    EstadoIcono(tono: .bad, tam: 12)
+                    Text(texto).font(Tipo.texto(15, peso: 550)).foregroundStyle(Color.error)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 .accessibilityElement(children: .combine)
@@ -188,8 +187,8 @@ private struct ListaVocabulario: View {
             }
             if let error {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    EstadoIcono(tono: .warn, tam: 12)
-                    Text(error).font(Tipo.cuerpo).foregroundStyle(Color.hueso)
+                    EstadoIcono(tono: .bad, tam: 12)
+                    Text(error).font(Tipo.texto(15, peso: 550)).foregroundStyle(Color.error)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 .accessibilityElement(children: .combine)
@@ -219,8 +218,7 @@ private struct FilaVocabulario: View {
             Spacer(minLength: 8)
             if borrando { Giro().frame(width: 11, height: 11).foregroundStyle(Color.huesoSuave) }
             Button(Textos.vocabularioBorrar) { Task { await voc.borrar(entrada) } }
-                .buttonStyle(.link)
-                .font(Tipo.texto(13))
+                .buttonStyle(AccionTexto())
                 .disabled(borrando)
                 .accessibilityLabel("\(Textos.vocabularioBorrar) \(texto)")
         }

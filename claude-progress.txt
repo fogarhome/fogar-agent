@@ -662,7 +662,15 @@ ws:// LAN + wss:// rustls, macOS UDS IPC with peer check, SwiftUI menu-bar app i
 - Core: stub (v11-only takes refused before the mic; Deliver end = discard). Swift regenerated.
 - Verified / NOT verified: see features.json s10-dictation-contract.
 
-## 2026-12-22 · Conversation groups in the Mac sidebar (IPC v15, after S10 #101 = v14)
+## 2026-12-21 · S10 PR 2: dictation from any app, the core (IPC v14)
+- System takes: per-take channels made by the owner's IPC connection (watch for the level, oneshot
+  for Dictated); the engine dropping the oneshot = failed, so no path leaves the owner waiting.
+- Dictated is sent before the view that ends the take is published; the shared view of a system
+  take changes only activity. Auto end, SetCaptureMode, level (dB, <= 15 Hz) in capture.rs.
+- v14: every take pushes CaptureLevel; the app's link now skips both pushes.
+- Verified / NOT verified: see features.json s10-dictation-core.
+
+## 2026-12-22 · Conversation groups in the Mac sidebar (IPC v15, after S10 = v14)
 - Gateway §14 (5.18 routes, 5.19 event): list items carry `group`; catalogue GET/POST; PATCH/
   DELETE by name (manage only); PUT /conversations/{id}/group. Groups live only in OpenClaw.
 - Core groups.rs + engine: catalogue pushed apart from the list; both re-read on Up, on the

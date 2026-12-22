@@ -22,7 +22,7 @@ use std::{
 use tokio::task::JoinSet;
 
 /// `service` values of a Fogar gateway (before and after the jota -> fogar rename).
-const FOGAR_SERVICES: [&str; 2] = ["fogar-gateway", "jota-gateway"];
+pub(crate) const FOGAR_SERVICES: [&str; 2] = ["fogar-gateway", "jota-gateway"];
 /// Same-machine gateway (spec §0 step 2).
 const LOCAL_GATEWAY: &str = "127.0.0.1:8004";
 /// HTTPS ports of a tailnet peer, in the spec's order (5.2.1 §0 step 3): `fogar-gw access

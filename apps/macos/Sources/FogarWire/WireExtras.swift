@@ -10,9 +10,10 @@ import Foundation
 /// 10 = the approvals (watch them, answer one), 11 = dictation from any app (the take's mode and
 /// destination, `set_capture_mode`, `deliver`, the voice level and `dictated` pushes),
 /// 12 = the person's speech vocabulary (list/add/delete) and what the gateway learned of it
-/// (`WireConversation.learned`); 13 = the turn steps (`WireTurn.steps`, `step_io`); 14 = S10
-/// (#101); 15 = the conversation groups (`WireSummary.group`, `conversation_groups`,
-/// `create_group`, `move_to_group`, `rename_group`, `delete_group`).
+/// (`WireConversation.learned`); 13 = the turn steps (`WireTurn.steps`, `step_io`),
+/// 14 = the core of 11: `capture_level` is pushed during every take, `dictated` ends a system one;
+/// 15 = the conversation groups (`WireSummary.group`, `conversation_groups`, `create_group`,
+/// `move_to_group`, `rename_group`, `delete_group`).
 public let ipcVersion: UInt32 = 15
 
 public enum WireCodec {

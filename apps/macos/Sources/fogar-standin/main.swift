@@ -468,21 +468,18 @@ actor StandIn {
         case .setNotifyDevice(let s):
             try? await Task.sleep(for: .milliseconds(400))
             respuesta = sim.avisos(s.on)
-        // Like the agent's v11 contract step: only `hold` takes that go to the chat.
-        case .captureStart(let c) where c.mode != .hold || c.then == .deliver:
-            respuesta = .refused(WireRefused(reason: "dictation from any app is not here yet"))
-        case .setCaptureMode(let m):
-            respuesta = sim.tomaDe != id ? .refused(WireRefused(reason: "no take on this connection"))
-                : m.mode == .hold ? .captureModeSet
-                : .refused(WireRefused(reason: "dictation from any app is not here yet"))
-        case .captureStart:
-            respuesta = sim.empezarToma(conexion: id, suscrita: suscrita)
-            if case .captureStarted = respuesta { escuchar() }
+        // Not played here: the app never changes a take's mode, nor starts one that sends.
+        case .setCaptureMode:
+            respuesta = .refused(WireRefused(reason: "the stand-in does not change a take's mode"))
+        case .captureStart(let c):
+            respuesta = sim.empezarToma(conexion: id, suscrita: suscrita, sistema: c.then == .deliver)
+            if case .captureStarted = respuesta { escuchar(c, conexion: id) }
         case .captureEnd(let e):
             let (r, enviar) = sim.terminarToma(e.then, conexion: id)
             respuesta = r
-            // Like the core's take: a sent transcript is typed text.
-            if let enviar {
+            if e.then == .deliver, let enviar {
+                entregar(enviar, a: id)
+            } else if let enviar { // Like the core's take: a sent transcript is typed text.
                 let r = sim.enviarTexto(enviar)
                 if let en = r.en, r.entregado { responder(a: enviar, en: en) }
             }
@@ -681,22 +678,52 @@ actor StandIn {
     }
 
     /// A take: partials of a scripted phrase, then nothing (the agent cuts to review after 5 s).
-    private func escuchar() {
+    /// A dictation from any app (`deliver`): the owner alone gets the levels and the words.
+    private func escuchar(_ toma: WireCaptureStart, conexion id: Int) {
         let n = registrar()
         tareas[n] = Task {
             defer { olvidar(n) }
             let frase = "Enciende la luz del salón y bájala al sesenta por ciento"
             var dicho = ""
             for palabra in frase.split(separator: " ") {
-                try? await Task.sleep(for: .milliseconds(380))
+                for _ in 0..<5 { // ~13 levels a second, like the core's cap of 15
+                    try? await Task.sleep(for: .milliseconds(76))
+                    guard sim.tomaDe == id else { return }
+                    await empujar(.captureLevel(WireCaptureLevel(level: .random(in: 40...255))), a: id)
+                }
                 guard sim.activity == .recording else { return }
                 dicho += (dicho.isEmpty ? "" : " ") + palabra
                 let parcial = dicho
                 await cambiar { $0.parcial(parcial) }
             }
+            if case .auto(let a) = toma.mode {
+                try? await Task.sleep(for: .milliseconds(Int(a.silence_ms)))
+                guard sim.tomaDe == id else { return }
+                let (_, texto) = sim.terminarToma(.deliver, conexion: id)
+                await difundir()
+                if let texto { entregar(texto, a: id) }
+                return
+            }
+            guard toma.then != .deliver else { return } // a pause does not end a held or hands-free one
             try? await Task.sleep(for: .seconds(5))
             if sim.activity == .recording, sim.live == dicho { await cambiar { $0.cortarToma(.silenceCut) } }
         }
+    }
+
+    /// The dictation's words, once «transcribed», to the connection that dictated; then the view.
+    private func entregar(_ texto: String, a id: Int) {
+        let n = registrar()
+        tareas[n] = Task {
+            defer { olvidar(n) }
+            try? await Task.sleep(for: .milliseconds(600))
+            await empujar(.dictated(WireDictated(text: texto, partial: false)), a: id)
+            await cambiar { $0.entregada() }
+        }
+    }
+
+    private func empujar(_ r: WireResponse, a id: Int) async {
+        guard let c = conversacion[id] else { return }
+        try? await withDeadline(.seconds(2)) { try await c.send(WireCodec.encode(r)) }
     }
 
     /// Like the core: the learned notice is gone 30 s after the last event (a later one restarts it).

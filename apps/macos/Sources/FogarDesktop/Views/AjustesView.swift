@@ -3,7 +3,7 @@ import ServiceManagement
 import SwiftUI
 
 /// Ajustes: only what is real today. Sign out (the agent forgets the account), this Mac as the
-/// notification device, the person's vocabulary, the agent's registration
+/// notification device, the person's vocabulary, dictation from any app and its shortcuts, the agent's registration
 /// with launchd (SMAppService.agent), appearance, open at login (SMAppService, the system's own
 /// login item), and what this build is. Shown in the main window only (account menu or ⌘,).
 struct AjustesView: View {
@@ -21,6 +21,7 @@ struct AjustesView: View {
                     Text("Ajustes").titularFogar()
                     Cuenta()
                     AvisosBloque()
+                    VozBloque()
                     MiVocabulario().id(Self.vocabulario)
                     AgenteBloque()
                     AparienciaBloque()
@@ -230,7 +231,7 @@ private struct InicioSesion: View {
                     HStack(spacing: 6) {
                         Text("Falta tu permiso en Ajustes del Sistema.")
                         Button("Abrir Ítems de inicio") { SMAppService.openSystemSettingsLoginItems() }
-                            .buttonStyle(.link)
+                            .buttonStyle(EnlaceBoton())
                     }
                 } else {
                     Text("Solo abre esta app; el agente se arranca aparte.")

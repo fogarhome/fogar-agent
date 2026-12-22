@@ -315,6 +315,18 @@ nonisolated func agenteConversacion(_ registro: Registro, inicial: WireConversat
         #expect(registro.cuantos(.openConversation(WireOpen(id: "c2"))) == 1)
     }
 
+    /// The voice level and a system take's text (v14) are pushes: neither answers a request.
+    @Test func elNivelYLoDictadoNoSonRespuestas() async throws {
+        let base = agenteConversacion(Registro())
+        let agent = try FakeAgent { req in
+            guard case .captureEnd = req else { return base(req) }
+            return [.captureLevel(WireCaptureLevel(level: 90)), .dictated(WireDictated(text: "hola", partial: false)), .captureEnded]
+        }
+        let (link, _) = try await conectar(agent)
+        defer { link.stop() }
+        #expect(try await link.pedir(.captureEnd(WireCaptureEnd(then: .send))) == .captureEnded)
+    }
+
     /// ADR-0002 mirrored: a server of the same user that is not the signed agent gets nothing.
     @Test func unServidorSinFirmarNoRecibeNada() async throws {
         let registro = Registro()
@@ -664,6 +676,51 @@ nonisolated func agenteConversacion(_ registro: Registro, inicial: WireConversat
         #expect(!conv.tecla(.intro))
         try await Task.sleep(for: .milliseconds(300))
         #expect(!registro.pedidos.contains { if case .sendText = $0 { true } else { false } })
+        #expect(!registro.pedidos.contains { if case .captureEnd = $0 { true } else { false } })
+    }
+
+    /// The agent would not end it: it still listens, so Stop must stay.
+    @Test func siNoSePuedePararSigueElBoton() async throws {
+        let base = agenteConversacion(Registro())
+        let agent = try FakeAgent { req in
+            guard case .captureEnd = req else { return base(req) }
+            return [.refused(WireRefused(reason: "busy"))]
+        }
+        let (link, conv) = try await conectar(agent)
+        defer { link.stop() }
+        conv.grabar()
+        #expect(await esperar { conv.toma == .abierta && conv.grabando })
+        conv.parar()
+        #expect(await esperar { conv.aviso != nil })
+        #expect(conv.toma == .abierta && conv.enToma)
+    }
+
+    /// The chat's own take, from the microphone to «Transcribiendo…», without the box in between.
+    @Test func laTomaDelChatSeTranscribeEnElChat() async throws {
+        let base = agenteConversacion(Registro())
+        let agent = try FakeAgent { req in
+            guard case .captureEnd = req else { return base(req) }
+            return [.captureEnded, .conversation(vista(activity: .transcribing))]
+        }
+        let (link, conv) = try await conectar(agent)
+        defer { link.stop() }
+        conv.grabar()
+        #expect(await esperar { conv.toma == .abierta && conv.grabando })
+        conv.parar()
+        #expect(await esperar { conv.transcribiendo && !conv.enToma })
+    }
+
+    /// A dictation from any app may be on its way to this very box: it stays, and its keys too.
+    @Test func elDictadoDeOtraAppNoQuitaLaCaja() async throws {
+        let registro = Registro()
+        for a in [WireActivity.recording, .transcribing] {
+            let agent = try FakeAgent(agenteConversacion(registro, inicial: vista(activity: a)))
+            let (link, conv) = try await conectar(agent)
+            defer { link.stop() }
+            conv.aLaVista = true
+            #expect(await esperar { conv.vista?.activity == a })
+            #expect(!conv.enToma && !conv.transcribiendo && !conv.tecla(.intro) && !conv.tecla(.escape))
+        }
         #expect(!registro.pedidos.contains { if case .captureEnd = $0 { true } else { false } })
     }
 
@@ -1214,6 +1271,30 @@ nonisolated func agenteConversacion(_ registro: Registro, inicial: WireConversat
         await conv.enviarYa(pendiente: mio)
         #expect(conv.reenvios.isEmpty && conv.aviso != nil && conv.puedeEnviarYa(pendiente: mio))
         #expect(!registro.pedidos.contains { if case .sendText = $0 { true } else { false } })
+    }
+
+    /// Another person signs in: neither the draft in the box nor an «Enviar ya» on its way is
+    /// theirs, and a late view that still carries the draft does not bring it back.
+    @Test func laCajaNoSobreviveALaCuenta() async throws {
+        let mio = mensaje("luego", .pending)
+        let base = agenteConversacion(Registro(), inicial: vista([turno("t1")], entradas: [.message(mio)]))
+        let agent = try FakeAgent { req in if case .withdraw = req { [.withdrawn] } else { base(req) } }
+        let (link, conv) = try await conectar(agent)
+        defer { link.stop() }
+        #expect(await esperar { conv.puedeEnviarYa(pendiente: mio) })
+        await conv.enviarYa(pendiente: mio)
+        let deA = vista([turno("t1")], entradas: [.message(mio)], draft: "enciende la luz")
+        link.alCambiar(deA)
+        #expect(conv.texto == "enciende la luz" && conv.reenvios[mio.id] != nil)
+
+        conv.olvidarCuenta()
+        #expect(conv.texto.isEmpty)
+        link.alCambiar(deA)
+        link.alCambiar(vista(id: nil))
+        #expect(conv.texto.isEmpty && conv.reenvios.isEmpty && conv.aviso == nil)
+        // The next person's own draft still lands, even with the same words.
+        link.alCambiar(vista(id: nil, draft: "enciende la luz"))
+        #expect(conv.texto == "enciende la luz")
     }
 
     func enviado(_ r: Registro) -> Bool { r.pedidos.contains { if case .sendText = $0 { true } else { false } } }

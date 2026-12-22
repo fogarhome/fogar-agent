@@ -48,6 +48,8 @@ public struct ConversacionSimulada: Sendable {
     public var sinMicro = false
     /// The connection that owns the open take (it ends with `discard` if that connection goes).
     public private(set) var tomaDe: Int?
+    /// The open take is a dictation for another app: none of its words reach the shared view.
+    private var deSistema = false
     /// The agents a new conversation may use (`/conversations/agents`) and the default one.
     public var agentes = ["main", "cocina"]
     public var agentePorDefecto: String? = "main"
@@ -128,7 +130,7 @@ public struct ConversacionSimulada: Sendable {
     public var entries: [WireEntry] { abierta.flatMap { hilos[$0] } ?? [] }
 
     public var vista: WireConversation {
-        WireConversation(id: abierta, activity: activity, live: live, draft: draft, entries: entries, mic: mic,
+        WireConversation(id: abierta, activity: activity, live: deSistema ? "" : live, draft: draft, entries: entries, mic: mic,
                          transcriber: transcriber, notice: notice, read_only: soloLectura,
                          agents: agentes, default_agent: agentePorDefecto, notify_device: listo ? avisosAqui : nil,
                          has_older: abierta.map { !(antiguos[$0] ?? []).isEmpty } ?? false,
@@ -202,10 +204,10 @@ public struct ConversacionSimulada: Sendable {
     /// `capture_start` from connection `conexion` (subscribed or not): the single consent point.
     /// Dictation is off until PR 5: no gateway transcriber is ever `up`, so a ready Mac is refused
     /// `no_transcriber` (`--transcriber up` lets the take's look be developed).
-    public mutating func empezarToma(conexion: Int, suscrita: Bool) -> WireResponse {
+    public mutating func empezarToma(conexion: Int, suscrita: Bool, sistema: Bool = false) -> WireResponse {
         let motivo: WireCaptureRefusal? =
             if !suscrita { .notSubscribed }
-            else if tomaDe != nil || activity == .recording { .busy }
+            else if tomaDe != nil || activity == .recording || activity == .transcribing { .busy }
             else if mic == .notDetermined { .permissionNotDetermined }
             else if mic == .denied || mic == .restricted { .permissionDenied }
             else if sinMicro { .noMicrophone }
@@ -214,6 +216,7 @@ public struct ConversacionSimulada: Sendable {
             else { nil }
         if let motivo { return .captureRefused(WireCaptureRefused(reason: motivo)) }
         tomaDe = conexion
+        deSistema = sistema
         escucha = nil // starting to dictate stops a reply's voice
         escuchaDe = nil
         activity = .recording
@@ -229,7 +232,8 @@ public struct ConversacionSimulada: Sendable {
     }
 
     /// `capture_end` from connection `conexion`: only the take's owner ends it; idempotent.
-    /// Returns the transcript to send when `then` is `send`.
+    /// Returns the transcript to send when `then` is `send`, or to hand over (it may be empty)
+    /// when it is `deliver`: the activity is `transcribing` until `entregada`.
     public mutating func terminarToma(_ then: WireThen, conexion: Int) -> (respuesta: WireResponse, enviar: String?) {
         guard tomaDe == conexion else { return (.captureEnded, nil) }
         return terminarToma(then)
@@ -243,15 +247,22 @@ public struct ConversacionSimulada: Sendable {
         live = ""
         activity = .idle
         switch then {
-        // Like the agent's v11 contract step: `deliver` has no engine yet, so it is discarded.
-        case .discard, .deliver:
+        case .discard:
             return (.captureEnded, nil)
+        case .deliver:
+            activity = .transcribing
+            return (.captureEnded, texto)
         case .review:
             draft = texto.isEmpty ? nil : texto
             return (.captureEnded, nil)
         case .send:
             return (.captureEnded, texto.isEmpty ? nil : texto)
         }
+    }
+
+    /// The dictation's text went to its owner.
+    public mutating func entregada() {
+        if activity == .transcribing { activity = .idle }
     }
 
     /// The agent cut the take on its own (silence or safety limit): to review, never sent.

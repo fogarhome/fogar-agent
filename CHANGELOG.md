@@ -1,5 +1,47 @@
 # Changelog
 
+## [1.12.0](https://github.com/fogarhome/fogar-agent/compare/v1.11.0...v1.12.0) (2026-12-22)
+
+### Features
+
+* **app:** estados de los controles del chat (PR B1 del plan de UX) ([643ac9f](https://github.com/fogarhome/fogar-agent/commit/643ac9f18b9850b90e9f058b6931ddbf6f28559d))
+* **app:** estados de los controles del chat (PR B1 del plan de UX) ([#105](https://github.com/fogarhome/fogar-agent/issues/105)) ([bcc2c0b](https://github.com/fogarhome/fogar-agent/commit/bcc2c0b646b960098c5e868d0b39a3de0ebc240b)), references [#103](https://github.com/fogarhome/fogar-agent/issues/103)
+
+### Bug Fixes
+
+* **app:** revisión de la PR B1 ([af08094](https://github.com/fogarhome/fogar-agent/commit/af080947ead746e876e6542751590818ee1bf2b2))
+* el borrador del chat no sobrevive a la cuenta ([fad37aa](https://github.com/fogarhome/fogar-agent/commit/fad37aa002f1e00a2f16ffc1738b2505e3527efb))
+* el borrador del chat no sobrevive a la cuenta ([#107](https://github.com/fogarhome/fogar-agent/issues/107)) ([8544bb8](https://github.com/fogarhome/fogar-agent/commit/8544bb8f100646767e2dde9f08843b79c84533ea)), references [#101](https://github.com/fogarhome/fogar-agent/issues/101) [#101](https://github.com/fogarhome/fogar-agent/issues/101)
+
+## [1.11.0](https://github.com/fogarhome/fogar-agent/compare/v1.10.0...v1.11.0) (2026-12-21)
+
+### Features
+
+* **app:** marcas, color y enlaces del chat (PR A del plan de UX) ([8eb1917](https://github.com/fogarhome/fogar-agent/commit/8eb191784819d41bd297577a0484570ce2a8998c))
+* **app:** marcas, color y enlaces del chat (PR A del plan de UX) ([#103](https://github.com/fogarhome/fogar-agent/issues/103)) ([1cc0e9c](https://github.com/fogarhome/fogar-agent/commit/1cc0e9c7f269f5076c520aa0416361a1ad5e336e)), references [#A51F55](https://github.com/fogarhome/fogar-agent/issues/A51F55) [#B8255F](https://github.com/fogarhome/fogar-agent/issues/B8255F)
+* **macos:** S10 · tres formas de dictar, cada una con su atajo ([#104](https://github.com/fogarhome/fogar-agent/issues/104)) ([e53d728](https://github.com/fogarhome/fogar-agent/commit/e53d728df90101cfa27a85051997e8669f190261))
+* **macos:** S10 · tres formas de dictar, cada una con su atajo configurable ([9efec83](https://github.com/fogarhome/fogar-agent/commit/9efec8399111913c9b3a900af5e02056aa1772f6))
+
+### Bug Fixes
+
+* **app:** revisión de la PR A: marcas solo para fallos en todas las pantallas ([e9d7b44](https://github.com/fogarhome/fogar-agent/commit/e9d7b446d5fc9fcc4e39d56723e3e2d31627d50e))
+* **core:** Status shows the gateway version it answers now, not the one from sign-in ([fd93c41](https://github.com/fogarhome/fogar-agent/commit/fd93c41c906fbe9b8f390e2ebf4a0efc52f1c8c2))
+* Estado muestra la versión actual del gateway y la app, la del proyecto ([#102](https://github.com/fogarhome/fogar-agent/issues/102)) ([786d8dc](https://github.com/fogarhome/fogar-agent/commit/786d8dcb73442fd43af193b14cd8673c91eef675))
+* **macos:** Fogar Desktop shows the project version, not a fixed 0.1.0 ([f0099b6](https://github.com/fogarhome/fogar-agent/commit/f0099b6579298452def6e7a6f1757e4b7ff2d1c3))
+* **macos:** S10 · clics, dos teclas a la vez y bloqueo de pantalla en el dictado ([85c2b52](https://github.com/fogarhome/fogar-agent/commit/85c2b528086f78cfef1d8d6304f5d0618bde198d))
+* **macos:** S10 · revisión de los atajos de dictado ([5b8b0cf](https://github.com/fogarhome/fogar-agent/commit/5b8b0cfd27cea100da98a7b8fbc73e01ffb81703))
+
+## [1.10.0](https://github.com/fogarhome/fogar-agent/compare/v1.9.0...v1.10.0) (2026-12-21)
+
+### Features
+
+* **core:** S10 · dictado en todo el sistema, el núcleo (IPC v14) ([#101](https://github.com/fogarhome/fogar-agent/issues/101)) ([26d208c](https://github.com/fogarhome/fogar-agent/commit/26d208cb993b40bfb1ba45feae75e3f28c4510b7))
+* **core:** S10 dictation from any app: system takes, auto end, level (IPC v14) ([7784000](https://github.com/fogarhome/fogar-agent/commit/77840003f3622d500100fcc125e9e7b0fb0e4c43))
+
+### Bug Fixes
+
+* **core:** S10 core review: silence measured in audio, discard while transcribing ([affb983](https://github.com/fogarhome/fogar-agent/commit/affb983fa42b62524ada00dcd06b7740d95f50e4))
+
 ## [1.9.0](https://github.com/fogarhome/fogar-agent/compare/v1.8.0...v1.9.0) (2026-12-21)
 
 ### Features
