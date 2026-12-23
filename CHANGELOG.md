@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.23.1](https://github.com/fogarhome/fogar-agent/compare/v1.23.0...v1.23.1) (2026-12-23)
+
+### Bug Fixes
+
+* **agent:** abrir el micrófono deja de esperar al disco ([4ad87a7](https://github.com/fogarhome/fogar-agent/commit/4ad87a7ef225c35ae0cfe7a8563f41e4136a94bc))
+* **macos:** el dictado empieza al momento, guarda las listas y su aviso se cierra ([32413cb](https://github.com/fogarhome/fogar-agent/commit/32413cbff5f7c5c73e091aac37633ad5a5cad63a))
+* **macos:** el dictado empieza al momento, guarda las listas y su aviso se cierra ([#126](https://github.com/fogarhome/fogar-agent/issues/126)) ([06b11a8](https://github.com/fogarhome/fogar-agent/commit/06b11a8ecee14319e92a2c537c32b4f8898d231b))
+* **macos:** la conexión lista vuelve con el agente y la X no estorba al irse ([3ad6aca](https://github.com/fogarhome/fogar-agent/commit/3ad6aca7e1f95d015b60ecbb75fdc9509d4f6072))
+
 ## [1.23.0](https://github.com/fogarhome/fogar-agent/compare/v1.22.0...v1.23.0) (2026-12-22)
 
 ### Features
