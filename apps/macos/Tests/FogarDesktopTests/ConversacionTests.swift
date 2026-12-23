@@ -632,14 +632,17 @@ nonisolated func agenteConversacion(_ registro: Registro, inicial: WireConversat
         conv.aLaVista = true
         conv.grabar()
         #expect(await esperar { conv.toma == .abierta })
-        // The menu bar's row follows this take too, with dictation from any app off.
-        let dictado = DictadoSistema(defaults: UserDefaults(suiteName: "fogar-t-\(UUID().uuidString)")!, enPantalla: false)
+        // The menu bar's row follows this take too.
+        let ajustes = UserDefaults(suiteName: "fogar-t-\(UUID().uuidString)")!
+        ajustes.set(true, forKey: DictadoSistema.claveEncendido)
+        let dictado = DictadoSistema(defaults: ajustes, enPantalla: false)
         #expect(FilaDictado(dictado, conv) == .enChat)
         conv.parar()
-        #expect(conv.toma == .cerrando && FilaDictado(dictado, conv) == .transcribiendo(delSistema: false))
+        #expect(conv.toma == .cerrando && FilaDictado(dictado, conv) == .ocupado)
         #expect(!conv.tecla(.escape))
         #expect(!conv.tecla(.intro))
         #expect(await esperar { conv.toma == .ninguna })
+        #expect(await esperar { FilaDictado(dictado, conv) == .listo })
         #expect(registro.cuantos(.captureEnd(WireCaptureEnd(then: .review))) == 1)
         #expect(!registro.pedidos.contains(.captureEnd(WireCaptureEnd(then: .discard))))
     }

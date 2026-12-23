@@ -71,6 +71,7 @@ struct AjustesView: View {
             guard pedido else { return }
             nav.verVoz = false
             apartado = .voz
+            enVocabulario = false
         }
         // The vocabulary, read on entering Voz and again when the connection comes back or the
         // account changes (what was shown may be another account's). Here, not in Voz: its page in

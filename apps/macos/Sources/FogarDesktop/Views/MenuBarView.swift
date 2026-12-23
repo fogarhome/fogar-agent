@@ -106,7 +106,7 @@ struct MenuBarView: View {
             FilaMenu("Transcribiendo…") {}.disabled(true)
             if delSistema { descartar }
         case .ocupado:
-            FilaMenu("Grabando…") {}.disabled(true)
+            FilaMenu("Micrófono en uso") {}.disabled(true)
         }
         if dictado.encendido, !dictado.confiada {
             FilaMenu("Dar permiso de Accesibilidad…", detalle: "Sin él, Fogar solo copia lo que dictas.") {
@@ -148,7 +148,8 @@ enum FilaDictado: Equatable {
     case apagado, listo, dictando, enChat
     /// `delSistema`: from any app, so it can still be thrown away.
     case transcribiendo(delSistema: Bool)
-    /// The agent records something this app did not start.
+    /// The microphone is taken and nothing here can change it: a chat's take already on its way
+    /// out, or one this app did not start.
     case ocupado
 
     init(_ d: DictadoSistema, _ c: Conversacion) {
@@ -156,10 +157,13 @@ enum FilaDictado: Equatable {
         case .grabando: self = .dictando
         case .transcribiendo: self = .transcribiendo(delSistema: true)
         case .reposo, .aviso:
-            if c.transcribiendo || c.toma == .cerrando { self = .transcribiendo(delSistema: false) }
-            else if c.enToma { self = .enChat }
-            else if c.grabando { self = .ocupado }
-            else { self = d.encendido ? .listo : .apagado }
+            switch c.toma {
+            case .abierta, .abriendo(fin: nil): self = .enChat
+            case _ where c.transcribiendo: self = .transcribiendo(delSistema: false)
+            case .cerrando, .abriendo: self = .ocupado
+            case .ninguna where c.enToma: self = .enChat
+            case .ninguna: self = c.grabando ? .ocupado : d.encendido ? .listo : .apagado
+            }
         }
     }
 }
