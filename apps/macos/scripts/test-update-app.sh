@@ -26,10 +26,29 @@ mkdir "$t/bin"
 cat > "$t/bin/gh" <<'STUB'
 #!/bin/sh
 case "$1 $2" in
-  "release view") case $CASE in same) echo v1.0.0 ;; older) echo v0.9.0 ;; *) echo v1.1.0 ;; esac ;;
+  "release view")
+    case "$*" in *assets*)
+      case $CASE in
+        offline) exit 1 ;;
+        local | broken) echo checksums.txt ;;
+        *) echo fogar-desktop-1.1.0-arm64-macos.zip ;;
+      esac
+      exit ;;
+    esac
+    case $CASE in same) echo v1.0.0 ;; older) echo v0.9.0 ;; *) echo v1.1.0 ;; esac ;;
   "release download") while [ "$1" != -D ]; do shift; done; cp "$D/../release.zip" "$2/fogar-desktop-1.1.0-arm64-macos.zip" ;;
   "attestation verify") echo "$*" >> "$D/log"; [ "$CASE" != forged ] ;;
 esac
+STUB
+# The clone of a tag: a build-app.sh that leaves the app, or fails.
+cat > "$t/bin/git" <<'STUB'
+#!/bin/sh
+echo "git $*" >> "$D/log"
+for dest; do :; done
+mkdir -p "$dest/apps/macos/scripts" "$dest/apps/macos/build"
+[ "$CASE" = broken ] || ditto "$D/../new/Fogar Desktop.app" "$dest/apps/macos/build/Fogar Desktop.app"
+printf '#!/bin/sh\necho "build $FOGAR_SIGN_IDENTITY" >> "$D/log"\n[ "$CASE" != broken ]\n' > "$dest/apps/macos/scripts/build-app.sh"
+chmod +x "$dest/apps/macos/scripts/build-app.sh"
 STUB
 cat > "$t/bin/launchctl" <<'STUB'
 #!/bin/sh
@@ -87,14 +106,20 @@ scenario() { # name, expected exit (0/1), expected version afterwards
     /usr/bin/codesign -d -r- "$D/Fogar Desktop.app" 2>/dev/null > "$D/req"
     /usr/bin/codesign -d -r- "$t/installed.app" 2>/dev/null | cmp -s - "$D/req" || bad "another signer: macOS would drop its permissions"
   fi
-  case $1 in same | older | forged | stays)
+  if [ "$1" = local ]; then
+    grep -q -- "--branch v1.1.0 https://github.com/fogarhome/fogar-agent.git" "$D/log" || bad "not that tag"
+    grep -qx "build -" "$D/log" || bad "not built ad hoc"
+  else
+    [ "$1" = broken ] || ! grep -q "^git" "$D/log" || bad "compiled with a zip at hand"
+  fi
+  case $1 in same | older | forged | stays | broken | offline)
     ! grep -q "launchctl kill" "$D/log" || bad "the agent was stopped" ;;
   esac
   echo "ok   $1"
 }
 pids=
 for s in "ok 0 1.1.0" "same 0 1.0.0" "older 0 1.0.0" "forged 1 1.0.0" "stays 1 1.0.0" \
-  "swap 1 1.0.0" "interrupted 1 1.0.0" "dead 1 1.0.0" "cut 0 1.1.0"; do
+  "swap 1 1.0.0" "interrupted 1 1.0.0" "dead 1 1.0.0" "cut 0 1.1.0" "local 0 1.1.0" "broken 1 1.0.0" "offline 1 1.0.0"; do
   # shellcheck disable=SC2086
   (trap - EXIT; scenario $s) & pids="$pids $!"
 done

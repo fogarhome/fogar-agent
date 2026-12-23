@@ -43,10 +43,12 @@ inside out, no `--deep`; then it checks what it signed and fails on any mismatch
   registers the agent (`SMAppService.agent(plistName: "com.fogar.agent.plist")`); launchd starts it
   at once and at every login. Ajustes → Agente shows the state: active, waiting for approval
   (button to System Settings → General → Login Items), or not registered (button to register).
-- Update without compiling: `scripts/update-app.sh` (needs `gh`, signed in). It installs the latest
+- Update: `scripts/update-app.sh` (needs `gh`, signed in). It installs the latest
   release, or the one you name (`scripts/update-app.sh v1.10.0`, also to go back). Every release gets
   `fogar-desktop-<version>-arm64-macos.zip` from `.github/workflows/macos-app.yml` some minutes after
-  it is published, signed ad hoc: the script checks its provenance attestation, signs it with this
+  it is published, signed ad hoc: the script checks its provenance attestation. When GitHub had no
+  Mac to build it on, the release has no zip and the script compiles that tag here, in a temporary
+  clone (needs Xcode 26 and rustup). Either way it signs the app with this
   Mac's Apple Development certificate (same Team as the installed app), swaps the app and restarts
   the agent. It quits Fogar Desktop, so finish any dictation first. That certificate lasts one
   year: when the script says there is none, renew it in Xcode → Settings → Accounts → Manage

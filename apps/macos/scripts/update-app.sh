@@ -1,13 +1,16 @@
 #!/bin/sh
-# Updates /Applications/Fogar Desktop.app from the GitHub Release, without compiling:
+# Updates /Applications/Fogar Desktop.app to a GitHub Release:
 #   scripts/update-app.sh            the latest release
 #   scripts/update-app.sh v1.2.3     that release (also to go back)
 # Downloads the zip of .github/workflows/macos-app.yml, checks that this workflow built it from that
-# tag (provenance attestation), signs it with this Mac's Apple Development identity (same Team as
-# the installed app, so macOS keeps its permissions and the Keychain session) and swaps the app.
+# tag (provenance attestation); if the release has no zip (GitHub often has no Mac to build it on),
+# compiles that tag here instead, in a temporary clone. Then signs it with this Mac's Apple
+# Development identity (same Team as the installed app, so macOS keeps its permissions and the
+# Keychain session) and swaps the app.
 # Until the swap nothing installed is touched; if the swap fails or the new agent does not start,
 # the old app goes back.
-# Needs gh, signed in. FOGAR_SIGN_IDENTITY overrides the identity; FOGAR_APP the installed app (tests).
+# Needs gh, signed in; to compile, also Xcode 26 and rustup. FOGAR_SIGN_IDENTITY overrides the
+# identity; FOGAR_APP the installed app (tests).
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 repo=fogarhome/fogar-agent
@@ -68,16 +71,25 @@ trap 'exit 1' HUP INT TERM
 rm -rf "$staged"
 
 zip=fogar-desktop-$version-arm64-macos.zip
-gh release download "$tag" -R "$repo" -p "$zip" -D "$work" \
-  || fail "$tag has no $zip (the build takes some minutes after the release: gh run list -R $repo -w macos-app)"
-gh attestation verify "$work/$zip" -R "$repo" --source-ref "refs/tags/$tag" --deny-self-hosted-runners \
-  --signer-workflow "$repo/.github/workflows/macos-app.yml" >/dev/null || fail "$zip was not built by the release workflow"
-
-mkdir "$work/app"
-ditto -x -k "$work/$zip" "$work/app"
-new="$work/app/Fogar Desktop.app"
+assets=$(gh release view "$tag" -R "$repo" --json assets -q '.assets[].name') || fail "cannot read release $tag"
+if echo "$assets" | grep -Fqx "$zip"; then
+  gh release download "$tag" -R "$repo" -p "$zip" -D "$work" || fail "cannot download $zip"
+  gh attestation verify "$work/$zip" -R "$repo" --source-ref "refs/tags/$tag" --deny-self-hosted-runners \
+    --signer-workflow "$repo/.github/workflows/macos-app.yml" >/dev/null || fail "$zip was not built by the release workflow"
+  mkdir "$work/app"
+  ditto -x -k "$work/$zip" "$work/app"
+  new="$work/app/Fogar Desktop.app"
+else
+  echo "$tag has no app from GitHub: compiling it on this Mac (some minutes)"
+  git -c advice.detachedHead=false clone -q --depth 1 --branch "$tag" "https://github.com/$repo.git" "$work/src" \
+    || fail "cannot fetch $tag"
+  # Ad hoc, like the zip: the signature below is the one that counts.
+  (unset CARGO_TARGET_DIR && FOGAR_SIGN_IDENTITY=- "$work/src/apps/macos/scripts/build-app.sh") >"$work/build.log" 2>&1 \
+    || { tail -30 "$work/build.log" >&2; fail "$tag did not compile; nothing was changed"; }
+  new="$work/src/apps/macos/build/Fogar Desktop.app"
+fi
 "$here/check-app.sh" "$new"
-[ "$(version_of "$new")" = "$version" ] || fail "the downloaded app is not $version"
+[ "$(version_of "$new")" = "$version" ] || fail "the new app is not $version"
 # Inside out, never --deep, as in build-app.sh; the entitlements are the ones it was built with.
 codesign --force --options runtime --timestamp=none --identifier com.fogar.agent \
   --preserve-metadata=entitlements --sign "$identity" "$new/Contents/MacOS/fogar-agentd"
