@@ -418,8 +418,13 @@ impl<C: Clock, H: GatewayHttp, T: TailnetPeers> Account<C, H, T> {
     /// Made at the first sign-in and kept through sign-outs: with it this Mac stays the same device
     /// (its notifications choice too). `None` if it cannot be kept: signing in goes on without it.
     fn installation_id(&self) -> Option<String> {
-        if let Some(id) = self.secrets.get(SecretKey::InstallationId).ok()? {
-            return Some(id.expose_secret().to_owned());
+        // A damaged one is replaced: the gateway would refuse every sign-in with it (422).
+        let stored = self.secrets.get(SecretKey::InstallationId).ok()?;
+        if let Some(id) = stored.as_ref().map(|s| s.expose_secret())
+            && id.len() == 32
+            && id.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            return Some(id.to_owned());
         }
         let id = format!(
             "{:016x}{:016x}",

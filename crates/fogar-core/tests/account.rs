@@ -635,7 +635,10 @@ async fn storage_read_back_failure_is_storage_failed() {
 
 #[tokio::test(start_paused = true)]
 async fn logout_calls_the_gateway_and_clears() {
-    let mut rig = signed_out().start();
+    let b = signed_out();
+    let damaged = "x y".to_owned().into();
+    b.secrets.put(SecretKey::InstallationId, damaged).unwrap();
+    let mut rig = b.start();
     let mut c = client(&rig).await;
     let r = c.request(login_ok("127.0.0.1")).await;
     assert!(matches!(r, Some(IpcResponse::LoggedIn(_))), "{r:?}");
@@ -688,7 +691,12 @@ async fn logout_calls_the_gateway_and_clears() {
         .map(|b| b["installation_id"].clone())
         .collect();
     assert_eq!(ids.len(), 2);
-    assert!(ids[0].is_string() && ids[0] == ids[1], "{ids:?}");
+    assert_eq!(ids[0], ids[1]);
+    assert_eq!(
+        ids[0].as_str().unwrap().len(),
+        32,
+        "the damaged one is gone"
+    );
     assert!(rig.agent.shutdown(Duration::from_secs(4)).await.clean);
 }
 
