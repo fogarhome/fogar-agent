@@ -252,7 +252,7 @@ struct RespuestaTexto: View {
             }
         }
         // Badges exist only once the reply is finished: only whole URLs are asked about.
-        .task(id: md) { conv.github.pedir(Self.refs(md)) }
+        .task(id: md) { conv.github.pedir(Self.refs(md), en: conv.vista?.id) }
     }
 
     /// Inline code on a veil. A link looks like one: the link colour and an underline (it is under 3:1 against the text
