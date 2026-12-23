@@ -6,6 +6,7 @@ import SwiftUI
 /// through it, but for a notice's ✕. Shown at the foot of the screen under the pointer.
 final class PanelDictado {
     private let panel: NSPanel
+    private weak var modelo: DictadoSistema?
     private var monitores: [Any] = []
     /// Where the ✕ is, from the top left of the panel; empty without one.
     private var cierre = CGRect.zero
@@ -28,14 +29,13 @@ final class PanelDictado {
         panel.hasShadow = false
         panel.ignoresMouseEvents = true
         panel.hidesOnDeactivate = false
-        panel.contentView = Vista(rootView: ContenidoPanel(modelo: modelo) { [weak self] in
-            self?.cierre = $0
-            self?.vigilarRaton()
-        })
+        self.modelo = modelo
+        panel.contentView = Vista(rootView: ContenidoPanel(modelo: modelo) { [weak self] in self?.cambiarCierre($0) })
     }
 
     func mostrar() {
         salida?.cancel()
+        if modelo?.hayAviso != true { cambiarCierre(.zero) }
         let raton = NSEvent.mouseLocation
         let pantalla = NSScreen.screens.first { NSMouseInRect(raton, $0.frame, false) } ?? NSScreen.main
         if let zona = pantalla?.visibleFrame {
@@ -51,7 +51,9 @@ final class PanelDictado {
 
     /// The window takes clicks only while the pointer is on the ✕: all the rest of it, also what
     /// is transparent, would take them from the app below.
-    private func vigilarRaton() {
+    private func cambiarCierre(_ zona: CGRect) {
+        // One that is fading out still says where it is.
+        cierre = modelo?.hayAviso == true ? zona : .zero
         monitores.forEach(NSEvent.removeMonitor)
         monitores = []
         atender()
@@ -73,6 +75,7 @@ final class PanelDictado {
     /// The content fades by itself when the take ends; the window goes after it.
     func ocultar() {
         salida?.cancel()
+        cambiarCierre(.zero)
         salida = Task { [panel] in
             try? await Task.sleep(for: .milliseconds(400))
             if !Task.isCancelled { panel.orderOut(nil) }
@@ -108,7 +111,9 @@ struct ContenidoPanel: View {
                     .shadow(color: .black.opacity(0.28), radius: 12, y: 4)
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel(etiqueta)
-                    .accessibilityAction(named: "Cerrar el aviso") { modelo.cerrarAviso() }
+                    .accessibilityActions {
+                        if modelo.hayAviso { Button("Cerrar el aviso") { modelo.cerrarAviso() } }
+                    }
                     .transition(reduce ? .opacity : .opacity.combined(with: .offset(y: 6)))
             }
         }
@@ -162,7 +167,6 @@ struct ContenidoPanel: View {
                 .buttonStyle(.plain)
                 .help("Cerrar")
                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { alCambiarCierre($0) }
-                .onDisappear { alCambiarCierre(.zero) }
             }
             .frame(maxWidth: 400)
             .fixedSize(horizontal: max(texto.count, dicho?.count ?? 0) < 50, vertical: true)

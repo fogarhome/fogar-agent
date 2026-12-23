@@ -163,7 +163,7 @@ final class ConversationLink {
                 conexion = c
                 enlace = .viva
                 estuvoViva = true
-                // The approvals on this same connection (the agent caps connections at 4): asked
+                // The approvals on this same connection (the agent caps connections): asked
                 // after the handshake, whose loop takes no other frame; `approvals_subscribed`
                 // answers it like any request, and the pushes follow.
                 Task { _ = try? await pedir(.watchApprovals) }

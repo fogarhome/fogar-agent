@@ -116,7 +116,7 @@ final class TomaSistema {
             let l = reserva.coger()
             linea = l
             // The next one only once this one is gone: the agent has few places.
-            defer { l.cerrar(); reserva.reponer() }
+            defer { l.cerrar(); reserva.devolver() }
             esperar(.seconds(10))
             let (c, tramas) = try await l.usar()
             guard !acabada else { return }
@@ -185,13 +185,15 @@ final class LineaToma {
         let apertura = Task {
             // Checking a signature for the first time in a while has taken over 2 s.
             let c = try await FramedConnection.connect(path: socketPath, verificacion: v, timeout: .seconds(10))
-            try await ConversationLink.saludar(c, v)
-            try await c.send(WireCodec.encode(WireRequest.subscribeConversation))
-            // Its answer first: the agent closes on a request with another one already behind it.
-            switch try WireCodec.decodeResponse(await c.receive()) {
-            case .conversationSubscribed: return c
-            case .refused: throw CommandError.refused
-            default: throw CommandError.unexpected
+            return try await withDeadline(.seconds(10)) {
+                try await ConversationLink.saludar(c, v)
+                try await c.send(WireCodec.encode(WireRequest.subscribeConversation))
+                // Its answer first: the agent closes on a request with another one already behind it.
+                switch try WireCodec.decodeResponse(await c.receive()) {
+                case .conversationSubscribed: return c
+                case .refused: throw CommandError.refused
+                default: throw CommandError.unexpected
+                }
             }
         }
         self.apertura = apertura
@@ -232,6 +234,7 @@ final class ReservaToma {
     private let verificacion: VerificacionPar
     private var activa = false
     private var lista: LineaToma?
+    private var enUso = 0
 
     init(socketPath: String = AgentLink.defaultSocketPath, verificacion: VerificacionPar = AgentLink.verificacionPorDefecto) {
         self.socketPath = socketPath
@@ -250,13 +253,20 @@ final class ReservaToma {
         lista = nil
     }
 
-    func reponer() {
-        guard activa, lista?.cerrada != false else { return }
+    /// A take's is gone.
+    func devolver() {
+        enUso -= 1
+        reponer()
+    }
+
+    private func reponer() {
+        guard activa, enUso == 0, lista?.cerrada != false else { return }
         lista = LineaToma(socketPath: socketPath, verificacion: verificacion)
     }
 
     /// The ready one, or a new one.
     func coger() -> LineaToma {
+        enUso += 1
         defer { lista = nil }
         if let lista, !lista.cerrada { return lista }
         return LineaToma(socketPath: socketPath, verificacion: verificacion)

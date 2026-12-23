@@ -394,7 +394,7 @@ final class DictadoSistema {
         fin?.cancel()
         destino = NSWorkspace.shared.frontmostApplication?.processIdentifier
         propias = atajos[m]?.esSuelta == true ? 0 : m == .mantener ? 1 : 2
-        secreto = IsSecureEventInputEnabled()
+        secreto = enPantalla && IsSecureEventInputEnabled() // A test must not depend on the Mac it runs on.
         nivel = 0
         abierta = false
         visible = false
@@ -478,9 +478,11 @@ final class DictadoSistema {
         }
     }
 
+    var hayAviso: Bool { if case .aviso = fase { true } else { false } }
+
     /// The notice's ✕.
     func cerrarAviso() {
-        guard case .aviso = fase else { return }
+        guard hayAviso else { return }
         // That click was not in the text: the next dictation still follows the last one.
         ultimo?.pulsaciones &+= 1
         cerrar()

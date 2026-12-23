@@ -23,11 +23,13 @@ import Testing
     private func agente(_ textos: [String]) async throws -> FakeAgent {
         let registro = Registro()
         let base = agenteConversacion(Registro())
-        return try FakeAgent { req in
+        let a = try FakeAgent { req in
             guard case .captureEnd = req else { return base(req) }
             registro.anotar(req)
             return [.captureEnded, .dictated(WireDictated(text: textos[registro.pedidos.count - 1], partial: false))]
         }
+        try await Task.sleep(for: .milliseconds(200))
+        return a
     }
 
     private func agente(_ texto: String, parcial: Bool = false, _ registro: Registro = Registro()) async throws -> FakeAgent {

@@ -81,7 +81,11 @@ struct FogarDesktopApp: App {
                 }
                 .onChange(of: apariencia, initial: true) { _, a in NSApp.appearance = a.nsAppearance }
                 // The agent came back: the conversation connects at once, not at its next backoff.
-                .onChange(of: link.state.status != nil) { _, vivo in if vivo { conversacion.link.retryNow() } }
+                .onChange(of: link.state.status != nil) { _, vivo in
+                    guard vivo else { return }
+                    conversacion.link.retryNow()
+                    dictado.arrancar() // And the next dictation's connection, which went with the old agent.
+                }
                 // First launch: register the agent with launchd; then keep its state current.
                 .task { await servicio.arrancar() }
         }

@@ -61,8 +61,9 @@ pub const INBOUND: usize = 128;
 /// IPC -> engine commands. With `IPC_MAX_CONNS` connections answering one request at a time it
 /// fills only while the engine is stalled (abandoned commands wait to be skipped).
 pub const ENGINE_COMMANDS: usize = 8;
-/// Concurrent local UI connections.
-pub const IPC_MAX_CONNS: usize = 4;
+/// Concurrent local UI connections: the app keeps three (status, conversation and the next
+/// dictation's), which leaves two for the microphone's prompt and one request apart.
+pub const IPC_MAX_CONNS: usize = 5;
 /// Conversation writes (send, create, cancel) in flight at once; more are refused busy.
 pub const REST_IN_FLIGHT: usize = 4;
 /// Engine -> dictation audio: 150 x 20 ms = 3 s (a slow connect fits). GUESSED.

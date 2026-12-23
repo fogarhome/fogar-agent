@@ -87,6 +87,8 @@ import Testing
             let t = TomaSistema(.manosLibres, silencio: 2000, reserva: reserva) { sucesos.append($0) }
             t.empezar()
             #expect(await esperar { sucesos == [.abriendo, .abierta] })
+            reserva.activar() // Not another one while it lasts.
+            try await Task.sleep(for: .milliseconds(100))
             #expect(agent.accepted == n)
             t.terminar()
             #expect(await esperar { sucesos.last == .texto("ya", parcial: false) })
@@ -205,7 +207,7 @@ import Testing
 @Suite struct PegadoTests {
     @Test func whatIsPastedNeverRunsACommand() {
         #expect(Pegado.enUnaLinea(Pegado.limpio("  rm -rf\n\n\u{1B}[2J hola\r\n")) == "rm -rf [2J hola")
-        #expect(["com.apple.Terminal", "dev.warp.Warp-Stable", "com.microsoft.VSCode"].allSatisfy(Pegado.tieneTerminal))
+        #expect(["com.apple.Terminal", "dev.warp.Warp-Stable", "com.microsoft.VSCode", "dev.kiro.desktop"].allSatisfy(Pegado.tieneTerminal))
         #expect(!["com.anthropic.claudefordesktop", "com.apple.Notes"].contains(where: Pegado.tieneTerminal))
         #expect(Pegado.limpio("¿qué tal, señor?") == "¿qué tal, señor?")
         #expect(Pegado.limpio("\n\t ").isEmpty)

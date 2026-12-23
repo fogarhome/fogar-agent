@@ -135,12 +135,13 @@ enum Pegado {
     }
 
     /// Terminals, and editors with one inside: from outside, their terminal is one more text field.
+    /// The chats that carry a terminal too (Claude, Codex) are not here: lists are dictated to them.
     /// shortcut: a list by hand. In one that is missing, only the shell's bracketed paste (zsh, fish
     /// and bash 5.1 have it on) keeps the lines from running.
     static func tieneTerminal(_ id: String) -> Bool {
         ["com.apple.Terminal", "com.googlecode.iterm2", "com.mitchellh.ghostty", "com.github.wez.wezterm",
          "net.kovidgoyal.kitty", "org.alacritty", "io.alacritty", "co.zeit.hyper", "org.tabby", "dev.warp.",
          "com.microsoft.VSCode", "com.vscodium", "com.todesktop.", "com.exafunction.windsurf", "dev.zed.",
-         "com.jetbrains."].contains { id.hasPrefix($0) }
+         "com.jetbrains.", "com.google.android.studio", "dev.kiro."].contains { id.hasPrefix($0) }
     }
 }
