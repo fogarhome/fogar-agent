@@ -6,8 +6,8 @@ import Observation
 /// answer for 5 min). One at a time, on a connection of their own, so the chat's connection never
 /// waits on GitHub. Memory only; forgotten with the account.
 ///
-/// GitHub gives the home 60 answers an hour, so asking again is rationed: only the open
-/// conversation's, never sooner than the gateway's cache can change, at most `porHora`.
+/// GitHub gives the home 60 answers an hour, so asking is rationed: at most `porHora`, and again
+/// only the open conversation's, never sooner than the gateway's cache can change.
 @Observable
 final class EstadosGithub {
     typealias Hora = ContinuousClock.Instant
@@ -17,8 +17,9 @@ final class EstadosGithub {
     @ObservationIgnored private var vistas: [String?: Set<RefGithub>] = [:]
     /// When each was last asked, answered or not.
     @ObservationIgnored private var pedida: [RefGithub: Hora] = [:]
-    /// When each ask of the last hour's refreshes was made.
-    @ObservationIgnored private var repreguntas: [Hora] = []
+    /// When each ask of the last hour was made.
+    @ObservationIgnored private var gastadas: [Hora] = []
+    @ObservationIgnored private var visible = true
     @ObservationIgnored private var cola: [RefGithub] = []
     @ObservationIgnored private var tarea: Task<Void, Never>?
     @ObservationIgnored private var vuelta: Task<Void, Never>?
@@ -27,15 +28,15 @@ final class EstadosGithub {
     @ObservationIgnored private let ahora: () -> Hora
     @ObservationIgnored private let dormir: (Duration) async throws -> Void
 
-    /// Most pull requests asked per conversation: a reply full of links (a summarised page) must
-    /// not spend the gateway's GitHub quota, shared by the home.
+    /// Most pull requests kept per conversation: a reply full of links is a summarised page.
     static let tope = 64
     /// Asked sooner, the gateway repeats its cached answer (5 min, `link_preview.TTL_S`).
     static let vigencia = Duration.seconds(305)
     /// The one look back after an ask: past `vigencia` also for the last of a long queue.
     static let espera = Duration.seconds(360)
-    /// Of GitHub's 60 an hour, what refreshes may take; the rest is for links seen the first time.
-    static let porHora = 30
+    /// Of GitHub's 60 an hour. The gateway stops at 10 left and then answers nothing to anyone in
+    /// the home, for up to an hour.
+    static let porHora = 45
 
     init(ahora: @escaping () -> Hora = { ContinuousClock.now },
          dormir: @escaping (Duration) async throws -> Void = { try await Task.sleep(for: $0, tolerance: .seconds(30)) },
@@ -58,14 +59,14 @@ final class EstadosGithub {
 
     /// Asks for the pull requests first seen in this conversation (issues and repos stay neutral).
     func pedir(_ refs: some Sequence<RefGithub>, en conversacion: String?) {
-        var nuevas = false
+        let antes = vistas[conversacion]?.count ?? 0
         for g in refs where g.tipo == .pr && g.numero != nil
             && vistas[conversacion, default: []].count < Self.tope
-            && vistas[conversacion, default: []].insert(g).inserted && toca(g) {
-            cola.append(g)
-            nuevas = true
+            && vistas[conversacion, default: []].insert(g).inserted && toca(g) && cabe() {
+            encolar(g)
         }
-        guard nuevas else { return }
+        // Also when nothing was asked: seen in another conversation a moment ago, or no room left.
+        guard vistas[conversacion]?.count ?? 0 > antes else { return }
         arrancar()
         mirarLuego(conversacion)
     }
@@ -75,12 +76,16 @@ final class EstadosGithub {
     /// conversation's are asked again, except the merged ones (final) and those whose answer the
     /// gateway still keeps; for these, one look later. What is shown stays until its new answer.
     func refrescar(_ conversacion: String?) {
+        visible = true
         repreguntar(conversacion)
         mirarLuego(conversacion)
     }
 
     /// Out of sight: no look later.
-    func ocultar() { vuelta?.cancel() }
+    func ocultar() {
+        visible = false
+        vuelta?.cancel()
+    }
 
     func olvidar() {
         cuenta += 1
@@ -96,23 +101,30 @@ final class EstadosGithub {
     }
 
     private func repreguntar(_ conversacion: String?) {
-        let t = ahora()
-        repreguntas.removeAll { t - $0 >= .seconds(3600) }
-        let tocan = (vistas[conversacion] ?? []).filter(toca)
-        // The closed ones last: they seldom change.
-        let orden = tocan.filter { estados[$0] != .closed } + tocan.filter { estados[$0] == .closed }
-        for g in orden.prefix(Self.porHora - repreguntas.count) {
-            cola.append(g)
-            repreguntas.append(t)
+        // Those never asked first; the closed ones last: they seldom change.
+        func turno(_ g: RefGithub) -> Int { pedida[g] == nil ? 0 : estados[g] == .closed ? 2 : 1 }
+        for g in (vistas[conversacion] ?? []).filter(toca).sorted(by: { turno($0) < turno($1) }) where cabe() {
+            encolar(g)
         }
         arrancar()
+    }
+
+    private func cabe() -> Bool {
+        let t = ahora()
+        gastadas.removeAll { t - $0 >= .seconds(3600) }
+        return gastadas.count < Self.porHora
+    }
+
+    private func encolar(_ g: RefGithub) {
+        cola.append(g)
+        gastadas.append(ahora())
     }
 
     /// Once, not a cycle: idle costs nothing. Merged right after the reply, it still turns purple
     /// with the window in sight.
     private func mirarLuego(_ conversacion: String?) {
         vuelta?.cancel()
-        guard vistas[conversacion]?.contains(where: { estados[$0] != .merged && estados[$0] != .closed }) == true
+        guard visible, vistas[conversacion]?.contains(where: { estados[$0] != .merged && estados[$0] != .closed }) == true
         else { return }
         vuelta = Task { [weak self, dormir] in
             guard (try? await dormir(Self.espera)) != nil, !Task.isCancelled else { return }

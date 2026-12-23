@@ -100,20 +100,38 @@ struct EstadosGithubTests {
         #expect(e.estados == [p2: .draft])
     }
 
-    @Test func cadaConversacionTieneSuTopeYSoloSeRefrescaLaAbierta() async throws {
+    @Test func soloSeRefrescaLaConversacionAbierta() async throws {
         let a = Agente()
         let e = EstadosGithub(ahora: { a.hora }, dormir: a.dormir) { await a.preguntar($0) }
-        e.pedir(try (1...70).map(pr), en: "a")
+        e.pedir(try (1...3).map(pr), en: "a")
         e.pedir([try pr(100)], en: "b")
-        for _ in 0..<65 { try await a.soltar(.open) }
-        try await Self.esperar { e.estados.count == 65 }
-        #expect(a.pedidas == Array(1...64) + [100])
+        for _ in 0..<4 { try await a.soltar(.open) }
+        try await Self.esperar { e.estados.count == 4 }
         a.hora += EstadosGithub.vigencia
         e.refrescar("b")
         try await a.soltar(.merged)
         let p = try pr(100)
         try await Self.esperar { e.estados[p] == .merged }
-        #expect(a.pedidas.count == 66 && a.pedidas.last == 100)
+        #expect(a.pedidas == [1, 2, 3, 100, 100])
+    }
+
+    /// Seen a moment ago in another conversation: not asked again yet, but looked at later.
+    @Test func laMismaPrEnOtraConversacionTambienSeMiraLuego() async throws {
+        let a = Agente()
+        let e = EstadosGithub(ahora: { a.hora }, dormir: a.dormir) { await a.preguntar($0) }
+        e.pedir([try pr(1)], en: "a")
+        try await a.soltar(.open)
+        let p = try pr(1)
+        try await Self.esperar { e.estados[p] == .open && a.dormidas.count == 1 }
+        e.refrescar("b") // the conversation changes before its rows ask
+        e.pedir([p], en: "b")
+        #expect(a.pedidas == [1])
+        try await Self.esperar { a.dormidas.count == 2 }
+        a.hora += EstadosGithub.espera
+        try await a.despertar()
+        try await a.soltar(.merged)
+        try await Self.esperar { e.estados[p] == .merged }
+        a.dormidas.forEach { $0.resume() }
     }
 
     /// Asked before the gateway's cache can change, the answer would be the old one: it waits.
@@ -136,22 +154,22 @@ struct EstadosGithubTests {
         a.dormidas.forEach { $0.resume() }
     }
 
-    @Test func repreguntarTieneUnMaximoPorHora() async throws {
+    /// First asks and repeats share the hour; those with no room wait and go first.
+    @Test func hayUnMaximoPorHoraYLasQueNoCabenVanPrimero() async throws {
         let a = Agente()
         let e = EstadosGithub(ahora: { a.hora }, dormir: a.dormir) { await a.preguntar($0) }
-        e.pedir(try (1...40).map(pr), en: "a")
-        for _ in 0..<40 { try await a.soltar(.open) }
-        try await Self.esperar { e.estados.count == 40 }
-        a.hora += EstadosGithub.vigencia
-        e.refrescar("a")
+        e.pedir(try (1...70).map(pr), en: "a")
         for _ in 0..<EstadosGithub.porHora { try await a.soltar(.open) }
+        try await Self.esperar { e.estados.count == EstadosGithub.porHora }
+        #expect(a.pedidas == Array(1...45))
         a.hora += EstadosGithub.vigencia
         e.refrescar("a")
         try await Task.sleep(for: .milliseconds(50))
-        #expect(a.pedidas.count == 40 + EstadosGithub.porHora && a.esperando.isEmpty)
+        #expect(a.pedidas.count == 45 && a.esperando.isEmpty)
         a.hora += .seconds(3600)
         e.refrescar("a")
-        try await Self.esperar { !a.esperando.isEmpty }
         for _ in 0..<EstadosGithub.porHora { try await a.soltar(.open) }
+        // 64 kept per conversation: 65 to 70 are never asked.
+        #expect(a.pedidas.count == 90 && a.pedidas[45..<64].sorted() == Array(46...64))
     }
 }

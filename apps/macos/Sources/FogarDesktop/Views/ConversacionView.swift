@@ -30,6 +30,8 @@ struct ConversacionView: View {
         .onAppear {
             aparecida = true
             conv.aLaVista = ventanaVisible
+            // Back from Estado or Ajustes: the conversation is the same, no change says so.
+            if ventanaVisible { conv.github.refrescar(conv.vista?.id) }
             cajaEnfocada = true
         }
         .onDisappear {
