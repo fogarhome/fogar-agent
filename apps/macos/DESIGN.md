@@ -65,8 +65,9 @@ Rules:
   - The state follows in words, quiet (13 pt, `huesoTenue`), so colour is never alone
     [WCAG 1.4.1].
   - It comes from the gateway's `/links/preview` through the agent (IPC v17), only once the reply is
-    finished. Open and draft ones are asked again when the conversation is reopened or the window
-    comes back.
+    finished. All but the merged ones are asked again when the conversation is reopened or the
+    window or the app comes back, and once some 6 min later while in sight (the gateway keeps
+    each answer 5 min). At most 30 repeats an hour: GitHub gives the home 60.
   - No state known (private, missing, an older gateway): the badge stays as it was. Issues stay
     neutral, because the gateway does not say why one was closed.
 - **The pointing hand is for links only.** Buttons, rows and text actions keep the arrow

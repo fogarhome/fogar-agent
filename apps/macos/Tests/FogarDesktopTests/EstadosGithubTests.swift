@@ -12,6 +12,9 @@ struct EstadosGithubTests {
         var pedidas: [Int] = []
         var enVuelo = 0
         var maxEnVuelo = 0
+        var hora = ContinuousClock.now
+        /// The look later, held until `despertar`.
+        var dormidas: [CheckedContinuation<Void, Never>] = []
         var esperando: [CheckedContinuation<WireGithubState?, Never>] = []
 
         func preguntar(_ g: RefGithub) async -> WireGithubState? {
@@ -20,6 +23,16 @@ struct EstadosGithubTests {
             maxEnVuelo = max(maxEnVuelo, enVuelo)
             defer { enVuelo -= 1 }
             return await withCheckedContinuation { esperando.append($0) }
+        }
+
+        func dormir(_: Duration) async throws {
+            await withCheckedContinuation { dormidas.append($0) }
+            try Task.checkCancellation()
+        }
+
+        func despertar() async throws {
+            try await EstadosGithubTests.esperar { !dormidas.isEmpty }
+            dormidas.removeLast().resume()
         }
 
         func soltar(_ e: WireGithubState?) async throws {
@@ -40,9 +53,9 @@ struct EstadosGithubTests {
 
     @Test func pidePrsDeUnaEnUnaYUnaVez() async throws {
         let a = Agente()
-        let e = EstadosGithub { await a.preguntar($0) }
+        let e = EstadosGithub(ahora: { a.hora }, dormir: a.dormir) { await a.preguntar($0) }
         let issue = try #require(RefGithub("https://github.com/fogarhome/fogar-agent/issues/7"))
-        e.pedir([try pr(1), try pr(2), issue, try pr(1)])
+        e.pedir([try pr(1), try pr(2), issue, try pr(1)], en: "a")
         try await a.soltar(.open)
         try await a.soltar(.merged)
         try await Self.esperar { e.estados.count == 2 }
@@ -54,13 +67,14 @@ struct EstadosGithubTests {
 
     @Test func refrescarGuardaLoVistoYNoPideLasFusionadas() async throws {
         let a = Agente()
-        let e = EstadosGithub { await a.preguntar($0) }
-        e.pedir([try pr(1), try pr(2), try pr(3)])
+        let e = EstadosGithub(ahora: { a.hora }, dormir: a.dormir) { await a.preguntar($0) }
+        e.pedir([try pr(1), try pr(2), try pr(3)], en: "a")
         try await a.soltar(.open)
         try await a.soltar(.merged)
         try await a.soltar(nil) // no answer this time
         try await Self.esperar { a.esperando.isEmpty && e.estados.count == 2 }
-        e.refrescar()
+        a.hora += EstadosGithub.vigencia
+        e.refrescar("a")
         for n in 4...5 {
             try await Self.esperar { a.pedidas.count == n && !a.esperando.isEmpty }
             // In any order (a set's). 1: no answer, «abierta» stays; 3: now known.
@@ -74,15 +88,70 @@ struct EstadosGithubTests {
 
     @Test func laRespuestaTardiaDeOtraCuentaSeTira() async throws {
         let a = Agente()
-        let e = EstadosGithub { await a.preguntar($0) }
-        e.pedir([try pr(1)])
+        let e = EstadosGithub(ahora: { a.hora }, dormir: a.dormir) { await a.preguntar($0) }
+        e.pedir([try pr(1)], en: "a")
         try await Self.esperar { !a.esperando.isEmpty }
         e.olvidar()
         try await a.soltar(.open)
-        e.pedir([try pr(2)])
+        e.pedir([try pr(2)], en: "a")
         try await a.soltar(.draft)
         try await Self.esperar { !e.estados.isEmpty }
         let p2 = try pr(2)
         #expect(e.estados == [p2: .draft])
+    }
+
+    @Test func cadaConversacionTieneSuTopeYSoloSeRefrescaLaAbierta() async throws {
+        let a = Agente()
+        let e = EstadosGithub(ahora: { a.hora }, dormir: a.dormir) { await a.preguntar($0) }
+        e.pedir(try (1...70).map(pr), en: "a")
+        e.pedir([try pr(100)], en: "b")
+        for _ in 0..<65 { try await a.soltar(.open) }
+        try await Self.esperar { e.estados.count == 65 }
+        #expect(a.pedidas == Array(1...64) + [100])
+        a.hora += EstadosGithub.vigencia
+        e.refrescar("b")
+        try await a.soltar(.merged)
+        let p = try pr(100)
+        try await Self.esperar { e.estados[p] == .merged }
+        #expect(a.pedidas.count == 66 && a.pedidas.last == 100)
+    }
+
+    /// Asked before the gateway's cache can change, the answer would be the old one: it waits.
+    @Test func fusionadaEnSeguidaSeVeSinVolverAEntrar() async throws {
+        let a = Agente()
+        let e = EstadosGithub(ahora: { a.hora }, dormir: a.dormir) { await a.preguntar($0) }
+        e.pedir([try pr(1)], en: "a")
+        try await a.soltar(.open)
+        let p = try pr(1)
+        try await Self.esperar { e.estados[p] == .open }
+        a.hora += .seconds(60)
+        e.refrescar("a")
+        #expect(a.pedidas == [1])
+        try await Self.esperar { a.dormidas.count == 2 } // the first one, cancelled, and its relay
+        a.hora += EstadosGithub.espera
+        try await a.despertar()
+        try await a.soltar(.merged)
+        try await Self.esperar { e.estados[p] == .merged }
+        #expect(a.pedidas == [1, 1])
+        a.dormidas.forEach { $0.resume() }
+    }
+
+    @Test func repreguntarTieneUnMaximoPorHora() async throws {
+        let a = Agente()
+        let e = EstadosGithub(ahora: { a.hora }, dormir: a.dormir) { await a.preguntar($0) }
+        e.pedir(try (1...40).map(pr), en: "a")
+        for _ in 0..<40 { try await a.soltar(.open) }
+        try await Self.esperar { e.estados.count == 40 }
+        a.hora += EstadosGithub.vigencia
+        e.refrescar("a")
+        for _ in 0..<EstadosGithub.porHora { try await a.soltar(.open) }
+        a.hora += EstadosGithub.vigencia
+        e.refrescar("a")
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(a.pedidas.count == 40 + EstadosGithub.porHora && a.esperando.isEmpty)
+        a.hora += .seconds(3600)
+        e.refrescar("a")
+        try await Self.esperar { !a.esperando.isEmpty }
+        for _ in 0..<EstadosGithub.porHora { try await a.soltar(.open) }
     }
 }
