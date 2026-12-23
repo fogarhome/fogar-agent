@@ -730,3 +730,11 @@ ws:// LAN + wss:// rustls, macOS UDS IPC with peer check, SwiftUI menu-bar app i
   `as_of` are dropped).
 - «Enviar ya» waits for the history: the message may have gone already.
 - Verified / NOT verified: see features.json conversation-open-state.
+
+## 2026-12-23 · Signing in again is the same device
+- Cause of the duplicates and of the lost «avisos» choice: every sign-out retired the device and
+  every sign-in made another one. Now the login sends `installation_id` (random, kept in the
+  secret store through sign-outs; not a credential) and the gateway reuses the device
+  (fogar-gateway#604). An older gateway ignores it.
+- The first sign-in after this still makes one new device: the current one has no id yet.
+- Verified / NOT verified: see features.json same-device-on-sign-in.
