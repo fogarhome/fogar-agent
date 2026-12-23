@@ -1,5 +1,16 @@
 # Changelog
 
+## [1.25.0](https://github.com/fogarhome/fogar-agent/compare/v1.24.0...v1.25.0) (2026-12-23)
+
+### Features
+
+* **macos:** el menú de arriba se lee como un menú ([7f4a476](https://github.com/fogarhome/fogar-agent/commit/7f4a4763b68ad27bf6a6c2e8d8f7cf4e4a7bedcb))
+* **macos:** el menú de arriba se lee como un menú ([#130](https://github.com/fogarhome/fogar-agent/issues/130)) ([7a227ac](https://github.com/fogarhome/fogar-agent/commit/7a227ac514ae4694a03f33cc4e2a439b048d84d5))
+
+### Bug Fixes
+
+* **macos:** el menú no ofrece terminar una toma que ya se está cerrando ([351ec7a](https://github.com/fogarhome/fogar-agent/commit/351ec7a4cf2b7d7b4aa78f46ef21f210df745ccd))
+
 ## [1.24.0](https://github.com/fogarhome/fogar-agent/compare/v1.23.1...v1.24.0) (2026-12-23)
 
 ### Features
