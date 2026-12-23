@@ -139,6 +139,14 @@ pub struct History {
     pub has_more: bool,
 }
 
+/// What `GET /conversations/{id}?messages=N` adds to [`ConversationState`]; an older gateway
+/// leaves it out.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct OpenedMessages {
+    pub messages: Vec<HistoryMessage>,
+    pub has_more: bool,
+}
+
 /// `Debug` hides `text`: user content.
 #[derive(Clone, PartialEq, Eq, Deserialize)]
 pub struct HistoryMessage {

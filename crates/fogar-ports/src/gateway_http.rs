@@ -189,8 +189,9 @@ pub enum HttpCall {
     ListConversations,
     /// `GET /conversations/agents`. CERTAIN (5.0, M22)
     ListAgents,
-    /// `GET /conversations/{id}`. CERTAIN (5.0, M22)
-    GetConversation { id: PathId },
+    /// `GET /conversations/{id}[?messages=N]`. CERTAIN (5.0, M22). With `messages` (1–1000) the
+    /// reply also brings the last N, read after its state; an older gateway ignores it.
+    GetConversation { id: PathId, messages: Option<u16> },
     /// `GET /conversations/{id}/messages?limit=N[&before=]`. CERTAIN (5.0, M22)
     /// The gateway accepts `limit` 1–1000; callers keep it ≤ 200 so the reply fits
     /// `MAX_LIST_BODY_BYTES`.
@@ -298,7 +299,11 @@ impl HttpCall {
             Me | UpdateMe => "/auth/me".into(),
             ListConversations | CreateConversation => "/conversations".into(),
             ListAgents => "/conversations/agents".into(),
-            GetConversation { id } => format!("/conversations/{}", id.as_str()),
+            GetConversation { id, messages: None } => format!("/conversations/{}", id.as_str()),
+            GetConversation {
+                id,
+                messages: Some(n),
+            } => format!("/conversations/{}?messages={n}", id.as_str()),
             GetMessages {
                 id,
                 before: None,
@@ -642,9 +647,22 @@ mod tests {
                 false,
             ),
             (
-                HttpCall::GetConversation { id: id() },
+                HttpCall::GetConversation {
+                    id: id(),
+                    messages: None,
+                },
                 "GET",
                 "/conversations/c1",
+                true,
+                false,
+            ),
+            (
+                HttpCall::GetConversation {
+                    id: id(),
+                    messages: Some(50),
+                },
+                "GET",
+                "/conversations/c1?messages=50",
                 true,
                 false,
             ),

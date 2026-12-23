@@ -901,8 +901,9 @@ pub enum IpcResponse {
 /// conversation groups (`ConversationSummary::group`, `ConversationGroups`, `CreateGroup`,
 /// `MoveToGroup`, `RenameGroup`, `DeleteGroup`, `GroupDone`, `GroupRefused`); 16 = whether the
 /// list came (`ConversationList::state`); 17 = a GitHub link's state (`AskGithubState`,
-/// `GithubState`).
-pub const IPC_VERSION: u32 = 17;
+/// `GithubState`); 18 = whether the open conversation's history came
+/// (`ConversationView::state`).
+pub const IPC_VERSION: u32 = 18;
 
 /// The most `CaptureLevel` pushes a second (v11): enough for a wave, cheap for the app.
 pub const CAPTURE_LEVEL_HZ: u32 = 15;
@@ -1584,6 +1585,9 @@ pub struct ConversationView {
     /// Oldest first, bounded by `CONVERSATION_MAX_TURNS` exchanges and
     /// `CONVERSATION_MAX_TEXT_BYTES` of text.
     pub entries: Vec<ViewEntry>,
+    /// Whether the history of `id` came (v18). `Loading` and `Failed` (tried again by itself) may
+    /// carry the entries last seen; `Ready` with none = an empty conversation, or nothing open.
+    pub state: ListState,
     pub mic: crate::audio::MicPermission,
     pub transcriber: ServiceState,
     pub notice: Option<Notice>,
@@ -1616,6 +1620,7 @@ impl std::fmt::Debug for ConversationView {
             .field("live_bytes", &self.live.len())
             .field("draft_bytes", &self.draft.as_ref().map(String::len))
             .field("entries", &self.entries)
+            .field("state", &self.state)
             .field("mic", &self.mic)
             .field("transcriber", &self.transcriber)
             .field("notice", &self.notice)

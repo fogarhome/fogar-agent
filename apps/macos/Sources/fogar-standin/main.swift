@@ -9,6 +9,7 @@
 //       [--tts up|down] [--mic-prompt-secs N] [--no-mic]
 //       [--cuenta admin|miembro] [--openclaw up|reconnecting|down] [--casa ok|grande|caida|prohibido]
 //       [--permisos muchos] [--lista ready|loading|failed]
+//       [--hilo lento|loading|failed]: the history of a conversation opened comes 1.5 s later, or never
 //
 // Never the real agent's socket: it refuses that path. The app trusts this unsigned stand-in only
 // in a debug build started with FOGAR_AGENT_UNSIGNED=1 (see the README).
@@ -85,6 +86,7 @@ struct Options {
     var muchosPermisos = false
     /// `loading` or `failed`: the conversation list never comes.
     var lista = WireListState.ready
+    var hilo = ""
 
     init(_ args: [String]) {
         var it = args.dropFirst().makeIterator()
@@ -108,6 +110,7 @@ struct Options {
             case "--cuenta": admin = (it.next() ?? "admin") == "admin"
             case "--openclaw": openclaw = WireService(rawValue: it.next() ?? "") ?? openclaw
             case "--casa": casa = it.next() ?? casa
+            case "--hilo": hilo = it.next() ?? hilo
             case "--lista": lista = WireListState(rawValue: it.next() ?? "") ?? lista
             case "--permisos": muchosPermisos = it.next() == "muchos"
             default: fail("unknown argument \(a)")
@@ -455,6 +458,10 @@ actor StandIn {
             return .listSubscribed // the list follows from `serve`
         case .openConversation(let o):
             respuesta = sim.abrir(o.id)
+            if !options.hilo.isEmpty {
+                sim.carga = options.hilo == "failed" ? .failed : .loading
+                if options.hilo == "lento" { Task { await llegaHilo(o.id) } }
+            }
         case .newConversation(let n):
             respuesta = sim.nueva(agente: n.agent)
         case .sendText(let t):
@@ -545,6 +552,14 @@ actor StandIn {
     func suscribirLista(_ id: Int, _ c: FramedConnection) -> WireResponse {
         listas[id] = c
         return .conversations(WireConversations(conversations: options.lista == .ready ? sim.lista : [], state: options.lista))
+    }
+
+    /// `--hilo lento`: the history of `id` comes, if it is still the open one.
+    private func llegaHilo(_ id: String) async {
+        try? await Task.sleep(for: .seconds(1.5))
+        guard sim.abierta == id else { return }
+        sim.carga = .ready
+        await difundir()
     }
 
     /// The catalogue, sent before the first list like the core does.

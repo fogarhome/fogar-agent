@@ -971,6 +971,7 @@ async fn a_fresh_link_starts_empty_and_drops_late_writes() {
         "the late failure is not shown"
     );
     let mut v = ConversationView::default();
+    v.state = ListState::Ready;
     assert!(
         !a.chat.borrow().render(&mut v),
         "nothing unsent shown either"
@@ -2080,6 +2081,45 @@ async fn a_list_lost_offline_is_asked_when_the_stream_resumes() {
     a.stop().await;
 }
 
+/// Opened with the link down: it says it did not come (never «loading» for ever), and it opens
+/// when the stream resumes, whatever step of another conversation was on its way.
+#[tokio::test(start_paused = true)]
+async fn a_conversation_opened_offline_opens_when_the_stream_resumes() {
+    let routes = HttpRoutes::fogar();
+    let hub = EventsHub::new();
+    hub.install(&routes);
+    hub.seed_conversation("c-1", "Serie");
+    hub.seed_conversation("c-2", "Compra");
+    routes.set_delayed(
+        "GET",
+        "/conversations/c-1?messages=50",
+        200,
+        "{}",
+        Duration::from_secs(5),
+    );
+    let a = alone(&routes);
+    a.in_tx.send(fresh_up()).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    for (id, up) in [("c-1", true), ("c-2", false)] {
+        if !up {
+            a.in_tx.send(Inbound::Down).await.unwrap();
+        }
+        let (tx, rx) = oneshot::channel();
+        a.cmd_tx.send(Command::Open(id.into(), tx)).await.unwrap();
+        let _ = rx.await;
+    }
+    let state = || {
+        let mut v = ConversationView::default();
+        a.chat.borrow().render(&mut v);
+        (v.id, v.state)
+    };
+    assert_eq!(state(), (Some("c-2".into()), ListState::Failed));
+    a.in_tx.send(up(true)).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(state(), (Some("c-2".into()), ListState::Ready));
+    a.stop().await;
+}
+
 /// What the app is told of the list: one that failed, was refused, is too large or cannot be read
 /// is never «there are no conversations», and an empty one that did come is.
 #[tokio::test(start_paused = true)]
@@ -2929,7 +2969,7 @@ fn too_big() -> Vec<u8> {
 fn state_reads(r: &Rig) -> usize {
     r.calls("GET", "/conversations/c-1")
         .iter()
-        .filter(|c| c.path == "/conversations/c-1")
+        .filter(|c| c.path == "/conversations/c-1?messages=50")
         .count()
 }
 
@@ -2938,6 +2978,36 @@ fn history_paths(r: &Rig) -> Vec<String> {
         .into_iter()
         .map(|c| c.path)
         .collect()
+}
+
+/// A gateway that brings the history with the state opens in ONE request; when both do not fit
+/// together, in the steps of an older one.
+#[tokio::test(start_paused = true)]
+async fn a_conversation_opens_in_one_request() {
+    let mut r = rig_with(|hub, _| {
+        hub.set_config(|c| c.open_with_messages = true);
+        hub.seed_conversation("c-1", "Serie");
+        hub.seed_history("c-1", "user", "hola");
+        hub.seed_history("c-1", "assistant", "Hola.");
+    });
+    r.ready().await;
+    r.open("c-1").await;
+    assert_eq!(r.shown(), [pair("hola", "Hola.")]);
+    assert_eq!((state_reads(&r), history_paths(&r).len()), (1, 0));
+    // Live from there on.
+    r.send("otra").await.unwrap().unwrap();
+    eventually("answered", || {
+        r.shown()
+            .last()
+            .is_some_and(|(m, a)| m == "otra" && !a.is_empty())
+    })
+    .await;
+    r.routes
+        .set("GET", "/conversations/c-1?messages=50", 200, too_big());
+    r.open("c-1").await;
+    assert_eq!((state_reads(&r), history_paths(&r).len()), (2, 1));
+    assert!(r.shown().len() >= 2);
+    r.stop().await;
 }
 
 /// #71: a history page too large for the cap is asked again with fewer messages, never
@@ -3003,11 +3073,15 @@ async fn a_state_too_large_is_read_again_only_later() {
     let mut r = rig_with(|hub, routes| {
         hub.seed_conversation("c-1", "Serie");
         routes.set("GET", "/conversations/c-1", 200, too_big());
+        routes.set("GET", "/conversations/c-1?messages=50", 200, too_big());
     });
     r.ready().await;
     r.cmd(|tx| Command::Open("c-1".into(), tx)).await.unwrap();
     tokio::time::sleep(Duration::from_secs(1)).await;
     assert_eq!(state_reads(&r), 1);
+    let mut v = ConversationView::default();
+    r.health.chat().render(&mut v);
+    assert_eq!(v.state, ListState::Failed, "said, not shown as empty");
     tokio::time::sleep(REOPEN_TOO_LARGE_AFTER - Duration::from_secs(5)).await;
     assert_eq!(state_reads(&r), 1, "spaced: not every REOPEN_AFTER");
     tokio::time::sleep(Duration::from_secs(10)).await;
@@ -3022,6 +3096,7 @@ async fn an_overflow_while_waiting_does_not_read_the_state_early() {
     let mut r = rig_with(|hub, routes| {
         hub.seed_conversation("c-1", "Serie");
         routes.set("GET", "/conversations/c-1", 200, too_big());
+        routes.set("GET", "/conversations/c-1?messages=50", 200, too_big());
     });
     r.ready().await;
     r.cmd(|tx| Command::Open("c-1".into(), tx)).await.unwrap();

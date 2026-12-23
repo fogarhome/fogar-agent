@@ -1047,6 +1047,8 @@ pub struct WireConversation {
     pub live: String,
     pub draft: Option<String>,
     pub entries: Vec<WireEntry>,
+    /// Whether the history of `id` came (v18); a conversation being read is not an empty one.
+    pub state: WireListState,
     pub mic: WireMic,
     pub transcriber: WireService,
     pub notice: Option<WireNotice>,
@@ -2036,6 +2038,7 @@ fn conversation_to_wire(c: ConversationView) -> WireConversation {
         live: c.live,
         draft: c.draft,
         entries: c.entries.into_iter().filter_map(entry_to_wire).collect(),
+        state: list_state_to_wire(c.state),
         mic: mic_to_wire(c.mic),
         transcriber: service_to_wire(c.transcriber),
         notice: c.notice.map(|n| match n {
@@ -2058,6 +2061,22 @@ fn conversation_to_wire(c: ConversationView) -> WireConversation {
                 .filter_map(vocab_entry_to_wire)
                 .collect(),
         }),
+    }
+}
+
+fn list_state_to_wire(s: ListState) -> WireListState {
+    match s {
+        ListState::Loading => WireListState::Loading,
+        ListState::Failed => WireListState::Failed,
+        ListState::Ready => WireListState::Ready,
+    }
+}
+
+fn list_state_from_wire(s: WireListState) -> ListState {
+    match s {
+        WireListState::Loading => ListState::Loading,
+        WireListState::Failed => ListState::Failed,
+        WireListState::Ready => ListState::Ready,
     }
 }
 
@@ -2206,6 +2225,7 @@ fn conversation_from_wire(c: WireConversation) -> ConversationView {
     v.live = c.live;
     v.draft = c.draft;
     v.entries = c.entries.into_iter().map(entry_from_wire).collect();
+    v.state = list_state_from_wire(c.state);
     v.mic = mic_from_wire(c.mic);
     v.transcriber = service_from_wire(c.transcriber);
     v.notice = c.notice.map(|n| match n {
@@ -2733,11 +2753,7 @@ pub fn encode_response(r: IpcResponse) -> Result<Vec<u8>, IpcError> {
         IpcResponse::Conversations(l) => {
             return encode_list(WireConversations {
                 conversations: l.conversations.into_iter().map(summary_to_wire).collect(),
-                state: match l.state {
-                    ListState::Loading => WireListState::Loading,
-                    ListState::Failed => WireListState::Failed,
-                    ListState::Ready => WireListState::Ready,
-                },
+                state: list_state_to_wire(l.state),
             });
         }
         IpcResponse::ConversationOpened => WireResponse::ConversationOpened,
@@ -2883,11 +2899,7 @@ pub fn decode_response(body: &[u8]) -> Result<IpcResponse, IpcError> {
             WireResponse::Conversations(l) => {
                 let mut list = ConversationList::default();
                 list.conversations = l.conversations.into_iter().map(summary_from_wire).collect();
-                list.state = match l.state {
-                    WireListState::Loading => ListState::Loading,
-                    WireListState::Failed => ListState::Failed,
-                    WireListState::Ready => ListState::Ready,
-                };
+                list.state = list_state_from_wire(l.state);
                 IpcResponse::Conversations(list)
             }
             WireResponse::ConversationOpened => IpcResponse::ConversationOpened,
@@ -4310,7 +4322,7 @@ mod tests {
                 .unwrap();
         assert_eq!(
             s,
-            r#"{"type":"conversation","data":{"id":"0b9d","activity":"recording","live":"pon la","draft":"borrador","entries":[{"type":"message","data":{"id":"r-1","text":"¿qué tiempo hace?","mine":false,"from_name":"Cocina","state":"pending","error_code":null,"history_id":null}},{"type":"turn","data":{"turn_id":"t-3","source":"mine","by_name":"Cocina","by_self":false,"reply":"Soleado.","progress":"tool","tool":"ha_call_service","outcome":null,"error_code":null,"history_id":null,"steps":[{"step":1,"name":"exec","state":"failed","ms":2310,"detail":"ls -la","at":3,"io":true},{"step":0,"name":null,"state":"running","ms":null,"detail":null,"at":0,"io":false}]}},{"type":"turn","data":{"turn_id":"t-4","source":"push","by_name":null,"by_self":false,"reply":"Recuerda la cita.","progress":null,"tool":null,"outcome":"error","error_code":"TURN_ERROR","history_id":null,"steps":[]}},{"type":"message","data":{"id":"","text":"otra","mine":true,"from_name":null,"state":"failed","error_code":"missing_scope","history_id":null}}],"mic":"granted","transcriber":"degraded","notice":"silence_cut","read_only":true,"agents":["main","cocina"],"default_agent":"main","notify_device":true,"has_older":true,"older_from":"h-9","listen":{"conversation":"0b9d","turn_id":"t-3","history_id":null,"state":"playing"},"learned":{"seq":3,"entries":[{"kind":"term","id":7,"term":"main","from":null,"to":null,"learned":true},{"kind":"rule","id":9,"term":null,"from":"mina","to":"main","learned":true}]}}}"#
+            r#"{"type":"conversation","data":{"id":"0b9d","activity":"recording","live":"pon la","draft":"borrador","entries":[{"type":"message","data":{"id":"r-1","text":"¿qué tiempo hace?","mine":false,"from_name":"Cocina","state":"pending","error_code":null,"history_id":null}},{"type":"turn","data":{"turn_id":"t-3","source":"mine","by_name":"Cocina","by_self":false,"reply":"Soleado.","progress":"tool","tool":"ha_call_service","outcome":null,"error_code":null,"history_id":null,"steps":[{"step":1,"name":"exec","state":"failed","ms":2310,"detail":"ls -la","at":3,"io":true},{"step":0,"name":null,"state":"running","ms":null,"detail":null,"at":0,"io":false}]}},{"type":"turn","data":{"turn_id":"t-4","source":"push","by_name":null,"by_self":false,"reply":"Recuerda la cita.","progress":null,"tool":null,"outcome":"error","error_code":"TURN_ERROR","history_id":null,"steps":[]}},{"type":"message","data":{"id":"","text":"otra","mine":true,"from_name":null,"state":"failed","error_code":"missing_scope","history_id":null}}],"state":"loading","mic":"granted","transcriber":"degraded","notice":"silence_cut","read_only":true,"agents":["main","cocina"],"default_agent":"main","notify_device":true,"has_older":true,"older_from":"h-9","listen":{"conversation":"0b9d","turn_id":"t-3","history_id":null,"state":"playing"},"learned":{"seq":3,"entries":[{"kind":"term","id":7,"term":"main","from":null,"to":null,"learned":true},{"kind":"rule","id":9,"term":null,"from":"mina","to":"main","learned":true}]}}}"#
         );
         for (resp, json) in [
             (

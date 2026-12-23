@@ -20,9 +20,10 @@ nonisolated func vista(_ turns: [WireTurn] = [], entradas: [WireEntry] = [], id:
                        mic: WireMic = .granted, transcriber: WireService = .up, notice: WireNotice? = nil,
                        soloLectura: Bool = false, agentes: [String] = [], porDefecto: String? = nil,
                        avisos: Bool? = nil, masAntiguos: Bool = false, desde: String? = nil,
-                       escucha: WireListenView? = nil, aprendido: WireLearned? = nil) -> WireConversation {
+                       escucha: WireListenView? = nil, aprendido: WireLearned? = nil,
+                       carga: WireListState = .ready) -> WireConversation {
     WireConversation(id: id, activity: activity, live: live, draft: draft, entries: entradas + turns.map { .turn($0) },
-                     mic: mic, transcriber: transcriber, notice: notice, read_only: soloLectura,
+                     state: carga, mic: mic, transcriber: transcriber, notice: notice, read_only: soloLectura,
                      agents: agentes, default_agent: porDefecto, notify_device: avisos, has_older: masAntiguos,
                      older_from: desde, listen: escucha, learned: aprendido)
 
@@ -1050,6 +1051,29 @@ nonisolated func agenteConversacion(_ registro: Registro, inicial: WireConversat
         #expect(await esperar { conv.vista?.older_from == "y" && conv.hayMasAntiguos })
     }
 
+    /// While its history comes (v18) nothing older is asked for, even with entries on screen (the
+    /// agent answers an opening conversation with `not_ready`).
+    @Test func cargandoNoPideMasAntiguos() async throws {
+        let agent = try FakeAgent(agenteConversacion(Registro(), inicial:
+            vista(entradas: [pasado("a")], masAntiguos: true, desde: "a", carga: .loading)))
+        let (link, conv) = try await conectar(agent)
+        defer { link.stop() }
+        #expect(await esperar { conv.vivo && conv.vista?.older_from == "a" })
+        #expect(!conv.hayMasAntiguos)
+    }
+
+    /// Only what arrives while the person looks on moves: not a history that lands, nor another
+    /// conversation; a first message of a new one does.
+    @Test func soloSeMueveLoQueLlegaConElHiloALaVista() {
+        let cargando = Hilo.Pantalla(id: "c1", cargada: false), lista = Hilo.Pantalla(id: "c1", cargada: true)
+        #expect(!Hilo.anima(de: nil, a: lista))
+        #expect(!Hilo.anima(de: cargando, a: lista))
+        #expect(!Hilo.anima(de: lista, a: Hilo.Pantalla(id: "c2", cargada: true)))
+        #expect(Hilo.anima(de: lista, a: lista))
+        #expect(Hilo.anima(de: Hilo.Pantalla(id: nil, cargada: true), a: lista))
+        #expect(!Hilo.anima(de: Hilo.Pantalla(id: nil, cargada: true), a: cargando), "from the ones kept")
+    }
+
     /// History the gateway gave no id: nothing to page from, so nothing is asked (the agent would
     /// page from its own `older_from`, which the frame may have left out). A `no_history_id` answer
     /// to an automatic load stops it quietly (no notice popping up on its own).
@@ -1315,6 +1339,18 @@ nonisolated func agenteConversacion(_ registro: Registro, inicial: WireConversat
         await conv.enviarYa(pendiente: mio)
         #expect(conv.reenvios.isEmpty && conv.aviso != nil && conv.puedeEnviarYa(pendiente: mio))
         #expect(!registro.pedidos.contains { if case .sendText = $0 { true } else { false } })
+    }
+
+    /// A pending message seen while the conversation loads may be gone already: «Enviar ya» would
+    /// send it twice.
+    @Test func enviarYaEsperaAQueCargue() async throws {
+        let mio = mensaje("luego", .pending)
+        let agent = try FakeAgent(agenteConversacion(Registro(), inicial:
+            vista([turno("t1")], entradas: [.message(mio)], carga: .loading)))
+        let (link, conv) = try await conectar(agent)
+        defer { link.stop() }
+        #expect(await esperar { conv.vista?.entries.isEmpty == false })
+        #expect(!conv.puedeEnviarYa(pendiente: mio))
     }
 
     /// Another person signs in: neither the draft in the box nor an «Enviar ya» on its way is

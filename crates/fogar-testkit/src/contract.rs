@@ -1299,6 +1299,8 @@ pub mod ipc_server {
         v.default_agent = Some("main".into());
         v.notify_device = Some(false);
         v.has_older = true;
+        // v18
+        v.state = ListState::Failed;
         v.older_from = Some("h-0".into());
         v
     }
@@ -2087,6 +2089,7 @@ pub mod gateway_http {
         // A conversation's state carries its running turn's steps (5.9, #71): the list cap.
         let state = HttpCall::GetConversation {
             id: PathId::new("c-1").expect("id"),
+            messages: None,
         };
         routes.set(
             "GET",

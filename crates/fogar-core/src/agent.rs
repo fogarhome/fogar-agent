@@ -36,7 +36,7 @@ use fogar_ports::{
     gateway_http::{GatewayHttp, HttpCall, HttpError, HttpReply},
     ipc::{
         ConversationView, IpcCaps, IpcConn, IpcError, IpcRequest, IpcResponse, IpcServer,
-        PeerIdentity,
+        ListState, PeerIdentity,
     },
     random::Random,
     secrets::SecretStore,
@@ -208,7 +208,9 @@ impl<C: Clock> Agent<C> {
         let (cmd_tx, cmd_rx) = mpsc::channel(queues::ENGINE_COMMANDS);
         #[cfg(test)]
         let cmds = cmd_tx.clone();
-        let (conv_tx, conv_rx) = watch::channel(ConversationView::default());
+        let mut nothing_open = ConversationView::default();
+        nothing_open.state = ListState::Ready; // no history to wait for
+        let (conv_tx, conv_rx) = watch::channel(nothing_open);
         // The conversation store (`queues`: watch, coalescing).
         let (chat_tx, chat_rx) = watch::channel(Chat::default());
         // The list as the UI draws it (`queues`: watch, coalescing).

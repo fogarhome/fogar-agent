@@ -219,7 +219,7 @@ final class Conversacion {
     /// Older entries can be asked for: there are more, room here, and a history id to ask from
     /// (or, from the view itself, none: the agent then reads the conversation again).
     var hayMasAntiguos: Bool {
-        guard vivo, vista?.id != nil, anteriores.count < Self.anterioresMax, let c = desde else { return false }
+        guard vivo, vista?.id != nil, vista?.state == .ready, anteriores.count < Self.anterioresMax, let c = desde else { return false }
         return c.mas && (c.antes != nil || (cursor == nil && !(vista?.entries.contains(where: Self.esHistoria) ?? false)))
     }
 
@@ -298,7 +298,7 @@ final class Conversacion {
         }
         // A view read again carries its history without the gateway's ids: «gone» cannot be told
         // from «delivered» by id, and sending again would cut the reply to that same message.
-        if releida { reenviosACaja(otra: vista?.id != v.id) } else if !reenvios.isEmpty { resolverReenvios(v) }
+        if releida || vista?.state != .ready { reenviosACaja(otra: vista?.id != v.id) } else if !reenvios.isEmpty { resolverReenvios(v) }
     }
 
     /// The conversation connection dropped: the agent ended any take with it (`discard`). The
@@ -473,7 +473,9 @@ final class Conversacion {
     /// «Enviar ya» on a pending message: only mine (sent again it is mine), with an id, in the open
     /// conversation, one way out at a time.
     func puedeEnviarYa(pendiente m: WireMessage) -> Bool {
+        // Not while it loads: what is on screen may be from before, and the message already gone.
         vivo && m.mine && m.state == .pending && !m.id.isEmpty && vista?.id != nil && vista?.read_only == false
+            && vista?.state == .ready
             && reenvios.isEmpty && !enviando && !quitando.contains(m.id) // one at a time: a second would cut the first
     }
 

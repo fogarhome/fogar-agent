@@ -140,6 +140,9 @@ pub struct HubConfig {
     pub turn_end_message_id: bool,
     /// G1/G2: this gateway has `/me/vocabulary*` (`false`: 404 on every one, as before G1).
     pub vocabulary: bool,
+    /// `GET /conversations/{id}?messages=N` brings the history too (`false`: the parameter is
+    /// ignored, as before it).
+    pub open_with_messages: bool,
     /// The device is a person's (`false`: a household device, 403 `person_required`).
     pub person: bool,
     /// `429 too_many_writes` once this many vocabulary writes were made (`None`: never).
@@ -206,6 +209,7 @@ impl Default for HubConfig {
             speech_stall_after: None,
             turn_end_message_id: true,
             vocabulary: true,
+            open_with_messages: false,
             person: true,
             vocabulary_write_limit: None,
             groups: true,
@@ -1674,6 +1678,14 @@ impl RouteHook for Hook {
                             .collect(),
                     );
                     v["as_of"] = json!(st.last_id);
+                    if st.cfg.open_with_messages
+                        && let Some(n) = parse_query(query, "messages")
+                        && let HookReply::Plain { body, .. } = history(c, &format!("limit={n}"))
+                    {
+                        let h: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+                        v["messages"] = h["messages"].clone();
+                        v["has_more"] = h["has_more"].clone();
+                    }
                     ok(200, &v)
                 }
             },

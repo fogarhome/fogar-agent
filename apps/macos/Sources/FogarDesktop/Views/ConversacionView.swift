@@ -93,7 +93,8 @@ struct ConversacionView: View {
 
     /// The last finished reply (VoiceOver reads it once, when it is complete).
     private var ultimaRespuesta: String? {
-        guard case .turn(let t)? = conv.vista?.entries.last, t.outcome == .done, !t.turn_id.isEmpty else { return nil }
+        // While it loads, what is on screen is from before: not news.
+        guard conv.vista?.state == .ready, case .turn(let t)? = conv.vista?.entries.last, t.outcome == .done, !t.turn_id.isEmpty else { return nil }
         return t.reply
     }
 }
@@ -120,12 +121,26 @@ private struct PermisosDeLaConversacion: View {
 /// only while the person is at the bottom: scrolled up to read, it stays put. Tokens scroll
 /// without animation. Above the agent's view, the older entries this app kept (`anteriores`);
 /// scrolled up to the top, the page before loads by itself while there are more.
-private struct Hilo: View {
+struct Hilo: View {
     let vista: WireConversation?
     @Environment(Conversacion.self) private var conv
     @Environment(\.accessibilityReduceMotion) private var reduce
     /// The bottom marker is on screen (a lazy stack reports it appearing and disappearing).
     @State private var alFinal = true
+    /// What was on screen before this update (`nil`: nothing yet).
+    @State private var antes: Pantalla?
+
+    struct Pantalla: Equatable {
+        let id: String?
+        let cargada: Bool
+    }
+
+    /// A row that arrives while the person looks on moves in; a history that lands, or another
+    /// conversation, is just there.
+    static func anima(de antes: Pantalla?, a ahora: Pantalla) -> Bool {
+        guard let antes, antes.cargada else { return false }
+        return antes.id == ahora.id || (antes.id == nil && ahora.cargada)
+    }
 
     var body: some View {
         let entradas = vista?.entries ?? []
@@ -133,12 +148,21 @@ private struct Hilo: View {
         // Pending messages wait over the box (`Pendientes`), not here; each row keeps its index in
         // the view as its id, so one delivered takes its place without renaming the rows after it.
         let visibles = entradas.enumerated().filter { !Conversacion.esPendiente($0.element) }
+        let vacio = visibles.isEmpty && anteriores.isEmpty
+        let estado = vista?.state ?? .ready
+        let pantalla = Pantalla(id: vista?.id, cargada: estado == .ready)
+        let anima = Self.anima(de: antes, a: pantalla)
         ScrollViewReader { proxy in
             ScrollView {
                 // Rhythm: a reply sits 14 under its question; the next question opens 36 below.
                 LazyVStack(alignment: .leading, spacing: 14) {
-                    if visibles.isEmpty && anteriores.isEmpty {
-                        Vacio().padding(.top, 96)
+                    if vacio {
+                        switch estado {
+                        case .ready: Vacio().padding(.top, 96)
+                        // Its own per conversation: each waits its moment before showing.
+                        case .loading: CargandoHilo().padding(.top, 96).id("carga-\(vista?.id ?? "")")
+                        case .failed: EmptyView()
+                        }
                     }
                     if conv.hayMasAntiguos {
                         // On screen (the top of the history): the page before loads, as in any chat.
@@ -168,6 +192,9 @@ private struct Hilo: View {
                             .padding(.top, previa.map { Self.abre(e, tras: $0) } ?? false ? 22 : 0)
                             .transition(reduce ? .opacity : .opacity.combined(with: .offset(y: 10)))
                     }
+                    if estado == .failed {
+                        HiloFallido(visto: !vacio).padding(.top, vacio ? 96 : 0)
+                    }
                     Color.clear.frame(height: 1).id("fin")
                         .onAppear { alFinal = true }
                         .onDisappear { alFinal = false }
@@ -177,15 +204,16 @@ private struct Hilo: View {
                 .padding(.bottom, 12)
                 // The thread fills the window (Sito, 2026-12-22): no fixed column, only the margins.
                 .frame(maxWidth: .infinity)
-                .animation(reduce ? .easeOut(duration: Medida.rapido) : .spring(response: 0.45, dampingFraction: 0.86),
+                .animation(!anima ? nil : reduce ? .easeOut(duration: Medida.rapido) : .spring(response: 0.45, dampingFraction: 0.86),
                            value: visibles.count)
             }
             .defaultScrollAnchor(.bottom)
             .scrollIndicators(.automatic)
             // A new entry: always to the bottom (I just wrote, or someone did), gently.
             .onChange(of: visibles.count) {
-                withAnimation(reduce ? nil : .easeOut(duration: Medida.base)) { proxy.scrollTo("fin", anchor: .bottom) }
+                withAnimation(reduce || !anima ? nil : .easeOut(duration: Medida.base)) { proxy.scrollTo("fin", anchor: .bottom) }
             }
+            .onChange(of: pantalla, initial: true) { _, p in antes = p }
             // Another conversation opened: straight to its end.
             .onChange(of: vista?.id) { proxy.scrollTo("fin", anchor: .bottom) }
             // A page landed on top: the row that was first stays in sight.
@@ -237,6 +265,41 @@ private struct Entrada: View {
         case .message(let m): MensajeVista(mensaje: m)
         case .turn(let t): TurnoVista(turno: t, escuchar: escuchar, escucha: escucha)
         }
+    }
+}
+
+/// The history is on its way: said only when it takes a moment, so a quick one does not blink.
+private struct CargandoHilo: View {
+    @State private var visible = false
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Giro().frame(width: 14, height: 14)
+            Text(Textos.cargandoHilo).font(Tipo.cuerpo)
+        }
+        .foregroundStyle(Color.huesoSuave)
+        .opacity(visible ? 1 : 0)
+        .frame(maxWidth: .infinity)
+        .accessibilityElement(children: .combine)
+        .task {
+            try? await Task.sleep(for: .milliseconds(200))
+            if !Task.isCancelled { visible = true }
+        }
+    }
+}
+
+private struct HiloFallido: View {
+    let visto: Bool
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            EstadoIcono(tono: .bad, tam: 13)
+            Text(Textos.hiloFallido(visto: visto))
+                .font(Tipo.sub).suave()
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity)
+        .accessibilityElement(children: .combine)
     }
 }
 

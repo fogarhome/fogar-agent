@@ -96,7 +96,7 @@ use fogar_proto::{
     close::CLOSE_SPEECH_UNAVAILABLE,
     conversations::{
         Agents, CancelTurn, Conversation, ConversationState, CreateConversation, History,
-        PostMessage,
+        OpenedMessages, PostMessage,
     },
     encode_upload_f32le,
     events::Event,
@@ -346,9 +346,11 @@ enum Job {
     Older {
         conv: String,
     },
+    /// `messages`: its history was asked with it.
     State {
         id: String,
         seq: u64,
+        messages: bool,
     },
     /// `limit`: messages asked (smaller after a reply that did not fit, #71).
     History {
@@ -1437,21 +1439,31 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
         }
     }
 
-    /// (Re)opens `id`: its state is asked first.
+    /// (Re)opens `id`: its state is asked first, with its history if the gateway knows how.
     fn open(&self, st: &mut State, id: &str) {
         st.reopen_at = None;
         st.open_seq += 1;
+        // The step of another open: left here, it would pass for this one's if ours cannot start.
+        if let Some(step) = st.open_step.take() {
+            step.abort();
+        }
         self.store(|c| ((), c.open(id)));
-        let Some(path) = PathId::new(id) else {
+        if PathId::new(id).is_none() {
             // Not an id the gateway could have given: nothing to show.
             self.store(|c| ((), c.close()));
             return;
-        };
-        let job = Job::State {
-            id: id.to_owned(),
-            seq: st.open_seq,
-        };
-        if !self.call(st, job, HttpCall::GetConversation { id: path }, None) {
+        }
+        self.ask_state(st, id.to_owned(), st.open_seq, true);
+    }
+
+    fn ask_state(&self, st: &mut State, id: String, seq: u64, messages: bool) {
+        let path = PathId::new(&id);
+        let job = Job::State { id, seq, messages };
+        let started = path.is_some_and(|id| {
+            let messages = messages.then_some(HISTORY_LIMIT);
+            self.call(st, job, HttpCall::GetConversation { id, messages }, None)
+        });
+        if !started {
             self.retry_open(st);
         }
     }
@@ -1479,6 +1491,7 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
 
     /// Tries the open again later; offline, the next `Up` does it (no timer while offline).
     fn retry_open(&self, st: &mut State) {
+        self.store(|c| ((), c.open_failed()));
         if st.online {
             st.reopen_at = Some(self.clock.now().saturating_add(REOPEN_AFTER));
         }
@@ -2729,10 +2742,23 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
                     let _ = w.send(answer);
                 }
             }
-            Job::State { id, seq } if seq == st.open_seq => {
+            Job::State { id, seq, messages } if seq == st.open_seq => {
                 st.open_step = None;
                 match reply.as_ref().and_then(decode::<ConversationState>) {
                     Some(state) => {
+                        if let Some(m) = reply.as_ref().and_then(decode::<OpenedMessages>) {
+                            let history = History {
+                                conversation_id: id.clone(),
+                                messages: m.messages,
+                                has_more: m.has_more,
+                            };
+                            self.store(|c| {
+                                let ok = c.on_state(&id, state) && c.on_history(&id, history);
+                                ((), ok)
+                            });
+                            self.history_came(st);
+                            return;
+                        }
                         // Not a view change yet (the history comes next); the list may mark it.
                         if !self.store(|c| {
                             let ok = c.on_state(&id, state);
@@ -2742,7 +2768,10 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
                         }
                         self.ask_history(st, id, seq, HISTORY_LIMIT);
                     }
+                    // The history did not fit with it: apart, where fewer can be asked.
+                    None if too_large && messages => self.ask_state(st, id, seq, false),
                     None if too_large => {
+                        self.store(|c| ((), c.open_failed()));
                         // The same body would be cut again: not every `REOPEN_AFTER`.
                         if st.online {
                             st.reopen_at =
@@ -2781,11 +2810,7 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
                             let changed = c.on_history(&id, h);
                             (changed, changed)
                         });
-                        // History is back: a later loss of it may be read again (the guard is
-                        // only for re-reads that bring none).
-                        if self.chat.borrow().shows_history() {
-                            st.reread_seq = None;
-                        }
+                        self.history_came(st);
                     }
                     None => self.open_failed(st, class),
                 }
@@ -3040,6 +3065,14 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
             && !st.listen_rx.is_empty()
             && st.playback.queued_samples() >= listen::AHEAD)
             .then(|| self.clock.now().saturating_add(listen::POLL))
+    }
+
+    /// History is back: a later loss of it may be read again (the guard is only for re-reads
+    /// that bring none).
+    fn history_came(&self, st: &mut State) {
+        if self.chat.borrow().shows_history() {
+            st.reread_seq = None;
+        }
     }
 
     /// An open step failed: a gone conversation closes, anything else is tried again later.
