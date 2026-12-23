@@ -242,7 +242,7 @@ async fn new_conversation_ignores_a_late_open() {
         hub.seed_conversation("c-1", "Serie");
         routes.set_delayed(
             "GET",
-            "/conversations/c-1",
+            "/conversations/c-1?messages=50",
             200,
             r#"{"id":"c-1","agent":"main","created_at":"x","turn":null,"pending":[],"as_of":0}"#,
             Duration::from_secs(3),
@@ -3308,7 +3308,7 @@ async fn an_approval_during_an_open_stays_without_a_reopen() {
     tokio::time::sleep(Duration::from_millis(100)).await;
     routes.set_delayed(
         "GET",
-        "/conversations/c-1",
+        "/conversations/c-1?messages=50",
         200,
         r#"{"id":"c-1","title":"Serie","state":"idle","running":null,"as_of":999999}"#,
         Duration::from_secs(1),
@@ -3325,7 +3325,7 @@ async fn an_approval_during_an_open_stays_without_a_reopen() {
     let opens = routes
         .seen()
         .iter()
-        .filter(|r| r.method == "GET" && r.path == "/conversations/c-1")
+        .filter(|r| r.method == "GET" && r.path == "/conversations/c-1?messages=50")
         .count();
     assert_eq!(opens, 1, "no reopen");
     a.stop().await;
@@ -3598,7 +3598,7 @@ async fn turn_steps_are_capped_cut_and_never_in_debug() {
     );
     routes.set_delayed(
         "GET",
-        "/conversations/c-1",
+        "/conversations/c-1?messages=50",
         200,
         r#"{"id":"c-1","agent":"main","created_at":"x","turn":null,"pending":[],"as_of":0}"#,
         Duration::from_secs(1),
