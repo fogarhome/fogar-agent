@@ -1,5 +1,19 @@
 # Changelog
 
+## [1.24.0](https://github.com/fogarhome/fogar-agent/compare/v1.23.1...v1.24.0) (2026-12-23)
+
+### Features
+
+* **macos:** el actualizador compila en el Mac si GitHub no trae la app ([#128](https://github.com/fogarhome/fogar-agent/issues/128)) ([7f6ed29](https://github.com/fogarhome/fogar-agent/commit/7f6ed29a098470762d992f2059b8b530bf3cdb10))
+* **macos:** update-app.sh compila en el Mac si la versión no trae la app ([2765d62](https://github.com/fogarhome/fogar-agent/commit/2765d621c6c951b46c1e9700254241f4f49ec3c7))
+
+### Bug Fixes
+
+* **macos:** el actualizador compila la etiqueta, nunca una rama del mismo nombre ([597a2fa](https://github.com/fogarhome/fogar-agent/commit/597a2fa2cd232afa99a078a9a2bbafc95030be9c))
+* **macos:** el icono de una PR fusionada se pone al día ([c0d36c2](https://github.com/fogarhome/fogar-agent/commit/c0d36c28762f570913b15d9a5d2a054bcdb5f25c))
+* **macos:** el icono de una PR fusionada se pone al día ([#129](https://github.com/fogarhome/fogar-agent/issues/129)) ([199593a](https://github.com/fogarhome/fogar-agent/commit/199593adc83fba47e328f0b9108f915ac5404cd3))
+* **macos:** los iconos de PR se ponen al día al volver de Ajustes, con un máximo por hora ([d6ed447](https://github.com/fogarhome/fogar-agent/commit/d6ed447db9b0adb21a59cae382ae2ea03f3a7e7e))
+
 ## [1.23.1](https://github.com/fogarhome/fogar-agent/compare/v1.23.0...v1.23.1) (2026-12-23)
 
 ### Bug Fixes
