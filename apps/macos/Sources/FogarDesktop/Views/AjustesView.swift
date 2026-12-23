@@ -67,6 +67,11 @@ struct AjustesView: View {
             nav.verCuenta = false
             apartado = .cuenta
         }
+        .onChange(of: nav.verVoz, initial: true) { _, pedido in
+            guard pedido else { return }
+            nav.verVoz = false
+            apartado = .voz
+        }
         // The vocabulary, read on entering Voz and again when the connection comes back or the
         // account changes (what was shown may be another account's). Here, not in Voz: its page in
         // and out reads nothing.

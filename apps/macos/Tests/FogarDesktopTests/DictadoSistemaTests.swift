@@ -45,11 +45,15 @@ import Testing
 
     @Test func theTextGoesToTheAppItStartedIn() async throws {
         let (m, e) = modelo(try await agente("compra leche\n"))
+        // The menu bar's row follows it.
+        let chat = Conversacion(link: ConversationLink())
+        #expect(FilaDictado(m, chat) == .apagado)
         m.aplicar(.empieza(.manosLibres))
-        #expect(m.fase == .grabando(.manosLibres))
+        #expect(m.fase == .grabando(.manosLibres) && FilaDictado(m, chat) == .dictando)
         m.aplicar(.termina)
-        #expect(m.fase == .transcribiendo)
+        #expect(m.fase == .transcribiendo && FilaDictado(m, chat) == .transcribiendo(delSistema: true))
         #expect(await esperar { m.fase == .reposo })
+        #expect(FilaDictado(m, chat) == .apagado)
         #expect(e.hechas.map(\.texto) == ["compra leche"])
         if let delante = NSWorkspace.shared.frontmostApplication { #expect(e.hechas.first?.app == delante.processIdentifier) }
     }
