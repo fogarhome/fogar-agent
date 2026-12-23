@@ -81,8 +81,9 @@ if echo "$assets" | grep -Fqx "$zip"; then
   new="$work/app/Fogar Desktop.app"
 else
   echo "$tag has no app from GitHub: compiling it on this Mac (some minutes)"
-  git -c advice.detachedHead=false clone -q --depth 1 --branch "$tag" "https://github.com/$repo.git" "$work/src" \
-    || fail "cannot fetch $tag"
+  # refs/tags, never the bare name: a branch called like the tag would win.
+  { git init -q "$work/src" && git -C "$work/src" fetch -q --depth 1 "https://github.com/$repo.git" "refs/tags/$tag" \
+    && git -C "$work/src" checkout -q FETCH_HEAD; } || fail "cannot fetch $tag"
   # Ad hoc, like the zip: the signature below is the one that counts.
   (unset CARGO_TARGET_DIR && FOGAR_SIGN_IDENTITY=- "$work/src/apps/macos/scripts/build-app.sh") >"$work/build.log" 2>&1 \
     || { tail -30 "$work/build.log" >&2; fail "$tag did not compile; nothing was changed"; }
