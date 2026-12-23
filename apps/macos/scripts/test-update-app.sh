@@ -26,9 +26,32 @@ mkdir "$t/bin"
 cat > "$t/bin/gh" <<'STUB'
 #!/bin/sh
 case "$1 $2" in
-  "release view") case $CASE in same) echo v1.0.0 ;; older) echo v0.9.0 ;; *) echo v1.1.0 ;; esac ;;
+  "release view")
+    case "$*" in *assets*)
+      case $CASE in
+        offline) exit 1 ;;
+        local | broken | nofetch) echo checksums.txt ;;
+        *) echo fogar-desktop-1.1.0-arm64-macos.zip ;;
+      esac
+      exit ;;
+    esac
+    case $CASE in same) echo v1.0.0 ;; older) echo v0.9.0 ;; *) echo v1.1.0 ;; esac ;;
   "release download") while [ "$1" != -D ]; do shift; done; cp "$D/../release.zip" "$2/fogar-desktop-1.1.0-arm64-macos.zip" ;;
   "attestation verify") echo "$*" >> "$D/log"; [ "$CASE" != forged ] ;;
+esac
+STUB
+# Fetching a tag: a build-app.sh that leaves the app; in "broken" it leaves it too, and fails.
+cat > "$t/bin/git" <<'STUB'
+#!/bin/sh
+echo "git $*" >> "$D/log"
+case "$1 $3" in
+  "init "*) mkdir -p "$3" ;;
+  "-C fetch") [ "$CASE" != nofetch ] ;;
+  "-C checkout")
+    mkdir -p "$2/apps/macos/scripts" "$2/apps/macos/build"
+    ditto "$D/../new/Fogar Desktop.app" "$2/apps/macos/build/Fogar Desktop.app"
+    printf '#!/bin/sh\necho "build $FOGAR_SIGN_IDENTITY" >> "$D/log"\n[ "$CASE" != broken ]\n' > "$2/apps/macos/scripts/build-app.sh"
+    chmod +x "$2/apps/macos/scripts/build-app.sh" ;;
 esac
 STUB
 cat > "$t/bin/launchctl" <<'STUB'
@@ -82,19 +105,25 @@ scenario() { # name, expected exit (0/1), expected version afterwards
   [ -e "$D/agent-running" ] || bad "the agent was left stopped"
   [ -e "$D/app-open" ] || bad "the app was left closed"
   [ -z "$(find "$D" -maxdepth 1 -name '.fogar-desktop-*')" ] || bad "leftovers"
-  if [ "$1" = ok ]; then
-    grep -q -- "--source-ref refs/tags/v1.1.0" "$D/log" || bad "the attestation is not tied to the tag"
+  [ "$1" != ok ] || grep -q -- "--source-ref refs/tags/v1.1.0" "$D/log" || bad "the attestation is not tied to the tag"
+  case $1 in ok | local)
     /usr/bin/codesign -d -r- "$D/Fogar Desktop.app" 2>/dev/null > "$D/req"
-    /usr/bin/codesign -d -r- "$t/installed.app" 2>/dev/null | cmp -s - "$D/req" || bad "another signer: macOS would drop its permissions"
+    /usr/bin/codesign -d -r- "$t/installed.app" 2>/dev/null | cmp -s - "$D/req" || bad "another signer: macOS would drop its permissions" ;;
+  esac
+  if [ "$1" = local ]; then
+    grep -q -- "https://github.com/fogarhome/fogar-agent.git refs/tags/v1.1.0$" "$D/log" || bad "not that tag"
+    grep -qx "build -" "$D/log" || bad "not built ad hoc"
+  else
+    [ "$1" = broken ] || [ "$1" = nofetch ] || ! grep -q "^git" "$D/log" || bad "compiled with a zip at hand"
   fi
-  case $1 in same | older | forged | stays)
+  case $1 in same | older | forged | stays | broken | nofetch | offline)
     ! grep -q "launchctl kill" "$D/log" || bad "the agent was stopped" ;;
   esac
   echo "ok   $1"
 }
 pids=
 for s in "ok 0 1.1.0" "same 0 1.0.0" "older 0 1.0.0" "forged 1 1.0.0" "stays 1 1.0.0" \
-  "swap 1 1.0.0" "interrupted 1 1.0.0" "dead 1 1.0.0" "cut 0 1.1.0"; do
+  "swap 1 1.0.0" "interrupted 1 1.0.0" "dead 1 1.0.0" "cut 0 1.1.0" "local 0 1.1.0" "broken 1 1.0.0" "nofetch 1 1.0.0" "offline 1 1.0.0"; do
   # shellcheck disable=SC2086
   (trap - EXIT; scenario $s) & pids="$pids $!"
 done
