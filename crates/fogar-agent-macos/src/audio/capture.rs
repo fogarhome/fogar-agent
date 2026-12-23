@@ -166,7 +166,7 @@ impl Env for RealEnv<'_> {
 }
 
 fn body(ctx: Ctx<()>, sink: EventSink<AudioChunk>) {
-    let _ = crate::MacPowerPolicy.apply_current_thread(WorkClass::Control);
+    let _ = crate::power::person_waits();
     let b = match build() {
         Ok(b) => b,
         Err(e) => return ctx.fail(e),
@@ -185,6 +185,7 @@ fn body(ctx: Ctx<()>, sink: EventSink<AudioChunk>) {
     if !ctx.ready(()) {
         return; // nobody waits any more: the stream drops here
     }
+    let _ = crate::MacPowerPolicy.apply_current_thread(WorkClass::Control);
     let mut env = RealEnv {
         stop: &ctx.stop,
         start: Instant::now(),

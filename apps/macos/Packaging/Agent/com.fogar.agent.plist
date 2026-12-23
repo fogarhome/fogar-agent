@@ -38,8 +38,9 @@
 	     plays audio in real time. To be measured on the M2 (fogar-energy-budget). -->
 	<key>ProcessType</key>
 	<string>Standard</string>
-	<key>LowPriorityIO</key>
-	<true/>
+	<!-- No LowPriorityIO: it also slows the reads that bring the agent back from swap. With another
+	     app using the disk each took 58 ms instead of 0.12 (M2, 2026-12-23), and the first dictation
+	     after a while waited seconds for the microphone. -->
 	<key>LimitLoadToSessionType</key>
 	<string>Aqua</string>
 </dict>
