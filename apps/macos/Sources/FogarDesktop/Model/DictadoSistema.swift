@@ -77,7 +77,7 @@ final class DictadoSistema {
     @ObservationIgnored private var destino: pid_t?
     /// The take that is waiting for the person's answer about the microphone, if any.
     @ObservationIgnored private weak var pidiendoMicro: TomaSistema?
-    @ObservationIgnored private let nuevaToma: (ModoDictado, UInt16, @escaping (TomaSistema.Suceso) -> Void) -> TomaSistema
+    @ObservationIgnored private let reserva: ReservaToma
     @ObservationIgnored private let entregar: (String, pid_t?, Bool) -> Pegado.Resultado
     @ObservationIgnored private var suelta = TeclaSuelta()
     @ObservationIgnored private var monitoresSueltas: [Any] = []
@@ -89,14 +89,11 @@ final class DictadoSistema {
     @ObservationIgnored private let enPantalla: Bool
     @ObservationIgnored private lazy var panel = enPantalla ? PanelDictado(modelo: self) : nil
 
-    init(defaults: UserDefaults = .standard, enPantalla: Bool = true,
-         nuevaToma: @escaping (ModoDictado, UInt16, @escaping (TomaSistema.Suceso) -> Void) -> TomaSistema = {
-             TomaSistema($0, silencio: $1, alPasar: $2)
-         },
+    init(defaults: UserDefaults = .standard, enPantalla: Bool = true, reserva: ReservaToma = ReservaToma(),
          entregar: @escaping (String, pid_t?, Bool) -> Pegado.Resultado = { Pegado.entregar($0, en: $1, seguido: $2) }) {
         self.defaults = defaults
         self.enPantalla = enPantalla
-        self.nuevaToma = nuevaToma
+        self.reserva = reserva
         self.entregar = entregar
         encendido = defaults.bool(forKey: Self.claveEncendido)
         let s = UInt16(clamping: defaults.integer(forKey: Self.claveSilencio))
@@ -118,8 +115,10 @@ final class DictadoSistema {
         if observadores.isEmpty { observar() }
         guard encendido else {
             apagar()
+            reserva.desactivar()
             return
         }
+        reserva.activar()
         guard leyendo == nil else { return }
         fnOcupada = atajos.values.contains { $0.deUnToque == .fn }
             && UserDefaults(suiteName: "com.apple.HIToolbox")?.object(forKey: "AppleFnUsageType") as? Int != 0
@@ -395,7 +394,7 @@ final class DictadoSistema {
         fin?.cancel()
         destino = NSWorkspace.shared.frontmostApplication?.processIdentifier
         propias = atajos[m]?.esSuelta == true ? 0 : m == .mantener ? 1 : 2
-        secreto = IsSecureEventInputEnabled()
+        secreto = enPantalla && IsSecureEventInputEnabled() // A test must not depend on the Mac it runs on.
         nivel = 0
         abierta = false
         visible = false
@@ -409,7 +408,7 @@ final class DictadoSistema {
         }
         // No take outlives 5 minutes (Sito): a key left pressed, a hands-free take forgotten.
         despues(.seconds(300)) { $0.terminar() }
-        let t = nuevaToma(m, silencio) { [weak self] in self?.pasa($0) }
+        let t = TomaSistema(m, silencio: silencio, reserva: reserva) { [weak self] in self?.pasa($0) }
         toma = t
         // A lone key is also the start of other shortcuts (Fn + arrow, right ⌘ + C): held a moment
         // it is a dictation; before that nothing opens and nothing shows.
@@ -477,6 +476,16 @@ final class DictadoSistema {
             cerrar()
             avisar(motivo, fallo: motivo != Textos.dictadoPideMicro)
         }
+    }
+
+    var hayAviso: Bool { if case .aviso = fase { true } else { false } }
+
+    /// The notice's ✕.
+    func cerrarAviso() {
+        guard hayAviso else { return }
+        // That click was not in the text: the next dictation still follows the last one.
+        ultimo?.pulsaciones &+= 1
+        cerrar()
     }
 
     /// Back to rest, whatever there was: an open take is thrown away.

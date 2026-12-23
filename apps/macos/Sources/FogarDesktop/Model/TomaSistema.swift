@@ -1,9 +1,9 @@
 import FogarWire
 import Foundation
 
-/// One dictation from any app (spec S10), on a connection of its own: opened when the shortcut is
-/// pressed and gone with the take, so nothing is open at rest and a slow request of the chat never
-/// holds its text up. The agent answers with exactly one `dictated`; closing the connection throws
+/// One dictation from any app (spec S10), on a connection of its own, gone with the take, so a slow
+/// request of the chat never holds its text up. The connection may come ready from `ReservaToma`;
+/// the microphone is only ever opened by the shortcut. The agent answers with exactly one `dictated`; closing the connection throws
 /// the take away in the agent. The text is never logged nor kept here.
 final class TomaSistema {
     enum Suceso: Equatable {
@@ -22,29 +22,28 @@ final class TomaSistema {
 
     private let modo: WireCaptureMode
     private let gesto: WireGesture
-    private let socketPath: String
-    private let verificacion: VerificacionPar
+    private let reserva: ReservaToma
     private let alPasar: (Suceso) -> Void
     private var tarea: Task<Void, Never>?
+    private var linea: LineaToma?
     private var conexion: FramedConnection?
     private var plazo: Task<Void, Never>?
     private var abierta = false
     private var fin = false
     private var acabada = false
     private var tirada = false
+    private var pidiendoMicro = false
     /// The agent's worst case after an end: connect 10 s, write 5, wait 15, close 1.
     private static let plazoTexto = Duration.seconds(35)
 
-    init(_ modo: ModoDictado, silencio: UInt16, socketPath: String = AgentLink.defaultSocketPath,
-         verificacion: VerificacionPar = AgentLink.verificacionPorDefecto, alPasar: @escaping (Suceso) -> Void) {
+    init(_ modo: ModoDictado, silencio: UInt16, reserva: ReservaToma, alPasar: @escaping (Suceso) -> Void) {
         self.modo = switch modo {
         case .mantener: .hold
         case .manosLibres: .handsFree
         case .hastaCallar: .auto(WireAutoMode(silence_ms: silencio))
         }
         gesto = modo == .mantener ? .hold : .toggle
-        self.socketPath = socketPath
-        self.verificacion = verificacion
+        self.reserva = reserva
         self.alPasar = alPasar
     }
 
@@ -69,7 +68,7 @@ final class TomaSistema {
         plazo?.cancel()
         guard abierta, fin, let c = conexion else {
             tarea?.cancel()
-            conexion?.cancel()
+            linea?.cerrar()
             return
         }
         // Already being transcribed: closing alone would leave the agent busy until its words came.
@@ -100,9 +99,9 @@ final class TomaSistema {
     /// How long the agent has for what comes next; past it the connection goes, and the take with it.
     private func esperar(_ d: Duration) {
         plazo?.cancel()
-        plazo = Task { [conexion] in
+        plazo = Task { [linea] in
             try? await Task.sleep(for: d)
-            if !Task.isCancelled { conexion?.cancel() }
+            if !Task.isCancelled { linea?.cerrar() }
         }
     }
 
@@ -114,19 +113,20 @@ final class TomaSistema {
                 guard !fin else { return acabar(.texto("", parcial: false)) }
             }
             avisar(.abriendo)
-            let v = verificacion
-            let c = try await FramedConnection.connect(path: socketPath, verificacion: v)
-            defer { c.cancel() }
+            let l = reserva.coger()
+            linea = l
+            // The next one only once this one is gone: the agent has few places.
+            defer { l.cerrar(); reserva.devolver() }
+            esperar(.seconds(10))
+            let (c, tramas) = try await l.usar()
             guard !acabada else { return }
             conexion = c
-            esperar(.seconds(10))
-            try await ConversationLink.saludar(c, v)
-            // The agent takes a dictation only from a connection that is subscribed.
-            try await c.send(WireCodec.encode(WireRequest.subscribeConversation))
             try await c.send(WireCodec.encode(WireRequest.captureStart(WireCaptureStart(gesture: gesto, mode: modo, then: .deliver))))
-            while !acabada || tirada {
-                try await recibir(WireCodec.decodeResponseTolerante(await c.receive()), c)
+            for try await trama in tramas {
+                try await recibir(WireCodec.decodeResponseTolerante(trama), c)
+                if acabada, !tirada, !pidiendoMicro { return }
             }
+            throw LinkError.closed
         } catch LinkError.unavailable {
             acabar(.fallo(Textos.fallo(CommandError.agentNotRunning)))
         } catch LinkError.notOurAgent {
@@ -157,12 +157,12 @@ final class TomaSistema {
         case .captureRefused(let m) where m.reason == .permissionNotDetermined:
             // The system asks now; the next press dictates.
             acabar(.fallo(Textos.dictadoPideMicro))
+            pidiendoMicro = true
             esperar(.seconds(120))
-            defer { plazo?.cancel() }
             try await c.send(WireCodec.encode(WireRequest.requestMicPermission))
-            while true {
-                if case .micPermission = try WireCodec.decodeResponseTolerante(await c.receive()) { return }
-            }
+        case .micPermission where pidiendoMicro:
+            pidiendoMicro = false
+            plazo?.cancel()
         case .captureRefused(let m):
             acabar(.fallo(Textos.rechazoToma(m.reason)))
         case .refused(let m):
@@ -170,5 +170,105 @@ final class TomaSistema {
         default:
             break
         }
+    }
+}
+
+/// A connection for one take: both signatures checked and subscribed, which is what the agent asks
+/// before it takes a dictation. What arrives before the take is thrown away unread.
+final class LineaToma {
+    private(set) var cerrada = false
+    private let apertura: Task<FramedConnection, any Error>
+    private var lectura: Task<Void, Never>?
+    private var tramas: AsyncThrowingStream<Data, any Error>.Continuation?
+
+    init(socketPath: String, verificacion v: VerificacionPar) {
+        let apertura = Task {
+            // Checking a signature for the first time in a while has taken over 2 s.
+            let c = try await FramedConnection.connect(path: socketPath, verificacion: v, timeout: .seconds(10))
+            return try await withDeadline(.seconds(10)) {
+                try await ConversationLink.saludar(c, v)
+                try await c.send(WireCodec.encode(WireRequest.subscribeConversation))
+                // Its answer first: the agent closes on a request with another one already behind it.
+                switch try WireCodec.decodeResponse(await c.receive()) {
+                case .conversationSubscribed: return c
+                case .refused: throw CommandError.refused
+                default: throw CommandError.unexpected
+                }
+            }
+        }
+        self.apertura = apertura
+        lectura = Task { [weak self] in
+            do {
+                let c = try await apertura.value
+                while true {
+                    let t = try await c.receive()
+                    self?.tramas?.yield(t)
+                }
+            } catch {
+                self?.cerrada = true
+                self?.tramas?.finish(throwing: error)
+            }
+        }
+    }
+
+    /// From here on, what the agent says. Once.
+    func usar() async throws -> (FramedConnection, AsyncThrowingStream<Data, any Error>) {
+        let c = try await apertura.value
+        guard !cerrada else { throw LinkError.closed }
+        let (s, k) = AsyncThrowingStream.makeStream(of: Data.self, throwing: (any Error).self)
+        tramas = k
+        return (c, s)
+    }
+
+    func cerrar() {
+        cerrada = true
+        apertura.cancel()
+        lectura?.cancel() // Its read closes the socket.
+    }
+}
+
+/// Keeps one `LineaToma` ready while dictation is on. After a while idle, the two signature checks
+/// took 1 to 2.5 s, and every word said meanwhile was lost.
+final class ReservaToma {
+    private let socketPath: String
+    private let verificacion: VerificacionPar
+    private var activa = false
+    private var lista: LineaToma?
+    private var enUso = 0
+
+    init(socketPath: String = AgentLink.defaultSocketPath, verificacion: VerificacionPar = AgentLink.verificacionPorDefecto) {
+        self.socketPath = socketPath
+        self.verificacion = verificacion
+    }
+
+    /// At launch, and whenever the app becomes active: the agent may have started again.
+    func activar() {
+        activa = true
+        reponer()
+    }
+
+    func desactivar() {
+        activa = false
+        lista?.cerrar()
+        lista = nil
+    }
+
+    /// A take's is gone.
+    func devolver() {
+        enUso -= 1
+        reponer()
+    }
+
+    private func reponer() {
+        guard activa, enUso == 0, lista?.cerrada != false else { return }
+        lista = LineaToma(socketPath: socketPath, verificacion: verificacion)
+    }
+
+    /// The ready one, or a new one.
+    func coger() -> LineaToma {
+        enUso += 1
+        defer { lista = nil }
+        if let lista, !lista.cerrada { return lista }
+        return LineaToma(socketPath: socketPath, verificacion: verificacion)
     }
 }

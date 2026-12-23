@@ -150,7 +150,8 @@ Three kinds, one look each:
 - **The words, if nobody knows they were written.** When no text field says it has the keyboard, the
   panel shows what was said (five lines at most, for the time it takes to read) over how to paste
   it. Never for a password field or a take cut by a locked screen.
-- **It never takes the focus or the clicks**, and it draws only during a take.
+- **It never takes the focus or the clicks**, and it draws only during a take. The one exception is
+  a notice's ✕: the panel takes the click only while the pointer is on it.
 - **Reduce Motion.** The line does not travel: only its height and colour follow the voice.
 
 ## The menu bar panel (`Views/MenuBarView.swift`)
