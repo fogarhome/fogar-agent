@@ -22,6 +22,9 @@ pub enum SecretKey {
     /// The gateway address, token, device id and person name, stored as ONE item encoded by
     /// fogar-core; opaque to adapters.
     GatewayAccount,
+    /// The random id this installation sends when signing in, so the gateway keeps it as the same
+    /// device. Not a credential (useless without the password), but it must outlive a sign-out.
+    InstallationId,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

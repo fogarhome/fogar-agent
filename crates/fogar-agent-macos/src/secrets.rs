@@ -75,6 +75,7 @@ fn account(key: SecretKey) -> Result<&'static str, SecretError> {
         SecretKey::GatewayClientKey => Ok("gateway_client_key"),
         SecretKey::GatewayPairing => Ok("gateway_pairing"),
         SecretKey::GatewayAccount => Ok("gateway_account"),
+        SecretKey::InstallationId => Ok("installation_id"),
         _ => Err(SecretError::Unsupported(
             "secret key without a keychain account",
         )),

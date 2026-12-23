@@ -33,6 +33,7 @@ impl FileSecretStore {
             SecretKey::GatewayClientKey => "gateway_client_key",
             SecretKey::GatewayPairing => "gateway_pairing",
             SecretKey::GatewayAccount => "gateway_account",
+            SecretKey::InstallationId => "installation_id",
             _ => "unknown_key",
         };
         self.dir.join(name)

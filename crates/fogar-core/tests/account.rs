@@ -133,7 +133,9 @@ async fn login_stores_the_account_and_connects() {
     let post = seen.iter().find(|r| r.method == "POST").unwrap();
     assert_eq!(post.path, "/auth/login");
     assert_eq!(post.authorization, None);
-    let body: serde_json::Value = serde_json::from_slice(&post.body).unwrap();
+    let mut body: serde_json::Value = serde_json::from_slice(&post.body).unwrap();
+    let id = body.as_object_mut().unwrap().remove("installation_id");
+    assert_eq!(id.unwrap().as_str().unwrap().len(), 32);
     assert_eq!(
         body,
         serde_json::json!({
@@ -678,6 +680,15 @@ async fn logout_calls_the_gateway_and_clears() {
             gateway_reached: false
         })
     );
+    // Both sign-ins say they are the same installation: the gateway keeps one device.
+    let ids: Vec<serde_json::Value> = rest(&rig.routes)
+        .iter()
+        .filter(|r| r.path == "/auth/login")
+        .map(|r| serde_json::from_slice::<serde_json::Value>(&r.body).unwrap())
+        .map(|b| b["installation_id"].clone())
+        .collect();
+    assert_eq!(ids.len(), 2);
+    assert!(ids[0].is_string() && ids[0] == ids[1], "{ids:?}");
     assert!(rig.agent.shutdown(Duration::from_secs(4)).await.clean);
 }
 

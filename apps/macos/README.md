@@ -62,7 +62,8 @@ inside out, no `--deep`; then it checks what it signed and fails on any mismatch
   `launchctl bootout gui/$(id -u)/<label>` if you loaded a plist of your own, then delete that
   plist); otherwise the bundled agent finds the socket in use and exits. The state directory
   (`~/Library/Application Support/com.fogar.agent`) and the Keychain service (`com.fogar.agent`)
-  are the same. The session is ONE item, `gateway_account`; a 4.x `gateway_pairing` item is never
+  are the same. The session is ONE item, `gateway_account` (`installation_id` is not a credential
+  and outlives a sign-out: it keeps this Mac the same device in the gateway); a 4.x `gateway_pairing` item is never
   read and is deleted at the next sign-in. **GUESSED:** that the bundled agent reads the item
   without a dialog (it may have been created by another binary); if macOS asks, «Permitir
   siempre» once, or sign out and in again from the app.

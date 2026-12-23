@@ -1,7 +1,7 @@
 //! Randomness port. Randomness is a source of nondeterminism, so it crosses a port
 //! (fogar-hexagonal-slices YAGNI rule): tests inject a seeded fake, production a seeded PRNG.
 //!
-//! Used only for reconnect jitter today. NOT for cryptography: adapters may use a fast
+//! Used for reconnect jitter and the installation id (unique, not a secret). NOT for cryptography: adapters may use a fast
 //! non-cryptographic generator. Sync, dyn-compatible, cheap, never blocks.
 
 pub trait Random: Send + Sync + 'static {

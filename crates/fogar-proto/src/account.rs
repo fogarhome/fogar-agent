@@ -39,6 +39,10 @@ pub struct LoginRequest<'a> {
     /// Without it the gateway grants `conversations:write`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scopes: Option<Vec<Scope>>,
+    /// `[A-Za-z0-9_-]{32,128}`: with it, signing in again is the same device. An older gateway
+    /// ignores it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub installation_id: Option<Cow<'a, str>>,
 }
 
 impl fmt::Debug for LoginRequest<'_> {
@@ -50,7 +54,7 @@ impl fmt::Debug for LoginRequest<'_> {
             .field("client_type", &self.client_type)
             .field("capabilities", &self.capabilities)
             .field("scopes", &self.scopes)
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
