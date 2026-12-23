@@ -157,10 +157,16 @@ Three kinds, one look each:
 
 ## The menu bar panel (`Views/MenuBarView.swift`)
 
+- **A panel that reads like a menu** (Sito, 2026-12-23): full-width rows of one shape, no
+  highlighted button. A native menu cannot hold an approval with its whole command.
+- **Fixed order**: pending approvals if any, the state, dictation, the latest dictations, and
+  Abrir Fogar, Ajustes… and Salir [Plataforma, HIG Menus: what matters or is used most, first].
 - **One line when all is well.** The state's second sentence only comes when something is off
-  [Plataforma, HIG Menu bar extras: keep it brief]. The account and the version live in Estado.
-- **What is used several times a day is here**: dictation on or off, its shortcuts, a hands-free
-  take and the latest dictations. Changing a shortcut stays in Ajustes.
+  [Plataforma, HIG Menu bar extras: keep it brief]. The row opens Estado.
+- **Dictation starts and ends in the same row**: «Dictar», «Terminar y pegar», «Transcribiendo…»
+  (off, not hidden) [NN/g, visibility of system status]. The name says where the words go: pasted,
+  copied (no Accessibility) or left in the chat. The switch and the shortcuts live in Ajustes › Voz.
+- **With approvals pending**, only the last dictation shows, so the panel fits a small screen.
 - **The latest dictations** (five) live in memory only, never include one that began or ended in a
   password field, and go when the app quits or the account changes.
 

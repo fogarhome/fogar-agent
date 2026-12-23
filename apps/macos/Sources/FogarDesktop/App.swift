@@ -154,6 +154,9 @@ final class Navegacion {
     /// sign out), then clears this.
     var verCuenta = false
 
+    /// The menu bar's «Activar el dictado…»: Ajustes opens Voz, then clears this.
+    var verVoz = false
+
     init() {
         seccion = UserDefaults.standard.string(forKey: "seccion").flatMap(Seccion.init(rawValue:)) ?? .estado
     }
