@@ -30,20 +30,27 @@ struct ConversacionView: View {
         .onAppear {
             aparecida = true
             conv.aLaVista = ventanaVisible
+            // Back from Estado or Ajustes: the conversation is the same, no change says so.
+            if ventanaVisible { conv.github.refrescar(conv.vista?.id) }
             cajaEnfocada = true
         }
         .onDisappear {
             aparecida = false
             conv.aLaVista = false
+            conv.github.ocultar()
             // Never keep listening out of sight: an open take goes to the box for review.
             conv.vistaDesaparece()
         }
         .onChange(of: ventanaVisible) { _, v in
             conv.aLaVista = aparecida && v
-            if v { conv.github.refrescar() }
+            if v { conv.github.refrescar(conv.vista?.id) } else { conv.github.ocultar() }
         }
-        // A PR merged meanwhile turns purple when its conversation is opened again.
-        .onChange(of: conv.vista?.id) { conv.github.refrescar() }
+        // A PR merged meanwhile turns purple when its conversation is opened again, or on coming
+        // back from the browser with this window in sight all along.
+        .onChange(of: conv.vista?.id) { _, id in conv.github.refrescar(id) }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            if conv.aLaVista { conv.github.refrescar(conv.vista?.id) }
+        }
         .onChange(of: conv.borradorNuevo) { cajaEnfocada = true }
         // Esc and Return in a take only count in this window (`Conversacion.admiteTeclasDeToma`).
         .background(VentanaAccesor { conv.ventana = $0 })
