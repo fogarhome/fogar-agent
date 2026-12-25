@@ -24,8 +24,10 @@
 //!   take's chunks stream to it; its partials show live and feed the silence cut; when the take
 //!   ends with `Send` its finals go out through the same path as a typed text (falling back to
 //!   the text box if that path refuses), with `Review` to the text box, with `Discard` nowhere.
-//!   An automatic cut, the gateway ending the take first, a sentence left without its final or
-//!   any failure never sends. A 4901 before anything was heard shows the transcriber down for
+//!   An automatic cut, the gateway ending the take first, words lost or cut (the gateway's
+//!   `dictation_incomplete`, or a 4901, a 1011… without it) or any failure never sends, and lost
+//!   words are always explained (`Notice::Incomplete`, `Dictation::incomplete`). A 4901 because
+//!   there is no speech, before anything was heard, shows the transcriber down for
 //!   `stt_cooldown`. Nothing plays: no path feeds the playback gate.
 //!
 //! - S4 PR 6, «Escuchar»: a `Listen` of a finished reply runs one `/speech` task (`listen.rs`,
@@ -85,9 +87,10 @@ use fogar_ports::{
     gateway_http::{GatewayHttp, HttpCall, HttpError, HttpReply, PathId},
     ipc::{
         AccountInfo, ActionRefusal, ApprovalDecision, ApprovalOutcome, ApprovalsView, CaptureMode,
-        CaptureRefusal, CaptureThen, ConversationList, ConversationView, ListenState, ListenView,
-        Notice, OlderPage, SYSTEM_STATE_EVERY, SYSTEM_STATE_TOO_LARGE_EVERY, ServiceState,
-        SystemStateError, SystemStateUpdate, TextRefusal, UserActivity,
+        CaptureRefusal, CaptureThen, ConversationList, ConversationView, IncompleteReason,
+        ListenState, ListenView, Notice, OlderPage, SYSTEM_STATE_EVERY,
+        SYSTEM_STATE_TOO_LARGE_EVERY, ServiceState, SystemStateError, SystemStateUpdate,
+        TextRefusal, UserActivity,
     },
 };
 use fogar_proto::{
@@ -1740,6 +1743,8 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
                 }
                 match self.send_text(st, text, interrupt) {
                     TextOutcome::Accepted => {
+                        // The person has dealt with it.
+                        self.conv.send_if_modified(|v| v.notice.take().is_some());
                         let _ = reply.send(Ok(()));
                     }
                     TextOutcome::Refused(why, _) => {
@@ -2170,7 +2175,7 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
         let Some(mut d) = st.dictation.take_if(|d| d.task == id) else {
             return;
         };
-        let (ending, sent_end, mut text, mut truncated, hanging, dictation_id) = match o {
+        let (ending, sent_end, mut text, truncated, hanging, dictation_id, told) = match o {
             Some(o) => (
                 o.ending,
                 o.sent_end,
@@ -2178,6 +2183,7 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
                 o.truncated,
                 o.hanging,
                 o.dictation_id,
+                o.incomplete,
             ),
             None => (
                 Ending::Failed,
@@ -2186,6 +2192,7 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
                 false,
                 String::new(),
                 None,
+                None,
             ),
         };
         let now = self.clock.now();
@@ -2193,6 +2200,17 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
         let system = d.system();
         let (mut then, cut) = d.ended.unwrap_or((Cut::Safety.then(d.then), None));
         let mut notice = cut.and_then(Cut::notice);
+        let unheard = text.is_empty() && hanging.is_empty();
+        // Words lost or cut: the gateway says why (5.22), or how it ended does.
+        let incomplete = told.or(match ending {
+            Ending::Closed(CLOSE_SPEECH_UNAVAILABLE) if !sent_end && unheard => {
+                Some(IncompleteReason::SpeechOff)
+            }
+            Ending::Closed(1000) if !truncated && hanging.is_empty() => None,
+            // The view already says that the account is read-only.
+            Ending::Closed(CLOSE_MISSING_SCOPE) | Ending::Discarded => None,
+            Ending::Closed(_) | Ending::TimedOut | Ending::Failed => Some(IncompleteReason::Other),
+        });
         match ending {
             // The gateway ended the take itself (10 s without audio, its own maximum): a cut.
             Ending::Closed(1000) if !sent_end => {
@@ -2204,7 +2222,7 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
             Ending::Closed(1000) | Ending::Discarded => {}
             Ending::Closed(CLOSE_SPEECH_UNAVAILABLE) => {
                 Stats::inc(&self.stats.dictations_unavailable);
-                if !sent_end && text.is_empty() && hanging.is_empty() {
+                if unheard && incomplete == Some(IncompleteReason::SpeechOff) {
                     st.stt_down_until = Some(now.saturating_add(self.cfg.stt_cooldown));
                     self.publish_transcriber(st);
                 }
@@ -2219,20 +2237,25 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
             Ending::Closed(_) | Ending::Failed => Stats::inc(&self.stats.dictation_failures),
         }
         // Only a dictation that ended cleanly after our `end`, whole and with every sentence
-        // finished, may send; anything else goes at most to the text box, half-said sentence included.
-        let clean = sent_end && ending == Ending::Closed(1000) && hanging.is_empty();
-        if !clean {
-            truncated |= !dictation::join(&mut text, &hanging);
+        // finished, may send; anything else goes at most to the text box, half-said sentence
+        // included, unless the gateway withheld it (cut, it may say the opposite).
+        let clean = sent_end && ending == Ending::Closed(1000) && incomplete.is_none();
+        if !clean && incomplete != Some(IncompleteReason::PhraseLost) {
+            dictation::join(&mut text, &hanging);
         }
-        if (!clean || truncated) && then == CaptureThen::Send {
+        if !clean && then == CaptureThen::Send {
             then = CaptureThen::Review;
+        }
+        if let Some(reason) = incomplete {
+            let has_text = !text.is_empty();
+            notice = Some(Notice::Incomplete { reason, has_text });
         }
         if recording {
             // The gateway (or a failure) ended it first: the device closes too.
             st.capture.close(now, CaptureRefusal::Busy);
         }
         if system {
-            let partial = !clean || truncated || cut.is_some_and(|c| c != Cut::Auto);
+            let partial = !clean || cut.is_some_and(|c| c != Cut::Auto);
             let words = if then == CaptureThen::Send && !text.is_empty() {
                 // The id of the chat's own draft stays with it.
                 let draft_id = std::mem::replace(
@@ -2249,8 +2272,11 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
                 Some(text)
             };
             if let Some(owner) = d.dictated.take() {
-                let _ =
-                    owner.send(words.map(|text| fogar_ports::ipc::Dictation::new(text, partial)));
+                let _ = owner.send(words.map(|text| {
+                    let mut d = fogar_ports::ipc::Dictation::new(text, partial);
+                    d.incomplete = incomplete;
+                    d
+                }));
             }
             self.show_take_ended(st, true, None);
             return;

@@ -18,10 +18,10 @@ use fogar_ports::{
         ApprovalOutcome, ApprovalResolution, ApprovalRisk, ApprovalView, ApprovalsView,
         CaptureGesture, CaptureMode, CaptureRefusal, CaptureThen, ConversationList,
         ConversationSummary, ConversationView, Dictation, GatewayCandidate, GatewayInfo,
-        GithubState, GroupFailure, GroupNames, IpcError, IpcRequest, IpcResponse, LearnedView,
-        LinkPhase, ListState, ListenState, ListenView, LoginFailure, LoginForm, MAX_FRAME_BYTES,
-        MessageState, MessageView, Notice, OlderPage, Password, PeerCheck, ProgressKind,
-        ServiceState, StatusReport, StepIo, StepState, StepView, SystemStateError,
+        GithubState, GroupFailure, GroupNames, IncompleteReason, IpcError, IpcRequest, IpcResponse,
+        LearnedView, LinkPhase, ListState, ListenState, ListenView, LoginFailure, LoginForm,
+        MAX_FRAME_BYTES, MessageState, MessageView, Notice, OlderPage, Password, PeerCheck,
+        ProgressKind, ServiceState, StatusReport, StepIo, StepState, StepView, SystemStateError,
         SystemStateUpdate, TextRefusal, TurnOutcome, TurnSource, TurnView, UserActivity, UserText,
         ViewEntry, VocabularyEntry, VocabularyFailure, VocabularyKind, VocabularyList,
     },
@@ -791,15 +791,18 @@ pub struct WireCaptureLevel {
 pub struct WireDictated {
     pub text: String,
     pub partial: bool,
+    /// Words were lost or cut, and why (v19).
+    pub incomplete: Option<WireIncompleteReason>,
 }
 
 impl std::fmt::Debug for WireDictated {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "WireDictated({} B, partial: {})",
+            "WireDictated({} B, partial: {}, incomplete: {:?})",
             self.text.len(),
-            self.partial
+            self.partial,
+            self.incomplete
         )
     }
 }
@@ -926,11 +929,39 @@ pub enum WireActivity {
 
 #[cfg_attr(typeshare, typeshare)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(
+    tag = "type",
+    content = "data",
+    rename_all = "snake_case",
+    deny_unknown_fields
+)]
 pub enum WireNotice {
-    PhraseLost,
     SilenceCut,
     SafetyCut,
+    /// Words were lost or cut (v19).
+    Incomplete(WireIncomplete),
+}
+
+#[cfg_attr(typeshare, typeshare)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WireIncomplete {
+    pub reason: WireIncompleteReason,
+    /// What was heard is in the draft; otherwise nothing is.
+    pub has_text: bool,
+}
+
+#[cfg_attr(typeshare, typeshare)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WireIncompleteReason {
+    PhraseLost,
+    PhraseTruncated,
+    NoFinal,
+    SpeechOff,
+    Replaced,
+    SttFailed,
+    Other,
 }
 
 #[cfg_attr(typeshare, typeshare)]
@@ -2025,6 +2056,18 @@ fn summary_from_wire(c: WireSummary) -> ConversationSummary {
     s
 }
 
+fn incomplete_to_wire(r: IncompleteReason) -> WireIncompleteReason {
+    match r {
+        IncompleteReason::PhraseLost => WireIncompleteReason::PhraseLost,
+        IncompleteReason::PhraseTruncated => WireIncompleteReason::PhraseTruncated,
+        IncompleteReason::NoFinal => WireIncompleteReason::NoFinal,
+        IncompleteReason::SpeechOff => WireIncompleteReason::SpeechOff,
+        IncompleteReason::Replaced => WireIncompleteReason::Replaced,
+        IncompleteReason::SttFailed => WireIncompleteReason::SttFailed,
+        _ => WireIncompleteReason::Other,
+    }
+}
+
 fn conversation_to_wire(c: ConversationView) -> WireConversation {
     WireConversation {
         id: c.id,
@@ -2042,7 +2085,10 @@ fn conversation_to_wire(c: ConversationView) -> WireConversation {
         mic: mic_to_wire(c.mic),
         transcriber: service_to_wire(c.transcriber),
         notice: c.notice.map(|n| match n {
-            Notice::PhraseLost => WireNotice::PhraseLost,
+            Notice::Incomplete { reason, has_text } => WireNotice::Incomplete(WireIncomplete {
+                reason: incomplete_to_wire(reason),
+                has_text,
+            }),
             Notice::SilenceCut => WireNotice::SilenceCut,
             _ => WireNotice::SafetyCut,
         }),
@@ -2213,6 +2259,18 @@ fn listen_from_wire(l: WireListenView) -> ListenView {
     ListenView::new(l.conversation, l.turn_id, l.history_id, state)
 }
 
+fn incomplete_from_wire(r: WireIncompleteReason) -> IncompleteReason {
+    match r {
+        WireIncompleteReason::PhraseLost => IncompleteReason::PhraseLost,
+        WireIncompleteReason::PhraseTruncated => IncompleteReason::PhraseTruncated,
+        WireIncompleteReason::NoFinal => IncompleteReason::NoFinal,
+        WireIncompleteReason::SpeechOff => IncompleteReason::SpeechOff,
+        WireIncompleteReason::Replaced => IncompleteReason::Replaced,
+        WireIncompleteReason::SttFailed => IncompleteReason::SttFailed,
+        WireIncompleteReason::Other => IncompleteReason::Other,
+    }
+}
+
 fn conversation_from_wire(c: WireConversation) -> ConversationView {
     let mut v = ConversationView::default();
     v.id = c.id;
@@ -2229,7 +2287,10 @@ fn conversation_from_wire(c: WireConversation) -> ConversationView {
     v.mic = mic_from_wire(c.mic);
     v.transcriber = service_from_wire(c.transcriber);
     v.notice = c.notice.map(|n| match n {
-        WireNotice::PhraseLost => Notice::PhraseLost,
+        WireNotice::Incomplete(i) => Notice::Incomplete {
+            reason: incomplete_from_wire(i.reason),
+            has_text: i.has_text,
+        },
         WireNotice::SilenceCut => Notice::SilenceCut,
         WireNotice::SafetyCut => Notice::SafetyCut,
     });
@@ -2739,6 +2800,7 @@ pub fn encode_response(r: IpcResponse) -> Result<Vec<u8>, IpcError> {
         IpcResponse::Dictated(d) => WireResponse::Dictated(WireDictated {
             text: d.text,
             partial: d.partial,
+            incomplete: d.incomplete.map(incomplete_to_wire),
         }),
         IpcResponse::TextAccepted => WireResponse::TextAccepted,
         IpcResponse::TextRefused(r) => WireResponse::TextRefused(WireTextRefused {
@@ -2887,7 +2949,11 @@ pub fn decode_response(body: &[u8]) -> Result<IpcResponse, IpcError> {
             WireResponse::CaptureEnded => IpcResponse::CaptureEnded,
             WireResponse::CaptureModeSet => IpcResponse::CaptureModeSet,
             WireResponse::CaptureLevel(l) => IpcResponse::CaptureLevel(l.level),
-            WireResponse::Dictated(d) => IpcResponse::Dictated(Dictation::new(d.text, d.partial)),
+            WireResponse::Dictated(d) => {
+                let mut r = Dictation::new(d.text, d.partial);
+                r.incomplete = d.incomplete.map(incomplete_from_wire);
+                IpcResponse::Dictated(r)
+            }
             WireResponse::TextAccepted => IpcResponse::TextAccepted,
             WireResponse::TextRefused(r) => {
                 IpcResponse::TextRefused(text_refusal_from_wire(r.reason))
@@ -3613,6 +3679,7 @@ mod tests {
             IpcResponse::CaptureLevel(255),
             IpcResponse::Dictated(Dictation::default()),
             IpcResponse::Dictated(Dictation::new("ñandú «hola»\n".into(), false)),
+            IpcResponse::Dictated(incomplete("", IncompleteReason::Other)),
             IpcResponse::TextAccepted,
             IpcResponse::TurnCancelSent,
             IpcResponse::TurnCancelNotReady,
@@ -3748,6 +3815,39 @@ mod tests {
         }
     }
 
+    fn incomplete(text: &str, reason: IncompleteReason) -> Dictation {
+        let mut d = Dictation::new(text.into(), true);
+        d.incomplete = Some(reason);
+        d
+    }
+
+    /// v19: every reason crosses to the app and back, with what the box holds.
+    #[test]
+    fn every_incomplete_reason_crosses_the_wire() {
+        for (reason, name) in [
+            (IncompleteReason::PhraseLost, "phrase_lost"),
+            (IncompleteReason::PhraseTruncated, "phrase_truncated"),
+            (IncompleteReason::NoFinal, "no_final"),
+            (IncompleteReason::SpeechOff, "speech_off"),
+            (IncompleteReason::Replaced, "replaced"),
+            (IncompleteReason::SttFailed, "stt_failed"),
+            (IncompleteReason::Other, "other"),
+        ] {
+            for has_text in [true, false] {
+                let mut c = ConversationView::default();
+                c.notice = Some(Notice::Incomplete { reason, has_text });
+                let w = conversation_to_wire(c.clone());
+                assert_eq!(
+                    serde_json::to_string(&w.notice).unwrap(),
+                    format!(
+                        r#"{{"type":"incomplete","data":{{"reason":"{name}","has_text":{has_text}}}}}"#
+                    )
+                );
+                assert_eq!(conversation_from_wire(w), c);
+            }
+        }
+    }
+
     /// A `Dictated` at its cap always fits one frame, and its `Debug` never shows the words.
     #[test]
     fn dictated_always_fits_a_frame_and_debug_hides_the_text() {
@@ -3760,6 +3860,7 @@ mod tests {
         let w = WireDictated {
             text: "secreto".into(),
             partial: false,
+            incomplete: None,
         };
         assert!(!format!("{w:?}").contains("secreto"));
     }
@@ -4322,7 +4423,7 @@ mod tests {
                 .unwrap();
         assert_eq!(
             s,
-            r#"{"type":"conversation","data":{"id":"0b9d","activity":"recording","live":"pon la","draft":"borrador","entries":[{"type":"message","data":{"id":"r-1","text":"¿qué tiempo hace?","mine":false,"from_name":"Cocina","state":"pending","error_code":null,"history_id":null}},{"type":"turn","data":{"turn_id":"t-3","source":"mine","by_name":"Cocina","by_self":false,"reply":"Soleado.","progress":"tool","tool":"ha_call_service","outcome":null,"error_code":null,"history_id":null,"steps":[{"step":1,"name":"exec","state":"failed","ms":2310,"detail":"ls -la","at":3,"io":true},{"step":0,"name":null,"state":"running","ms":null,"detail":null,"at":0,"io":false}]}},{"type":"turn","data":{"turn_id":"t-4","source":"push","by_name":null,"by_self":false,"reply":"Recuerda la cita.","progress":null,"tool":null,"outcome":"error","error_code":"TURN_ERROR","history_id":null,"steps":[]}},{"type":"message","data":{"id":"","text":"otra","mine":true,"from_name":null,"state":"failed","error_code":"missing_scope","history_id":null}}],"state":"loading","mic":"granted","transcriber":"degraded","notice":"silence_cut","read_only":true,"agents":["main","cocina"],"default_agent":"main","notify_device":true,"has_older":true,"older_from":"h-9","listen":{"conversation":"0b9d","turn_id":"t-3","history_id":null,"state":"playing"},"learned":{"seq":3,"entries":[{"kind":"term","id":7,"term":"main","from":null,"to":null,"learned":true},{"kind":"rule","id":9,"term":null,"from":"mina","to":"main","learned":true}]}}}"#
+            r#"{"type":"conversation","data":{"id":"0b9d","activity":"recording","live":"pon la","draft":"borrador","entries":[{"type":"message","data":{"id":"r-1","text":"¿qué tiempo hace?","mine":false,"from_name":"Cocina","state":"pending","error_code":null,"history_id":null}},{"type":"turn","data":{"turn_id":"t-3","source":"mine","by_name":"Cocina","by_self":false,"reply":"Soleado.","progress":"tool","tool":"ha_call_service","outcome":null,"error_code":null,"history_id":null,"steps":[{"step":1,"name":"exec","state":"failed","ms":2310,"detail":"ls -la","at":3,"io":true},{"step":0,"name":null,"state":"running","ms":null,"detail":null,"at":0,"io":false}]}},{"type":"turn","data":{"turn_id":"t-4","source":"push","by_name":null,"by_self":false,"reply":"Recuerda la cita.","progress":null,"tool":null,"outcome":"error","error_code":"TURN_ERROR","history_id":null,"steps":[]}},{"type":"message","data":{"id":"","text":"otra","mine":true,"from_name":null,"state":"failed","error_code":"missing_scope","history_id":null}}],"state":"loading","mic":"granted","transcriber":"degraded","notice":{"type":"silence_cut"},"read_only":true,"agents":["main","cocina"],"default_agent":"main","notify_device":true,"has_older":true,"older_from":"h-9","listen":{"conversation":"0b9d","turn_id":"t-3","history_id":null,"state":"playing"},"learned":{"seq":3,"entries":[{"kind":"term","id":7,"term":"main","from":null,"to":null,"learned":true},{"kind":"rule","id":9,"term":null,"from":"mina","to":"main","learned":true}]}}}"#
         );
         for (resp, json) in [
             (
@@ -4345,7 +4446,11 @@ mod tests {
             ),
             (
                 IpcResponse::Dictated(Dictation::new("hola \"Fogar\"".into(), true)),
-                r#"{"type":"dictated","data":{"text":"hola \"Fogar\"","partial":true}}"#,
+                r#"{"type":"dictated","data":{"text":"hola \"Fogar\"","partial":true,"incomplete":null}}"#,
+            ),
+            (
+                IpcResponse::Dictated(incomplete("hola", IncompleteReason::NoFinal)),
+                r#"{"type":"dictated","data":{"text":"hola","partial":true,"incomplete":"no_final"}}"#,
             ),
             (IpcResponse::TextAccepted, r#"{"type":"text_accepted"}"#),
             (

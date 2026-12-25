@@ -78,7 +78,7 @@ final class DictadoSistema {
     /// The take that is waiting for the person's answer about the microphone, if any.
     @ObservationIgnored private weak var pidiendoMicro: TomaSistema?
     @ObservationIgnored private let reserva: ReservaToma
-    @ObservationIgnored private let entregar: (String, pid_t?, Bool) -> Pegado.Resultado
+    @ObservationIgnored private let entregar: (String, pid_t?, Bool, Bool) -> Pegado.Resultado
     @ObservationIgnored private var suelta = TeclaSuelta()
     @ObservationIgnored private var monitoresSueltas: [Any] = []
     @ObservationIgnored private var monitoresTeclas: [Any] = []
@@ -90,7 +90,7 @@ final class DictadoSistema {
     @ObservationIgnored private lazy var panel = enPantalla ? PanelDictado(modelo: self) : nil
 
     init(defaults: UserDefaults = .standard, enPantalla: Bool = true, reserva: ReservaToma = ReservaToma(),
-         entregar: @escaping (String, pid_t?, Bool) -> Pegado.Resultado = { Pegado.entregar($0, en: $1, seguido: $2) }) {
+         entregar: @escaping (String, pid_t?, Bool, Bool) -> Pegado.Resultado = { Pegado.entregar($0, en: $1, seguido: $2, pegar: $3) }) {
         self.defaults = defaults
         self.enPantalla = enPantalla
         self.reserva = reserva
@@ -451,25 +451,31 @@ final class DictadoSistema {
             fin?.cancel()
             fase = .transcribiendo
             nivel = 0
-        case let .texto(dicho, parcial):
+        case let .texto(dicho, parcial, incompleto):
             let texto = Pegado.limpio(dicho)
             let app = destino, vista = visible
             cerrar()
             if texto.isEmpty {
-                if parcial { avisar(Textos.dictadoFallido) } else if vista { anunciar("No he oído nada") }
+                if let incompleto {
+                    avisar(Textos.incompleto(incompleto, hayTexto: false), fallo: true)
+                } else if parcial { avisar(Textos.dictadoFallido) } else if vista { anunciar("No he oído nada") }
                 return
             }
             let pulsaciones = Pegado.pulsaciones
-            let r = entregar(texto, app, ultimo.map { $0.app == app && pulsaciones &- $0.pulsaciones <= propias } ?? false)
+            // Never pasted with words missing: it is copied, and shown with why.
+            let r = entregar(texto, app, ultimo.map { $0.app == app && pulsaciones &- $0.pulsaciones <= propias } ?? false,
+                             incompleto == nil)
             guard r != .nada else { return avisar(Textos.dictadoSinCopiar, fallo: true) }
             if !secreto, r != .oculto { recientes = Array(([Dicho(texto: texto)] + recientes).prefix(5)) }
             let enviado = r == .pegado || r == .quiza
             // The ⌘V just sent is counted too, a moment later.
             ultimo = enviado ? app.map { ($0, pulsaciones &+ 1) } : nil
-            let avisos = [r == .pegado ? nil : enviado ? Textos.dictadoQuiza : Textos.dictadoCopiado,
-                          parcial ? Textos.dictadoIncompleto : nil].compactMap(\.self)
+            let avisos = [incompleto.map { Textos.incompleto($0, hayTexto: true) },
+                          r == .pegado ? nil : enviado ? Textos.dictadoQuiza : Textos.dictadoCopiado,
+                          parcial && incompleto == nil ? Textos.dictadoIncompleto : nil].compactMap(\.self)
             if avisos.isEmpty { anunciar("Dictado escrito") } else {
-                avisar(avisos.joined(separator: " "), dicho: !secreto && (r == .quiza || r == .copiado) ? texto : nil)
+                avisar(avisos.joined(separator: " "), fallo: incompleto != nil,
+                       dicho: !secreto && (r == .quiza || r == .copiado) ? texto : nil)
             }
         case .fallo(let motivo):
             pidiendoMicro = toma
@@ -512,7 +518,7 @@ final class DictadoSistema {
         panel?.mostrar()
         anunciar([texto, dicho].compactMap(\.self).joined(separator: " "))
         // Time to read it: some 18 characters a second.
-        let lectura = min(12, Double(dicho?.count ?? 0) / 18)
+        let lectura = min(12, Double(texto.count + (dicho?.count ?? 0)) / 18)
         despues(.seconds(max(fallo ? 6 : 4, lectura))) { $0.cerrar() }
     }
 

@@ -49,7 +49,7 @@ public struct ConversacionSimulada: Sendable {
     /// The connection that owns the open take (it ends with `discard` if that connection goes).
     public private(set) var tomaDe: Int?
     /// The open take is a dictation for another app: none of its words reach the shared view.
-    private var deSistema = false
+    public private(set) var deSistema = false
     /// The agents a new conversation may use (`/conversations/agents`) and the default one.
     public var agentes = ["main", "cocina"]
     public var agentePorDefecto: String? = "main"

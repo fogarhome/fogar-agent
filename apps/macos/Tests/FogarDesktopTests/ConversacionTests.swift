@@ -359,7 +359,7 @@ nonisolated func agenteConversacion(_ registro: Registro, inicial: WireConversat
         let base = agenteConversacion(Registro())
         let agent = try FakeAgent { req in
             guard case .captureEnd = req else { return base(req) }
-            return [.captureLevel(WireCaptureLevel(level: 90)), .dictated(WireDictated(text: "hola", partial: false)), .captureEnded]
+            return [.captureLevel(WireCaptureLevel(level: 90)), .dictated(WireDictated(text: "hola", partial: false, incomplete: nil)), .captureEnded]
         }
         let (link, _) = try await conectar(agent)
         defer { link.stop() }
@@ -701,7 +701,7 @@ nonisolated func agenteConversacion(_ registro: Registro, inicial: WireConversat
 
     /// An automatic cut (silence, safety) ends the take in the app and leaves the text in the box:
     /// the app never sends it on its own, and a Return pressed late does not either.
-    @Test(arguments: [WireNotice.silenceCut, .safetyCut])
+    @Test(arguments: [WireNotice.silenceCut, .safetyCut, .incomplete(WireIncomplete(reason: .noFinal, has_text: true))])
     func trasUnCorteNuncaEnviaSola(corte: WireNotice) async throws {
         let registro = Registro()
         let base = agenteConversacion(registro)
@@ -722,6 +722,17 @@ nonisolated func agenteConversacion(_ registro: Registro, inicial: WireConversat
         try await Task.sleep(for: .milliseconds(300))
         #expect(!registro.pedidos.contains { if case .sendText = $0 { true } else { false } })
         #expect(!registro.pedidos.contains { if case .captureEnd = $0 { true } else { false } })
+    }
+
+    /// #127: every reason says what happened and what to do, by what the box holds.
+    @Test func loPerdidoSeExplica() {
+        func aviso(_ r: WireIncompleteReason, _ hay: Bool) -> String { Textos.aviso(.incomplete(WireIncomplete(reason: r, has_text: hay))) }
+        for r in [WireIncompleteReason.phraseLost, .phraseTruncated, .noFinal, .replaced, .sttFailed, .other] {
+            #expect(aviso(r, true) == "Se perdió parte de lo que dijiste. Revisa el texto y complétalo, o repite el dictado.")
+            #expect(aviso(r, false) == "No se pudo transcribir lo que dijiste. Repite el dictado.")
+        }
+        #expect(aviso(.speechOff, true) == aviso(.other, true))
+        #expect(aviso(.speechOff, false) == "La voz no está disponible ahora. Repite el dictado en un rato.")
     }
 
     /// The agent would not end it: it still listens, so Stop must stay.

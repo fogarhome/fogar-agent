@@ -15,8 +15,9 @@ import Foundation
 /// 15 = the conversation groups (`WireSummary.group`, `conversation_groups`, `create_group`,
 /// `move_to_group`, `rename_group`, `delete_group`); 16 = whether the list came
 /// (`WireConversations.state`); 17 = a GitHub link's state (`ask_github_state`, `github_state`);
-/// 18 = whether the open conversation's history came (`WireConversation.state`).
-public let ipcVersion: UInt32 = 18
+/// 18 = whether the open conversation's history came (`WireConversation.state`);
+/// 19 = why a take's text is incomplete (`WireNotice.incomplete`, `WireDictated.incomplete`).
+public let ipcVersion: UInt32 = 19
 
 public enum WireCodec {
     public static func encode(_ value: some Encodable) throws -> Data {
@@ -151,7 +152,6 @@ struct ConversacionTolerante: Decodable {
         let actividad = try c.decode(String.self, forKey: .activity)
         let mic = try c.decode(String.self, forKey: .mic)
         let transcriptor = try c.decode(String.self, forKey: .transcriber)
-        let aviso = try c.decodeIfPresent(String.self, forKey: .notice)
         wire = WireConversation(
             id: try c.decodeIfPresent(String.self, forKey: .id),
             // An unknown activity is «Fogar is busy» (neutral), never `idle`: an `idle` guess could
@@ -164,7 +164,8 @@ struct ConversacionTolerante: Decodable {
             state: (try? c.decodeIfPresent(WireListState.self, forKey: .state)) ?? .ready,
             mic: WireMic(rawValue: mic) ?? WireMic.unknown,
             transcriber: WireService(rawValue: transcriptor) ?? WireService.unknown,
-            notice: aviso.flatMap { WireNotice(rawValue: $0) },
+            // A notice this app does not know reads as none.
+            notice: (try? c.decodeIfPresent(WireNotice.self, forKey: .notice)) ?? nil,
             read_only: try c.decode(Bool.self, forKey: .read_only),
             // v7: absent reads as unknown (no agents, notification device unknown, nothing older).
             agents: try c.decodeIfPresent([String].self, forKey: .agents) ?? [],

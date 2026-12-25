@@ -24,7 +24,7 @@ import Testing
         let agent = try agente(registro) { req in
             switch req {
             case .captureStart: [.conversation(vista(activity: .recording)), .captureStarted, .captureLevel(WireCaptureLevel(level: 90))]
-            case .captureEnd: [.captureEnded, .conversation(vista(activity: .transcribing)), .dictated(WireDictated(text: "pon la serie", partial: false))]
+            case .captureEnd: [.captureEnded, .conversation(vista(activity: .transcribing)), .dictated(WireDictated(text: "pon la serie", partial: false, incomplete: nil))]
             default: nil
             }
         }
@@ -44,7 +44,7 @@ import Testing
     @Test func anEndWhileOpeningIsNotLost() async throws {
         let agent = try FakeAgent(pausa: { if case .captureStart = $0 { .milliseconds(400) } else { nil } }) { [base = agenteConversacion(Registro())] req in
             guard case .captureEnd = req else { return base(req) }
-            return [.captureEnded, .dictated(WireDictated(text: "ya", partial: false))]
+            return [.captureEnded, .dictated(WireDictated(text: "ya", partial: false, incomplete: nil))]
         }
         try await Task.sleep(for: .milliseconds(200))
         var sucesos: [TomaSistema.Suceso] = []
@@ -74,7 +74,7 @@ import Testing
         let registro = Registro()
         let agent = try agente(registro) { req in
             guard case .captureEnd = req else { return nil }
-            return [.captureEnded, .dictated(WireDictated(text: "ya", partial: false))]
+            return [.captureEnded, .dictated(WireDictated(text: "ya", partial: false, incomplete: nil))]
         }
         try await Task.sleep(for: .milliseconds(200))
         let reserva = ReservaToma(socketPath: agent.path, verificacion: .rutaYUsuario)
@@ -123,7 +123,7 @@ import Testing
     @Test func aTapIsNotADictation() async throws {
         let agent = try agente(Registro()) { req in
             guard case .captureEnd = req else { return nil }
-            return [.captureEnded, .dictated(WireDictated(text: "", partial: false))]
+            return [.captureEnded, .dictated(WireDictated(text: "", partial: false, incomplete: nil))]
         }
         try await Task.sleep(for: .milliseconds(200))
         var sucesos: [TomaSistema.Suceso] = []
@@ -138,7 +138,7 @@ import Testing
         let registro = Registro()
         let agent = try agente(registro) { req in
             guard case .captureStart = req else { return nil }
-            return [.captureStarted, .conversation(vista(activity: .transcribing)), .dictated(WireDictated(text: "hola", partial: true))]
+            return [.captureStarted, .conversation(vista(activity: .transcribing)), .dictated(WireDictated(text: "hola", partial: true, incomplete: nil))]
         }
         try await Task.sleep(for: .milliseconds(200))
         var sucesos: [TomaSistema.Suceso] = []
@@ -185,7 +185,7 @@ import Testing
         let registro = Registro()
         let agent = try agente(registro) { req in
             switch req {
-            case .captureEnd(let e): e.then == .discard ? [.captureEnded, .dictated(WireDictated(text: "tarde", partial: false))] : [.captureEnded]
+            case .captureEnd(let e): e.then == .discard ? [.captureEnded, .dictated(WireDictated(text: "tarde", partial: false, incomplete: nil))] : [.captureEnded]
             default: nil
             }
         }
@@ -232,6 +232,16 @@ import Testing
         #expect(Pegado.entregar("hola", en: nil, portapapeles: p) == .oculto)
         #expect(p.string(forType: .string) == "hola")
         #expect(p.types?.contains(NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType")) == true)
+    }
+
+    /// #127: words missing are only copied, whatever is in front.
+    @Test func wordsMissingAreOnlyCopied() throws {
+        let p = NSPasteboard(name: NSPasteboard.Name("fogar-t-\(UUID().uuidString)"))
+        defer { p.releaseGlobally() }
+        let delante = try #require(NSWorkspace.shared.frontmostApplication?.processIdentifier)
+        // `oculto` when the Mac that runs this has a password field open.
+        #expect([.copiado, .oculto].contains(Pegado.entregar("hola", en: delante, seguido: true, pegar: false, portapapeles: p)))
+        #expect(p.string(forType: .string) == "hola")
     }
 
     @Test func twoDictationsInARowAreNotGlued() {

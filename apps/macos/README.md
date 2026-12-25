@@ -143,7 +143,8 @@ prompt takes), `--no-mic`, `--transcriber up|down`, `--tts up|down` (status only
 On stdin: `push` (Fogar writes on its own), `otro <texto>` (another device, «Cocina», writes in the
 open conversation), `solo_lectura` / `escritura` (the account loses / gets `conversations:write`),
 `mic <state>`, `transcriber <state>`, `tts <state>`, `silencio` / `seguridad` (cut the open take),
-`frase_perdida`. Ajustes → Voz → Mi vocabulario (IPC v10) works on an in-memory list; on stdin `aprende <palabra>` or
+`incompleto <motivo>` (the open take, of the chat or of any app, loses words: `phrase_lost`, `phrase_truncated`,
+`no_final`, `speech_off`, `replaced`, `stt_failed`, `other`; said before the first word, it is left empty). Ajustes → Voz → Mi vocabulario (IPC v10) works on an in-memory list; on stdin `aprende <palabra>` or
 `aprende <oído> <escrito>` makes the gateway learn a word or a rule (the «Aprendido · Deshacer» notice for 30 s;
 a second one joins it) and `vocabulario <motivo>` (`unsupported`, `person_required`, `too_many_writes`, `full`,
 `conflict`, `invalid`, `missing_scope`, `not_ready`, `busy`) refuses every vocabulary request with that reason

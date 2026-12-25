@@ -17,19 +17,19 @@ enum Pegado {
 
     /// `destino`: the app the take started in; the text goes to no other, nor to a password field,
     /// nor without the Accessibility grant. `seguido`: right after the last one, for the apps that
-    /// do not say what is before the cursor.
-    static func entregar(_ texto: String, en destino: pid_t?, seguido: Bool = false,
+    /// do not say what is before the cursor. `pegar`: `false` only copies (words are missing).
+    static func entregar(_ texto: String, en destino: pid_t?, seguido: Bool = false, pegar: Bool = true,
                          portapapeles: NSPasteboard = .general) -> Resultado {
         // The slow questions first (they may wait): the rest is checked right before ⌘V.
         let foco = destino.map(foco)
         // A line break pasted in a terminal may run a command.
         let texto = destino.flatMap { NSRunningApplication(processIdentifier: $0)?.bundleIdentifier }
             .map(tieneTerminal) == true ? enUnaLinea(texto) : texto
-        let separado = foco.map { !$0.otra && pideEspacio(antes: $0.antes, seguido: seguido) } ?? false
+        let separado = pegar && (foco.map { !$0.otra && pideEspacio(antes: $0.antes, seguido: seguido) } ?? false)
         let escrito = separado ? " " + texto : texto
         guard copiar(escrito, en: portapapeles) || copiar(escrito, en: portapapeles) else { return .nada }
         guard let destino, let foco, !foco.secreto, !IsSecureEventInputEnabled() else { return .oculto }
-        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == destino,
+        guard pegar, NSWorkspace.shared.frontmostApplication?.processIdentifier == destino,
               AXIsProcessTrusted(), !foco.otra, oyente().pid ?? destino == destino, let v = AtajoDictado.tecla(de: "V")
         else { return .copiado }
         let fuente = CGEventSource(stateID: .privateState)

@@ -159,6 +159,10 @@ Three kinds, one look each:
 - **The words, if nobody knows they were written.** When no text field says it has the keyboard, the
   panel shows what was said (five lines at most, for the time it takes to read) over how to paste
   it. Never for a password field or a take cut by a locked screen.
+- **Words missing, never pasted.** When the gateway loses or cuts part of a dictation, what is left
+  is copied and shown under the failure mark, with what happened and «repite el dictado»; with nothing
+  left, only the phrase. The chat says the same over the box [NN/g, error messages: what happened
+  and what to do].
 - **It never takes the focus or the clicks**, and it draws only during a take. The one exception is
   a notice's ✕: the panel takes the click only while the pointer is on it.
 - **Reduce Motion.** The line does not travel: only its height and colour follow the voice.

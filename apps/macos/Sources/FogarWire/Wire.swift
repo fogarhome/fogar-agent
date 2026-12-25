@@ -366,10 +366,54 @@ public enum WireService: String, Codable, Sendable, Equatable, Hashable {
 	case reconnecting
 }
 
-public enum WireNotice: String, Codable, Sendable, Equatable, Hashable {
-	case phraseLost = "phrase_lost"
-	case silenceCut = "silence_cut"
-	case safetyCut = "safety_cut"
+public enum WireNotice: Codable, Sendable, Equatable, Hashable {
+	case silenceCut
+	case safetyCut
+	/// Words were lost or cut (v19).
+	case incomplete(WireIncomplete)
+
+	enum CodingKeys: String, CodingKey, Codable {
+		case silenceCut = "silence_cut",
+			safetyCut = "safety_cut",
+			incomplete
+	}
+
+	private enum ContainerCodingKeys: String, CodingKey {
+		case type, data
+	}
+
+	public init(from decoder: Decoder) throws {
+		let container = try decoder.container(keyedBy: ContainerCodingKeys.self)
+		if let type = try? container.decode(CodingKeys.self, forKey: .type) {
+			switch type {
+			case .silenceCut:
+				self = .silenceCut
+				return
+			case .safetyCut:
+				self = .safetyCut
+				return
+			case .incomplete:
+				if let content = try? container.decode(WireIncomplete.self, forKey: .data) {
+					self = .incomplete(content)
+					return
+				}
+			}
+		}
+		throw DecodingError.typeMismatch(WireNotice.self, DecodingError.Context(codingPath: decoder.codingPath, debugDescription: "Wrong type for WireNotice"))
+	}
+
+	public func encode(to encoder: Encoder) throws {
+		var container = encoder.container(keyedBy: ContainerCodingKeys.self)
+		switch self {
+		case .silenceCut:
+			try container.encode(CodingKeys.silenceCut, forKey: .type)
+		case .safetyCut:
+			try container.encode(CodingKeys.safetyCut, forKey: .type)
+		case .incomplete(let content):
+			try container.encode(CodingKeys.incomplete, forKey: .type)
+			try container.encode(content, forKey: .data)
+		}
+	}
 }
 
 public enum WireListenState: String, Codable, Sendable, Equatable, Hashable {
@@ -526,14 +570,27 @@ public struct WireDeleteVocabulary: Codable, Sendable, Equatable, Hashable {
 	}
 }
 
+public enum WireIncompleteReason: String, Codable, Sendable, Equatable, Hashable {
+	case phraseLost = "phrase_lost"
+	case phraseTruncated = "phrase_truncated"
+	case noFinal = "no_final"
+	case speechOff = "speech_off"
+	case replaced
+	case sttFailed = "stt_failed"
+	case other
+}
+
 /// A `deliver` take's transcript (v11): user content, never logged.
 public struct WireDictated: Codable, Sendable, Equatable, Hashable {
 	public let text: String
 	public let partial: Bool
+	/// Words were lost or cut, and why (v19).
+	public let incomplete: WireIncompleteReason?
 
-	public init(text: String, partial: Bool) {
+	public init(text: String, partial: Bool, incomplete: WireIncompleteReason?) {
 		self.text = text
 		self.partial = partial
+		self.incomplete = incomplete
 	}
 }
 
@@ -624,6 +681,17 @@ public struct WireHello: Codable, Sendable, Equatable, Hashable {
 
 	public init(version: UInt32) {
 		self.version = version
+	}
+}
+
+public struct WireIncomplete: Codable, Sendable, Equatable, Hashable {
+	public let reason: WireIncompleteReason
+	/// What was heard is in the draft; otherwise nothing is.
+	public let has_text: Bool
+
+	public init(reason: WireIncompleteReason, has_text: Bool) {
+		self.reason = reason
+		self.has_text = has_text
 	}
 }
 

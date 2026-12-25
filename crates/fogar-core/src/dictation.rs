@@ -8,7 +8,8 @@
 //! - Audio arrives over `queues::DICTATION_AUDIO` (the engine `try_send`s; full = the engine cuts
 //!   the take to Review). Each write runs under `write_timeout`.
 //! - [`Finish::End`]: the queued audio goes out, then `{"type":"end"}`; the gateway finishes the
-//!   open sentence and closes (1000, or 4901 for a sentence left without its final). Past
+//!   open sentence and closes (1000, or 4901/1011 when words were lost, after a
+//!   `dictation_incomplete` that says why: gateway 5.22). Past
 //!   `end_wait` the task closes itself. [`Finish::Discard`] (or the handle dropped): closes at
 //!   once, without `end`.
 //! - Finals are joined (one space) and capped at `SEND_TEXT_MAX_BYTES` here, in the task: they
@@ -23,12 +24,12 @@ use crate::{
 use fogar_ports::{
     clock::{Clock, Mono},
     gateway::{Frame, GatewayAddr, GatewayLink, LinkEvent, LinkSession, WsRoute},
-    ipc::SEND_TEXT_MAX_BYTES,
+    ipc::{IncompleteReason, SEND_TEXT_MAX_BYTES},
 };
 use fogar_proto::{
     ClientMsg, ServerMsg,
     client::{DictationHandshake, PROTOCOL_VERSION},
-    decode_server, encode_client, encode_dictation_handshake,
+    decode_server, encode_client, encode_dictation_handshake, server,
 };
 use secrecy::{ExposeSecret, SecretString, zeroize::Zeroizing};
 use std::{borrow::Cow, sync::Arc, time::Duration};
@@ -77,6 +78,8 @@ pub(crate) struct Outcome {
     /// the gateway pairs). The engine sends it back with the message made from this text; never
     /// printed or stored.
     pub(crate) dictation_id: Option<String>,
+    /// The gateway said that the text may be incomplete, and why.
+    pub(crate) incomplete: Option<IncompleteReason>,
 }
 
 impl std::fmt::Debug for Outcome {
@@ -92,6 +95,7 @@ impl std::fmt::Debug for Outcome {
                 "dictation_id_bytes",
                 &self.dictation_id.as_ref().map(String::len),
             )
+            .field("incomplete", &self.incomplete)
             .finish()
     }
 }
@@ -110,6 +114,18 @@ pub(crate) fn join(text: &mut String, s: &str) -> bool {
         text.push_str(piece);
     }
     piece.len() == s.len()
+}
+
+fn reason(r: server::IncompleteReason) -> IncompleteReason {
+    match r {
+        server::IncompleteReason::PhraseLost => IncompleteReason::PhraseLost,
+        server::IncompleteReason::PhraseTruncated => IncompleteReason::PhraseTruncated,
+        server::IncompleteReason::NoFinal => IncompleteReason::NoFinal,
+        server::IncompleteReason::SpeechOff => IncompleteReason::SpeechOff,
+        server::IncompleteReason::Replaced => IncompleteReason::Replaced,
+        server::IncompleteReason::SttFailed => IncompleteReason::SttFailed,
+        server::IncompleteReason::Other => IncompleteReason::Other,
+    }
 }
 
 /// The deadlines of one dictation (from `Config`).
@@ -151,6 +167,7 @@ impl<C: Clock, L: GatewayLink> Task<C, L> {
             truncated: false,
             hanging: String::new(),
             dictation_id: None,
+            incomplete: None,
         };
         let clock = self.clock.clone();
         let link = self.link.clone();
@@ -252,6 +269,8 @@ impl<C: Clock, L: GatewayLink> Task<C, L> {
                     out.dictation_id = t.dictation_id;
                 }
             }
+            // Its `text_sent` is not needed: what was heard is here.
+            Ok(ServerMsg::DictationIncomplete(d)) => out.incomplete = Some(reason(d.reason)),
             // Nothing else is said on a dictation; ignored.
             _ => {}
         }
@@ -453,6 +472,7 @@ mod tests {
             truncated: false,
             hanging: String::new(),
             dictation_id: None,
+            incomplete: None,
         };
         for (frame, want) in [
             (
