@@ -1276,34 +1276,20 @@ async fn automations_go_off_and_are_seen() {
     let (hub, http) = rig();
     let mut ev = open_with(&http, false, None).await;
     ev.events(1).await.remove(0); // ready
-    let (st, a) = call_json(
-        &http,
-        HttpCall::CreateAutomation,
-        Some(json!({"kind": "timer", "in_s": 600, "request_id": "r-1"})),
-    )
-    .await;
-    assert_eq!((st, a["duration_s"].as_u64()), (201, Some(600)));
+    let timer = hub.add_automation(&Planted {
+        in_s: 600,
+        ..Planted::default()
+    });
     assert_eq!(
         ev.events(1).await.remove(0).1["type"],
         "automations_changed"
     );
-    // The same request again is the same timer.
-    let again = json!({"kind": "timer", "in_s": 600, "request_id": "r-1"});
-    let (st, b) = call_json(&http, HttpCall::CreateAutomation, Some(again)).await;
-    assert_eq!((st, &b["id"]), (200, &a["id"]));
-    for bad in [
-        json!({"kind": "timer", "in_s": 600}),
-        json!({"kind": "timer", "in_s": 0, "request_id": "r-2"}),
-        json!({"kind": "reminder", "in_s": 60, "request_id": "r-2"}),
-        json!({"kind": "timer", "in_s": 60, "request_id": "r-2", "x": 1}),
-        json!([]),
-    ] {
-        let (st, b) = call_json(&http, HttpCall::CreateAutomation, Some(bad)).await;
-        assert_eq!((st, error_code(&b)), (422, Some("invalid_automation")));
-    }
+    let (st, l) = call_json(&http, HttpCall::ListAutomations, None).await;
+    let a = &l["automations"][0];
+    assert_eq!((st, &a["id"]), (200, &json!(timer)));
+    assert_eq!(a["duration_s"].as_u64(), Some(600));
 
-    let timer = a["id"].as_str().unwrap();
-    let notice = hub.fire(timer, Duration::ZERO).unwrap();
+    let notice = hub.fire(&timer, Duration::ZERO).unwrap();
     let fired = ev.events(1).await.remove(0).1;
     assert_eq!(
         (&fired["type"], &fired["notice"]["id"]),
@@ -1314,12 +1300,8 @@ async fn automations_go_off_and_are_seen() {
         "automations_changed"
     );
     assert!(hub.automation_ids().is_empty());
-    // Also once it went off, the same request makes nothing new; it cannot be cancelled.
-    let again = json!({"kind": "timer", "in_s": 600, "request_id": "r-1"});
-    let (st, b) = call_json(&http, HttpCall::CreateAutomation, Some(again)).await;
-    assert_eq!((st, &b["id"]), (200, &a["id"]));
-    assert!(hub.automation_ids().is_empty());
-    let gone = HttpCall::DeleteAutomation { id: id(timer) };
+    // Once it went off it cannot be cancelled.
+    let gone = HttpCall::DeleteAutomation { id: id(&timer) };
     let (st, b) = call_json(&http, gone, None).await;
     assert_eq!((st, error_code(&b)), (404, Some("automation_not_found")));
     let (st, l) = call_json(&http, HttpCall::ListNotices, None).await;
@@ -1341,6 +1323,64 @@ async fn automations_go_off_and_are_seen() {
     let (st, b) = call_json(&http, HttpCall::NoticeSeen { id: id("x") }, None).await;
     assert_eq!((st, error_code(&b)), (404, Some("notice_not_found")));
     assert!(!hub.repeat_notice(&notice) && !hub.see_elsewhere(&notice));
+}
+
+#[tokio::test(start_paused = true)]
+async fn snoozing_is_one_idempotent_step() {
+    let (hub, http) = rig();
+    let daily = hub.add_automation(&Planted {
+        text: Some("agua"),
+        reminder: true,
+        days: &["mon"],
+        home: true,
+        conversation: Some("c-1"),
+        ..Planted::default()
+    });
+    let notice = hub.fire(&daily, Duration::ZERO).unwrap();
+    let mut ev = open_with(&http, false, None).await;
+    ev.events(1).await.remove(0); // ready
+    let snooze = async |n: &str, body: Value| {
+        call_json(&http, HttpCall::SnoozeNotice { id: id(n) }, Some(body)).await
+    };
+    let body = |r: &str| json!({"in_s": 600, "request_id": r});
+    for bad in [
+        json!({"in_s": 600}),
+        json!({"in_s": 0, "request_id": "r-1"}),
+        json!({"in_s": 600, "request_id": "r-1", "x": 1}),
+        json!([]),
+    ] {
+        let (st, b) = snooze(&notice, bad).await;
+        assert_eq!((st, error_code(&b)), (422, Some("invalid_automation")));
+    }
+    let (st, a) = snooze(&notice, body("r-1")).await;
+    assert_eq!(st, 201);
+    assert_eq!(
+        (&a["kind"], &a["text"], &a["owner"], &a["conversation"]),
+        (
+            &json!("reminder"),
+            &json!("agua"),
+            &json!("home"),
+            &json!("c-1")
+        ),
+        "inherited"
+    );
+    assert_eq!(a["days"], json!([]), "only once");
+    assert!(hub.notice_ids().is_empty(), "seen in the same step");
+    let evs = ev.events(2).await;
+    assert_eq!(evs[0].1, json!({"type": "notice_seen", "id": notice}));
+    assert_eq!(evs[1].1["type"], "automations_changed");
+    // The same request again makes nothing new, also once it went off.
+    let made = a["id"].as_str().unwrap();
+    assert_eq!(snooze(&notice, body("r-1")).await.1["id"], made);
+    hub.fire(made, Duration::ZERO).unwrap();
+    let (st, b) = snooze(&notice, body("r-1")).await;
+    assert_eq!((st, b["id"].as_str()), (200, Some(made)));
+    assert_eq!(hub.automation_ids(), [daily.as_str()]);
+    // Another request for a notice already seen, or one that never was.
+    let (st, b) = snooze(&notice, body("r-2")).await;
+    assert_eq!((st, error_code(&b)), (409, Some("notice_seen")));
+    let (st, b) = snooze("x", body("r-3")).await;
+    assert_eq!((st, error_code(&b)), (404, Some("notice_not_found")));
 }
 
 #[tokio::test(start_paused = true)]
@@ -1370,31 +1410,28 @@ async fn automations_repeat_cancel_limit_and_an_older_gateway() {
     assert_eq!(call_json(&http, cancel.clone(), None).await.0, 204);
     assert_eq!(call_json(&http, cancel, None).await.0, 204, "repeated");
 
+    let timer = hub.add_automation(&Planted::default());
+    let notice = hub.fire(&timer, Duration::ZERO).unwrap();
+    let snooze = || HttpCall::SnoozeNotice { id: id(&notice) };
     for _ in 0..100 {
         hub.add_automation(&Planted {
             in_s: 60,
             ..Planted::default()
         });
     }
-    let one = || Some(json!({"kind": "timer", "in_s": 1, "request_id": "r"}));
-    let (st, b) = call_json(&http, HttpCall::CreateAutomation, one()).await;
+    let one = || Some(json!({"in_s": 1, "request_id": "r"}));
+    let (st, b) = call_json(&http, snooze(), one()).await;
     assert_eq!((st, error_code(&b)), (409, Some("automations_limit")));
+    assert_eq!(hub.notice_ids(), [notice.as_str()], "it stays");
     hub.missing_scope(Scope::Write);
-    assert_eq!(
-        call_json(&http, HttpCall::CreateAutomation, one()).await.0,
-        403
-    );
+    assert_eq!(call_json(&http, snooze(), one()).await.0, 403);
     assert_eq!(
         call_json(&http, HttpCall::ListAutomations, None).await.0,
         200
     );
     hub.restore();
     hub.set_config(|c| c.automations = false);
-    for call in [
-        HttpCall::ListAutomations,
-        HttpCall::ListNotices,
-        HttpCall::CreateAutomation,
-    ] {
+    for call in [HttpCall::ListAutomations, HttpCall::ListNotices, snooze()] {
         assert_eq!(call_json(&http, call, None).await.0, 404);
     }
     // One with a panel answers its page to a path it does not know: no list either.

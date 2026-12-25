@@ -336,7 +336,8 @@ pub enum IpcRequest {
     /// or `ActionRefused`.
     AlertSeen { id: String },
     /// «Posponer 10 minutos»: the same thing again in 10 minutes, and this one seen. Answered with
-    /// `AlertDone` once the new one exists, or `ActionRefused` (the alert stays).
+    /// `AlertDone` once the new one exists (also when somebody had already seen it), or
+    /// `ActionRefused` (the alert stays; asking again never makes two).
     SnoozeAlert { id: String },
     /// Cancel an active timer or reminder. Answered like `AlertSeen`.
     CancelAutomation { id: String },

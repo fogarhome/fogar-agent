@@ -2423,12 +2423,13 @@ pub mod gateway_http {
     ) {
         let tok = SecretString::from("t");
         let id = || PathId::new("a-1").expect("id");
-        let body = br#"{"kind":"timer","in_s":600,"request_id":"r-1"}"#;
+        let snooze = || HttpCall::SnoozeNotice { id: id() };
+        let body = br#"{"in_s":600,"request_id":"r-1"}"#;
         for (call, method, path, status) in [
             (HttpCall::ListAutomations, "GET", "/automations", 200),
             (HttpCall::ListAutomations, "GET", "/automations", 404),
-            (HttpCall::CreateAutomation, "POST", "/automations", 201),
-            (HttpCall::CreateAutomation, "POST", "/automations", 409),
+            (snooze(), "POST", "/notices/a-1/snooze", 201),
+            (snooze(), "POST", "/notices/a-1/snooze", 409),
             (
                 HttpCall::DeleteAutomation { id: id() },
                 "DELETE",
@@ -2445,7 +2446,7 @@ pub mod gateway_http {
         ] {
             let answer = if status == 204 { "" } else { r#"{"now":"x"}"# };
             routes.set(method, path, status, answer);
-            let sent = (call == HttpCall::CreateAutomation).then(|| Zeroizing::new(body.to_vec()));
+            let sent = (call == snooze()).then(|| Zeroizing::new(body.to_vec()));
             let r = bounded(h.request(addr, &call, Some(&tok), sent))
                 .await
                 .expect("a reply");
@@ -2453,7 +2454,7 @@ pub mod gateway_http {
             let seen = routes.seen().pop().expect("it reached the server");
             assert_eq!((seen.method.as_str(), seen.path.as_str()), (method, path));
             assert_eq!(seen.authorization.as_deref(), Some("Bearer t"));
-            if call == HttpCall::CreateAutomation {
+            if call == snooze() {
                 assert_eq!(&seen.body[..], body);
             }
         }

@@ -10,7 +10,7 @@
 //! most [`AUTOMATIONS_MAX`] / [`NOTICES_MAX`] rows are kept and a text is cut at the contract's
 //! [`TEXT_MAX_CHARS`]. A `ring` whose `ring_until` cannot be read does not ring.
 
-use alloc::{borrow::Cow, string::String, vec::Vec};
+use alloc::{string::String, vec::Vec};
 use core::{fmt, marker::PhantomData};
 use serde::{
     Deserialize, Deserializer, Serialize,
@@ -37,8 +37,7 @@ pub const TEXT_MAX_CHARS: usize = 500;
 /// Longest id kept, in bytes.
 const ID_MAX_BYTES: usize = 128;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AutomationKind {
     Timer,
     Reminder,
@@ -124,28 +123,12 @@ pub struct Listing<T> {
     pub rows: Vec<T>,
 }
 
-/// `POST /automations` for a timer or reminder a while from now. `request_id` makes a repeated
-/// call answer the first one's automation. `Debug` hides the text.
-#[derive(Clone, PartialEq, Eq, Serialize)]
-pub struct NewAutomation<'a> {
-    pub kind: AutomationKind,
-    /// A reminder needs it.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub text: Option<Cow<'a, str>>,
+/// `POST /notices/{id}/snooze`: the same thing again `in_s` from now, and that notice seen, in one
+/// step. `request_id` makes a repeated call answer the first one's automation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct Snooze<'a> {
     pub in_s: u32,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub conversation: Option<Cow<'a, str>>,
-    pub request_id: Cow<'a, str>,
-}
-
-impl fmt::Debug for NewAutomation<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("NewAutomation")
-            .field("kind", &self.kind)
-            .field("text", &self.text.as_ref().map(|t| Redacted(t.len())))
-            .field("in_s", &self.in_s)
-            .finish_non_exhaustive()
-    }
+    pub request_id: &'a str,
 }
 
 /// What an automation or a notice may say; each reader keeps what it needs.

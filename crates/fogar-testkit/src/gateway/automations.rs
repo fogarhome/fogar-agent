@@ -2,12 +2,12 @@
 //! spec «Automatizaciones: temporizadores, recordatorios y avisos»; no gateway has shipped it
 //! yet, so nothing here is pinned to a commit). Served by the events hub.
 //!
-//! Modelled: both lists with `now`, creating with `in_s` (idempotent by `request_id`), cancelling,
-//! seen (repeatable), the limit of 100, `ring`, `ring_until` and `late` computed on every send, and
+//! Modelled: both lists with `now`, snoozing a notice (idempotent by `request_id`),
+//! cancelling, seen (repeatable), the limit of 100, `ring`, `ring_until` and `late` computed on every send, and
 //! `404` on every route for a gateway without the feature (`HubConfig::automations` off).
 //! Nothing goes off by itself: a test says when (`EventsHub::fire`).
-//! NOT modelled: creating with `at` / `days` (`422`), the home's time zone, `in_the_past`,
-//! `timezone_not_set`.
+//! NOT modelled: creating (`POST /automations`), which this product never does; the home's time
+//! zone.
 
 use super::http::HookReply;
 use serde_json::{Value, json};
@@ -23,10 +23,10 @@ const LATE_MS: u64 = 60_000;
 #[derive(Debug, Clone, Copy)]
 pub(super) enum Call<'a> {
     List,
-    Create,
     Cancel(&'a str),
     Notices,
     Seen(&'a str),
+    Snooze(&'a str),
 }
 
 impl Call<'_> {
@@ -46,7 +46,6 @@ struct Item {
     days: Vec<&'static str>,
     home: bool,
     conversation: Option<String>,
-    request_id: Option<String>,
 }
 
 /// What a test plants (`EventsHub::add_automation`).
@@ -71,8 +70,8 @@ pub(super) struct Automations {
     seen: Vec<String>,
     /// Automations cancelled: cancelling one again is `204` too.
     cancelled: Vec<String>,
-    /// What each `request_id` made; a repeated one answers it, also once it went off.
-    created: HashMap<String, Value>,
+    /// What each snooze's `request_id` made; a repeated one answers it, also once it went off.
+    snoozed: HashMap<String, Value>,
     next_id: u64,
 }
 
@@ -166,7 +165,6 @@ impl Automations {
             days: p.days.to_vec(),
             home: p.home,
             conversation: p.conversation.map(str::to_owned),
-            request_id: None,
         });
         id
     }
@@ -215,7 +213,6 @@ impl Automations {
         now: u64,
         ring_here: bool,
     ) -> Done {
-        let changed = || vec![json!({ "type": "automations_changed" })];
         let (reply, events) = match call {
             Call::List => {
                 let mut rows: Vec<&Item> = self.active.iter().collect();
@@ -238,18 +235,13 @@ impl Automations {
                     Vec::new(),
                 )
             }
-            Call::Create => {
-                let known = self.active.len();
-                let r = self.create(body, now);
-                let grew = self.active.len() > known;
-                (r, if grew { changed() } else { Vec::new() })
-            }
+            Call::Snooze(id) => self.snooze(id, body, now),
             Call::Cancel(id) => match self.active.iter().position(|a| a.id == id) {
                 None if self.cancelled.iter().any(|c| c == id) => (no_content(), Vec::new()),
                 None => (code(404, "automation_not_found"), Vec::new()),
                 Some(ix) => {
                     self.cancelled.push(self.active.remove(ix).id);
-                    (no_content(), changed())
+                    (no_content(), vec![json!({ "type": "automations_changed" })])
                 }
             },
             Call::Seen(id) => match self.see(id) {
@@ -261,55 +253,47 @@ impl Automations {
         Done { reply, events }
     }
 
-    fn create(&mut self, body: &[u8], now: u64) -> HookReply {
-        let bad = || code(422, "invalid_automation");
+    /// The same thing `in_s` from now (its owner's), and the notice seen; the events it leaves.
+    fn snooze(&mut self, id: &str, body: &[u8], now: u64) -> (HookReply, Vec<Value>) {
+        let refuse = |status, c| (code(status, c), Vec::new());
         let v: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
-        let Some(o) = v.as_object() else {
-            return bad();
+        let known = |o: &serde_json::Map<String, Value>| {
+            o.keys()
+                .all(|k| ["in_s", "request_id"].contains(&k.as_str()))
         };
-        let allowed = ["kind", "text", "in_s", "conversation", "request_id"];
-        if o.keys().any(|k| !allowed.contains(&k.as_str())) {
-            return bad();
-        }
-        let str_of = |k: &str| o.get(k).and_then(Value::as_str);
-        let (Some(request_id), Some(in_s)) = (
-            str_of("request_id").filter(|r| !r.is_empty()),
-            o.get("in_s").and_then(Value::as_u64).filter(|s| *s > 0),
+        let (true, Some(request_id), Some(in_s)) = (
+            v.as_object().is_some_and(known),
+            v["request_id"].as_str().filter(|r| !r.is_empty()),
+            v["in_s"].as_u64().filter(|s| *s > 0),
         ) else {
-            return bad();
+            return refuse(422, "invalid_automation");
         };
-        let text = str_of("text").map(str::trim).filter(|t| !t.is_empty());
-        if text.is_some_and(|t| t.chars().count() > 500) {
-            return bad();
+        if let Some(a) = self.snoozed.get(request_id) {
+            return (reply(200, a), Vec::new());
         }
-        let kind = match str_of("kind") {
-            Some("timer") => "timer",
-            Some("reminder") if text.is_some() => "reminder",
-            _ => return bad(),
+        let Some(n) = self.notices.iter().find(|n| n.id == id).cloned() else {
+            return if self.seen.iter().any(|s| s == id) {
+                refuse(409, "notice_seen")
+            } else {
+                refuse(404, "notice_not_found")
+            };
         };
-        let same = |a: &&Item| a.request_id.as_deref() == Some(request_id);
-        let known = self.active.iter().find(same).map(Item::active_json);
-        if let Some(a) = known.or_else(|| self.created.get(request_id).cloned()) {
-            return reply(200, &a);
+        if self.active.iter().filter(|a| a.home == n.home).count() >= MAX_PER_OWNER {
+            return refuse(409, "automations_limit");
         }
-        if self.active.iter().filter(|a| !a.home).count() >= MAX_PER_OWNER {
-            return code(409, "automations_limit");
-        }
-        let planted = Planted {
-            text,
-            reminder: kind == "reminder",
-            in_s,
-            conversation: str_of("conversation"),
-            ..Planted::default()
+        let a = Item {
+            id: self.id("au"),
+            at_ms: now + in_s * 1000,
+            duration_s: (n.kind == "timer").then_some(in_s),
+            days: Vec::new(),
+            ..n
         };
-        self.add(&planted, now);
-        let Some(a) = self.active.last_mut() else {
-            return bad();
-        };
-        a.request_id = Some(request_id.to_owned());
-        let a = a.active_json();
-        self.created.insert(request_id.to_owned(), a.clone());
-        reply(201, &a)
+        let made = a.active_json();
+        self.active.push(a);
+        self.snoozed.insert(request_id.to_owned(), made.clone());
+        let mut events: Vec<Value> = self.see(id).into_iter().collect();
+        events.push(json!({ "type": "automations_changed" }));
+        (reply(201, &made), events)
     }
 }
 
