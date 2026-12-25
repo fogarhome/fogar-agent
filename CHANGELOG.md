@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.27.0](https://github.com/fogarhome/fogar-agent/compare/v1.26.0...v1.27.0) (2026-12-25)
+
+### Features
+
+* temporizadores, recordatorios y avisos en el Mac ([#141](https://github.com/fogarhome/fogar-agent/issues/141)) ([a81561b](https://github.com/fogarhome/fogar-agent/commit/a81561b6181069260f8384aed1c60d404fc62d61)), references [#139](https://github.com/fogarhome/fogar-agent/issues/139) [#135](https://github.com/fogarhome/fogar-agent/issues/135) [#139](https://github.com/fogarhome/fogar-agent/issues/139)
+
 ## [1.26.0](https://github.com/fogarhome/fogar-agent/compare/v1.25.0...v1.26.0) (2026-12-25)
 
 ### Features
