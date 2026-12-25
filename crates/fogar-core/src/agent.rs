@@ -86,6 +86,9 @@ pub struct HealthProbe {
     pub(crate) system: watch::Receiver<crate::engine::SystemStateFeed>,
     /// The approvals tray, for the connections that watch it (IPC v10).
     pub(crate) approvals: watch::Receiver<fogar_ports::ipc::ApprovalsView>,
+    /// The alerts nobody has seen, and the active timers and reminders (IPC v20).
+    pub(crate) alerts: watch::Receiver<Option<Vec<fogar_ports::ipc::AlertView>>>,
+    pub(crate) automations: watch::Receiver<Option<Vec<fogar_ports::ipc::AutomationView>>>,
     /// The conversation store: the list and the open conversation (tests; IPC v13 `StepIo`).
     pub(crate) chat: watch::Receiver<Chat>,
     probe_caps: Option<ProbeCaps>,
@@ -223,6 +226,9 @@ impl<C: Clock> Agent<C> {
         let (system_tx, system_rx) = watch::channel((0, None));
         // The approvals tray (`queues`: watch, coalescing).
         let (approvals_tx, approvals_rx) = watch::channel(Default::default());
+        // The alerts and the timers (`queues`: watch, coalescing).
+        let (alerts_tx, alerts_rx) = watch::channel(None);
+        let (automations_tx, automations_rx) = watch::channel(None);
         let health = HealthProbe {
             stats: stats.clone(),
             view: view_rx,
@@ -233,6 +239,8 @@ impl<C: Clock> Agent<C> {
             status: status_rx,
             system: system_rx,
             approvals: approvals_rx,
+            alerts: alerts_rx,
+            automations: automations_rx,
             chat: chat_rx,
             probe_caps: ports.probe.as_ref().map(|p| p.capabilities()),
             in_tx: in_tx.downgrade(),
@@ -266,6 +274,8 @@ impl<C: Clock> Agent<C> {
             status: status_tx,
             system: system_tx,
             approvals: approvals_tx,
+            alerts: alerts_tx,
+            automations: automations_tx,
         };
         // The microphone goes straight to the consent gate: the engine never holds it.
         let capture = CaptureGate::new(ports.audio_in, &cfg, stats.clone());

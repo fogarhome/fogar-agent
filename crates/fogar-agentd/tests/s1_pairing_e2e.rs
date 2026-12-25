@@ -24,7 +24,10 @@ use fogar_ports::{
     },
     secrets::{ExposeSecret as _, SecretKey, SecretStore as _},
 };
-use fogar_testkit::{EventsHub, FakeMic, FakeSpeaker, Learn, MockConfig, MockGateway, tone_chunks};
+use fogar_testkit::{
+    EventsHub, FakeIpcClient, FakeMic, FakeSpeaker, Learn, MockConfig, MockGateway,
+    gateway::Planted, tone_chunks,
+};
 use std::{sync::atomic::Ordering, time::Duration};
 
 /// signed out -> login -> ready -> stream lost -> ready again -> revoked (401) -> account deleted
@@ -447,6 +450,91 @@ async fn listen_against_the_mock_gateway() {
     .await;
     drop(chat);
     drop(app);
+    assert!(agent.shutdown(Duration::from_secs(5)).await.clean);
+    gw.shutdown().await;
+}
+
+/// IPC v20 end to end on the real HTTP adapter and clock against the mock (whose own clock says
+/// another day): a timer goes off, its alert comes with this Mac's times, sounds once it is on
+/// screen, and is snoozed in one call.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_alert_against_the_mock_gateway() {
+    let cfg = MockConfig {
+        client_key: "key-1".into(),
+        ..MockConfig::default()
+    };
+    let gw = MockGateway::start(cfg).await.unwrap();
+    let hub = EventsHub::new();
+    hub.install(&gw.routes());
+    hub.set_config(|c| c.speech_ms = 500);
+    gw.routes()
+        .set("POST", "/auth/login", 201, login_ok("key-1"));
+    let speaker = FakeSpeaker::healthy();
+    let (agent, _secrets, ipc) = start_agent_listening(speaker.clone());
+    let mut h = agent.health();
+    let mut login_app = ipc.client().await;
+    login(
+        &mut login_app,
+        &gw.addr().to_string(),
+        "sito",
+        "contraseña-1",
+    )
+    .await;
+    ready(&mut h, 1).await;
+    let mut app = ipc.client().await;
+    let wait = Duration::from_secs(10);
+    assert_eq!(
+        within(wait, app.request(IpcRequest::WatchAlerts)).await,
+        Some(IpcResponse::AlertsSubscribed)
+    );
+    let timer = hub.add_automation(&Planted {
+        text: Some("pasta"),
+        in_s: 60,
+        ..Planted::default()
+    });
+    let id = hub.fire(&timer, Duration::ZERO).unwrap();
+    let alert = within(wait, async {
+        loop {
+            if let Some(IpcResponse::Alerts(Some(l))) = app.next().await
+                && let Some(a) = l.into_iter().find(|a| a.id == id)
+            {
+                return a;
+            }
+        }
+    })
+    .await;
+    assert!(alert.ring && !alert.late);
+    assert_eq!(alert.text.as_deref(), Some("pasta"));
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    assert!(alert.due_ms.abs_diff(now) < 15_000, "on this Mac's clock");
+    assert!(speaker.played_samples().is_empty(), "not on screen yet");
+
+    /// The answer to `r`, past the pushes.
+    async fn ask(app: &mut FakeIpcClient, r: IpcRequest) -> IpcResponse {
+        let mut next = app.request(r).await;
+        while let Some(IpcResponse::Alerts(_) | IpcResponse::Automations(_)) = next {
+            next = app.next().await;
+        }
+        next.expect("the agent closed the connection")
+    }
+    let shown = IpcRequest::AlertShown { id: id.clone() };
+    let done = within(wait, ask(&mut app, shown)).await;
+    assert_eq!(done, IpcResponse::AlertDone);
+    within(wait, async {
+        while speaker.played_samples().len() < 12_000 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    let snooze = IpcRequest::SnoozeAlert { id: id.clone() };
+    let done = within(wait, ask(&mut app, snooze)).await;
+    assert_eq!(done, IpcResponse::AlertDone);
+    assert!(hub.notice_ids().is_empty());
+    assert_eq!(hub.automation_ids().len(), 1, "again in ten minutes");
+    drop((app, login_app));
     assert!(agent.shutdown(Duration::from_secs(5)).await.clean);
     gw.shutdown().await;
 }
