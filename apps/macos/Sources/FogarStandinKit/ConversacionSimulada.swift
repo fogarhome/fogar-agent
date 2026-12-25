@@ -127,10 +127,13 @@ public struct ConversacionSimulada: Sendable {
     /// Where older pages of `conv` start: its oldest history entry on screen.
     func desde(_ conv: String) -> String? { (hilos[conv] ?? []).lazy.compactMap(Self.historia).first }
 
+    /// Whether the open conversation's history came (v18).
+    public var carga = WireListState.ready
+
     public var entries: [WireEntry] { abierta.flatMap { hilos[$0] } ?? [] }
 
     public var vista: WireConversation {
-        WireConversation(id: abierta, activity: activity, live: deSistema ? "" : live, draft: draft, entries: entries, mic: mic,
+        WireConversation(id: abierta, activity: activity, live: deSistema ? "" : live, draft: draft, entries: carga == .ready ? entries : [], state: abierta == nil ? .ready : carga, mic: mic,
                          transcriber: transcriber, notice: notice, read_only: soloLectura,
                          agents: agentes, default_agent: agentePorDefecto, notify_device: listo ? avisosAqui : nil,
                          has_older: abierta.map { !(antiguos[$0] ?? []).isEmpty } ?? false,

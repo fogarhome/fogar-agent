@@ -62,13 +62,13 @@ import Testing
 
     /// IPC v6: the conversation view (messages and turns as entries) and the answers.
     @Test func conversationDecodes() throws {
-        let json = #"{"type":"conversation","data":{"id":"0b9d","activity":"recording","live":"pon la","draft":"borrador","entries":[{"type":"message","data":{"id":"r-1","text":"¿qué tiempo hace?","mine":false,"from_name":"Cocina","state":"pending","error_code":null,"history_id":null}},{"type":"turn","data":{"turn_id":"t-3","source":"mine","by_name":"Cocina","by_self":false,"reply":"Soleado.","progress":"tool","tool":"ha_call_service","outcome":null,"error_code":null,"history_id":null,"steps":[{"step":1,"name":"exec","state":"failed","ms":2310,"detail":"ls -la","at":3,"io":true},{"step":0,"name":null,"state":"running","ms":null,"detail":null,"at":0,"io":false}]}},{"type":"turn","data":{"turn_id":"t-4","source":"push","by_name":null,"by_self":false,"reply":"Recuerda la cita.","progress":null,"tool":null,"outcome":"error","error_code":"TURN_ERROR","history_id":null,"steps":[]}},{"type":"message","data":{"id":"","text":"otra","mine":true,"from_name":null,"state":"failed","error_code":"missing_scope","history_id":null}}],"mic":"granted","transcriber":"degraded","notice":"silence_cut","read_only":true,"agents":["main","cocina"],"default_agent":"main","notify_device":true,"has_older":true,"older_from":"h-9"}}"#
+        let json = #"{"type":"conversation","data":{"id":"0b9d","activity":"recording","live":"pon la","draft":"borrador","entries":[{"type":"message","data":{"id":"r-1","text":"¿qué tiempo hace?","mine":false,"from_name":"Cocina","state":"pending","error_code":null,"history_id":null}},{"type":"turn","data":{"turn_id":"t-3","source":"mine","by_name":"Cocina","by_self":false,"reply":"Soleado.","progress":"tool","tool":"ha_call_service","outcome":null,"error_code":null,"history_id":null,"steps":[{"step":1,"name":"exec","state":"failed","ms":2310,"detail":"ls -la","at":3,"io":true},{"step":0,"name":null,"state":"running","ms":null,"detail":null,"at":0,"io":false}]}},{"type":"turn","data":{"turn_id":"t-4","source":"push","by_name":null,"by_self":false,"reply":"Recuerda la cita.","progress":null,"tool":null,"outcome":"error","error_code":"TURN_ERROR","history_id":null,"steps":[]}},{"type":"message","data":{"id":"","text":"otra","mine":true,"from_name":null,"state":"failed","error_code":"missing_scope","history_id":null}}],"state":"loading","mic":"granted","transcriber":"degraded","notice":"silence_cut","read_only":true,"agents":["main","cocina"],"default_agent":"main","notify_device":true,"has_older":true,"older_from":"h-9"}}"#
         guard case .conversation(let c) = try WireCodec.decodeResponse(Data(json.utf8)) else {
             Issue.record("not a conversation"); return
         }
         #expect(c.id == "0b9d" && c.activity == .recording && c.live == "pon la" && c.draft == "borrador")
         #expect(c.agents == ["main", "cocina"] && c.default_agent == "main" && c.notify_device == true && c.has_older)
-        #expect(c.older_from == "h-9")
+        #expect(c.older_from == "h-9" && c.state == .loading)
         #expect(c.entries.count == 4 && c.read_only && c.mic == .granted && c.notice == .silenceCut)
         guard case .message(let m) = c.entries[0], case .turn(let t) = c.entries[1], case .turn(let p) = c.entries[2],
               case .message(let f) = c.entries[3] else {
@@ -152,7 +152,7 @@ import Testing
         // A v6 view (no v7 fields) still decodes in the tolerant path: unknown.
         let v6 = #"{"id":null,"activity":"idle","live":"","draft":null,"entries":[],"mic":"granted","transcriber":"up","notice":null,"read_only":false}"#
         let c = try JSONDecoder().decode(ConversacionTolerante.self, from: Data(v6.utf8)).wire
-        #expect(c.agents.isEmpty && c.default_agent == nil && c.notify_device == nil && !c.has_older)
+        #expect(c.agents.isEmpty && c.default_agent == nil && c.notify_device == nil && !c.has_older && c.state == .ready)
     }
 
     /// IPC v10: the approvals (the Rust golden JSON).

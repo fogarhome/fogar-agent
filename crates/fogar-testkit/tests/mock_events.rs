@@ -201,7 +201,15 @@ async fn pending_then_delivered_with_a_turn_running() {
     assert_eq!(pend[0].1["state"], "pending");
     assert_eq!(pend[0].1["id"], json!(second));
     // GET shows it pending, with the turn in flight and `as_of`.
-    let (_, live) = call_json(&http, HttpCall::GetConversation { id: id("c1") }, None).await;
+    let (_, live) = call_json(
+        &http,
+        HttpCall::GetConversation {
+            id: id("c1"),
+            messages: None,
+        },
+        None,
+    )
+    .await;
     assert_eq!(live["pending"][0]["id"], json!(second));
     assert_eq!(live["turn"]["type"], "turn_start");
     assert!(live["as_of"].as_u64().unwrap() > 0);
@@ -356,7 +364,15 @@ async fn stop_before_the_turn_starts_withdraws_the_message() {
     assert_eq!(w[0].1["id"], mid);
     let quiet = tokio::time::timeout(Duration::from_secs(10), c.next()).await;
     assert!(quiet.is_err(), "no turn_start / turn_end follows");
-    let (_, live) = call_json(&http, HttpCall::GetConversation { id: id("c1") }, None).await;
+    let (_, live) = call_json(
+        &http,
+        HttpCall::GetConversation {
+            id: id("c1"),
+            messages: None,
+        },
+        None,
+    )
+    .await;
     assert!(live["turn"].is_null());
     assert_eq!(live["turn_count"], 0);
     let (_, r) = call_json(&http, HttpCall::Cancel { id: id("c1") }, None).await;
@@ -519,7 +535,15 @@ async fn interrupt_ends_the_turn_interrupted_then_runs_mine() {
     );
     assert_eq!(evs[6].1["reason"], "done");
     // Nothing left running: the interrupted run's remaining tokens never come.
-    let (_, live) = call_json(&http, HttpCall::GetConversation { id: id("c1") }, None).await;
+    let (_, live) = call_json(
+        &http,
+        HttpCall::GetConversation {
+            id: id("c1"),
+            messages: None,
+        },
+        None,
+    )
+    .await;
     assert!(live["turn"].is_null());
 
     // With a pending message queued, the queue stays as it is: mine goes behind it.
@@ -740,7 +764,15 @@ async fn lists_and_creates_conversations() {
     );
     let (_, a) = call_json(&http, HttpCall::ListAgents, None).await;
     assert!(a["agents"].is_array());
-    let (st, _) = call_json(&http, HttpCall::GetConversation { id: id("nope") }, None).await;
+    let (st, _) = call_json(
+        &http,
+        HttpCall::GetConversation {
+            id: id("nope"),
+            messages: None,
+        },
+        None,
+    )
+    .await;
     assert_eq!(st, 404);
     let (st, b) = call_json(&http, post_msg("c1"), Some(json!({"text": "  "}))).await;
     assert_eq!((st, &b["detail"]), (422, &json!("empty_message")));

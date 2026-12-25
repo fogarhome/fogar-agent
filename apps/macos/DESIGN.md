@@ -53,6 +53,14 @@ Rules:
 - **The flame dot means «happening now»:** a running conversation, a running step. A push message
   does not get it.
 
+## Loading a conversation
+
+- **Never empty while it loads** (Sito, 2026-12-23). The greeting of a new conversation is only for
+  one that has nothing.
+- One seen a moment ago shows at once and is brought up to date behind.
+- The spinner and its words wait 200 ms, so a quick load does not blink.
+- A history that lands does not animate: only what arrives while the person looks on moves.
+
 ## Links
 
 - **Look.** A link uses the `enlace` colour and is **always underlined** [Norma, WCAG 1.4.1 G183]. It

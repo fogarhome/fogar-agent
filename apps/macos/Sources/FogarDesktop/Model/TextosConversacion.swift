@@ -110,6 +110,15 @@ extension Textos {
         }
     }
 
+    static let cargandoHilo = "Cargando la conversación…"
+
+    /// The open conversation's history failed; the agent asks again by itself. `visto`: what it
+    /// last showed is still on screen.
+    static func hiloFallido(visto: Bool) -> String {
+        visto ? "No se ha podido actualizar esta conversación. Puede que falten mensajes; Fogar lo vuelve a intentar."
+            : "No se ha podido cargar esta conversación. Fogar lo vuelve a intentar."
+    }
+
     static func avisoLista(_ a: AvisoLista) -> String {
         switch a {
         case .ninguna: "Aún no hay conversaciones. Escribe y empieza una."

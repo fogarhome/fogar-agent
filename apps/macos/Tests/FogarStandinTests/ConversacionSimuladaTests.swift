@@ -36,6 +36,17 @@ import Testing
         #expect(c.abrir("no-existe") == .refused(WireRefused(reason: "unknown conversation")))
     }
 
+    /// v18: a conversation being read says so, without entries; «Nueva» is never being read.
+    @Test func laCargaSeDiceSoloConUnaAbierta() {
+        var c = ConversacionSimulada(ejemplos: true)
+        c.carga = .loading
+        #expect(c.vista.state == .ready)
+        _ = c.abrir("conv-serie")
+        #expect(c.vista.state == .loading && c.vista.entries.isEmpty)
+        c.carga = .ready
+        #expect(c.vista.state == .ready && c.vista.entries.count == 2)
+    }
+
     @Test func pendienteMientrasCorreUnTurnoYEnMarchaArriba() {
         var c = ConversacionSimulada(ejemplos: true)
         _ = c.abrir("conv-compra")

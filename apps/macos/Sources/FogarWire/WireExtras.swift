@@ -14,8 +14,9 @@ import Foundation
 /// 14 = the core of 11: `capture_level` is pushed during every take, `dictated` ends a system one;
 /// 15 = the conversation groups (`WireSummary.group`, `conversation_groups`, `create_group`,
 /// `move_to_group`, `rename_group`, `delete_group`); 16 = whether the list came
-/// (`WireConversations.state`); 17 = a GitHub link's state (`ask_github_state`, `github_state`).
-public let ipcVersion: UInt32 = 17
+/// (`WireConversations.state`); 17 = a GitHub link's state (`ask_github_state`, `github_state`);
+/// 18 = whether the open conversation's history came (`WireConversation.state`).
+public let ipcVersion: UInt32 = 18
 
 public enum WireCodec {
     public static func encode(_ value: some Encodable) throws -> Data {
@@ -142,7 +143,7 @@ struct ConversacionTolerante: Decodable {
 
     enum K: String, CodingKey {
         case id, activity, live, draft, entries, mic, transcriber, notice, read_only
-        case agents, default_agent, notify_device, has_older, older_from, listen, learned
+        case agents, default_agent, notify_device, has_older, older_from, listen, learned, state
     }
 
     init(from decoder: Decoder) throws {
@@ -159,6 +160,8 @@ struct ConversacionTolerante: Decodable {
             live: try c.decode(String.self, forKey: .live),
             draft: try c.decodeIfPresent(String.self, forKey: .draft),
             entries: try c.decode([EntradaTolerante].self, forKey: .entries).compactMap(\.wire),
+            // v18: absent, or a state this app does not know, reads as before it: what is there.
+            state: (try? c.decodeIfPresent(WireListState.self, forKey: .state)) ?? .ready,
             mic: WireMic(rawValue: mic) ?? WireMic.unknown,
             transcriber: WireService(rawValue: transcriptor) ?? WireService.unknown,
             notice: aviso.flatMap { WireNotice(rawValue: $0) },

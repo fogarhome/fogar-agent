@@ -343,6 +343,12 @@ public enum WireEntry: Codable, Sendable, Equatable, Hashable {
 	}
 }
 
+public enum WireListState: String, Codable, Sendable, Equatable, Hashable {
+	case loading
+	case failed
+	case ready
+}
+
 public enum WireMic: String, Codable, Sendable, Equatable, Hashable {
 	case granted
 	case denied
@@ -433,6 +439,8 @@ public struct WireConversation: Codable, Sendable, Equatable, Hashable {
 	public let live: String
 	public let draft: String?
 	public let entries: [WireEntry]
+	/// Whether the history of `id` came (v18); a conversation being read is not an empty one.
+	public let state: WireListState
 	public let mic: WireMic
 	public let transcriber: WireService
 	public let notice: WireNotice?
@@ -447,12 +455,13 @@ public struct WireConversation: Codable, Sendable, Equatable, Hashable {
 	/// What the gateway last learned of the person's vocabulary (v12); `null` = nothing yet.
 	public let learned: WireLearned?
 
-	public init(id: String?, activity: WireActivity, live: String, draft: String?, entries: [WireEntry], mic: WireMic, transcriber: WireService, notice: WireNotice?, read_only: Bool, agents: [String], default_agent: String?, notify_device: Bool?, has_older: Bool, older_from: String?, listen: WireListenView?, learned: WireLearned?) {
+	public init(id: String?, activity: WireActivity, live: String, draft: String?, entries: [WireEntry], state: WireListState, mic: WireMic, transcriber: WireService, notice: WireNotice?, read_only: Bool, agents: [String], default_agent: String?, notify_device: Bool?, has_older: Bool, older_from: String?, listen: WireListenView?, learned: WireLearned?) {
 		self.id = id
 		self.activity = activity
 		self.live = live
 		self.draft = draft
 		self.entries = entries
+		self.state = state
 		self.mic = mic
 		self.transcriber = transcriber
 		self.notice = notice
@@ -494,12 +503,6 @@ public struct WireSummary: Codable, Sendable, Equatable, Hashable {
 		self.running = running
 		self.group = group
 	}
-}
-
-public enum WireListState: String, Codable, Sendable, Equatable, Hashable {
-	case loading
-	case failed
-	case ready
 }
 
 public struct WireConversations: Codable, Sendable, Equatable, Hashable {

@@ -60,6 +60,8 @@ pub const ID_MAX_BYTES: usize = 128;
 pub const TITLE_MAX_BYTES: usize = 256;
 /// Conversations kept in the list.
 pub const LIST_MAX: usize = 50;
+/// Conversations left whose entries are kept, to show at once when opened again.
+pub const RECENT_MAX: usize = 8;
 /// Entries (messages + turns) of the open conversation: twenty exchanges.
 pub const MAX_ENTRIES: usize = 2 * CONVERSATION_MAX_TURNS;
 /// Events held while a conversation opens (or a create is in flight).
@@ -350,6 +352,8 @@ pub struct OpenConv {
     /// Oldest first.
     pub entries: Vec<Entry>,
     phase: Phase,
+    /// The last try to open it failed (another one follows); until its history comes.
+    failed: bool,
     /// There is older history than the view shows (the gateway said so, or the view's bounds
     /// left history out). Paging itself is stateless: the app holds its cursor.
     has_older: bool,
@@ -361,6 +365,7 @@ impl std::fmt::Debug for OpenConv {
             .field("id", &self.id)
             .field("entries", &self.entries)
             .field("phase", &self.phase)
+            .field("failed", &self.failed)
             .field("has_older", &self.has_older)
             .finish()
     }
@@ -393,6 +398,9 @@ pub struct Chat {
     /// Whether `list` is what the gateway has (a failed read is not an empty list).
     pub list_state: ListState,
     pub open: Option<OpenConv>,
+    /// What the conversations left last showed, newest last (≤ [`RECENT_MAX`]). Only in memory;
+    /// a sign-out forgets it.
+    recent: Vec<OpenConv>,
     /// Conversations with a turn running, newest last (≤ `LIST_MAX`).
     running: VecDeque<String>,
     /// Events of unknown conversations while a `POST /conversations` is in flight.
@@ -1038,24 +1046,62 @@ impl Chat {
         })
     }
 
-    /// Starts opening `id` (its state is asked next). Another conversation's entries go; the
-    /// same one's stay on screen until its history replaces them (a resync, a retry).
+    /// Starts opening `id` (its state is asked next). What it last showed (the same one: a
+    /// resync, a retry; or one of `recent`) is on screen until its history replaces it.
     pub fn open(&mut self, id: &str) -> bool {
         self.unsent.clear();
         let id = bounded(id);
-        let entries = match self.open.take() {
-            Some(o) if o.id == id => o.entries,
-            _ => Vec::new(),
+        let phase = Phase::State {
+            buf: Buffer::default(),
         };
-        self.open = Some(OpenConv {
-            id: id.to_owned(),
-            entries,
-            phase: Phase::State {
-                buf: Buffer::default(),
-            },
-            has_older: false,
-        });
+        if self.open_id() != Some(id) {
+            // Out before the one left goes in: with `recent` full, that one drops the oldest.
+            let recent = self.recent.iter().position(|o| o.id == id);
+            let recent = recent.map(|i| self.recent.remove(i));
+            self.keep_recent();
+            self.open = recent;
+            if let Some(o) = &mut self.open {
+                o.failed = false; // a new try
+            }
+        }
+        match &mut self.open {
+            Some(o) => o.phase = phase,
+            None => {
+                self.open = Some(OpenConv {
+                    id: id.to_owned(),
+                    entries: Vec::new(),
+                    phase,
+                    failed: false,
+                    has_older: false,
+                });
+            }
+        }
         true
+    }
+
+    /// The open conversation leaves the screen: its entries wait in `recent`, the newest last.
+    fn keep_recent(&mut self) {
+        if let Some(mut o) = self.open.take().filter(|o| !o.entries.is_empty()) {
+            o.phase = Phase::State {
+                buf: Buffer::default(), // no events held for one nobody reads
+            };
+            // One that may have arrived: its history would show it twice.
+            o.entries.retain(
+                |e| !matches!(e, Entry::Msg(m) if m.error_code.as_deref() == Some("unknown")),
+            );
+            if self.recent.len() >= RECENT_MAX {
+                self.recent.remove(0);
+            }
+            self.recent.push(o);
+        }
+    }
+
+    /// An open step failed and is tried again later. `true` = that changes what is shown.
+    pub fn open_failed(&mut self) -> bool {
+        self.open
+            .as_mut()
+            .filter(|o| !o.is_live())
+            .is_some_and(|o| set(&mut o.failed, true))
     }
 
     /// Where older pages of the open conversation start (the view's `older_from`): `None` =
@@ -1089,7 +1135,13 @@ impl Chat {
     pub fn close(&mut self) -> bool {
         let had_unsent = !self.unsent.is_empty();
         self.unsent.clear();
-        self.open.take().is_some() || had_unsent
+        let had_open = self.open.is_some();
+        // One that never came may be gone: not kept.
+        if self.open.as_ref().is_some_and(OpenConv::is_live) {
+            self.keep_recent();
+        }
+        self.open = None;
+        had_open || had_unsent
     }
 
     /// Signed out: forget everything.
@@ -1097,6 +1149,7 @@ impl Chat {
         let changed = !self.list.is_empty()
             || self.list_state != ListState::default()
             || self.open.is_some()
+            || !self.recent.is_empty()
             || !self.unsent.is_empty();
         *self = Chat::default();
         changed
@@ -1267,6 +1320,7 @@ impl Chat {
         // History the view's bounds left out is older history too.
         open.has_older = has_more || history_count(&entries) < from_history;
         open.entries = entries;
+        open.failed = false;
         open.phase = Phase::Live { as_of };
         true
     }
@@ -1456,6 +1510,11 @@ impl Chat {
         };
         let out: Vec<ViewEntry> = entries.iter().map(view_entry).collect();
         let older = self.open.as_ref().is_some_and(|o| o.has_older);
+        let state = match &self.open {
+            Some(o) if o.failed => ListState::Failed,
+            Some(o) if !o.is_live() => ListState::Loading,
+            _ => ListState::Ready,
+        };
         let from = self
             .open
             .as_ref()
@@ -1463,6 +1522,7 @@ impl Chat {
             .map(str::to_owned);
         set(&mut v.id, self.open.as_ref().map(|o| o.id.clone()))
             | set(&mut v.entries, out)
+            | set(&mut v.state, state)
             | set(&mut v.has_older, older)
             | set(&mut v.older_from, from)
     }
@@ -2534,6 +2594,92 @@ mod tests {
         // Another conversation starts empty.
         c.open("c-2");
         assert!(order(&c).is_empty());
+    }
+
+    fn state_and_rows(c: &Chat) -> (ListState, usize) {
+        let mut v = ConversationView::default();
+        c.render(&mut v);
+        (v.state, v.entries.len())
+    }
+
+    /// A conversation being read is not an empty one, and one that failed says so until it comes.
+    #[test]
+    fn the_view_says_whether_the_history_came() {
+        let mut c = Chat::default();
+        assert_eq!(state_and_rows(&c), (ListState::Ready, 0), "nothing open");
+        c.open("c-1");
+        assert_eq!(state_and_rows(&c), (ListState::Loading, 0));
+        assert!(c.open_failed());
+        assert!(!c.open_failed(), "already said");
+        c.open("c-1");
+        assert_eq!(
+            state_and_rows(&c).0,
+            ListState::Failed,
+            "a retry does not blink"
+        );
+        c.on_state("c-1", state("c-1", 1, None, &[]));
+        c.on_history("c-1", history("c-1", &[]));
+        assert_eq!(state_and_rows(&c), (ListState::Ready, 0));
+        assert!(!c.open_failed(), "a live one did not fail");
+        c.open("c-2");
+        assert_eq!(state_and_rows(&c).0, ListState::Loading);
+    }
+
+    /// Back to a conversation: what it showed is there at once, and its history replaces it.
+    #[test]
+    fn a_conversation_left_shows_at_once_when_opened_again() {
+        let mut c = opened(1, &[("user", "uno"), ("assistant", "R1")]);
+        c.open("c-2");
+        assert!(order(&c).is_empty());
+        c.open("c-1");
+        assert_eq!(order(&c), ["uno", "R1"]);
+        assert_eq!(state_and_rows(&c).0, ListState::Loading);
+        c.on_state("c-1", state("c-1", 5, None, &[]));
+        c.on_history("c-1", history("c-1", &[("user", "dos")]));
+        assert_eq!(order(&c), ["dos"]);
+        // Its older history is still known meanwhile: the app's paging goes on from there.
+        c.open.as_mut().unwrap().has_older = true;
+        c.open("c-2");
+        c.open("c-1");
+        assert!(c.open.as_ref().unwrap().has_older);
+        c.on_state("c-1", state("c-1", 6, None, &[]));
+        c.on_history("c-1", history("c-1", &[("user", "dos")]));
+        // A text that surely did not go is kept; one that may have gone is not.
+        c.send_failed("no salió", "not_sent");
+        c.send_failed("quizá", "unknown");
+        c.open("c-2");
+        c.open("c-1");
+        assert_eq!(order(&c), ["dos", "no salió"]);
+        c = opened(6, &[("user", "dos")]);
+        // «Nueva» keeps it too.
+        c.close();
+        c.open("c-1");
+        assert_eq!(order(&c), ["dos"]);
+        // Gone at the gateway (its open failed for good): not kept.
+        c.close();
+        c.open("c-1");
+        assert!(order(&c).is_empty());
+    }
+
+    #[test]
+    fn recent_conversations_are_bounded_and_forgotten_on_sign_out() {
+        let mut c = opened(1, &[("user", "x")]);
+        for i in 0..2 * RECENT_MAX {
+            let id = format!("n-{i}");
+            c.open(&id);
+            c.on_state(&id, state(&id, 1, None, &[]));
+            c.on_history(&id, history(&id, &[("user", "x")]));
+        }
+        assert_eq!(c.recent.len(), RECENT_MAX);
+        // The oldest one kept is still there when it is the one opened.
+        c.open(&format!("n-{}", RECENT_MAX - 1));
+        assert_eq!(order(&c), ["x"]);
+        assert_eq!(c.recent.len(), RECENT_MAX);
+        c.open("c-1");
+        assert!(order(&c).is_empty(), "the oldest went");
+        c.close();
+        assert!(c.clear());
+        assert_eq!(c, Chat::default());
     }
 
     /// Review M2b: a failure is shown only in the conversation it was sent to.

@@ -718,3 +718,15 @@ ws:// LAN + wss:// rustls, macOS UDS IPC with peer check, SwiftUI menu-bar app i
   the hardware key counter too (measured), so it is discounted.
 - `EstadosGithubTests` failed half the time (a Set's order): main's CI was red for it. Test only.
 - Verified / NOT verified: see features.json s10-dictation-two-taps.
+
+## 2026-12-23 · Opening a conversation no longer looks empty (IPC v18)
+- Cause: opening published the new id with no entries, and the app could not tell «loading» from
+  «empty», so it drew the greeting of a new conversation for up to 2 s.
+- `ConversationView.state`: loading | failed | ready. The core keeps the last 8 conversations left
+  (memory only, gone on sign-out) and shows them at once while it reads them again.
+- One request instead of two: `GET /conversations/{id}?messages=50` answers the state and, read
+  after its `as_of`, the history (fogar-gateway#603). An older gateway ignores it, and an answer
+  over the body cap fails: both fall back to state, then history (never in parallel: events up to
+  `as_of` are dropped).
+- «Enviar ya» waits for the history: the message may have gone already.
+- Verified / NOT verified: see features.json conversation-open-state.
