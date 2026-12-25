@@ -40,9 +40,9 @@
 
 /// fogar-gateway commit (tag `v5.22.1`) whose `docs/client-protocol.md` this mock
 /// was last checked against.
-pub const SPEC_GATEWAY_COMMIT: &str = "060c0f8d416154c3ab3eaab0b662f2747696fe17";
+pub const SPEC_GATEWAY_COMMIT: &str = "ddd01ad1fff84fc38db6dba2b0d5dd626d6e8cea";
 /// `git hash-object docs/client-protocol.md` at [`SPEC_GATEWAY_COMMIT`].
-pub const SPEC_BLOB: &str = "9ce200c1cda324a7112f890809c9cfa21dbf3965";
+pub const SPEC_BLOB: &str = "2df32d9d4869e9645db80aa64d6c4ecb539bf3fc";
 
 mod automations;
 mod dictation;
