@@ -7,6 +7,7 @@
 //! - every port has a fake in `fogar-testkit` and a contract suite every adapter must pass.
 #![forbid(unsafe_code)]
 
+pub mod app_opener;
 pub mod audio;
 pub mod clock;
 pub mod events;

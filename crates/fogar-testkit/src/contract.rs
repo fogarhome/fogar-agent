@@ -1839,6 +1839,51 @@ pub mod ipc_server {
     }
 }
 
+pub mod app_opener {
+    use fogar_ports::app_opener::{AppOpener, OpenAppError};
+    use std::time::Duration;
+
+    async fn bounded<F: std::future::Future>(f: F) -> F::Output {
+        tokio::time::timeout(Duration::from_secs(5), f)
+            .await
+            .expect("app opener clause timed out")
+    }
+
+    /// `Unavailable` exactly when unsupported. A real adapter runs this from a test binary, which
+    /// is in no app: it must be unsupported there and open nothing.
+    pub async fn answer_matches_caps<A: AppOpener>(a: &A) {
+        let caps = a.capabilities();
+        let r = bounded(a.open()).await;
+        assert_eq!(r == Err(OpenAppError::Unavailable), !caps.is_available());
+        assert_eq!(caps, a.capabilities(), "caps must not change");
+    }
+
+    /// The core drops a call on its deadline: the next call still answers.
+    pub async fn dropped_call_is_harmless<A: AppOpener>(a: &A) {
+        let _ = tokio::time::timeout(Duration::from_millis(1), a.open()).await;
+        let _ = bounded(a.open()).await;
+    }
+
+    #[macro_export]
+    macro_rules! app_opener_contract {
+        ($make:expr) => {
+            mod app_opener_contract {
+                #[allow(unused_imports)]
+                use super::*;
+                use $crate::contract::app_opener as c;
+                #[test]
+                fn answer_matches_caps() {
+                    $crate::run_async(async { c::answer_matches_caps(&$make).await })
+                }
+                #[test]
+                fn dropped_call_is_harmless() {
+                    $crate::run_async(async { c::dropped_call_is_harmless(&$make).await })
+                }
+            }
+        };
+    }
+}
+
 pub mod tailnet {
     use fogar_ports::tailnet::{
         MAX_TAILNET_PEERS, TailnetError, TailnetPeers, is_tailnet_ip, tailnet_dns_name,

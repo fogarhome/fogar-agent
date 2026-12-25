@@ -1,5 +1,6 @@
 use fogar_ports::{
     Support,
+    app_opener::{AppOpener, OpenAppError},
     power::{Applied, PowerCaps, PowerError, PowerPolicy, WorkClass},
     random::Random,
     secrets::{ExposeSecret, SecretCaps, SecretError, SecretKey, SecretStore, SecretString},
@@ -137,6 +138,52 @@ impl PowerPolicy for FakePowerPolicy {
         } else {
             Applied::NotSupported
         })
+    }
+}
+
+/// Opens no app: a fixed answer, or one that never comes (`hanging`, for the core's deadline).
+#[derive(Debug)]
+pub struct FakeAppOpener {
+    /// `None` = never answers.
+    answer: Option<Result<(), OpenAppError>>,
+    /// `open` calls. Shared: keep a clone before moving the fake into the agent.
+    pub calls: std::sync::Arc<AtomicU64>,
+}
+
+impl FakeAppOpener {
+    fn answering(answer: Option<Result<(), OpenAppError>>) -> Self {
+        Self {
+            answer,
+            calls: std::sync::Arc::default(),
+        }
+    }
+    pub fn healthy() -> Self {
+        Self::answering(Some(Ok(())))
+    }
+    pub fn failing() -> Self {
+        Self::answering(Some(Err(OpenAppError::Failed)))
+    }
+    pub fn hanging() -> Self {
+        Self::answering(None)
+    }
+    pub fn unsupported() -> Self {
+        Self::answering(Some(Err(OpenAppError::Unavailable)))
+    }
+}
+
+impl AppOpener for FakeAppOpener {
+    fn capabilities(&self) -> Support {
+        match self.answer {
+            Some(Err(OpenAppError::Unavailable)) => Support::Unsupported,
+            _ => Support::Native,
+        }
+    }
+    async fn open(&self) -> Result<(), OpenAppError> {
+        self.calls.fetch_add(1, Ordering::Relaxed);
+        match self.answer {
+            Some(a) => a,
+            None => std::future::pending().await,
+        }
     }
 }
 

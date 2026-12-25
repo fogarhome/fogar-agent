@@ -11,5 +11,5 @@ pub use audio::{
 };
 pub use clock::{TestClock, WALL_BASE_MS};
 pub use ipc::{FakeIpc, FakeIpcClient};
-pub use misc::{FakePowerPolicy, FakeTailnet, MemorySecretStore, SeededRandom};
+pub use misc::{FakeAppOpener, FakePowerPolicy, FakeTailnet, MemorySecretStore, SeededRandom};
 pub use probe::FakeSystemProbe;
