@@ -11,10 +11,13 @@ final class PanelAviso {
     /// The fade under way.
     private var paso: Task<Void, Never>?
     private var entrando = false
-    /// Where the alert opened: it stays on that screen.
+    /// Where the alert opened: it stays on that screen while there is one.
     private var zona = CGRect.zero
     static let ancho: CGFloat = 400
     private static let margen: CGFloat = 16
+    /// After an alert is in, before it takes clicks and keys.
+    private static let respiro: TimeInterval = 0.5
+    private var observando = false
 
     init(modelo: Avisos) {
         self.modelo = modelo
@@ -36,11 +39,12 @@ final class PanelAviso {
         panel.alEscape = { [unowned modelo] in modelo.descartar() }
         panel.alSoltar = { [unowned modelo] in modelo.teclado(false) }
         vista.rootView.alMedir = { [weak self] in self?.colocar($0) }
-        observar()
     }
 
     func mostrar() {
         paso?.cancel()
+        panel.desde = nil
+        observar()
         if !panel.isVisible { panel.alphaValue = 0 }
         zona = NSScreen.delPuntero?.visibleFrame ?? .zero
         colocar(vista.fittingSize)
@@ -53,6 +57,7 @@ final class PanelAviso {
             await fundir(a: 1, en: Medida.base)
             guard !Task.isCancelled else { return }
             entrando = false
+            panel.desde = ProcessInfo.processInfo.systemUptime + Self.respiro
             evaluar()
         }
     }
@@ -64,6 +69,7 @@ final class PanelAviso {
             await fundir(a: 0, en: Medida.rapido)
             guard !Task.isCancelled else { return }
             panel.orderOut(nil)
+            dejarDeObservar()
             modelo.borrado()
         }
     }
@@ -100,7 +106,12 @@ final class PanelAviso {
 
     // MARK: Can it be seen
 
+    /// Only while the panel is up: nothing of this wakes the app at rest.
     private func observar() {
+        guard !observando else { return }
+        observando = true
+        NotificationCenter.default.addObserver(self, selector: #selector(recolocar),
+                                               name: NSApplication.didChangeScreenParametersNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(evaluar),
                                                name: NSWindow.didChangeOcclusionStateNotification, object: panel)
         let ws = NSWorkspace.shared.notificationCenter
@@ -115,6 +126,21 @@ final class PanelAviso {
                             object: nil, suspensionBehavior: .deliverImmediately)
         sistema.addObserver(self, selector: #selector(encender), name: Notification.Name("com.apple.screenIsUnlocked"),
                             object: nil, suspensionBehavior: .deliverImmediately)
+    }
+
+    private func dejarDeObservar() {
+        observando = false
+        NotificationCenter.default.removeObserver(self)
+        NSWorkspace.shared.notificationCenter.removeObserver(self)
+        DistributedNotificationCenter.default().removeObserver(self)
+    }
+
+    /// A display came, went or changed: a card left off screen would hold the ones waiting.
+    @objc private func recolocar() {
+        guard let z = (panel.screen ?? NSScreen.delPuntero)?.visibleFrame else { return }
+        zona = z
+        colocar(panel.frame.size)
+        evaluar()
     }
 
     @objc private func evaluar() {
@@ -142,9 +168,17 @@ final class PanelAviso {
 
     // MARK: Its window
 
+    /// A click or a key meant for something else (the alert before, the app below) must not answer
+    /// this one: only what was pressed once it could be read counts, and never a held key.
+    static func acepta(_ momento: TimeInterval, desde: TimeInterval?, repetida: Bool = false) -> Bool {
+        desde.map { momento >= $0 } == true && !repetida
+    }
+
     /// Takes the keyboard only for «Ir al aviso», never for a click.
     private final class Panel: NSPanel {
         var conTeclado = false
+        /// From when the alert on show takes clicks and keys; `nil`: not yet.
+        var desde: TimeInterval?
         var alEscape: () -> Void = {}
         var alSoltar: () -> Void = {}
         override var canBecomeKey: Bool { conTeclado }
@@ -155,7 +189,16 @@ final class PanelAviso {
             alSoltar()
         }
 
+        /// Return may come this way before `sendEvent`. The app's own ⌘ shortcuts go on.
+        override func performKeyEquivalent(with e: NSEvent) -> Bool {
+            if !e.modifierFlags.contains(.command), e.type == .keyDown,
+               !PanelAviso.acepta(e.timestamp, desde: desde, repetida: e.isARepeat) { return true }
+            return super.performKeyEquivalent(with: e)
+        }
+
         override func sendEvent(_ e: NSEvent) {
+            if e.type == .leftMouseDown || e.type == .keyDown,
+               !PanelAviso.acepta(e.timestamp, desde: desde, repetida: e.type == .keyDown && e.isARepeat) { return }
             if e.type == .keyDown, e.keyCode == DictadoSistema.teclaEscape { alEscape() } else { super.sendEvent(e) }
         }
     }

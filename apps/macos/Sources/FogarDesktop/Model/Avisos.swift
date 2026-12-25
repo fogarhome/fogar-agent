@@ -40,6 +40,12 @@ final class Avisos {
     @ObservationIgnored private var sonado = false
     /// The alert whose voice the person asked for: that one plays on with the screen locked.
     @ObservationIgnored private var pedida: String?
+    /// That voice has started (`pedida` ends when it does, not before).
+    @ObservationIgnored private var pedidaSuena = false
+    /// The open alert was announced to the agent and its automatic voice has not played yet.
+    @ObservationIgnored private var porOir = false
+    /// The connection was lost since the last push of alerts.
+    @ObservationIgnored private var caida = false
     @ObservationIgnored private var cierre: Task<Void, Never>?
     @ObservationIgnored private let ahora: () -> Date
     @ObservationIgnored private let dormir: (Duration) async -> Void
@@ -85,18 +91,31 @@ final class Avisos {
     // MARK: The panel
 
     private func alLlegar() {
+        let viva = link.enlace == .viva
+        let suena = alertas.contains { $0.id == pedida && hablando($0) }
+        // The agent stops the voice with the connection.
+        if !viva || (pedidaSuena && !suena) { pedida = nil }
+        pedidaSuena = pedida != nil && suena
         if let a = flotante {
             if let nuevo = alertas.first(where: { $0.id == a.id }) {
                 dibujado = nuevo
-                if nuevo.voice == .playing { sonado = true } else if pedida == a.id, nuevo.voice != a.voice { pedida = nil }
+                if nuevo.voice == .playing { sonado = true; porOir = false }
                 // Only a voice that starts or ends moves the wait; any other push leaves it running.
-                if nuevo.voice != a.voice || link.enlace != .viva { recontar() }
-                callarSiNadieMira()
+                if nuevo.voice != a.voice || !viva { recontar() }
+                // Said to a connection that went away, it may never have been heard.
+                if viva, caida, visible, porOir { avisarALaVista(a.id) }
             } else {
                 cerrar() // Seen on another device, or the feature went away.
             }
         }
+        caida = !viva
+        callarSiNadieMira()
         siguiente()
+    }
+
+    private func avisarALaVista(_ id: String) {
+        // No answer: it is on screen all the same, silent, with Escuchar.
+        Task { _ = try? await link.pedir(.alertShown(WireAlertId(id: id))) }
     }
 
     /// The one due first, if none is on the panel.
@@ -105,6 +124,7 @@ final class Avisos {
         dibujado = a
         abierto = true
         sonado = a.voice == .playing
+        porOir = false
         panel?.mostrar()
     }
 
@@ -123,8 +143,8 @@ final class Avisos {
             }
             mostrados.insert(a.id)
             AccessibilityNotification.Announcement(Textos.anuncio(a, ahora: ahora())).post()
-            // No answer: it is on screen all the same, silent, with Escuchar.
-            Task { _ = try? await link.pedir(.alertShown(WireAlertId(id: a.id))) }
+            porOir = !sonado
+            avisarALaVista(a.id)
         }
         recontar()
     }
@@ -136,9 +156,9 @@ final class Avisos {
         callarSiNadieMira()
     }
 
-    /// A voice nobody asked for does not go on unseen.
+    /// A voice nobody asked for does not go on unseen: the screen is off, or its alert is not on the panel.
     private func callarSiNadieMira() {
-        guard apagada, let a = flotante, hablando(a), pedida != a.id else { return }
+        guard alertas.contains(where: { hablando($0) && $0.id != pedida && (apagada || $0.id != flotante?.id) }) else { return }
         Task { _ = try? await link.pedir(.stopListening) }
     }
 
@@ -170,21 +190,25 @@ final class Avisos {
         cierre?.cancel()
         abierto = false
         visible = false
-        leyendo = false
         conTeclado = false
         panel?.ocultar()
     }
 
     /// Esc: closed by the person, with the voice nobody asked for; then the next one.
     func descartar() {
-        if let a = flotante, hablando(a), pedida != a.id { Task { _ = try? await link.pedir(.stopListening) } }
+        // Also before it was fully in view: it does not come back.
+        if let a = flotante { mostrados.insert(a.id) }
         cerrar()
+        callarSiNadieMira()
         siguiente()
     }
 
     /// The panel has faded: the words go with it.
     func borrado() {
-        if !abierto { dibujado = nil }
+        guard !abierto else { return }
+        dibujado = nil
+        // Not in `cerrar`: VoiceOver stays where it was when another alert follows.
+        leyendo = false
     }
 
     /// How long the alert stays from now; `nil` while something holds it. Eight seconds once heard;
@@ -221,6 +245,7 @@ final class Avisos {
         // Apart: the agent waits on the gateway for it, and a take must not wait behind.
         let bien = await pedir(id) { try await self.link.pedirAparte(r, plazo: Conversacion.plazoAccion) }
         guard bien, flotante?.id == id else { return }
+        mostrados.insert(id) // The push that takes it away may still be coming.
         cerrar()
         siguiente()
     }
@@ -228,11 +253,14 @@ final class Avisos {
     /// «Escuchar»: on the subscribed connection, which owns the voice.
     func escuchar(_ id: String) async {
         pedida = id
+        pedidaSuena = false
+        porOir = false
         let bien = await pedir(id) { try await self.link.pedir(.listenAlert(WireAlertId(id: id))) }
         if !bien, pedida == id { pedida = nil }
     }
 
     func parar(_ id: String) async {
+        porOir = false
         await pedir(id) { try await self.link.pedir(.stopListening) }
     }
 

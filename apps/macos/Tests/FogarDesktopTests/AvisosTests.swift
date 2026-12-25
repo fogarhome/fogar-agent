@@ -97,6 +97,31 @@ nonisolated private func aviso(_ id: String = "a", _ texto: String? = "Llamar al
         r.vencer()
     }
 
+    /// VoiceOver stays on the card when another alert follows, and lets go when it fades.
+    @Test func elLectorRetieneTambienElSiguiente() {
+        let r = Reloj(), m = modelo(r)
+        llegan(m, [aviso(hace: 9), aviso("b")])
+        m.enVista(true)
+        m.lector(encima: true)
+        m.descartar()
+        m.enVista(true)
+        #expect(m.flotante?.id == "b" && m.plazo == nil)
+        m.cerrar()
+        m.borrado()
+        llegan(m, [aviso("c")])
+        m.enVista(true)
+        #expect(m.plazo == .seconds(8))
+        r.vencer()
+    }
+
+    /// A click or a key from before the alert could be read, or a held key, does not answer it.
+    @Test func loPulsadoAntesDeTiempoNoCuenta() {
+        #expect(!PanelAviso.acepta(10, desde: nil), "still fading in")
+        #expect(!PanelAviso.acepta(10, desde: 10.5))
+        #expect(PanelAviso.acepta(10.5, desde: 10.5))
+        #expect(!PanelAviso.acepta(11, desde: 10.5, repetida: true))
+    }
+
     /// A voice that never came out was not heard: the text still has its reading time.
     @Test func unaVozQueFallaNoAcortaLaLectura() {
         let r = Reloj(), m = modelo(r)
@@ -154,10 +179,11 @@ nonisolated private func aviso(_ id: String = "a", _ texto: String? = "Llamar al
 
 /// Over a real socket, with an agent that answers like the core.
 @Suite(.serialized) struct AvisosPorElSocket {
-    private func montar(_ registro: Registro, _ alertas: [WireAlert], _ propia: @escaping @Sendable (WireRequest) -> [WireResponse]?)
+    private func montar(_ registro: Registro, _ alertas: [WireAlert],
+                        cerrarTras: (@Sendable (WireRequest) -> Bool)? = nil, _ propia: @escaping @Sendable (WireRequest) -> [WireResponse]?)
         async throws -> (FakeAgent, Avisos, Reloj) {
         let base = agenteConversacion(registro)
-        let agent = try FakeAgent { req in
+        let agent = try FakeAgent(cerrarTras: cerrarTras) { req in
             if let r = propia(req) { registro.anotar(req); return r }
             if case .watchAlerts = req {
                 registro.anotar(req)
@@ -202,9 +228,10 @@ nonisolated private func aviso(_ id: String = "a", _ texto: String? = "Llamar al
         #expect(try await m.link.pedir(.cancelTurn) == .turnCancelSent, "the answers keep their order")
     }
 
-    @Test func alBloquearCallaLaVozQueNadiePidio() async throws {
+    /// The voice asked for goes on from the first `loading` to its end, locked or closed with Esc.
+    @Test(arguments: [false, true]) func laVozPedidaSigueYLaOtraNo(_ esc: Bool) async throws {
         let registro = Registro()
-        let (agent, m, r) = try await montar(registro, [aviso(voz: .playing)]) { req in
+        let (agent, m, r) = try await montar(registro, [aviso()]) { req in
             switch req {
             case .alertShown: [.alertDone]
             case .stopListening: [.listenStopped]
@@ -216,14 +243,59 @@ nonisolated private func aviso(_ id: String = "a", _ texto: String? = "Llamar al
         #expect(await esperar { m.abierto })
         m.enVista(true)
         await m.escuchar("a")
-        m.pantallaApagada()
+        for v in [WireListenState.loading, .playing] { llegan(m, [aviso(voz: v)]) }
+        if esc { m.descartar() } else { m.pantallaApagada() }
+        llegan(m, [aviso(voz: .playing)])
         try await Task.sleep(for: .milliseconds(200))
         #expect(registro.cuantos(.stopListening) == 0, "asked for: it plays on")
-        m.enVista(true)
+        // It ended; one nobody asked for does not play unseen.
         llegan(m, [aviso()])
-        llegan(m, [aviso(voz: .playing)])
-        m.pantallaApagada()
+        llegan(m, [aviso(voz: .loading)])
         #expect(await esperar { registro.cuantos(.stopListening) == 1 })
+    }
+
+    /// Esc before the agent said the voice was loading, and during the fade-in.
+    @Test func cerradoAntesDeTiempoNiSuenaNiVuelve() async throws {
+        let registro = Registro()
+        let (agent, m, r) = try await montar(registro, [aviso()]) { req in
+            if case .stopListening = req { [.listenStopped] } else { nil }
+        }
+        defer { m.link.stop(); r.vencer(); _ = agent }
+        #expect(await esperar { m.abierto })
+        m.descartar()
+        #expect(!m.abierto)
+        llegan(m, [aviso(voz: .loading)])
+        #expect(!m.abierto)
+        #expect(await esperar { registro.cuantos(.stopListening) == 1 })
+    }
+
+    @Test func trasReconectarSeRepiteQueEstaALaVista() async throws {
+        let registro = Registro()
+        let visto = WireRequest.alertShown(WireAlertId(id: "a"))
+        let (agent, m, r) = try await montar(registro, [aviso()], cerrarTras: { $0 == visto && registro.cuantos(visto) == 1 }) { req in
+            if case .alertShown = req { [.alertDone] } else { nil }
+        }
+        defer { m.link.stop(); r.vencer(); _ = agent }
+        #expect(await esperar { m.abierto })
+        m.enVista(true)
+        #expect(await esperar { registro.cuantos(visto) == 2 })
+        llegan(m, [aviso()])
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(registro.cuantos(visto) == 2, "once for each reconnection")
+        #expect(m.abierto)
+    }
+
+    /// Signed out: another view's push does not count as the alerts'.
+    @Test func alSalirNoQuedanLosAvisosDeLaCuenta() async throws {
+        let (agent, m, r) = try await montar(Registro(), [aviso()]) { _ in nil }
+        defer { r.vencer(); _ = agent }
+        #expect(await esperar { m.abierto })
+        m.link.olvidarCuenta()
+        m.link.recibir(.conversation(vista([])))
+        #expect(m.alertas.count == 1, "the agent empties them itself")
+        m.link.stop()
+        #expect(await esperar { !m.disponible })
+        #expect(!m.abierto)
     }
 
     @Test func escapeCallaLaVozYPasaAlSiguiente() async throws {

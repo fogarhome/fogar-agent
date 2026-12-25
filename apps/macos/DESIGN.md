@@ -178,7 +178,10 @@ Three kinds, one look each:
   Closing is not «seen»: it stays in the list.
 - **The flame dot** is «happening now» and breathes while it speaks. The three buttons weigh the
   same. A fade only, so Reduce Motion takes nothing away.
-- ⌃⌘A gives it the keyboard: Return is «Hecho», Esc closes it.
+- **It takes clicks and keys half a second after it is in**, so what was meant for the alert before
+  it, or for the app below, never answers it.
+- ⌃⌘A gives it the keyboard (Return is «Hecho», Esc closes it), only with Fogar in front: there is
+  no global shortcut. From another app, the menu bar list has the same actions.
 - **The list** (`ListaAvisos`) is the same in the menu bar panel and in the window (toolbar pill
   while there is something, or ⌘⇧A): pending alerts, timers, reminders. A gateway without
   timers: none of it shows.

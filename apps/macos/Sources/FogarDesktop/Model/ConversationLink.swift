@@ -91,6 +91,9 @@ final class ConversationLink {
     /// Forgotten on a live connection that has not pushed a view since: if it ends first, what is
     /// on show goes then.
     @ObservationIgnored private var olvidoPendiente = false
+    /// The same for what comes in its own pushes: another view's must not count as theirs.
+    @ObservationIgnored private var olvidoAlertas = false
+    @ObservationIgnored private var olvidoAutomatizaciones = false
     @ObservationIgnored private var aparteEsperan: [CheckedContinuation<Void, Never>] = []
 
     init(socketPath: String = AgentLink.defaultSocketPath, verificacion: VerificacionPar = AgentLink.verificacionPorDefecto) {
@@ -121,6 +124,8 @@ final class ConversationLink {
     func olvidarCuenta() {
         cuenta += 1
         olvidoPendiente = enlace == .viva
+        olvidoAlertas = olvidoPendiente
+        olvidoAutomatizaciones = olvidoPendiente
         if !olvidoPendiente { vaciar() }
     }
 
@@ -132,9 +137,15 @@ final class ConversationLink {
         grupos = nil
         casa = nil
         casaError = nil
+        vaciarAlertas()
+        alCambiarAlertas()
+    }
+
+    private func vaciarAlertas() {
+        olvidoAlertas = false
+        olvidoAutomatizaciones = false
         alertas = nil
         automatizaciones = nil
-        alCambiarAlertas()
     }
 
     // MARK: Subscription
@@ -220,9 +231,11 @@ final class ConversationLink {
             permisos = a
         case .alerts(let a):
             alertas = a.alerts
+            olvidoAlertas = false
             alCambiarAlertas()
         case .automations(let a):
             automatizaciones = a.automations
+            olvidoAutomatizaciones = false
         case .systemState(let s):
             guard vigilando else { break }
             if let json = s.json, let leido = EstadoSistema.leer(json) {
@@ -258,6 +271,7 @@ final class ConversationLink {
         for p in fallidos { p.k.resume(throwing: CommandError.noAnswer) }
         if enlace == .viva { enlace = .buscando }
         if olvidoPendiente { vaciar() }
+        if olvidoAlertas || olvidoAutomatizaciones { vaciarAlertas() }
         alCambiarAlertas()
         alPerder()
     }
