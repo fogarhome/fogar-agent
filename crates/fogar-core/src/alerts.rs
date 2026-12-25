@@ -9,11 +9,13 @@
 //!   timer armed long before: this Mac may have slept.
 //! - An alert's voice starts by itself at most once ([`Alerts::announce`]).
 
+use crate::conversation;
 use fogar_ports::{
     clock::Mono,
     gateway_http::{HttpReply, PathId},
     ipc::{
-        ALERTS_MAX, AUTOMATIONS_MAX, AlertKind, AlertView, AutomationView, ListenState, Weekday,
+        ALERT_TEXT_MAX_BYTES, ALERTS_MAX, AUTOMATIONS_MAX, AlertKind, AlertView, AutomationView,
+        ListenState, Weekday,
     },
 };
 use fogar_proto::automations::{
@@ -180,6 +182,12 @@ fn kind(k: AutomationKind) -> AlertKind {
     }
 }
 
+/// The person's words on one line, cleaned like a conversation title.
+fn text(t: Option<&str>) -> Option<String> {
+    let line = t?.replace(char::is_whitespace, " ");
+    Some(conversation::clean(&line, ALERT_TEXT_MAX_BYTES))
+}
+
 /// Monday first, whatever order they came in.
 fn days(d: &[wire::Weekday]) -> Vec<Weekday> {
     use wire::Weekday as W;
@@ -302,7 +310,7 @@ impl Alerts {
             let mut v = AlertView::default();
             v.id = n.id.clone();
             v.kind = kind(n.kind);
-            v.text = n.text.clone();
+            v.text = text(n.text.as_deref());
             v.due_ms = self.local(n.due_at_ms);
             v.late = n.late;
             v.ring = n.ring;
@@ -323,7 +331,7 @@ impl Alerts {
             let mut v = AutomationView::default();
             v.id = a.id.clone();
             v.kind = kind(a.kind);
-            v.text = a.text.clone();
+            v.text = text(a.text.as_deref());
             v.next_ms = self.local(a.next_at_ms);
             v.duration_s = a.duration_s;
             v.days = days(&a.days);
@@ -470,6 +478,13 @@ mod tests {
         assert!(!a.announce("n-1"));
         read(&mut a, Some(&body("18:00:00", &[])), T0, T0);
         assert!(a.announced.is_empty(), "only what is still listed");
+    }
+
+    #[test]
+    fn a_text_is_one_clean_line() {
+        let t = text(Some("saca\nla \u{202E}basura\u{7}"));
+        assert_eq!(t.as_deref(), Some("saca la basura"));
+        assert_eq!(text(None), None);
     }
 
     #[test]

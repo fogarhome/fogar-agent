@@ -1443,10 +1443,10 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
             AlertAction::Seen => (HttpCall::NoticeSeen { id: path }, None),
             AlertAction::Cancel => (HttpCall::DeleteAutomation { id: path }, None),
             AlertAction::Snooze => {
-                // The same for every try: one whose answer was lost never makes a second.
+                // The notice's id, the same for every try: a lost answer never makes a second.
                 let body = serde_json::to_vec(&Snooze {
                     in_s: SNOOZE_S,
-                    request_id: &format!("snooze-{id}"),
+                    request_id: &id,
                 });
                 (HttpCall::SnoozeNotice { id: path }, body.ok())
             }

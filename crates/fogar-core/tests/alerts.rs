@@ -550,7 +550,7 @@ async fn snoozing() {
     assert_eq!(bodies[0].body, bodies[1].body, "the same request_id");
     let body: serde_json::Value = serde_json::from_slice(&bodies[0].body).unwrap();
     assert_eq!(body["in_s"], 600);
-    assert!(body["request_id"].as_str().unwrap().contains(&id));
+    assert_eq!(body["request_id"], id.as_str());
 
     // Somebody dealt with it first.
     let id = ring(&rig.hub);
