@@ -148,6 +148,11 @@ const SNOOZE_S: u32 = 10 * 60;
 /// The app is opened for an alert only after this long with no app watching: the agent just
 /// started, or the app restarts, updates or is still opening.
 const OPEN_APP_GRACE: Duration = Duration::from_secs(10);
+/// ... and at most `OPEN_APP_MAX` times in any `OPEN_APP_WINDOW`, whatever the gateway sends: it
+/// must not be able to keep open an app the person closes. The window does not count the time the
+/// Mac sleeps, so with a sleep in it it only gets longer.
+const OPEN_APP_MAX: usize = 3;
+const OPEN_APP_WINDOW: Duration = Duration::from_secs(30 * 60);
 /// The system takes this long at most to take the request.
 const OPEN_APP_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long a `vocabulary_learned` stays in the view (the app shows it when it arrives; one that
@@ -674,6 +679,8 @@ struct State {
     unwatched: Option<Mono>,
     /// The app being opened (one at a time).
     opens: JoinSet<()>,
+    /// The last times it was, oldest first. Not in `alerts`: a sign-out does not forget them.
+    opened: [Option<Mono>; OPEN_APP_MAX],
     /// The `dictation_id` of the take whose text is waiting to be sent (the draft in the app's
     /// box, or a send that could not start) and when it stops being worth sending. In memory
     /// only; cleared when used, by a new take, a sign-out or another account. Never printed.
@@ -804,6 +811,7 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink, A: AppOpener> Engine<C, H, L, A> 
             alerts: Alerts::default(),
             unwatched: Some(self.clock.now()),
             opens: JoinSet::new(),
+            opened: [None; OPEN_APP_MAX],
             dictation_id: None,
             learned_seq: 0,
             learned_until: None,
@@ -1369,9 +1377,14 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink, A: AppOpener> Engine<C, H, L, A> 
     /// When the app is to be opened for an alert nobody could see (`None`: no need).
     fn open_app_at(&self, st: &State) -> Option<Mono> {
         let since = st.unwatched?;
-        let wanted =
-            st.alerts.wants_app() && st.opens.is_empty() && self.app.capabilities().is_available();
-        wanted.then(|| since.saturating_add(OPEN_APP_GRACE))
+        let wanted = st.alerts.wants_app()
+            && st.opens.is_empty()
+            // `unwatched` may be a step behind.
+            && *self.watching.borrow() == 0
+            && self.app.capabilities().is_available();
+        let grace = since.saturating_add(OPEN_APP_GRACE);
+        let allowed = st.opened[0].map_or(grace, |t| t.saturating_add(OPEN_APP_WINDOW));
+        wanted.then(|| grace.max(allowed))
     }
 
     /// Opens it if it is time, right after [`Engine::check_ringing`]. If it does not come, the
@@ -1384,6 +1397,8 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink, A: AppOpener> Engine<C, H, L, A> 
         st.alerts.app_asked();
         // An alert that comes while it opens gives it the same time to connect.
         st.unwatched = Some(now);
+        st.opened.rotate_left(1);
+        st.opened[OPEN_APP_MAX - 1] = Some(now);
         Stats::inc(&self.stats.app_opens);
         let (clock, app, stats) = (self.clock.clone(), self.app.clone(), self.stats.clone());
         st.opens.spawn(async move {

@@ -875,3 +875,85 @@ async fn signed_out_nothing_opens_the_app() {
     assert_eq!(opens(), 0);
     stop(rig).await;
 }
+
+/// A gateway cannot keep open an app the person closes, nor one that never connects.
+#[tokio::test(start_paused = true)]
+async fn the_app_is_opened_three_times_in_half_an_hour_at_most() {
+    // A new alert each time the person quits.
+    let (rig, opens) = closed(FakeAppOpener::healthy()).await;
+    for _ in 0..10 {
+        let id = ring(&rig.hub);
+        tokio::time::sleep(11 * SEC).await;
+        let mut app = App::open(&rig).await;
+        app.show(&id).await;
+        drop(app);
+        tokio::time::sleep(20 * SEC).await;
+    }
+    assert_eq!(opens(), 3);
+    stop(rig).await;
+
+    // The same alert, left out of the list and back.
+    let (rig, opens) = closed(FakeAppOpener::healthy()).await;
+    let id = ring(&rig.hub);
+    let row =
+        format!(r#"{{"id":"{id}","kind":"reminder","due_at":"2026-12-25T18:00:00Z","ring":true}}"#);
+    for i in 0..50 {
+        let rows = if i % 2 == 0 { row.as_str() } else { "" };
+        let body = format!(r#"{{"notices":[{rows}]}}"#);
+        rig.routes.set("GET", "/notices", 200, body);
+        assert!(rig.hub.repeat_notice(&id));
+        tokio::time::sleep(30 * SEC).await;
+    }
+    assert_eq!(opens(), 3);
+    stop(rig).await;
+
+    // An app that never connects. Later, only what still rings opens it.
+    for (reminder, later) in [(false, 3), (true, 4)] {
+        let (rig, opens) = closed(FakeAppOpener::healthy()).await;
+        for _ in 0..3 {
+            ring(&rig.hub);
+            tokio::time::sleep(20 * SEC).await;
+        }
+        assert_eq!(opens(), 3);
+        let t = rig.hub.add_automation(&Planted {
+            text: Some("cita"),
+            reminder,
+            in_s: 60,
+            ..Planted::default()
+        });
+        rig.hub.fire(&t, Duration::ZERO).unwrap();
+        tokio::time::sleep(28 * MIN).await;
+        assert_eq!(opens(), 3);
+        tokio::time::sleep(60 * MIN).await;
+        assert_eq!(opens(), later);
+        stop(rig).await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_app_that_connects_while_it_is_being_opened() {
+    let (rig, opens) = closed(FakeAppOpener::hanging()).await;
+    let id = ring(&rig.hub);
+    tokio::time::sleep(12 * SEC).await;
+    assert_eq!(opens(), 1);
+    let mut app = App::open(&rig).await;
+    assert_eq!(app.show(&id).await, Some(ListenState::Playing));
+    ring(&rig.hub);
+    app.settle(MIN).await;
+    assert_eq!(opens(), 1);
+    stop(rig).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_alert_listened_to_does_not_open_the_app_again() {
+    let (rig, opens) = closed(FakeAppOpener::healthy()).await;
+    let mut app = App::open(&rig).await;
+    let id = ring(&rig.hub);
+    app.settle(SOON).await;
+    let r = app.ask(IpcRequest::ListenAlert { id }).await;
+    assert_eq!(r, IpcResponse::ListenStarted);
+    drop(app);
+    tokio::time::sleep(MIN).await;
+    assert_eq!(opens(), 0);
+    stop(rig).await;
+}

@@ -308,8 +308,9 @@ impl Alerts {
         self.app_done.extend(ringing.map(|n| n.id.clone()));
     }
 
-    /// The person listened to it: it does not sound by itself later.
+    /// The person listened to it (so it was on screen): it does not sound by itself later.
     pub(crate) fn listened(&mut self, id: &str) {
+        self.shown(id);
         self.announced.insert(id.to_owned());
     }
 
