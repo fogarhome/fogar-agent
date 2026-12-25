@@ -2820,24 +2820,30 @@ pub mod gateway_stream {
         routes: &HttpRoutes,
     ) {
         let body = br#"{"code":"tts_unavailable"}"#.to_vec();
-        routes.set_stream(
-            "POST",
-            "/conversations/c1/messages/m9/speech",
-            503,
-            vec![StreamStep::Bytes(body.clone())],
-        );
-        let speech = HttpCall::Speech {
-            id: PathId::new("c1").expect("id"),
-            message: PathId::new("m9").expect("id"),
-        };
-        let mut s = bounded(h.open_stream(addr, &speech, &tok(), None, None))
-            .await
-            .expect("open");
-        assert_eq!(s.status, 503);
-        assert_eq!(drain(&mut s.body).await, body);
-        let req = routes.seen().pop().expect("request seen");
-        assert_eq!(req.method, "POST");
-        assert_eq!(req.last_event_id, None);
+        let id = |s| PathId::new(s).expect("id");
+        for (path, call) in [
+            (
+                "/conversations/c1/messages/m9/speech",
+                HttpCall::Speech {
+                    id: id("c1"),
+                    message: id("m9"),
+                },
+            ),
+            (
+                "/notices/no_1/speech",
+                HttpCall::NoticeSpeech { id: id("no_1") },
+            ),
+        ] {
+            routes.set_stream("POST", path, 503, vec![StreamStep::Bytes(body.clone())]);
+            let mut s = bounded(h.open_stream(addr, &call, &tok(), None, None))
+                .await
+                .expect("open");
+            assert_eq!(s.status, 503);
+            assert_eq!(drain(&mut s.body).await, body);
+            let req = routes.seen().pop().expect("request seen");
+            assert_eq!(req.method, "POST");
+            assert_eq!(req.last_event_id, None);
+        }
     }
 
     pub async fn non_stream_calls_and_bad_ids_are_refused<H: GatewayHttp>(

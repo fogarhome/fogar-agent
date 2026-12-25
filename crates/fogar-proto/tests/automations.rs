@@ -1,6 +1,6 @@
 use fogar_proto::automations::{
-    AUTOMATIONS_MAX, AutomationKind, NewAutomation, TEXT_MAX_CHARS, Weekday, decode_automations,
-    decode_notices, parse_utc_ms,
+    AUTOMATIONS_MAX, AutomationKind, NOTICES_MAX, NewAutomation, TEXT_MAX_CHARS, Weekday,
+    decode_automations, decode_notices, parse_utc_ms,
 };
 use fogar_proto::events::{Event, decode_event};
 use proptest::prelude::*;
@@ -166,4 +166,49 @@ proptest! {
         let _ = decode_automations(&b);
         let _ = decode_notices(&b);
     }
+}
+
+/// The list has no limit nor order in the contract: the one that just went off is never lost.
+#[test]
+fn the_latest_notices_are_kept() {
+    let row = |i: usize| {
+        format!(
+            r#"{{"id":"n{i}","kind":"timer","due_at":"2026-12-{:02}T{:02}:{:02}:00Z","ring":true}}"#,
+            1 + i / 1440,
+            i / 60 % 24,
+            i % 60
+        )
+    };
+    let body = format!(
+        r#"{{"notices":[{}]}}"#,
+        (0..=NOTICES_MAX).map(row).collect::<Vec<_>>().join(",")
+    );
+    let l = decode_notices(body.as_bytes()).unwrap();
+    assert_eq!(l.rows.len(), NOTICES_MAX);
+    assert_eq!(l.rows[0].id, format!("n{NOTICES_MAX}"));
+}
+
+#[test]
+fn junk_in_days_ring_until_and_conversation() {
+    let n = |extra: &str| {
+        let b = format!(
+            r#"{{"notices":[{{"id":"n","kind":"timer","due_at":"2026-12-25T18:00:00Z","ring":true{extra}}}]}}"#
+        );
+        decode_notices(b.as_bytes()).unwrap().rows.remove(0)
+    };
+    for u in ["", r#","ring_until":null"#] {
+        assert!(n(u).ring && n(u).ring_until_ms.is_none());
+    }
+    for u in ["5", "-1", "1.5", "true", "[{}]", "{}", r#""soon""#] {
+        assert!(!n(&format!(r#","ring_until":{u}"#)).ring, "{u}");
+    }
+    let long = "c".repeat(129);
+    assert_eq!(
+        n(&format!(r#","conversation":"{long}""#)).conversation,
+        None
+    );
+    let b = br#"{"automations":[{"id":"a","kind":"reminder","next_at":"2026-12-25T18:00:00Z",
+        "days":[{"":0},"mon","mon",7,"xxx","sun"]}]}"#;
+    let days = decode_automations(b).unwrap().rows.remove(0).days;
+    assert_eq!(days, [Weekday::Mon, Weekday::Sun]);
 }

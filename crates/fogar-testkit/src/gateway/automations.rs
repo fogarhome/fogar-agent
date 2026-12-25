@@ -11,6 +11,7 @@
 
 use super::http::HookReply;
 use serde_json::{Value, json};
+use std::collections::HashMap;
 
 /// Active automations per owner.
 const MAX_PER_OWNER: usize = 100;
@@ -68,6 +69,10 @@ pub(super) struct Automations {
     notices: Vec<Item>,
     /// Notices already seen: marking one again is `204` too.
     seen: Vec<String>,
+    /// Automations cancelled: cancelling one again is `204` too.
+    cancelled: Vec<String>,
+    /// What each `request_id` made; a repeated one answers it, also once it went off.
+    created: HashMap<String, Value>,
     next_id: u64,
 }
 
@@ -85,7 +90,7 @@ fn reply(status: u16, body: &Value) -> HookReply {
 }
 
 fn code(status: u16, c: &str) -> HookReply {
-    reply(status, &json!({ "detail": { "code": c } }))
+    reply(status, &json!({ "detail": c }))
 }
 
 fn no_content() -> HookReply {
@@ -95,7 +100,7 @@ fn no_content() -> HookReply {
     }
 }
 
-/// ms since 1970 as the gateway writes it (`2026-12-25T18:00:00.000Z`).
+/// ms since 1970 as the gateway writes it: whole seconds and `Z` (`2026-12-25T18:00:00Z`).
 fn iso(ms: u64) -> String {
     let (days, ms_of_day) = (ms / 86_400_000, ms % 86_400_000);
     // `civil_from_days` (H. Hinnant), for dates after 1970.
@@ -111,11 +116,10 @@ fn iso(ms: u64) -> String {
     let y = yoe + era * 400 + u64::from(m <= 2);
     let s = ms_of_day / 1000;
     format!(
-        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}.{:03}Z",
+        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z",
         s / 3600,
         s / 60 % 60,
-        s % 60,
-        ms % 1000
+        s % 60
     )
 }
 
@@ -241,9 +245,10 @@ impl Automations {
                 (r, if grew { changed() } else { Vec::new() })
             }
             Call::Cancel(id) => match self.active.iter().position(|a| a.id == id) {
+                None if self.cancelled.iter().any(|c| c == id) => (no_content(), Vec::new()),
                 None => (code(404, "automation_not_found"), Vec::new()),
                 Some(ix) => {
-                    self.active.remove(ix);
+                    self.cancelled.push(self.active.remove(ix).id);
                     (no_content(), changed())
                 }
             },
@@ -283,8 +288,9 @@ impl Automations {
             _ => return bad(),
         };
         let same = |a: &&Item| a.request_id.as_deref() == Some(request_id);
-        if let Some(a) = self.active.iter().find(same) {
-            return reply(200, &a.active_json());
+        let known = self.active.iter().find(same).map(Item::active_json);
+        if let Some(a) = known.or_else(|| self.created.get(request_id).cloned()) {
+            return reply(200, &a);
         }
         if self.active.iter().filter(|a| !a.home).count() >= MAX_PER_OWNER {
             return code(409, "automations_limit");
@@ -301,7 +307,9 @@ impl Automations {
             return bad();
         };
         a.request_id = Some(request_id.to_owned());
-        reply(201, &a.active_json())
+        let a = a.active_json();
+        self.created.insert(request_id.to_owned(), a.clone());
+        reply(201, &a)
     }
 }
 
@@ -310,9 +318,9 @@ mod tests {
     #[test]
     fn iso_dates() {
         for (ms, s) in [
-            (0, "1970-01-01T00:00:00.000Z"),
-            (1_798_221_600_000, "2026-12-25T18:00:00.000Z"),
-            (1_709_164_800_007, "2024-02-29T00:00:00.007Z"),
+            (0, "1970-01-01T00:00:00Z"),
+            (1_798_221_600_000, "2026-12-25T18:00:00Z"),
+            (1_709_164_800_000, "2024-02-29T00:00:00Z"),
         ] {
             assert_eq!(super::iso(ms), s);
             assert_eq!(fogar_proto::automations::parse_utc_ms(s), Some(ms));

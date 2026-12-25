@@ -2988,7 +2988,7 @@ fn automation_from_wire(w: WireAutomation) -> AutomationView {
     a
 }
 
-/// Encodes a list so the frame ALWAYS fits: the longest text is halved («…») until it does; the
+/// Encodes a list so the frame ALWAYS fits: the longest texts are halved («…») until it does; the
 /// last item goes only when no text is left to cut (the core puts what matters first).
 fn encode_items<T: Clone>(
     mut items: Option<Vec<T>>,
@@ -3000,14 +3000,20 @@ fn encode_items<T: Clone>(
         if body.len() <= MAX_FRAME_BYTES {
             return Ok(body);
         }
-        let list = items.iter_mut().flatten();
-        let longest = list
+        let mut texts: Vec<&mut String> = items
+            .iter_mut()
+            .flatten()
             .filter_map(|i| text(i).as_mut())
-            .max_by_key(|t| t.len())
-            .filter(|t| t.len() > CUT_MIN_BYTES);
-        if let Some(t) = longest {
-            halve(t);
-            t.push('…');
+            .filter(|t| t.len() > CUT_MIN_BYTES)
+            .collect();
+        let longest = texts.iter().map(|t| t.len()).max().unwrap_or(0);
+        // All the long ones at once: a full list is encoded a dozen times, not hundreds.
+        texts.retain(|t| t.len() > longest / 2);
+        if !texts.is_empty() {
+            for t in texts {
+                halve(t);
+                t.push('…');
+            }
         } else if items.as_mut().and_then(Vec::pop).is_none() {
             return Err(IpcError::TooLarge {
                 len: body.len(),

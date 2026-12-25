@@ -115,6 +115,7 @@ pub fn automations_rows(data: &[u8]) {
     }
     if let Some(l) = decode_notices(data) {
         assert!(l.rows.len() <= NOTICES_MAX);
+        assert!(l.rows.iter().all(|r| r.conversation.as_ref().is_none_or(|c| c.len() <= 128)));
         assert!(l.rows.iter().all(|r| !r.id.is_empty() && text_ok(&r.text)));
         let _ = format!("{l:?}");
     }

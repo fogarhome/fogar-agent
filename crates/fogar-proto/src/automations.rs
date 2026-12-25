@@ -3,7 +3,7 @@
 //!
 //! Source: the contract agreed between the gateway and its clients (vault, spec «Automatizaciones:
 //! temporizadores, recordatorios y avisos», 2026-12-25); no gateway has shipped it yet. A gateway
-//! without it answers `404` to `GET /automations`.
+//! without it answers `404` to `GET /automations`, or `200` with its panel's HTML.
 //!
 //! The texts are the person's: `Debug` shows sizes, never text. The readers are tolerant and
 //! bounded like `vocabulary`: a row we cannot use (no id, unknown kind, no date) is dropped, at
@@ -11,18 +11,27 @@
 //! [`TEXT_MAX_CHARS`]. A `ring` whose `ring_until` cannot be read does not ring.
 
 use alloc::{borrow::Cow, string::String, vec::Vec};
-use core::fmt;
-use serde::{Deserialize, Serialize};
+use core::{fmt, marker::PhantomData};
+use serde::{
+    Deserialize, Deserializer, Serialize,
+    de::{self, MapAccess, SeqAccess, Visitor},
+};
 
 use crate::{
-    server::{Redacted, lenient_bool, lenient_opt_string, lenient_u32},
+    server::{
+        FromJsonStr, Lenient, Redacted, drain_map, drain_seq, lenient_bool, lenient_opt_string,
+        lenient_other, lenient_u32,
+    },
     vocabulary::rows,
 };
 
 /// Active automations one device can see: 100 of the person and 100 of the home.
 pub const AUTOMATIONS_MAX: usize = 200;
-/// Notices kept of one `GET /notices`.
+/// Notices kept of one `GET /notices`: the latest ones. The contract gives that list no limit and
+/// no order, and the one that just went off must never be the one left out.
 pub const NOTICES_MAX: usize = 200;
+/// Notices read of one reply before keeping the latest; more than fit in a body the size allowed.
+const NOTICES_READ_MAX: usize = 4096;
 /// Longest `text`, in characters.
 pub const TEXT_MAX_CHARS: usize = 500;
 /// Longest id kept, in bytes.
@@ -152,16 +161,16 @@ struct Raw {
     next_at: Option<String>,
     #[serde(default, deserialize_with = "lenient_u32")]
     duration_s: Option<u32>,
-    #[serde(default)]
-    days: serde_json::Value,
+    #[serde(default, deserialize_with = "days")]
+    days: Vec<Weekday>,
     #[serde(default, deserialize_with = "lenient_opt_string")]
     due_at: Option<String>,
     #[serde(default, deserialize_with = "lenient_bool")]
     late: bool,
     #[serde(default, deserialize_with = "lenient_bool")]
     ring: bool,
-    #[serde(default)]
-    ring_until: serde_json::Value,
+    #[serde(default, deserialize_with = "until")]
+    ring_until: Until,
     #[serde(default, deserialize_with = "lenient_opt_string")]
     owner: Option<String>,
     #[serde(default, deserialize_with = "lenient_opt_string")]
@@ -176,17 +185,98 @@ fn text(t: Option<String>) -> Option<String> {
     })
 }
 
-fn weekday(v: &serde_json::Value) -> Option<Weekday> {
-    Some(match v.as_str()? {
-        "mon" => Weekday::Mon,
-        "tue" => Weekday::Tue,
-        "wed" => Weekday::Wed,
-        "thu" => Weekday::Thu,
-        "fri" => Weekday::Fri,
-        "sat" => Weekday::Sat,
-        "sun" => Weekday::Sun,
-        _ => return None,
-    })
+impl FromJsonStr for Weekday {
+    fn from_json_str<E: de::Error>(s: &str) -> Option<Self> {
+        Some(match s {
+            "mon" => Weekday::Mon,
+            "tue" => Weekday::Tue,
+            "wed" => Weekday::Wed,
+            "thu" => Weekday::Thu,
+            "fri" => Weekday::Fri,
+            "sat" => Weekday::Sat,
+            "sun" => Weekday::Sun,
+            _ => return None,
+        })
+    }
+}
+
+/// Each known day once; anything else is skipped without being kept.
+struct Days;
+
+impl<'de> Visitor<'de> for Days {
+    type Value = Vec<Weekday>;
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("any JSON value")
+    }
+    fn visit_seq<A: SeqAccess<'de>>(self, mut a: A) -> Result<Self::Value, A::Error> {
+        let mut out = Vec::new();
+        while let Some(d) = a.next_element_seed(Lenient::<Weekday>(PhantomData))? {
+            if let Some(d) = d.filter(|d| !out.contains(d)) {
+                out.push(d);
+            }
+        }
+        Ok(out)
+    }
+    fn visit_map<A: MapAccess<'de>>(self, a: A) -> Result<Self::Value, A::Error> {
+        drain_map(a)?;
+        Ok(Vec::new())
+    }
+    fn visit_str<E: de::Error>(self, _: &str) -> Result<Self::Value, E> {
+        Ok(Vec::new())
+    }
+    lenient_other!(Vec::new());
+}
+
+fn days<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Weekday>, D::Error> {
+    d.deserialize_any(Days)
+}
+
+/// `ring_until`: `null` (or absent) is «until seen», which an unreadable one must not become.
+#[derive(Default, Clone, Copy, PartialEq)]
+enum Until {
+    #[default]
+    Seen,
+    At(u64),
+    Unreadable,
+}
+
+struct UntilVisitor;
+
+impl<'de> Visitor<'de> for UntilVisitor {
+    type Value = Until;
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("any JSON value")
+    }
+    fn visit_str<E: de::Error>(self, s: &str) -> Result<Until, E> {
+        Ok(parse_utc_ms(s).map_or(Until::Unreadable, Until::At))
+    }
+    fn visit_unit<E: de::Error>(self) -> Result<Until, E> {
+        Ok(Until::Seen)
+    }
+    fn visit_bool<E: de::Error>(self, _: bool) -> Result<Until, E> {
+        Ok(Until::Unreadable)
+    }
+    fn visit_i64<E: de::Error>(self, _: i64) -> Result<Until, E> {
+        Ok(Until::Unreadable)
+    }
+    fn visit_u64<E: de::Error>(self, _: u64) -> Result<Until, E> {
+        Ok(Until::Unreadable)
+    }
+    fn visit_f64<E: de::Error>(self, _: f64) -> Result<Until, E> {
+        Ok(Until::Unreadable)
+    }
+    fn visit_seq<A: SeqAccess<'de>>(self, a: A) -> Result<Until, A::Error> {
+        drain_seq(a)?;
+        Ok(Until::Unreadable)
+    }
+    fn visit_map<A: MapAccess<'de>>(self, a: A) -> Result<Until, A::Error> {
+        drain_map(a)?;
+        Ok(Until::Unreadable)
+    }
+}
+
+fn until<'de, D: Deserializer<'de>>(d: D) -> Result<Until, D::Error> {
+    d.deserialize_any(UntilVisitor)
 }
 
 impl Raw {
@@ -204,29 +294,32 @@ impl Raw {
     }
     fn automation(mut self) -> Option<Automation> {
         let (id, kind) = self.id_and_kind()?;
-        let days = self.days.as_array().map_or(&[][..], |d| d);
         Some(Automation {
             id,
             kind,
             next_at_ms: parse_utc_ms(self.next_at.as_deref()?)?,
             duration_s: self.duration_s,
-            days: days.iter().take(7).filter_map(weekday).collect(),
+            days: core::mem::take(&mut self.days),
             home: self.home(),
             text: text(self.text),
         })
     }
     fn notice(mut self) -> Option<Notice> {
         let (id, kind) = self.id_and_kind()?;
-        let until = self.ring_until.as_str().and_then(parse_utc_ms);
         Some(Notice {
             id,
             kind,
             due_at_ms: parse_utc_ms(self.due_at.as_deref()?)?,
             late: self.late,
-            ring: self.ring && (self.ring_until.is_null() || until.is_some()),
-            ring_until_ms: until,
+            ring: self.ring && self.ring_until != Until::Unreadable,
+            ring_until_ms: match self.ring_until {
+                Until::At(ms) => Some(ms),
+                _ => None,
+            },
             home: self.home(),
-            conversation: self.conversation,
+            conversation: self
+                .conversation
+                .filter(|c| (1..=ID_MAX_BYTES).contains(&c.len())),
             text: text(self.text),
         })
     }
@@ -252,19 +345,22 @@ pub fn decode_automations(body: &[u8]) -> Option<Listing<Automation>> {
     })
 }
 
-/// `GET /notices`: like [`decode_automations`].
+/// `GET /notices`: like [`decode_automations`], latest first.
 pub fn decode_notices(body: &[u8]) -> Option<Listing<Notice>> {
     #[derive(Deserialize)]
     struct Body {
         #[serde(default, deserialize_with = "lenient_opt_string")]
         now: Option<String>,
-        #[serde(deserialize_with = "rows::<_, _, NOTICES_MAX>")]
+        #[serde(deserialize_with = "rows::<_, _, NOTICES_READ_MAX>")]
         notices: Vec<Raw>,
     }
     let b: Body = serde_json::from_slice(body).ok()?;
+    let mut rows: Vec<Notice> = b.notices.into_iter().filter_map(Raw::notice).collect();
+    rows.sort_by_key(|n| core::cmp::Reverse(n.due_at_ms));
+    rows.truncate(NOTICES_MAX);
     Some(Listing {
         now_ms: b.now.as_deref().and_then(parse_utc_ms),
-        rows: b.notices.into_iter().filter_map(Raw::notice).collect(),
+        rows,
     })
 }
 

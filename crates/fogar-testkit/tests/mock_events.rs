@@ -1264,9 +1264,10 @@ async fn the_vocabulary_routes_and_the_learned_event() {
     assert_eq!(call_json(&http, HttpCall::ListTerms, None).await.0, 404);
 }
 
-/// `code` of an error body.
+/// The code of an error body, in either of its forms.
 fn error_code(b: &Value) -> Option<&str> {
-    b["detail"]["code"].as_str()
+    let d = &b["detail"];
+    d.as_str().or_else(|| d["code"].as_str())
 }
 
 #[tokio::test(start_paused = true)]
@@ -1312,6 +1313,14 @@ async fn automations_go_off_and_are_seen() {
         "automations_changed"
     );
     assert!(hub.automation_ids().is_empty());
+    // Also once it went off, the same request makes nothing new; it cannot be cancelled.
+    let again = json!({"kind": "timer", "in_s": 600, "request_id": "r-1"});
+    let (st, b) = call_json(&http, HttpCall::CreateAutomation, Some(again)).await;
+    assert_eq!((st, &b["id"]), (200, &a["id"]));
+    assert!(hub.automation_ids().is_empty());
+    let gone = HttpCall::DeleteAutomation { id: id(timer) };
+    let (st, b) = call_json(&http, gone, None).await;
+    assert_eq!((st, error_code(&b)), (404, Some("automation_not_found")));
     let (st, l) = call_json(&http, HttpCall::ListNotices, None).await;
     assert_eq!((st, l["notices"][0]["ring"].as_bool()), (200, Some(true)));
     assert_eq!(l["notices"][0]["late"], false);
@@ -1358,8 +1367,7 @@ async fn automations_repeat_cancel_limit_and_an_older_gateway() {
 
     let cancel = HttpCall::DeleteAutomation { id: id(&daily) };
     assert_eq!(call_json(&http, cancel.clone(), None).await.0, 204);
-    let (st, b) = call_json(&http, cancel, None).await;
-    assert_eq!((st, error_code(&b)), (404, Some("automation_not_found")));
+    assert_eq!(call_json(&http, cancel, None).await.0, 204, "repeated");
 
     for _ in 0..100 {
         hub.add_automation(&Planted {
