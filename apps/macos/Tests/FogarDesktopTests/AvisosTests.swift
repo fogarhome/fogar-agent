@@ -97,6 +97,19 @@ nonisolated private func aviso(_ id: String = "a", _ texto: String? = "Llamar al
         r.vencer()
     }
 
+    /// The agent moves the one being heard to the front; the rows and the queue stay put.
+    @Test func elOrdenNoDependeDelAgente() {
+        let r = Reloj(), m = modelo(r)
+        let a = aviso("a", hace: 9), b = aviso("b", hace: 9), c = aviso("c")
+        for orden in [[a, b, c], [b, c, a], [c, b, a]] {
+            llegan(m, orden)
+            #expect(m.alertas.map(\.id) == ["c", "b", "a"])
+            #expect(m.flotante?.id == "a")
+            llegan(m, []) // Not seen yet: it opens again.
+        }
+        r.vencer()
+    }
+
     /// VoiceOver stays on the card when another alert follows, and lets go when it fades.
     @Test func elLectorRetieneTambienElSiguiente() {
         let r = Reloj(), m = modelo(r)
@@ -251,6 +264,38 @@ nonisolated private func aviso(_ id: String = "a", _ texto: String? = "Llamar al
         // It ended; one nobody asked for does not play unseen.
         llegan(m, [aviso()])
         llegan(m, [aviso(voz: .loading)])
+        #expect(await esperar { registro.cuantos(.stopListening) == 1 })
+    }
+
+    /// From one alert's voice to another's: the old one still «speaks» until the next push.
+    @Test(arguments: [false, true]) func cambiarDeVozNoCallaLaNueva(_ rechaza: Bool) async throws {
+        let registro = Registro()
+        func v(_ y: WireListenState?, _ x: WireListenState?) -> [WireAlert] {
+            [aviso("y", ring: false, voz: y), aviso("x", ring: false, voz: x)]
+        }
+        let mientras = v(.playing, nil)
+        let (agent, m, r) = try await montar(registro, v(nil, nil)) { req in
+            switch req {
+            case .listenAlert(let a) where a.id == "y": [.listenStarted]
+            // A push from before the change, then the answer.
+            case .listenAlert: [.alerts(WireAlerts(alerts: mientras)),
+                                rechaza ? .actionRefused(WireActionRefused(reason: .notReady)) : .listenStarted]
+            case .stopListening: [.listenStopped]
+            default: nil
+            }
+        }
+        defer { m.link.stop(); r.vencer(); _ = agent }
+        #expect(await esperar { m.alertas.count == 2 })
+        await m.escuchar("y")
+        llegan(m, mientras)
+        await m.escuchar("x")
+        m.pantallaApagada()
+        llegan(m, rechaza ? mientras : v(nil, .loading))
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(registro.cuantos(.stopListening) == 0, "the one asked for goes on, new or old")
+        // Neither was asked for any more.
+        llegan(m, v(nil, nil))
+        llegan(m, mientras)
         #expect(await esperar { registro.cuantos(.stopListening) == 1 })
     }
 

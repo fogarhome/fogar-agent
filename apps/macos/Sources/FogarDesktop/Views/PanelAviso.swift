@@ -189,8 +189,10 @@ final class PanelAviso {
             alSoltar()
         }
 
-        /// Return may come this way before `sendEvent`. The app's own ⌘ shortcuts go on.
+        /// Return may come this way before `sendEvent`. The app's own ⌘ shortcuts go on, and so does
+        /// a key for another window (AppKit offers it to all of them).
         override func performKeyEquivalent(with e: NSEvent) -> Bool {
+            guard isKeyWindow else { return false }
             if !e.modifierFlags.contains(.command), e.type == .keyDown,
                !PanelAviso.acepta(e.timestamp, desde: desde, repetida: e.isARepeat) { return true }
             return super.performKeyEquivalent(with: e)

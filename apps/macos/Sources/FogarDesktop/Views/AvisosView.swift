@@ -28,7 +28,8 @@ struct ContenidoAviso: View {
                 .frame(maxHeight: 212)
                 .fixedSize(horizontal: false, vertical: true)
                 VStack(alignment: .leading, spacing: 10) {
-                    botones(a)
+                    // A press started on one alert does not end on the next.
+                    botones(a).id(a.id)
                     if let fallo = modelo.fallos[a.id] {
                         LineaFallo(texto: fallo)
                     } else if let nota = a.voice.flatMap(Textos.vozAviso) {
@@ -42,6 +43,8 @@ struct ContenidoAviso: View {
             .background { FondoFlotante(radio: Medida.radioVidrio) }
             .accessibilityElement(children: .contain)
             .accessibilityLabel("Aviso de Fogar")
+            // The buttons are new with each alert: VoiceOver goes to the new words, and still holds it.
+            .onChange(of: a.id) { if lector != nil { lector = .mensaje } }
             .onChange(of: lector) { _, v in modelo.lector(encima: v != nil) }
             .onGeometryChange(for: CGSize.self) { $0.size } action: { alMedir($0) }
         }

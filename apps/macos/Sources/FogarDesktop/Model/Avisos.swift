@@ -42,6 +42,9 @@ final class Avisos {
     @ObservationIgnored private var pedida: String?
     /// That voice has started (`pedida` ends when it does, not before).
     @ObservationIgnored private var pedidaSuena = false
+    /// «Escuchar» was pressed and no push has come since its answer: what the last one says is
+    /// speaking may be the voice being replaced.
+    @ObservationIgnored private var cambiando = false
     /// The open alert was announced to the agent and its automatic voice has not played yet.
     @ObservationIgnored private var porOir = false
     /// The connection was lost since the last push of alerts.
@@ -66,7 +69,9 @@ final class Avisos {
 
     /// This gateway has timers; if not, nothing of this shows.
     var disponible: Bool { link.alertas != nil || link.automatizaciones != nil }
-    var alertas: [WireAlert] { link.alertas ?? [] }
+    /// Latest first, in an order of its own: the agent puts the one being heard first, and the row
+    /// just pressed must not move away from under the pointer.
+    var alertas: [WireAlert] { (link.alertas ?? []).sorted { ($0.due_ms, $0.id) > ($1.due_ms, $1.id) } }
     var temporizadores: [WireAutomation] { (link.automatizaciones ?? []).filter { $0.kind == .timer } }
     var recordatorios: [WireAutomation] { (link.automatizaciones ?? []).filter { $0.kind == .reminder } }
     var vacio: Bool { alertas.isEmpty && (link.automatizaciones ?? []).isEmpty }
@@ -92,10 +97,8 @@ final class Avisos {
 
     private func alLlegar() {
         let viva = link.enlace == .viva
-        let suena = alertas.contains { $0.id == pedida && hablando($0) }
-        // The agent stops the voice with the connection.
-        if !viva || (pedidaSuena && !suena) { pedida = nil }
-        pedidaSuena = pedida != nil && suena
+        seguirPedida()
+        if pedida.map(ocupados.contains) != true { cambiando = false }
         if let a = flotante {
             if let nuevo = alertas.first(where: { $0.id == a.id }) {
                 dibujado = nuevo
@@ -113,6 +116,13 @@ final class Avisos {
         siguiente()
     }
 
+    /// The voice asked for ends when it stops sounding, or with the connection.
+    private func seguirPedida() {
+        let suena = alertas.contains { $0.id == pedida && hablando($0) }
+        if link.enlace != .viva || (pedidaSuena && !suena) { pedida = nil }
+        pedidaSuena = pedida != nil && suena
+    }
+
     private func avisarALaVista(_ id: String) {
         // No answer: it is on screen all the same, silent, with Escuchar.
         Task { _ = try? await link.pedir(.alertShown(WireAlertId(id: id))) }
@@ -120,7 +130,7 @@ final class Avisos {
 
     /// The one due first, if none is on the panel.
     private func siguiente() {
-        guard !abierto, let a = porMostrar.min(by: { $0.due_ms < $1.due_ms }) else { return }
+        guard !abierto, let a = porMostrar.min(by: { ($0.due_ms, $0.id) < ($1.due_ms, $1.id) }) else { return }
         dibujado = a
         abierto = true
         sonado = a.voice == .playing
@@ -158,7 +168,7 @@ final class Avisos {
 
     /// A voice nobody asked for does not go on unseen: the screen is off, or its alert is not on the panel.
     private func callarSiNadieMira() {
-        guard alertas.contains(where: { hablando($0) && $0.id != pedida && (apagada || $0.id != flotante?.id) }) else { return }
+        guard !cambiando, alertas.contains(where: { hablando($0) && $0.id != pedida && (apagada || $0.id != flotante?.id) }) else { return }
         Task { _ = try? await link.pedir(.stopListening) }
     }
 
@@ -252,11 +262,18 @@ final class Avisos {
 
     /// «Escuchar»: on the subscribed connection, which owns the voice.
     func escuchar(_ id: String) async {
+        let antes = (pedida, pedidaSuena)
         pedida = id
         pedidaSuena = false
+        cambiando = true
         porOir = false
         let bien = await pedir(id) { try await self.link.pedir(.listenAlert(WireAlertId(id: id))) }
-        if !bien, pedida == id { pedida = nil }
+        guard !bien, pedida == id else { return }
+        // Refused: the one that was asked for before may still sound.
+        (pedida, pedidaSuena) = antes
+        seguirPedida()
+        cambiando = false
+        callarSiNadieMira()
     }
 
     func parar(_ id: String) async {
