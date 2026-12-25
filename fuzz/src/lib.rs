@@ -98,6 +98,28 @@ pub fn vocabulary_rows(data: &[u8]) {
     let _ = decode_rule(data);
 }
 
+/// A reply of `/automations` or `/notices` -> rows. Never panics; what is kept is bounded and
+/// `Debug` works on every row.
+pub fn automations_rows(data: &[u8]) {
+    use fogar_proto::automations::{
+        AUTOMATIONS_MAX, NOTICES_MAX, TEXT_MAX_CHARS, decode_automations, decode_notices,
+    };
+    let text_ok = |t: &Option<String>| {
+        t.as_ref()
+            .is_none_or(|t| t.chars().count() <= TEXT_MAX_CHARS)
+    };
+    if let Some(l) = decode_automations(data) {
+        assert!(l.rows.len() <= AUTOMATIONS_MAX);
+        assert!(l.rows.iter().all(|r| !r.id.is_empty() && text_ok(&r.text)));
+        let _ = format!("{l:?}");
+    }
+    if let Some(l) = decode_notices(data) {
+        assert!(l.rows.len() <= NOTICES_MAX);
+        assert!(l.rows.iter().all(|r| !r.id.is_empty() && text_ok(&r.text)));
+        let _ = format!("{l:?}");
+    }
+}
+
 /// Gateway binary frame -> TTS frame. Round-trips through the encoder when the PCM is even.
 pub fn tts_frame(data: &[u8]) {
     match parse_tts_frame(data) {

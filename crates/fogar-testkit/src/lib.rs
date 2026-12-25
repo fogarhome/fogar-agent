@@ -13,7 +13,7 @@ pub mod gateway;
 
 pub use fakes::{
     FakeIpc, FakeIpcClient, FakeMic, FakePowerPolicy, FakeSpeaker, FakeSystemProbe, FakeTailnet,
-    MemorySecretStore, SeededRandom, TestClock, silence_chunks, tone_chunks,
+    MemorySecretStore, SeededRandom, TestClock, WALL_BASE_MS, silence_chunks, tone_chunks,
 };
 pub use gateway::{
     EventsHub, FakeGatewayHttp, FakeGatewayLink, FakeStreamBody, GatewayLog, HttpRoutes, HubConfig,

@@ -10,7 +10,7 @@ use fogar_proto::events::{
     decode_event,
 };
 use fogar_proto::sse::{SseItem, SseReader};
-use fogar_testkit::gateway::APPROVALS_MAX;
+use fogar_testkit::gateway::{APPROVALS_MAX, Planted};
 use fogar_testkit::{EventsHub, FakeGatewayHttp, HttpRoutes, MockHttpServer, Scope};
 use secrecy::SecretString;
 use secrecy::zeroize::Zeroizing;
@@ -1262,4 +1262,153 @@ async fn the_vocabulary_routes_and_the_learned_event() {
     hub.restore();
     hub.set_config(|c| c.vocabulary = false);
     assert_eq!(call_json(&http, HttpCall::ListTerms, None).await.0, 404);
+}
+
+/// `code` of an error body.
+fn error_code(b: &Value) -> Option<&str> {
+    b["detail"]["code"].as_str()
+}
+
+#[tokio::test(start_paused = true)]
+async fn automations_go_off_and_are_seen() {
+    let (hub, http) = rig();
+    let mut ev = open_with(&http, false, None).await;
+    ev.events(1).await.remove(0); // ready
+    let (st, a) = call_json(
+        &http,
+        HttpCall::CreateAutomation,
+        Some(json!({"kind": "timer", "in_s": 600, "request_id": "r-1"})),
+    )
+    .await;
+    assert_eq!((st, a["duration_s"].as_u64()), (201, Some(600)));
+    assert_eq!(
+        ev.events(1).await.remove(0).1["type"],
+        "automations_changed"
+    );
+    // The same request again is the same timer.
+    let again = json!({"kind": "timer", "in_s": 600, "request_id": "r-1"});
+    let (st, b) = call_json(&http, HttpCall::CreateAutomation, Some(again)).await;
+    assert_eq!((st, &b["id"]), (200, &a["id"]));
+    for bad in [
+        json!({"kind": "timer", "in_s": 600}),
+        json!({"kind": "timer", "in_s": 0, "request_id": "r-2"}),
+        json!({"kind": "reminder", "in_s": 60, "request_id": "r-2"}),
+        json!({"kind": "timer", "in_s": 60, "request_id": "r-2", "x": 1}),
+        json!([]),
+    ] {
+        let (st, b) = call_json(&http, HttpCall::CreateAutomation, Some(bad)).await;
+        assert_eq!((st, error_code(&b)), (422, Some("invalid_automation")));
+    }
+
+    let timer = a["id"].as_str().unwrap();
+    let notice = hub.fire(timer, Duration::ZERO).unwrap();
+    let fired = ev.events(1).await.remove(0).1;
+    assert_eq!(
+        (&fired["type"], &fired["notice"]["id"]),
+        (&json!("notice"), &json!(notice))
+    );
+    assert_eq!(
+        ev.events(1).await.remove(0).1["type"],
+        "automations_changed"
+    );
+    assert!(hub.automation_ids().is_empty());
+    let (st, l) = call_json(&http, HttpCall::ListNotices, None).await;
+    assert_eq!((st, l["notices"][0]["ring"].as_bool()), (200, Some(true)));
+    assert_eq!(l["notices"][0]["late"], false);
+    // Ten minutes later it no longer rings, and it is late.
+    hub.advance_wall(Duration::from_secs(601));
+    let (_, l) = call_json(&http, HttpCall::ListNotices, None).await;
+    assert_eq!(l["notices"][0]["ring"], false);
+    assert_eq!(l["notices"][0]["late"], true);
+
+    let seen = HttpCall::NoticeSeen { id: id(&notice) };
+    assert_eq!(call_json(&http, seen.clone(), None).await.0, 204);
+    assert_eq!(
+        ev.events(1).await.remove(0).1,
+        json!({"type": "notice_seen", "id": notice})
+    );
+    assert_eq!(call_json(&http, seen, None).await.0, 204, "repeated");
+    let (st, b) = call_json(&http, HttpCall::NoticeSeen { id: id("x") }, None).await;
+    assert_eq!((st, error_code(&b)), (404, Some("notice_not_found")));
+    assert!(!hub.repeat_notice(&notice) && !hub.see_elsewhere(&notice));
+}
+
+#[tokio::test(start_paused = true)]
+async fn automations_repeat_cancel_limit_and_an_older_gateway() {
+    let (hub, http) = rig();
+    let daily = hub.add_automation(&Planted {
+        text: Some("agua"),
+        reminder: true,
+        in_s: 60,
+        days: &["mon"],
+        home: true,
+        ..Planted::default()
+    });
+    let notice = hub.fire(&daily, Duration::from_secs(120)).unwrap();
+    assert_eq!(hub.automation_ids(), [daily.as_str()], "it repeats");
+    let (_, l) = call_json(&http, HttpCall::ListNotices, None).await;
+    let n = &l["notices"][0];
+    assert_eq!((&n["late"], &n["ring"]), (&json!(true), &json!(true)));
+    assert_eq!(
+        (&n["ring_until"], &n["owner"]),
+        (&Value::Null, &json!("home"))
+    );
+    assert!(hub.repeat_notice(&notice) && hub.see_elsewhere(&notice));
+    assert!(hub.notice_ids().is_empty());
+
+    let cancel = HttpCall::DeleteAutomation { id: id(&daily) };
+    assert_eq!(call_json(&http, cancel.clone(), None).await.0, 204);
+    let (st, b) = call_json(&http, cancel, None).await;
+    assert_eq!((st, error_code(&b)), (404, Some("automation_not_found")));
+
+    for _ in 0..100 {
+        hub.add_automation(&Planted {
+            in_s: 60,
+            ..Planted::default()
+        });
+    }
+    let one = || Some(json!({"kind": "timer", "in_s": 1, "request_id": "r"}));
+    let (st, b) = call_json(&http, HttpCall::CreateAutomation, one()).await;
+    assert_eq!((st, error_code(&b)), (409, Some("automations_limit")));
+    hub.missing_scope(Scope::Write);
+    assert_eq!(
+        call_json(&http, HttpCall::CreateAutomation, one()).await.0,
+        403
+    );
+    assert_eq!(
+        call_json(&http, HttpCall::ListAutomations, None).await.0,
+        200
+    );
+    hub.restore();
+    hub.set_config(|c| c.automations = false);
+    for call in [
+        HttpCall::ListAutomations,
+        HttpCall::ListNotices,
+        HttpCall::CreateAutomation,
+    ] {
+        assert_eq!(call_json(&http, call, None).await.0, 404);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_notice_has_a_voice() {
+    let (hub, http) = rig();
+    let timer = hub.add_automation(&Planted::default());
+    let notice = hub.fire(&timer, Duration::ZERO).unwrap();
+    let speech = async |n: &str| {
+        let call = HttpCall::NoticeSpeech { id: id(n) };
+        http.open_stream(&http.addr(), &call, &token(), None, None)
+            .await
+            .unwrap()
+    };
+    let mut r = speech(&notice).await;
+    assert_eq!(r.status, 200);
+    let mut bytes = 0;
+    while let Some(c) = r.body.chunk().await.unwrap() {
+        bytes += c.len();
+    }
+    assert_eq!(bytes, 48_000, "one second of 24 kHz mono");
+    assert_eq!(speech("nope").await.status, 404);
+    hub.set_config(|c| c.tts = false);
+    assert_eq!(speech(&notice).await.status, 503);
 }

@@ -38,6 +38,14 @@ pub mod clock {
         }
     }
 
+    /// Wall time is a real date (after 2026-01-01) and moves on with a sleep.
+    pub async fn wall_time_is_a_date_that_moves<C: Clock>(c: &C) {
+        let t0 = c.unix_ms();
+        assert!(t0 > 1_767_225_600_000, "not a date: {t0}");
+        c.sleep(Duration::from_millis(30)).await;
+        assert!(c.unix_ms() >= t0 + 15, "wall time stood still");
+    }
+
     #[macro_export]
     macro_rules! clock_contract {
         ($make:expr) => {
@@ -48,6 +56,10 @@ pub mod clock {
                 #[test]
                 fn now_is_monotonic() {
                     $crate::run_async(async { c::now_is_monotonic(&$make).await })
+                }
+                #[test]
+                fn wall_time_is_a_date_that_moves() {
+                    $crate::run_async(async { c::wall_time_is_a_date_that_moves(&$make).await })
                 }
                 #[test]
                 fn sleep_waits_at_least() {
@@ -1126,11 +1138,12 @@ pub mod ipc_server {
     //! yields a client speaking the adapter's wire format through [`IpcTestClient`].
     use fogar_ports::audio::MicPermission;
     use fogar_ports::ipc::{
-        ActionRefusal, CaptureGesture, CaptureMode, CaptureThen, ConversationList,
-        ConversationSummary, ConversationView, GatewayInfo, GithubState, GroupFailure, GroupNames,
-        IpcConn, IpcRequest, IpcResponse, IpcServer, LinkPhase, ListState, LoginFailure, LoginForm,
-        MessageState, MessageView, OlderPage, Password, PeerCheck, StatusReport, TurnOutcome,
-        TurnView, UserText, ViewEntry,
+        ActionRefusal, AlertKind, AlertView, AutomationView, CaptureGesture, CaptureMode,
+        CaptureThen, ConversationList, ConversationSummary, ConversationView, GatewayInfo,
+        GithubState, GroupFailure, GroupNames, IpcConn, IpcRequest, IpcResponse, IpcServer,
+        LinkPhase, ListState, ListenState, LoginFailure, LoginForm, MessageState, MessageView,
+        OlderPage, Password, PeerCheck, StatusReport, TurnOutcome, TurnView, UserText, ViewEntry,
+        Weekday,
     };
     use std::{future::Future, time::Duration};
 
@@ -1271,6 +1284,25 @@ pub mod ipc_server {
                     IpcResponse::GithubState(Some(GithubState::Merged))
                 }
                 IpcRequest::AskGithubState { .. } => IpcResponse::GithubState(None),
+                // v20
+                IpcRequest::WatchAlerts => {
+                    for r in [
+                        IpcResponse::AlertsSubscribed,
+                        IpcResponse::Alerts(Some(alerts())),
+                        IpcResponse::Automations(Some(automations())),
+                        IpcResponse::Alerts(None),
+                    ] {
+                        conn.send(r).await.expect("push the alerts");
+                    }
+                    continue;
+                }
+                IpcRequest::AlertShown { id } if id == "a-1" => IpcResponse::AlertDone,
+                IpcRequest::ListenAlert { id } if id == "a-2" => IpcResponse::ListenStarted,
+                IpcRequest::AlertSeen { id } if id == "a-3" => IpcResponse::AlertDone,
+                IpcRequest::SnoozeAlert { id } if id == "a-4" => {
+                    IpcResponse::ActionRefused(ActionRefusal::LimitReached)
+                }
+                IpcRequest::CancelAutomation { id } if id == "a-5" => IpcResponse::AlertDone,
                 _ => IpcResponse::Refused {
                     reason: "unsupported request",
                 },
@@ -1280,6 +1312,79 @@ pub mod ipc_server {
     }
 
     const USER_TEXT: &str = "¿Qué tal? \"comillas\" \\ y salto\nde línea";
+
+    fn alerts() -> Vec<AlertView> {
+        let mut a = AlertView::default();
+        a.id = "a-1".into();
+        a.kind = AlertKind::Timer;
+        a.text = Some(USER_TEXT.into());
+        a.due_ms = 1_798_221_600_000;
+        a.ring = true;
+        a.ring_until_ms = Some(1_798_222_200_000);
+        a.voice = Some(ListenState::Playing);
+        vec![a, AlertView::default()]
+    }
+
+    fn automations() -> Vec<AutomationView> {
+        let mut a = AutomationView::default();
+        a.id = "a-5".into();
+        a.text = Some(USER_TEXT.into());
+        a.next_ms = 1_798_221_600_000;
+        a.duration_s = Some(600);
+        a.days = vec![Weekday::Mon, Weekday::Sun];
+        a.home = true;
+        vec![a]
+    }
+
+    /// IPC v20: the watch, its pushes and every request about an alert cross intact.
+    pub async fn alerts_cross_intact<S, F, Fut, K>(server: S, connect: F)
+    where
+        S: IpcServer,
+        F: FnOnce() -> Fut,
+        Fut: Future<Output = K>,
+        K: IpcTestClient,
+    {
+        let client = async {
+            let mut c = connect().await;
+            assert_eq!(
+                c.request(IpcRequest::WatchAlerts).await,
+                Some(IpcResponse::AlertsSubscribed)
+            );
+            for want in [
+                IpcResponse::Alerts(Some(alerts())),
+                IpcResponse::Automations(Some(automations())),
+                IpcResponse::Alerts(None),
+            ] {
+                assert_eq!(c.next().await, Some(want));
+            }
+            let id = |s: &str| s.to_owned();
+            for (req, want) in [
+                (
+                    IpcRequest::AlertShown { id: id("a-1") },
+                    IpcResponse::AlertDone,
+                ),
+                (
+                    IpcRequest::ListenAlert { id: id("a-2") },
+                    IpcResponse::ListenStarted,
+                ),
+                (
+                    IpcRequest::AlertSeen { id: id("a-3") },
+                    IpcResponse::AlertDone,
+                ),
+                (
+                    IpcRequest::SnoozeAlert { id: id("a-4") },
+                    IpcResponse::ActionRefused(ActionRefusal::LimitReached),
+                ),
+                (
+                    IpcRequest::CancelAutomation { id: id("a-5") },
+                    IpcResponse::AlertDone,
+                ),
+            ] {
+                assert_eq!(c.request(req).await, Some(want));
+            }
+        };
+        bounded(async { tokio::join!(serve_one(&server, 0), client) }).await;
+    }
 
     /// A view whose frame is close to `MAX_FRAME_BYTES` but fits untouched.
     fn big_view() -> ConversationView {
@@ -1702,6 +1807,13 @@ pub mod ipc_server {
                     })
                 }
                 #[test]
+                fn alerts_cross_intact() {
+                    $crate::run_async(async {
+                        let (server, connect) = $make;
+                        c::alerts_cross_intact(server, connect).await
+                    })
+                }
+                #[test]
                 fn conversation_crosses_intact() {
                     $crate::run_async(async {
                         let (server, connect) = $make;
@@ -1796,8 +1908,8 @@ pub mod gateway_http {
     use fogar_ports::{
         gateway::GatewayAddr,
         gateway_http::{
-            GatewayHttp, HttpCall, HttpError, MAX_BODY_BYTES, MAX_LIST_BODY_BYTES, PathId,
-            SYSTEM_STATE_MAX_BODY_BYTES,
+            GatewayHttp, HttpCall, HttpError, MAX_AUTOMATIONS_BODY_BYTES, MAX_BODY_BYTES,
+            MAX_LIST_BODY_BYTES, PathId, SYSTEM_STATE_MAX_BODY_BYTES,
         },
     };
     use secrecy::{SecretString, zeroize::Zeroizing};
@@ -2302,6 +2414,62 @@ pub mod gateway_http {
         assert_eq!(post.authorization.as_deref(), Some("Bearer t"));
     }
 
+    /// Timers and notices (contract of 2026-12-25): each call reaches its route with its method,
+    /// their lists take their own cap and every documented answer comes back as a reply.
+    pub async fn automation_calls_and_replies<H: GatewayHttp>(
+        h: &H,
+        addr: &GatewayAddr,
+        routes: &HttpRoutes,
+    ) {
+        let tok = SecretString::from("t");
+        let id = || PathId::new("a-1").expect("id");
+        let body = br#"{"kind":"timer","in_s":600,"request_id":"r-1"}"#;
+        for (call, method, path, status) in [
+            (HttpCall::ListAutomations, "GET", "/automations", 200),
+            (HttpCall::ListAutomations, "GET", "/automations", 404),
+            (HttpCall::CreateAutomation, "POST", "/automations", 201),
+            (HttpCall::CreateAutomation, "POST", "/automations", 409),
+            (
+                HttpCall::DeleteAutomation { id: id() },
+                "DELETE",
+                "/automations/a-1",
+                204,
+            ),
+            (HttpCall::ListNotices, "GET", "/notices", 200),
+            (
+                HttpCall::NoticeSeen { id: id() },
+                "POST",
+                "/notices/a-1/seen",
+                204,
+            ),
+        ] {
+            let answer = if status == 204 { "" } else { r#"{"now":"x"}"# };
+            routes.set(method, path, status, answer);
+            let sent = (call == HttpCall::CreateAutomation).then(|| Zeroizing::new(body.to_vec()));
+            let r = bounded(h.request(addr, &call, Some(&tok), sent))
+                .await
+                .expect("a reply");
+            assert_eq!((r.status, &r.body[..]), (status, answer.as_bytes()));
+            let seen = routes.seen().pop().expect("it reached the server");
+            assert_eq!((seen.method.as_str(), seen.path.as_str()), (method, path));
+            assert_eq!(seen.authorization.as_deref(), Some("Bearer t"));
+            if call == HttpCall::CreateAutomation {
+                assert_eq!(&seen.body[..], body);
+            }
+        }
+        for (call, path) in [
+            (HttpCall::ListAutomations, "/automations"),
+            (HttpCall::ListNotices, "/notices"),
+        ] {
+            for (extra, fits) in [(0, true), (1, false)] {
+                let size = MAX_AUTOMATIONS_BODY_BYTES + extra;
+                routes.set("GET", path, 200, vec![b' '; size]);
+                let r = bounded(h.request(addr, &call, Some(&tok), None)).await;
+                assert_eq!(r.is_ok(), fits, "{call:?} {size}");
+            }
+        }
+    }
+
     /// A query string goes out with the path (`?limit=&before=`).
     pub async fn query_reaches_the_server<H: GatewayHttp>(
         h: &H,
@@ -2426,6 +2594,13 @@ pub mod gateway_http {
                     $crate::run_async(async {
                         let (h, s) = $make;
                         c::stream_calls_are_refused_here(&h, &s.addr(), &s.routes()).await
+                    })
+                }
+                #[test]
+                fn automation_calls_and_replies() {
+                    $crate::run_async(async {
+                        let (h, s) = $make;
+                        c::automation_calls_and_replies(&h, &s.addr(), &s.routes()).await
                     })
                 }
                 #[test]

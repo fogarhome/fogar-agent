@@ -645,6 +645,12 @@ async fn serve_requests<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers>(
             | IpcRequest::RenameGroup { .. }
             | IpcRequest::DeleteGroup { .. }
             | IpcRequest::AskGithubState { .. }
+            | IpcRequest::WatchAlerts
+            | IpcRequest::AlertShown { .. }
+            | IpcRequest::ListenAlert { .. }
+            | IpcRequest::AlertSeen { .. }
+            | IpcRequest::SnoozeAlert { .. }
+            | IpcRequest::CancelAutomation { .. }
                 if c.peer_check != PeerCheck::SameSigner =>
             {
                 IpcResponse::Refused {

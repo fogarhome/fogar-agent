@@ -62,6 +62,10 @@ pub const MAX_LAST_EVENT_ID: usize = 128;
 /// (up to ~12 000 characters each), which a `MAX_BODY_BYTES` cap cut after one or two (#71).
 pub const MAX_LIST_BODY_BYTES: usize = 256 * 1024;
 
+/// Largest `GET /automations` and `GET /notices` body: 200 rows (the gateway's active limit, 100 of
+/// the person and 100 of the home) of a 500-character text, at 4 bytes each, and its other fields.
+pub const MAX_AUTOMATIONS_BODY_BYTES: usize = 512 * 1024;
+
 /// Room kept in an IPC frame for the JSON envelope around a `/system/state` text.
 const SYSTEM_STATE_ENVELOPE_BYTES: usize = 1024;
 
@@ -250,6 +254,20 @@ pub enum HttpCall {
     /// private, missing, GitHub's limit). CERTAIN (gateway `api/link_routes.py`, #517; older
     /// gateways answer 404)
     LinkPreview { link: GithubRef },
+    /// `GET /automations`: the active timers and reminders of the person and the home. LIKELY
+    /// (contract agreed 2026-12-25, not shipped yet; a gateway without it answers 404), like the
+    /// five calls below
+    ListAutomations,
+    /// `POST /automations`: `201`, or `200` for a repeated `request_id`.
+    CreateAutomation,
+    /// `DELETE /automations/{id}`: `204`.
+    DeleteAutomation { id: PathId },
+    /// `GET /notices`: the ones nobody has seen.
+    ListNotices,
+    /// `POST /notices/{id}/seen`: `204`, also when repeated.
+    NoticeSeen { id: PathId },
+    /// `POST /notices/{id}/speech` (stream): its voice, like `Speech`.
+    NoticeSpeech { id: PathId },
 }
 
 impl HttpCall {
@@ -270,12 +288,16 @@ impl HttpCall {
             | ListApprovals
             | ConversationApprovals { .. }
             | ListGroups
+            | ListAutomations
+            | ListNotices
             | LinkPreview { .. } => "GET",
             UpdateMe | RenameGroup { .. } => "PATCH",
             SetGroup { .. } => "PUT",
-            Withdraw { .. } | DeleteTerm { .. } | DeleteRule { .. } | DeleteGroup { .. } => {
-                "DELETE"
-            }
+            Withdraw { .. }
+            | DeleteTerm { .. }
+            | DeleteRule { .. }
+            | DeleteGroup { .. }
+            | DeleteAutomation { .. } => "DELETE",
             Login
             | Logout
             | CreateConversation
@@ -285,6 +307,9 @@ impl HttpCall {
             | AddTerm
             | AddRule
             | AnswerApproval { .. }
+            | CreateAutomation
+            | NoticeSeen { .. }
+            | NoticeSpeech { .. }
             | CreateGroup => "POST",
         }
     }
@@ -347,6 +372,11 @@ impl HttpCall {
                 format!("/conversations/groups/{}", name.as_str())
             }
             SetGroup { id } => format!("/conversations/{}/group", id.as_str()),
+            ListAutomations | CreateAutomation => "/automations".into(),
+            DeleteAutomation { id } => format!("/automations/{}", id.as_str()),
+            ListNotices => "/notices".into(),
+            NoticeSeen { id } => format!("/notices/{}/seen", id.as_str()),
+            NoticeSpeech { id } => format!("/notices/{}/speech", id.as_str()),
             // The parts are `[A-Za-z0-9._-]`: only the URL's own `:` and `/` need encoding.
             LinkPreview { link } => format!(
                 "/links/preview?url=https%3A%2F%2Fgithub.com%2F{}%2F{}%2F{}%2F{}",
@@ -374,13 +404,15 @@ impl HttpCall {
             | CreateGroup
             | RenameGroup { .. }
             | DeleteGroup { .. } => MAX_LIST_BODY_BYTES,
+            ListAutomations | ListNotices => MAX_AUTOMATIONS_BODY_BYTES,
             SystemState => SYSTEM_STATE_MAX_BODY_BYTES,
             _ => MAX_BODY_BYTES,
         }
     }
 
     pub fn is_stream(&self) -> bool {
-        matches!(self, HttpCall::Events { .. } | HttpCall::Speech { .. })
+        use HttpCall::*;
+        matches!(self, Events { .. } | Speech { .. } | NoticeSpeech { .. })
     }
 
     /// Needs the session credential (everything except discovery and login).
@@ -846,6 +878,42 @@ mod tests {
                 true,
                 false,
             ),
+            (
+                HttpCall::ListAutomations,
+                "GET",
+                "/automations",
+                true,
+                false,
+            ),
+            (
+                HttpCall::CreateAutomation,
+                "POST",
+                "/automations",
+                true,
+                false,
+            ),
+            (
+                HttpCall::DeleteAutomation { id: id() },
+                "DELETE",
+                "/automations/c1",
+                true,
+                false,
+            ),
+            (HttpCall::ListNotices, "GET", "/notices", true, false),
+            (
+                HttpCall::NoticeSeen { id: id() },
+                "POST",
+                "/notices/c1/seen",
+                true,
+                false,
+            ),
+            (
+                HttpCall::NoticeSpeech { id: id() },
+                "POST",
+                "/notices/c1/speech",
+                true,
+                true,
+            ),
         ];
         for (call, method, path, auth, stream) in cases {
             assert_eq!(
@@ -871,6 +939,7 @@ mod tests {
                 | HttpCall::CreateGroup
                 | HttpCall::RenameGroup { .. }
                 | HttpCall::DeleteGroup { .. } => MAX_LIST_BODY_BYTES,
+                HttpCall::ListAutomations | HttpCall::ListNotices => MAX_AUTOMATIONS_BODY_BYTES,
                 HttpCall::SystemState => SYSTEM_STATE_MAX_BODY_BYTES,
                 _ => MAX_BODY_BYTES,
             };

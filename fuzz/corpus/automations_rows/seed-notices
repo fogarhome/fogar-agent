@@ -1,0 +1,1 @@
+{"now":"2026-12-25T18:00:00Z","notices":[{"id":"n1","kind":"timer","text":"pasta","due_at":"2026-12-25T17:59:59Z","late":false,"ring":true,"ring_until":"2026-12-25T18:09:59Z","owner":"person","conversation":"c-1"}]}

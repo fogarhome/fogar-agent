@@ -14,16 +14,17 @@
 use fogar_ports::{
     audio::MicPermission,
     ipc::{
-        AUTO_SILENCE_MS, AccountInfo, ActionRefusal, ApprovalDecision, ApprovalKind,
-        ApprovalOutcome, ApprovalResolution, ApprovalRisk, ApprovalView, ApprovalsView,
-        CaptureGesture, CaptureMode, CaptureRefusal, CaptureThen, ConversationList,
-        ConversationSummary, ConversationView, Dictation, GatewayCandidate, GatewayInfo,
-        GithubState, GroupFailure, GroupNames, IncompleteReason, IpcError, IpcRequest, IpcResponse,
-        LearnedView, LinkPhase, ListState, ListenState, ListenView, LoginFailure, LoginForm,
-        MAX_FRAME_BYTES, MessageState, MessageView, Notice, OlderPage, Password, PeerCheck,
-        ProgressKind, ServiceState, StatusReport, StepIo, StepState, StepView, SystemStateError,
-        SystemStateUpdate, TextRefusal, TurnOutcome, TurnSource, TurnView, UserActivity, UserText,
-        ViewEntry, VocabularyEntry, VocabularyFailure, VocabularyKind, VocabularyList,
+        AUTO_SILENCE_MS, AccountInfo, ActionRefusal, AlertKind, AlertView, ApprovalDecision,
+        ApprovalKind, ApprovalOutcome, ApprovalResolution, ApprovalRisk, ApprovalView,
+        ApprovalsView, AutomationView, CaptureGesture, CaptureMode, CaptureRefusal, CaptureThen,
+        ConversationList, ConversationSummary, ConversationView, Dictation, GatewayCandidate,
+        GatewayInfo, GithubState, GroupFailure, GroupNames, IncompleteReason, IpcError, IpcRequest,
+        IpcResponse, LearnedView, LinkPhase, ListState, ListenState, ListenView, LoginFailure,
+        LoginForm, MAX_FRAME_BYTES, MessageState, MessageView, Notice, OlderPage, Password,
+        PeerCheck, ProgressKind, ServiceState, StatusReport, StepIo, StepState, StepView,
+        SystemStateError, SystemStateUpdate, TextRefusal, TurnOutcome, TurnSource, TurnView,
+        UserActivity, UserText, ViewEntry, VocabularyEntry, VocabularyFailure, VocabularyKind,
+        VocabularyList, Weekday,
     },
 };
 use secrecy::zeroize::{Zeroize, Zeroizing};
@@ -114,6 +115,12 @@ pub enum WireRequest {
     RenameGroup(WireRenameGroup),
     DeleteGroup(WireGroupName),
     AskGithubState(WireGithubLink),
+    WatchAlerts,
+    AlertShown(WireAlertId),
+    ListenAlert(WireAlertId),
+    AlertSeen(WireAlertId),
+    SnoozeAlert(WireAlertId),
+    CancelAutomation(WireAlertId),
 }
 
 // ---- a GitHub link's state (v17). Owner and repo are what the person reads: `Debug` hides them.
@@ -151,6 +158,112 @@ pub enum WireGithubState {
 #[serde(deny_unknown_fields)]
 pub struct WireGithubStateIs {
     pub state: Option<WireGithubState>,
+}
+
+// ---- timers, reminders and their alerts (v20). Texts are the person's: `Debug` shows sizes.
+// Times are ms since 1970 on this Mac's clock.
+
+/// The alert, or the timer or reminder, a request is about.
+#[cfg_attr(typeshare, typeshare)]
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WireAlertId {
+    pub id: String,
+}
+
+#[cfg_attr(typeshare, typeshare)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WireAlertKind {
+    Timer,
+    Reminder,
+}
+
+#[cfg_attr(typeshare, typeshare)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WireWeekday {
+    Mon,
+    Tue,
+    Wed,
+    Thu,
+    Fri,
+    Sat,
+    Sun,
+}
+
+/// Something whose time came and nobody has seen. `ring`: it rings on this Mac (bring it forward)
+/// until `ring_until_ms` (`null`: until seen); else it only waits in the list. `voice`: what its
+/// voice is doing, `null` = nothing.
+#[cfg_attr(typeshare, typeshare)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WireAlert {
+    pub id: String,
+    pub kind: WireAlertKind,
+    pub text: Option<String>,
+    #[cfg_attr(typeshare, typeshare(serialized_as = "Int"))]
+    pub due_ms: u64,
+    pub late: bool,
+    pub ring: bool,
+    #[cfg_attr(typeshare, typeshare(serialized_as = "Option<Int>"))]
+    pub ring_until_ms: Option<u64>,
+    pub home: bool,
+    pub conversation: Option<String>,
+    pub voice: Option<WireListenState>,
+}
+
+impl std::fmt::Debug for WireAlert {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let text = self.text.as_ref().map(String::len);
+        write!(
+            f,
+            "WireAlert({}, {:?}, text {text:?} B)",
+            self.id, self.kind
+        )
+    }
+}
+
+/// `alerts: null` = this gateway has no timers, or not known yet: hide the feature.
+#[cfg_attr(typeshare, typeshare)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WireAlerts {
+    pub alerts: Option<Vec<WireAlert>>,
+}
+
+/// An active timer or reminder; `days` empty = once.
+#[cfg_attr(typeshare, typeshare)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WireAutomation {
+    pub id: String,
+    pub kind: WireAlertKind,
+    pub text: Option<String>,
+    #[cfg_attr(typeshare, typeshare(serialized_as = "Int"))]
+    pub next_ms: u64,
+    pub duration_s: Option<u32>,
+    pub days: Vec<WireWeekday>,
+    pub home: bool,
+}
+
+impl std::fmt::Debug for WireAutomation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let text = self.text.as_ref().map(String::len);
+        write!(
+            f,
+            "WireAutomation({}, {:?}, text {text:?} B)",
+            self.id, self.kind
+        )
+    }
+}
+
+/// The active timers and reminders, soonest first; `null` as in `WireAlerts`.
+#[cfg_attr(typeshare, typeshare)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WireAutomations {
+    pub automations: Option<Vec<WireAutomation>>,
 }
 
 // ---- conversation groups (v15, gateway 5.18 §14). Names are people's words: `Debug` shows
@@ -878,6 +991,7 @@ pub enum WireActionRefusal {
     Busy,
     MissingScope,
     NoHistoryId,
+    LimitReached,
 }
 
 #[cfg_attr(typeshare, typeshare)]
@@ -1328,6 +1442,10 @@ pub enum WireResponse {
     GroupDone,
     GroupRefused(WireGroupRefused),
     GithubState(WireGithubStateIs),
+    AlertsSubscribed,
+    Alerts(WireAlerts),
+    Automations(WireAutomations),
+    AlertDone,
 }
 
 // ---- framing -----------------------------------------------------------------------------
@@ -1497,6 +1615,12 @@ pub fn decode_request(body: &[u8]) -> Result<IpcRequest, IpcError> {
                 pull: l.pull,
                 number: l.number,
             },
+            WireRequest::WatchAlerts => IpcRequest::WatchAlerts,
+            WireRequest::AlertShown(a) => IpcRequest::AlertShown { id: a.id },
+            WireRequest::ListenAlert(a) => IpcRequest::ListenAlert { id: a.id },
+            WireRequest::AlertSeen(a) => IpcRequest::AlertSeen { id: a.id },
+            WireRequest::SnoozeAlert(a) => IpcRequest::SnoozeAlert { id: a.id },
+            WireRequest::CancelAutomation(a) => IpcRequest::CancelAutomation { id: a.id },
             WireRequest::WatchApprovals => IpcRequest::WatchApprovals,
             WireRequest::AnswerApproval(a) => IpcRequest::AnswerApproval {
                 id: a.id,
@@ -1626,6 +1750,14 @@ pub fn encode_request(r: &IpcRequest) -> Result<Zeroizing<Vec<u8>>, IpcError> {
             pull: *pull,
             number: *number,
         }),
+        IpcRequest::WatchAlerts => WireRequest::WatchAlerts,
+        IpcRequest::AlertShown { id } => WireRequest::AlertShown(WireAlertId { id: id.clone() }),
+        IpcRequest::ListenAlert { id } => WireRequest::ListenAlert(WireAlertId { id: id.clone() }),
+        IpcRequest::AlertSeen { id } => WireRequest::AlertSeen(WireAlertId { id: id.clone() }),
+        IpcRequest::SnoozeAlert { id } => WireRequest::SnoozeAlert(WireAlertId { id: id.clone() }),
+        IpcRequest::CancelAutomation { id } => {
+            WireRequest::CancelAutomation(WireAlertId { id: id.clone() })
+        }
         IpcRequest::WatchApprovals => WireRequest::WatchApprovals,
         IpcRequest::AnswerApproval { id, approve } => {
             WireRequest::AnswerApproval(WireAnswerApproval {
@@ -1876,6 +2008,7 @@ fn action_refusal_to_wire(r: ActionRefusal) -> WireActionRefusal {
         ActionRefusal::Busy => WireActionRefusal::Busy,
         ActionRefusal::MissingScope => WireActionRefusal::MissingScope,
         ActionRefusal::NoHistoryId => WireActionRefusal::NoHistoryId,
+        ActionRefusal::LimitReached => WireActionRefusal::LimitReached,
         // NotReady and any future reason: "not now".
         _ => WireActionRefusal::NotReady,
     }
@@ -1888,6 +2021,7 @@ fn action_refusal_from_wire(r: WireActionRefusal) -> ActionRefusal {
         WireActionRefusal::Busy => ActionRefusal::Busy,
         WireActionRefusal::MissingScope => ActionRefusal::MissingScope,
         WireActionRefusal::NoHistoryId => ActionRefusal::NoHistoryId,
+        WireActionRefusal::LimitReached => ActionRefusal::LimitReached,
     }
 }
 
@@ -2237,25 +2371,33 @@ fn listen_to_wire(l: ListenView) -> WireListenView {
         conversation: l.conversation,
         turn_id: l.turn_id,
         history_id: l.history_id,
-        state: match l.state {
-            ListenState::Loading => WireListenState::Loading,
-            ListenState::Playing => WireListenState::Playing,
-            ListenState::Unavailable => WireListenState::Unavailable,
-            ListenState::NoVoice => WireListenState::NoVoice,
-            // Failed and any future state: the app offers to try again.
-            _ => WireListenState::Failed,
-        },
+        state: listen_state_to_wire(l.state),
     }
 }
 
-fn listen_from_wire(l: WireListenView) -> ListenView {
-    let state = match l.state {
+fn listen_state_to_wire(s: ListenState) -> WireListenState {
+    match s {
+        ListenState::Loading => WireListenState::Loading,
+        ListenState::Playing => WireListenState::Playing,
+        ListenState::Unavailable => WireListenState::Unavailable,
+        ListenState::NoVoice => WireListenState::NoVoice,
+        // Failed and any future state: the app offers to try again.
+        _ => WireListenState::Failed,
+    }
+}
+
+fn listen_state_from_wire(s: WireListenState) -> ListenState {
+    match s {
         WireListenState::Loading => ListenState::Loading,
         WireListenState::Playing => ListenState::Playing,
         WireListenState::Unavailable => ListenState::Unavailable,
         WireListenState::NoVoice => ListenState::NoVoice,
         WireListenState::Failed => ListenState::Failed,
-    };
+    }
+}
+
+fn listen_from_wire(l: WireListenView) -> ListenView {
+    let state = listen_state_from_wire(l.state);
     ListenView::new(l.conversation, l.turn_id, l.history_id, state)
 }
 
@@ -2760,6 +2902,121 @@ fn encode_approvals(mut v: WireApprovals) -> Result<Vec<u8>, IpcError> {
     }
 }
 
+fn alert_kind_to_wire(k: AlertKind) -> WireAlertKind {
+    match k {
+        AlertKind::Timer => WireAlertKind::Timer,
+        _ => WireAlertKind::Reminder,
+    }
+}
+
+fn alert_kind_from_wire(k: WireAlertKind) -> AlertKind {
+    match k {
+        WireAlertKind::Timer => AlertKind::Timer,
+        WireAlertKind::Reminder => AlertKind::Reminder,
+    }
+}
+
+fn alert_to_wire(a: AlertView) -> WireAlert {
+    WireAlert {
+        id: a.id,
+        kind: alert_kind_to_wire(a.kind),
+        text: a.text,
+        due_ms: a.due_ms,
+        late: a.late,
+        ring: a.ring,
+        ring_until_ms: a.ring_until_ms,
+        home: a.home,
+        conversation: a.conversation,
+        voice: a.voice.map(listen_state_to_wire),
+    }
+}
+
+fn alert_from_wire(w: WireAlert) -> AlertView {
+    let mut a = AlertView::default();
+    a.id = w.id;
+    a.kind = alert_kind_from_wire(w.kind);
+    a.text = w.text;
+    a.due_ms = w.due_ms;
+    a.late = w.late;
+    a.ring = w.ring;
+    a.ring_until_ms = w.ring_until_ms;
+    a.home = w.home;
+    a.conversation = w.conversation;
+    a.voice = w.voice.map(listen_state_from_wire);
+    a
+}
+
+fn automation_to_wire(a: AutomationView) -> WireAutomation {
+    let day = |d: Weekday| match d {
+        Weekday::Mon => WireWeekday::Mon,
+        Weekday::Tue => WireWeekday::Tue,
+        Weekday::Wed => WireWeekday::Wed,
+        Weekday::Thu => WireWeekday::Thu,
+        Weekday::Fri => WireWeekday::Fri,
+        Weekday::Sat => WireWeekday::Sat,
+        Weekday::Sun => WireWeekday::Sun,
+    };
+    WireAutomation {
+        id: a.id,
+        kind: alert_kind_to_wire(a.kind),
+        text: a.text,
+        next_ms: a.next_ms,
+        duration_s: a.duration_s,
+        days: a.days.into_iter().map(day).collect(),
+        home: a.home,
+    }
+}
+
+fn automation_from_wire(w: WireAutomation) -> AutomationView {
+    let day = |d: WireWeekday| match d {
+        WireWeekday::Mon => Weekday::Mon,
+        WireWeekday::Tue => Weekday::Tue,
+        WireWeekday::Wed => Weekday::Wed,
+        WireWeekday::Thu => Weekday::Thu,
+        WireWeekday::Fri => Weekday::Fri,
+        WireWeekday::Sat => Weekday::Sat,
+        WireWeekday::Sun => Weekday::Sun,
+    };
+    let mut a = AutomationView::default();
+    a.id = w.id;
+    a.kind = alert_kind_from_wire(w.kind);
+    a.text = w.text;
+    a.next_ms = w.next_ms;
+    a.duration_s = w.duration_s;
+    a.days = w.days.into_iter().map(day).collect();
+    a.home = w.home;
+    a
+}
+
+/// Encodes a list so the frame ALWAYS fits: the longest text is halved («…») until it does; the
+/// last item goes only when no text is left to cut (the core puts what matters first).
+fn encode_items<T: Clone>(
+    mut items: Option<Vec<T>>,
+    text: impl Fn(&mut T) -> &mut Option<String>,
+    wrap: impl Fn(Option<Vec<T>>) -> WireResponse,
+) -> Result<Vec<u8>, IpcError> {
+    loop {
+        let body = serde_json::to_vec(&wrap(items.clone())).map_err(|_| IpcError::Malformed)?;
+        if body.len() <= MAX_FRAME_BYTES {
+            return Ok(body);
+        }
+        let list = items.iter_mut().flatten();
+        let longest = list
+            .filter_map(|i| text(i).as_mut())
+            .max_by_key(|t| t.len())
+            .filter(|t| t.len() > CUT_MIN_BYTES);
+        if let Some(t) = longest {
+            halve(t);
+            t.push('…');
+        } else if items.as_mut().and_then(Vec::pop).is_none() {
+            return Err(IpcError::TooLarge {
+                len: body.len(),
+                max: MAX_FRAME_BYTES,
+            });
+        }
+    }
+}
+
 /// Server side: port response -> frame body.
 pub fn encode_response(r: IpcResponse) -> Result<Vec<u8>, IpcError> {
     let w = match r {
@@ -2884,6 +3141,22 @@ pub fn encode_response(r: IpcResponse) -> Result<Vec<u8>, IpcError> {
                 GithubState::Closed => WireGithubState::Closed,
             }),
         }),
+        IpcResponse::AlertsSubscribed => WireResponse::AlertsSubscribed,
+        IpcResponse::Alerts(v) => {
+            return encode_items(
+                v.map(|v| v.into_iter().map(alert_to_wire).collect()),
+                |a: &mut WireAlert| &mut a.text,
+                |alerts| WireResponse::Alerts(WireAlerts { alerts }),
+            );
+        }
+        IpcResponse::Automations(v) => {
+            return encode_items(
+                v.map(|v| v.into_iter().map(automation_to_wire).collect()),
+                |a: &mut WireAutomation| &mut a.text,
+                |automations| WireResponse::Automations(WireAutomations { automations }),
+            );
+        }
+        IpcResponse::AlertDone => WireResponse::AlertDone,
         IpcResponse::ApprovalsSubscribed => WireResponse::ApprovalsSubscribed,
         IpcResponse::Approvals(v) => return encode_approvals(approvals_to_wire(v)),
         IpcResponse::ApprovalAnswered(o) => WireResponse::ApprovalAnswered(WireApprovalAnswered {
@@ -3009,6 +3282,16 @@ pub fn decode_response(body: &[u8]) -> Result<IpcResponse, IpcError> {
                 WireGithubState::Merged => GithubState::Merged,
                 WireGithubState::Closed => GithubState::Closed,
             })),
+            WireResponse::AlertsSubscribed => IpcResponse::AlertsSubscribed,
+            WireResponse::Alerts(v) => IpcResponse::Alerts(
+                v.alerts
+                    .map(|v| v.into_iter().map(alert_from_wire).collect()),
+            ),
+            WireResponse::Automations(v) => IpcResponse::Automations(
+                v.automations
+                    .map(|v| v.into_iter().map(automation_from_wire).collect()),
+            ),
+            WireResponse::AlertDone => IpcResponse::AlertDone,
             WireResponse::ApprovalsSubscribed => IpcResponse::ApprovalsSubscribed,
             WireResponse::Approvals(v) => IpcResponse::Approvals(approvals_from_wire(v)),
             WireResponse::ApprovalAnswered(a) => {
@@ -3031,7 +3314,10 @@ pub fn decode_response(body: &[u8]) -> Result<IpcResponse, IpcError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use fogar_ports::ipc::{APPROVAL_SUMMARY_MAX_BYTES, APPROVAL_TITLE_MAX_BYTES, APPROVALS_MAX};
+    use fogar_ports::ipc::{
+        ALERT_TEXT_MAX_BYTES, ALERTS_MAX, APPROVAL_SUMMARY_MAX_BYTES, APPROVAL_TITLE_MAX_BYTES,
+        APPROVALS_MAX, AUTOMATIONS_MAX,
+    };
 
     fn report() -> StatusReport {
         StatusReport::new(
@@ -3354,6 +3640,103 @@ mod tests {
         l
     }
 
+    fn v20_requests() -> Vec<IpcRequest> {
+        let id = || "a-1".to_owned();
+        vec![
+            IpcRequest::WatchAlerts,
+            IpcRequest::AlertShown { id: id() },
+            IpcRequest::ListenAlert { id: id() },
+            IpcRequest::AlertSeen { id: id() },
+            IpcRequest::SnoozeAlert { id: id() },
+            IpcRequest::CancelAutomation { id: id() },
+        ]
+    }
+
+    fn alert() -> AlertView {
+        let mut a = AlertView::default();
+        a.id = "a-1".into();
+        a.kind = AlertKind::Timer;
+        a.text = Some("la \"pasta\"".into());
+        a.due_ms = 1_798_221_600_000;
+        a.late = true;
+        a.ring = true;
+        a.ring_until_ms = Some(1_798_222_200_000);
+        a.conversation = Some("0b9d".into());
+        a.voice = Some(ListenState::Playing);
+        a
+    }
+
+    fn automation() -> AutomationView {
+        let mut a = AutomationView::default();
+        a.id = "a-2".into();
+        a.text = Some("Sacar la basura".into());
+        a.next_ms = 1_798_221_600_000;
+        a.days = vec![
+            Weekday::Mon,
+            Weekday::Tue,
+            Weekday::Wed,
+            Weekday::Thu,
+            Weekday::Fri,
+            Weekday::Sat,
+            Weekday::Sun,
+        ];
+        a.home = true;
+        a
+    }
+
+    fn v20_responses() -> Vec<IpcResponse> {
+        let mut timer = AutomationView::default();
+        timer.id = "a-3".into();
+        timer.kind = AlertKind::Timer;
+        timer.duration_s = Some(600);
+        vec![
+            IpcResponse::AlertsSubscribed,
+            IpcResponse::Alerts(None),
+            IpcResponse::Alerts(Some(vec![alert(), AlertView::default()])),
+            IpcResponse::Automations(None),
+            IpcResponse::Automations(Some(vec![timer, automation()])),
+            IpcResponse::AlertDone,
+            IpcResponse::ActionRefused(ActionRefusal::LimitReached),
+        ]
+    }
+
+    /// v20: the most a view holds, in the texts that weigh most on the wire: one frame, nothing
+    /// lost but the end of the longest texts.
+    #[test]
+    fn alerts_and_automations_always_fit_a_frame() {
+        let nasty = "\u{1F600}\"\u{1}".repeat(ALERT_TEXT_MAX_BYTES / 6);
+        let id = |i: usize| format!("{i:0>36}");
+        let alerts: Vec<AlertView> = (0..ALERTS_MAX)
+            .map(|i| {
+                let mut a = alert();
+                (a.id, a.text) = (id(i), Some(nasty.clone()));
+                a.conversation = Some(id(i));
+                a
+            })
+            .collect();
+        let body = encode_response(IpcResponse::Alerts(Some(alerts))).unwrap();
+        assert!(body.len() <= MAX_FRAME_BYTES, "{} B", body.len());
+        let IpcResponse::Alerts(Some(back)) = decode_response(&body).unwrap() else {
+            panic!()
+        };
+        assert_eq!(back.len(), ALERTS_MAX);
+        assert!(back[0].text.as_ref().unwrap().ends_with('…'));
+
+        let all: Vec<AutomationView> = (0..AUTOMATIONS_MAX)
+            .map(|i| {
+                let mut a = automation();
+                (a.id, a.text) = (id(i), Some(nasty.clone()));
+                a
+            })
+            .collect();
+        let body = encode_response(IpcResponse::Automations(Some(all))).unwrap();
+        assert!(body.len() <= MAX_FRAME_BYTES, "{} B", body.len());
+        let IpcResponse::Automations(Some(back)) = decode_response(&body).unwrap() else {
+            panic!()
+        };
+        assert_eq!(back.len(), AUTOMATIONS_MAX, "every one can be cancelled");
+    }
+
     fn v15_requests() -> Vec<IpcRequest> {
         vec![
             IpcRequest::CreateGroup {
@@ -3527,6 +3910,7 @@ mod tests {
         .chain(v11_requests())
         .chain(v12_requests())
         .chain(v15_requests())
+        .chain(v20_requests())
         {
             assert_eq!(decode_request(&encode_request(&r).unwrap()).unwrap(), r);
         }
@@ -3539,6 +3923,20 @@ mod tests {
             br#"{"type":"answer_approval","data":{"id":"a","approve":"yes"}}"#,
             br#"{"type":"answer_approval","data":{"id":"a","approve":true,"risk":"normal"}}"#,
             br#"{"type":"answer_approval","data":{"id":"a","decision":"approve"}}"#,
+        ] {
+            assert!(
+                decode_request(bad).is_err(),
+                "{}",
+                String::from_utf8_lossy(bad)
+            );
+        }
+        // v20: closed too.
+        for bad in [
+            &br#"{"type":"watch_alerts","data":{}}"#[..],
+            br#"{"type":"alert_shown"}"#,
+            br#"{"type":"alert_seen","data":{}}"#,
+            br#"{"type":"snooze_alert","data":{"id":"a","minutes":600}}"#,
+            br#"{"type":"cancel_automation","data":{"id":7}}"#,
         ] {
             assert!(
                 decode_request(bad).is_err(),
@@ -3712,6 +4110,7 @@ mod tests {
         .into_iter()
         .chain(v10_responses())
         .chain(v15_responses())
+        .chain(v20_responses())
         .chain(
             [
                 ApprovalOutcome::Done,
@@ -4618,6 +5017,37 @@ mod tests {
                 std::str::from_utf8(&encode_request(req).unwrap()).unwrap(),
                 json
             );
+        }
+        // v20: timers, reminders and their alerts.
+        for (req, json) in v20_requests().iter().zip([
+            r#"{"type":"watch_alerts"}"#,
+            r#"{"type":"alert_shown","data":{"id":"a-1"}}"#,
+            r#"{"type":"listen_alert","data":{"id":"a-1"}}"#,
+            r#"{"type":"alert_seen","data":{"id":"a-1"}}"#,
+            r#"{"type":"snooze_alert","data":{"id":"a-1"}}"#,
+            r#"{"type":"cancel_automation","data":{"id":"a-1"}}"#,
+        ]) {
+            assert_eq!(
+                std::str::from_utf8(&encode_request(req).unwrap()).unwrap(),
+                json
+            );
+        }
+        for (resp, json) in v20_responses().into_iter().zip([
+            r#"{"type":"alerts_subscribed"}"#,
+            r#"{"type":"alerts","data":{"alerts":null}}"#,
+            r#"{"type":"alerts","data":{"alerts":[{"id":"a-1","kind":"timer","text":"la \"pasta\"","due_ms":1798221600000,"late":true,"ring":true,"ring_until_ms":1798222200000,"home":false,"conversation":"0b9d","voice":"playing"},{"id":"","kind":"reminder","text":null,"due_ms":0,"late":false,"ring":false,"ring_until_ms":null,"home":false,"conversation":null,"voice":null}]}}"#,
+            r#"{"type":"automations","data":{"automations":null}}"#,
+            r#"{"type":"automations","data":{"automations":[{"id":"a-3","kind":"timer","text":null,"next_ms":0,"duration_s":600,"days":[],"home":false},{"id":"a-2","kind":"reminder","text":"Sacar la basura","next_ms":1798221600000,"duration_s":null,"days":["mon","tue","wed","thu","fri","sat","sun"],"home":true}]}}"#,
+            r#"{"type":"alert_done"}"#,
+            r#"{"type":"action_refused","data":{"reason":"limit_reached"}}"#,
+        ]) {
+            let debug = format!("{resp:?}");
+            assert!(!debug.contains("pasta") && !debug.contains("basura"));
+            let body = encode_response(resp).unwrap();
+            let wire: WireResponse = serde_json::from_slice(&body).unwrap();
+            let debug = format!("{wire:?}");
+            assert!(!debug.contains("pasta") && !debug.contains("basura"));
+            assert_eq!(String::from_utf8(body).unwrap(), json);
         }
         // v15: the conversation groups.
         for (req, json) in v15_requests().iter().zip([
