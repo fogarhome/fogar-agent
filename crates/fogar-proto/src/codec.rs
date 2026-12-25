@@ -91,6 +91,7 @@ pub fn decode_server(text: &str) -> Result<ServerMsg, DecodeError> {
         "error" => ServerMsg::Error(body(text)?),
         "pipeline_event" => ServerMsg::PipelineEvent(body(text)?),
         "turn_progress" => ServerMsg::TurnProgress(body(text)?),
+        "dictation_incomplete" => ServerMsg::DictationIncomplete(body(text)?),
         _ => ServerMsg::Unknown,
     })
 }

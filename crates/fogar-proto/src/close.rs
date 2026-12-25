@@ -38,9 +38,11 @@ pub enum CloseAction {
 pub const CLOSE_ABNORMAL: u16 = 1006;
 /// Normal closure; what the agent sends on shutdown.
 pub const CLOSE_NORMAL: u16 = 1000;
+/// The gateway failed inside; on `/speech/dictation`, the STT did mid-take. CERTAIN.
+pub const CLOSE_INTERNAL_ERROR: u16 = 1011;
 /// `/speech/dictation` only (client-protocol §16): the STT is `off`, a half-said sentence got no
-/// final after `end`, or the same device opened another dictation. Range rule: retry with a wait.
-/// CERTAIN (gateway 5.0.0).
+/// final after `end`, the same device opened another dictation, or text was lost or cut. Never
+/// reopened on its own: the person decides. CERTAIN (gateway 5.22).
 pub const CLOSE_SPEECH_UNAVAILABLE: u16 = 4901;
 
 pub fn classify_close(code: u16, reason: &str) -> CloseAction {
@@ -69,7 +71,7 @@ pub fn classify_close(code: u16, reason: &str) -> CloseAction {
         }
         1009 => CloseAction::FixClient,
         1000 => CloseAction::IdleOrNormal,
-        1011 | 1013 | 1006 => CloseAction::RetryBackoff,
+        CLOSE_INTERNAL_ERROR | 1013 | 1006 => CloseAction::RetryBackoff,
         1012 => CloseAction::ServerRestart,
         _ => CloseAction::Unknown,
     }

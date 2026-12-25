@@ -164,6 +164,10 @@ fn one_mib_frames_cost_at_most_3x_their_size() {
             frame_with_array("turn_progress", r#""turn_id":"t-1","#, "phase", "[],", ""),
         ),
         (
+            "dictation_incomplete reason [[],..]",
+            frame_with_array("dictation_incomplete", "", "reason", "[],", ""),
+        ),
+        (
             "unknown type",
             frame_with_array("from_the_future", "", "payload", r#"{"a":[1,{}]},"#, ""),
         ),
@@ -191,6 +195,7 @@ fn one_mib_frames_cost_at_most_3x_their_size() {
             ServerMsg::Error(_) => ty == "error",
             ServerMsg::PipelineEvent(_) => ty == "pipeline_event",
             ServerMsg::TurnProgress(_) => ty == "turn_progress",
+            ServerMsg::DictationIncomplete(_) => ty == "dictation_incomplete",
             ServerMsg::Unknown => ty == "from_the_future",
         };
         assert!(ok, "{what}: decoded as {msg:?}");
