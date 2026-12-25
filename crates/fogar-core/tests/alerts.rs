@@ -353,6 +353,42 @@ async fn seen_anywhere_it_goes_and_its_voice_stops() {
     stop(rig).await;
 }
 
+/// A repeating reminder goes off again with the last one still unseen: the gateway sends that one's
+/// `notice_seen` and then the new `notice`. Only the new one stays, and it has its own voice.
+#[tokio::test(start_paused = true)]
+async fn a_repeated_reminder_replaces_its_unseen_one() {
+    let (rig, mut app) = rig().await;
+    let t = rig.hub.add_automation(&Planted {
+        text: Some("agua"),
+        reminder: true,
+        days: &["mon"],
+        ..Planted::default()
+    });
+    let old = rig.hub.fire(&t, Duration::ZERO).unwrap();
+    app.settle(SOON).await;
+    assert_eq!(app.show(&old).await, Some(ListenState::Playing));
+    assert!(rig.hub.see_elsewhere(&old));
+    let new = rig.hub.fire(&t, Duration::ZERO).unwrap();
+    app.settle(SOON).await;
+    let ids: Vec<_> = app.alerts.iter().flatten().map(|a| &a.id).collect();
+    assert_eq!(ids, [&new]);
+    assert_eq!(app.voice(&new), None, "not on screen yet");
+    let heard = rig.speaker.played_samples().len();
+    app.settle(SOON).await;
+    assert_eq!(
+        rig.speaker.played_samples().len(),
+        heard,
+        "the old voice stopped"
+    );
+    assert_eq!(app.show(&new).await, Some(ListenState::Playing));
+    // One this Mac never had changes nothing.
+    let other = rig.hub.fire(&t, Duration::ZERO).unwrap();
+    assert!(rig.hub.see_elsewhere(&other));
+    app.settle(SOON).await;
+    assert!(app.alert(&other).is_none() && app.alert(&new).is_some());
+    stop(rig).await;
+}
+
 /// Seen while a read that still has it is on its way: it never comes back.
 #[tokio::test(start_paused = true)]
 async fn seen_during_a_read_it_does_not_come_back() {
