@@ -307,10 +307,11 @@ struct PildoraAvisos: View {
     }
 }
 
-/// Opens the conversation of a clicked alert: only a view of a scene can open the window, and the
-/// floating panel is not in one. On the menu bar's label, which lives as long as the app, and on the
+/// Opens the window for the Dock, and the conversation of a clicked alert: only a view of a scene
+/// can, and neither the app's delegate nor the floating panel is in one. On the menu bar's label, which lives as long as the app, and on the
 /// window for when that item is hidden. The first of the two takes it.
-struct AbreDesdeAviso: ViewModifier {
+struct AbreVentana: ViewModifier {
+    let delegado: DelegadoApp
     let avisos: Avisos
     let conversacion: Conversacion
     let nav: Navegacion
@@ -325,6 +326,12 @@ struct AbreDesdeAviso: ViewModifier {
             openWindow(id: "main")
             NSApp.activate()
             conversacion.abrirAhora(id)
+        }
+        .onChange(of: delegado.porAbrir) {
+            guard delegado.porAbrir else { return }
+            delegado.porAbrir = false
+            NSApp.windows.first { $0.isMiniaturized }?.deminiaturize(nil)
+            openWindow(id: "main")
         }
     }
 }

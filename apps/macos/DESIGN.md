@@ -180,6 +180,9 @@ Three kinds, one look each:
   same. A fade only, so Reduce Motion takes nothing away.
 - **It takes clicks and keys half a second after it is in**, so what was meant for the alert before
   it, or for the app below, never answers it.
+- **With the app closed**, the agent opens it in the background for an alert that rings, once: only
+  the alert shows, without the window, the Dock icon or the focus. It then lives in the menu bar as
+  usual, and the window opens as always.
 - ⌃⌘A gives it the keyboard (Return is «Hecho», Esc closes it), only with Fogar in front: there is
   no global shortcut. From another app, the menu bar list has the same actions.
 - **The list** (`ListaAvisos`) is the same in the menu bar panel and in the window (toolbar pill
