@@ -39,7 +39,7 @@ struct RootView: View {
                 if !bandeja.pendientes.isEmpty || bandeja.mostrar {
                     ToolbarItem(placement: .primaryAction) { PildoraPermisos() }
                 }
-                if avisos.disponible, !avisos.alertas.isEmpty || avisos.mostrar {
+                if avisos.disponible, !avisos.vacio || avisos.mostrar {
                     ToolbarItem(placement: .primaryAction) { PildoraAvisos() }
                 }
             }

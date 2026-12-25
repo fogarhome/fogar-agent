@@ -6,20 +6,27 @@ import SwiftUI
 struct ContenidoAviso: View {
     let modelo: Avisos
     var alMedir: (CGSize) -> Void = { _ in }
-    @AccessibilityFocusState private var lector: Bool
+    /// Where VoiceOver is, while it is on the alert.
+    @AccessibilityFocusState private var lector: Parte?
+
+    private enum Parte { case mensaje, hecho, posponer, voz }
 
     var body: some View {
         // Nothing is drawn at rest: the hidden panel must cost nothing.
         if let a = modelo.dibujado {
             VStack(alignment: .leading, spacing: 14) {
-                if let c = a.conversation {
-                    Button { modelo.porAbrir = c } label: { mensaje(a, abre: true) }
-                        .buttonStyle(.plain)
-                        .help("Abrir la conversación")
-                        .accessibilityHint("Abre la conversación")
-                } else {
-                    mensaje(a, abre: false)
+                // The longest one (500 characters) scrolls instead of filling the screen. The button goes
+                // inside the scroll, never around it, or the scroll would take the click.
+                ViewThatFits(in: .vertical) {
+                    abrible(a) { VStack(alignment: .leading, spacing: 6) { cabecera(a); texto(a) } }
+                    VStack(alignment: .leading, spacing: 6) {
+                        abrible(a) { cabecera(a) }
+                        ScrollView { abrible(a) { texto(a) } }
+                    }
                 }
+                // Eight lines and a half: the cut one says there is more.
+                .frame(maxHeight: 212)
+                .fixedSize(horizontal: false, vertical: true)
                 VStack(alignment: .leading, spacing: 10) {
                     botones(a)
                     if let fallo = modelo.fallos[a.id] {
@@ -35,42 +42,50 @@ struct ContenidoAviso: View {
             .background { FondoFlotante(radio: Medida.radioVidrio) }
             .accessibilityElement(children: .contain)
             .accessibilityLabel("Aviso de Fogar")
-            .accessibilityFocused($lector)
-            .onChange(of: lector) { _, v in modelo.lector(encima: v) }
+            .onChange(of: lector) { _, v in modelo.lector(encima: v != nil) }
             .onGeometryChange(for: CGSize.self) { $0.size } action: { alMedir($0) }
         }
     }
 
-    private func mensaje(_ a: WireAlert, abre: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 8) {
-                // The flame is «happening now»; it breathes while the voice does.
-                Group {
-                    if modelo.hablando(a) { Brasa(tam: 7) } else { Circle().fill(Color.llama) }
-                }
-                .frame(width: 7, height: 7)
-                .accessibilityHidden(true)
-                Text(Textos.cabecera(a, ahora: Date())).lineLimit(2).fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 8)
-                if modelo.enCola > 0 { Text(Textos.masEsperan(modelo.enCola)).fixedSize() }
-                if abre { Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold)).accessibilityHidden(true) }
-            }
-            .meta()
-            // The longest one (500 characters) scrolls instead of filling the screen.
-            ScrollView {
-                Text(Textos.texto(a))
-                    .font(Tipo.texto(16, peso: 550)).foregroundStyle(Color.hueso)
-                    .lineSpacing(3)
-                    .multilineTextAlignment(.leading)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .scrollBounceBehavior(.basedOnSize)
-            // Eight lines and a half: the cut one says there is more.
-            .frame(maxHeight: 188)
-            .fixedSize(horizontal: false, vertical: true)
+    /// A click opens its conversation, if it has one.
+    @ViewBuilder
+    private func abrible<V: View>(_ a: WireAlert, @ViewBuilder _ que: () -> V) -> some View {
+        let v = que().contentShape(Rectangle()).accessibilityElement(children: .combine)
+        if let c = a.conversation {
+            Button { modelo.porAbrir = c } label: { v }
+                .buttonStyle(.plain)
+                .help("Abrir la conversación")
+                .accessibilityHint("Abre la conversación")
+                .accessibilityFocused($lector, equals: .mensaje)
+        } else {
+            v.accessibilityFocused($lector, equals: .mensaje)
         }
-        .contentShape(Rectangle())
-        .accessibilityElement(children: .combine)
+    }
+
+    private func cabecera(_ a: WireAlert) -> some View {
+        HStack(spacing: 8) {
+            // The flame is «happening now»; it breathes while the voice does.
+            Group {
+                if modelo.hablando(a) { Brasa(tam: 7) } else { Circle().fill(Color.llama) }
+            }
+            .frame(width: 7, height: 7)
+            .accessibilityHidden(true)
+            Text(Textos.cabecera(a, ahora: Date())).lineLimit(2).fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 8)
+            if modelo.enCola > 0 { Text(Textos.masEsperan(modelo.enCola)).fixedSize() }
+            if a.conversation != nil {
+                Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold)).accessibilityHidden(true)
+            }
+        }
+        .meta()
+    }
+
+    private func texto(_ a: WireAlert) -> some View {
+        Text(Textos.texto(a))
+            .font(Tipo.texto(16, peso: 550)).foregroundStyle(Color.hueso)
+            .lineSpacing(3)
+            .multilineTextAlignment(.leading)
+            .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func botones(_ a: WireAlert) -> some View {
@@ -79,9 +94,12 @@ struct ContenidoAviso: View {
             Button("Hecho") { Task { await modelo.hecho(a.id) } }
                 // Return only while the person has the keyboard here.
                 .keyboardShortcut(modelo.conTeclado ? .defaultAction : nil)
+                .accessibilityFocused($lector, equals: .hecho)
             Button(Textos.posponer) { Task { await modelo.posponer(a.id) } }
+                .accessibilityFocused($lector, equals: .posponer)
             Spacer(minLength: 0)
             BotonVozAviso(aviso: a, modelo: modelo)
+                .accessibilityFocused($lector, equals: .voz)
         }
         .buttonStyle(Pildora(pequena: true))
         // No room for an icon beside «Posponer 10 minutos».
@@ -124,7 +142,7 @@ struct ListaAvisos: View {
     @Environment(Avisos.self) private var avisos
 
     var body: some View {
-        if avisos.alertas.isEmpty, avisos.temporizadores.isEmpty, avisos.recordatorios.isEmpty {
+        if avisos.vacio {
             VStack(alignment: .leading, spacing: 2) {
                 Text(Textos.avisosVacio).font(Tipo.texto(13)).foregroundStyle(Color.huesoSuave)
                 Text(Textos.avisosVacioPista).meta()
@@ -134,9 +152,9 @@ struct ListaAvisos: View {
         } else {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 12) {
-                    parte("Avisos pendientes", avisos.alertas) { FilaAviso(aviso: $0) }
-                    parte("Temporizadores", avisos.temporizadores) { FilaAutomatizacion(cosa: $0) }
-                    parte("Recordatorios", avisos.recordatorios) { FilaAutomatizacion(cosa: $0) }
+                    parte("Avisos pendientes", avisos.alertas, id: \.id) { FilaAviso(aviso: $0) }
+                    parte("Temporizadores", avisos.temporizadores, id: \.id) { FilaAutomatizacion(cosa: $0) }
+                    parte("Recordatorios", avisos.recordatorios, id: \.id) { FilaAutomatizacion(cosa: $0) }
                 }
             }
             .scrollBounceBehavior(.basedOnSize)
@@ -148,13 +166,13 @@ struct ListaAvisos: View {
     }
 
     @ViewBuilder
-    private func parte<T, F: View>(_ titulo: String, _ cosas: [T], @ViewBuilder fila: @escaping (T) -> F) -> some View
-        where T: Hashable {
+    private func parte<T, F: View>(_ titulo: String, _ cosas: [T], id: KeyPath<T, String>,
+                                     @ViewBuilder fila: @escaping (T) -> F) -> some View {
         if !cosas.isEmpty {
             Text(titulo).font(Tipo.texto(12, peso: 550)).foregroundStyle(Color.huesoTenue)
                 .padding(.top, 4)
                 .accessibilityAddTraits(.isHeader)
-            ForEach(cosas, id: \.self) { fila($0) }
+            ForEach(cosas, id: id) { fila($0) }
         }
     }
 }

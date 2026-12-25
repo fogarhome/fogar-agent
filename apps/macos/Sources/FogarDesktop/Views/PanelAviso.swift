@@ -11,6 +11,8 @@ final class PanelAviso {
     /// The fade under way.
     private var paso: Task<Void, Never>?
     private var entrando = false
+    /// Where the alert opened: it stays on that screen.
+    private var zona = CGRect.zero
     static let ancho: CGFloat = 400
     private static let margen: CGFloat = 16
 
@@ -31,7 +33,7 @@ final class PanelAviso {
         vista.sizingOptions = [.intrinsicContentSize]
         panel.contentView = vista
         vista.alPuntero = { [unowned modelo] in modelo.puntero(encima: $0) }
-        panel.alEscape = { [unowned modelo] in modelo.cerrar() }
+        panel.alEscape = { [unowned modelo] in modelo.descartar() }
         panel.alSoltar = { [unowned modelo] in modelo.teclado(false) }
         vista.rootView.alMedir = { [weak self] in self?.colocar($0) }
         observar()
@@ -40,8 +42,12 @@ final class PanelAviso {
     func mostrar() {
         paso?.cancel()
         if !panel.isVisible { panel.alphaValue = 0 }
-        colocar(vista.fittingSize, en: NSScreen.delPuntero)
+        zona = NSScreen.delPuntero?.visibleFrame ?? .zero
+        colocar(vista.fittingSize)
         panel.orderFrontRegardless()
+        mirarPuntero()
+        // The one before it may have had the keyboard.
+        modelo.teclado(panel.isKeyWindow)
         entrando = true
         paso = Task {
             await fundir(a: 1, en: Medida.base)
@@ -76,15 +82,15 @@ final class PanelAviso {
     }
 
     /// The card's top right corner stays put when it grows or shrinks.
-    private func colocar(_ t: CGSize, en pantalla: NSScreen? = nil) {
+    private func colocar(_ t: CGSize) {
         guard t.width > 0, t.height > 0 else { return }
-        if let zona = pantalla?.visibleFrame {
-            panel.setFrame(Self.marco(t, en: zona), display: true)
-        } else if t != panel.frame.size {
-            panel.setFrame(NSRect(x: panel.frame.maxX - t.width, y: panel.frame.maxY - t.height, width: t.width, height: t.height),
-                           display: true)
-        }
+        panel.setFrame(Self.marco(t, en: zona), display: true)
         panel.invalidateShadow()
+        mirarPuntero()
+    }
+
+    /// A pointer that was already there sends no «entered».
+    private func mirarPuntero() {
         modelo.puntero(encima: panel.isVisible && panel.frame.contains(NSEvent.mouseLocation))
     }
 

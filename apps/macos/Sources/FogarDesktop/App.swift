@@ -249,6 +249,7 @@ struct FogarCommands: Commands {
                     avisos.mostrar = true
                 }
                 .keyboardShortcut("a", modifiers: [.command, .shift])
+                .disabled(avisos.vacio)
                 // The panel never takes the keyboard by itself.
                 Button("Ir al aviso en pantalla") { avisos.enfocar() }
                     .keyboardShortcut("a", modifiers: [.command, .control])

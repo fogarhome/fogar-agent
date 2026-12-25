@@ -63,6 +63,7 @@ final class Avisos {
     var alertas: [WireAlert] { link.alertas ?? [] }
     var temporizadores: [WireAutomation] { (link.automatizaciones ?? []).filter { $0.kind == .timer } }
     var recordatorios: [WireAutomation] { (link.automatizaciones ?? []).filter { $0.kind == .reminder } }
+    var vacio: Bool { alertas.isEmpty && (link.automatizaciones ?? []).isEmpty }
     var flotante: WireAlert? { abierto ? dibujado : nil }
     /// How many more wait for the panel.
     var enCola: Int { porMostrar.count { $0.id != dibujado?.id } }
@@ -87,7 +88,7 @@ final class Avisos {
         if let a = flotante {
             if let nuevo = alertas.first(where: { $0.id == a.id }) {
                 dibujado = nuevo
-                if hablando(nuevo) { sonado = true } else if pedida == a.id, nuevo.voice != a.voice { pedida = nil }
+                if nuevo.voice == .playing { sonado = true } else if pedida == a.id, nuevo.voice != a.voice { pedida = nil }
                 // Only a voice that starts or ends moves the wait; any other push leaves it running.
                 if nuevo.voice != a.voice || link.enlace != .viva { recontar() }
                 callarSiNadieMira()
@@ -103,7 +104,7 @@ final class Avisos {
         guard !abierto, let a = porMostrar.min(by: { $0.due_ms < $1.due_ms }) else { return }
         dibujado = a
         abierto = true
-        sonado = hablando(a)
+        sonado = a.voice == .playing
         panel?.mostrar()
     }
 
@@ -172,6 +173,13 @@ final class Avisos {
         leyendo = false
         conTeclado = false
         panel?.ocultar()
+    }
+
+    /// Esc: closed by the person, with the voice nobody asked for; then the next one.
+    func descartar() {
+        if let a = flotante, hablando(a), pedida != a.id { Task { _ = try? await link.pedir(.stopListening) } }
+        cerrar()
+        siguiente()
     }
 
     /// The panel has faded: the words go with it.

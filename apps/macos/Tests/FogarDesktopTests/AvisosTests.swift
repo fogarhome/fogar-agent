@@ -97,6 +97,17 @@ nonisolated private func aviso(_ id: String = "a", _ texto: String? = "Llamar al
         r.vencer()
     }
 
+    /// A voice that never came out was not heard: the text still has its reading time.
+    @Test func unaVozQueFallaNoAcortaLaLectura() {
+        let r = Reloj(), m = modelo(r)
+        let largo = String(repeating: "a", count: 360)
+        llegan(m, [aviso("a", largo)])
+        m.enVista(true)
+        for v in [WireListenState.loading, .noVoice] { llegan(m, [aviso("a", largo, voz: v)]) }
+        #expect(m.plazo == .seconds(20))
+        r.vencer()
+    }
+
     @Test func vistoEnOtroSitioLoCierraYPasaAlSiguiente() {
         let r = Reloj(), m = modelo(r)
         llegan(m, [aviso("nuevo"), aviso("viejo", hace: 60), aviso("lista", ring: false)])
@@ -212,6 +223,23 @@ nonisolated private func aviso(_ id: String = "a", _ texto: String? = "Llamar al
         llegan(m, [aviso()])
         llegan(m, [aviso(voz: .playing)])
         m.pantallaApagada()
+        #expect(await esperar { registro.cuantos(.stopListening) == 1 })
+    }
+
+    @Test func escapeCallaLaVozYPasaAlSiguiente() async throws {
+        let registro = Registro()
+        let (agent, m, r) = try await montar(registro, [aviso(hace: 9, voz: .playing), aviso("b")]) { req in
+            switch req {
+            case .alertShown: [.alertDone]
+            case .stopListening: [.listenStopped]
+            default: nil
+            }
+        }
+        defer { m.link.stop(); r.vencer(); _ = agent }
+        #expect(await esperar { m.flotante?.id == "a" })
+        m.enVista(true)
+        m.descartar()
+        #expect(m.flotante?.id == "b" && m.alertas.count == 2)
         #expect(await esperar { registro.cuantos(.stopListening) == 1 })
     }
 

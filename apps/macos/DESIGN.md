@@ -180,7 +180,7 @@ Three kinds, one look each:
   same. A fade only, so Reduce Motion takes nothing away.
 - ⌃⌘A gives it the keyboard: Return is «Hecho», Esc closes it.
 - **The list** (`ListaAvisos`) is the same in the menu bar panel and in the window (toolbar pill
-  while something is pending, or ⌘⇧A): pending alerts, timers, reminders. A gateway without
+  while there is something, or ⌘⇧A): pending alerts, timers, reminders. A gateway without
   timers: none of it shows.
 
 ## The menu bar panel (`Views/MenuBarView.swift`)
