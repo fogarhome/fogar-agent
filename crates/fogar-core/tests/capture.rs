@@ -11,10 +11,11 @@ use common::*;
 use fogar_core::LinkState;
 use fogar_ports::audio::MicPermission;
 use fogar_ports::ipc::{
-    CaptureGesture, CaptureMode, CaptureRefusal, CaptureThen, ConversationView, IpcRequest,
-    IpcResponse, LoginForm, Notice, Password, SEND_TEXT_MAX_BYTES, ServiceState, TextRefusal,
-    UserActivity, UserText,
+    CaptureGesture, CaptureMode, CaptureRefusal, CaptureThen, ConversationView, IncompleteReason,
+    IpcRequest, IpcResponse, LoginForm, Notice, Password, SEND_TEXT_MAX_BYTES, ServiceState,
+    TextRefusal, UserActivity, UserText,
 };
+use fogar_proto::server::IncompleteReason as Said;
 use fogar_testkit::{
     FakeGatewayLink, FakeIpcClient, FakeMic, MockConfig, RouteLog, Scope, tone_chunks,
 };
@@ -421,6 +422,7 @@ async fn no_stt_ends_the_take_and_cools_down() {
     start_take(&mut sub).await;
     let v = until(&mut sub, |v| v.transcriber == ServiceState::Down).await;
     assert_eq!((v.activity, v.draft.clone()), (UserActivity::Idle, None));
+    assert_eq!(v.notice, lost(IncompleteReason::SpeechOff, false));
     assert!(!rig.mic.is_open());
     assert_eq!(
         ask(&mut sub, START).await,
@@ -461,9 +463,183 @@ async fn a_hanging_sentence_is_never_sent() {
     let v = until(&mut sub, |v| v.draft.is_some()).await;
     assert_eq!(v.draft.as_deref(), Some("pon la serie"));
     assert_eq!(v.transcriber, ServiceState::Up);
+    assert_eq!(v.notice, lost(IncompleteReason::NoFinal, true));
     assert!(posted(&rig).is_empty());
     assert_eq!(rig.health.snapshot().stats.dictations_unavailable, 1);
     assert!(rig.agent.shutdown(Duration::from_secs(5)).await.clean);
+}
+
+fn lost(reason: IncompleteReason, has_text: bool) -> Option<Notice> {
+    Some(Notice::Incomplete { reason, has_text })
+}
+
+const REASONS: [(Said, IncompleteReason); 7] = [
+    (Said::PhraseLost, IncompleteReason::PhraseLost),
+    (Said::PhraseTruncated, IncompleteReason::PhraseTruncated),
+    (Said::NoFinal, IncompleteReason::NoFinal),
+    (Said::SpeechOff, IncompleteReason::SpeechOff),
+    (Said::Replaced, IncompleteReason::Replaced),
+    (Said::SttFailed, IncompleteReason::SttFailed),
+    (Said::Other, IncompleteReason::Other),
+];
+
+/// A take that lost words (`said`, or a gateway before 5.22 closing without a word), ended with
+/// `Send`: with something transcribed, or with nothing (`text_sent` false).
+fn losing(said: Said, text_sent: bool, explains: bool) -> MockConfig {
+    MockConfig {
+        dictation_incomplete: Some(said),
+        dictation_hang_final: !text_sent,
+        dictation_explains: explains,
+        ..MockConfig::default()
+    }
+}
+
+/// #127: whatever the gateway lost, it is never sent and the person is told why, with what was
+/// heard in the box or without it. Sending the reviewed text takes the notice away.
+#[tokio::test(start_paused = true)]
+async fn lost_words_are_never_sent_and_always_explained() {
+    for (said, reason) in REASONS {
+        for text_sent in [true, false] {
+            let mut rig = rig_with(losing(said, text_sent, true)).start();
+            wait_ready(&mut rig.health).await;
+            let (mut sub, _) = subscribe(&rig).await;
+            start_take(&mut sub).await;
+            speak(&rig, 1000).await;
+            ask(&mut sub, end(CaptureThen::Send)).await;
+            let v = until(&mut sub, |v| v.notice.is_some()).await;
+            assert_eq!(v.notice, lost(reason, text_sent), "{said:?}");
+            settle().await;
+            let v = rig.health.conversation();
+            assert_eq!(v.notice, lost(reason, text_sent), "{said:?}");
+            assert_eq!(v.draft.as_deref(), text_sent.then_some("pon la serie"));
+            assert_eq!(v.activity, UserActivity::Idle);
+            assert!(posted(&rig).is_empty(), "{said:?} {text_sent}");
+            // Only «no speech» with nothing heard stops the next take: the others ask to repeat.
+            let down = said == Said::SpeechOff && !text_sent;
+            assert_eq!(v.transcriber == ServiceState::Down, down, "{said:?}");
+            assert_eq!(rig.link.log().connections, 1, "never repeated on its own");
+            if down {
+                // There is speech again: «not available now» is no longer true.
+                tokio::time::sleep(Duration::from_secs(31)).await;
+                assert_eq!(rig.health.conversation().notice, None);
+            }
+            let send = IpcRequest::SendText {
+                text: UserText("pon la serie".into()),
+                interrupt: false,
+            };
+            assert_eq!(ask(&mut sub, send).await, IpcResponse::TextAccepted);
+            let v = rig.health.conversation();
+            assert_eq!((v.notice, v.draft), (None, None));
+            assert!(rig.agent.shutdown(Duration::from_secs(5)).await.clean);
+        }
+    }
+}
+
+/// #127: a gateway before 5.22 sends no message: its 4901 or 1011 after `end` is enough.
+#[tokio::test(start_paused = true)]
+async fn a_close_that_loses_words_is_explained_without_a_message() {
+    for (said, code) in [(Said::PhraseLost, 4901), (Said::SttFailed, 1011)] {
+        for text_sent in [true, false] {
+            let mut rig = rig_with(losing(said, text_sent, false)).start();
+            wait_ready(&mut rig.health).await;
+            let (mut sub, _) = subscribe(&rig).await;
+            start_take(&mut sub).await;
+            speak(&rig, 1000).await;
+            ask(&mut sub, end(CaptureThen::Send)).await;
+            let v = until(&mut sub, |v| v.notice.is_some()).await;
+            assert_eq!(v.notice, lost(IncompleteReason::Other, text_sent), "{code}");
+            settle().await;
+            let v = rig.health.conversation();
+            assert_eq!(v.draft.as_deref(), text_sent.then_some("pon la serie"));
+            assert_eq!(v.transcriber, ServiceState::Up, "it came after `end`");
+            assert!(posted(&rig).is_empty());
+            assert_eq!(rig.link.log().closes_sent[0].0, code);
+            assert!(rig.agent.shutdown(Duration::from_secs(5)).await.clean);
+        }
+    }
+}
+
+/// #127: another dictation of this device takes over before anything was heard: explained, and
+/// the person may repeat it at once (no `stt_cooldown`: there is speech).
+#[tokio::test(start_paused = true)]
+async fn a_replaced_take_may_be_repeated_at_once() {
+    use fogar_ports::gateway::{Frame, GatewayLink, LinkSession, WsRoute};
+    let mut rig = rig_with(MockConfig::default()).start();
+    wait_ready(&mut rig.health).await;
+    let (mut sub, _) = subscribe(&rig).await;
+    start_take(&mut sub).await;
+    speak(&rig, 500).await;
+    let mut other = rig
+        .link
+        .connect(&rig.link.addr(), WsRoute::Dictation)
+        .await
+        .unwrap();
+    let hello = r#"{"protocol":5,"token":"test-client-key"}"#;
+    other.send(Frame::Text(hello.into())).await.unwrap();
+    let v = until(&mut sub, |v| v.notice.is_some()).await;
+    assert_eq!(v.notice, lost(IncompleteReason::Replaced, false));
+    assert!(!rig.mic.is_open());
+    let v = start_take(&mut sub).await;
+    assert_eq!((v.activity, v.notice), (UserActivity::Recording, None));
+    assert!(rig.agent.shutdown(Duration::from_secs(5)).await.clean);
+}
+
+/// #127: a half-said phrase goes to the box, except the one the gateway withheld; and why words
+/// are missing weighs more than the cut that ended the take.
+#[tokio::test(start_paused = true)]
+async fn a_withheld_phrase_does_not_reach_the_box() {
+    for (said, reason, draft) in [
+        (Said::PhraseLost, IncompleteReason::PhraseLost, None),
+        (
+            Said::SttFailed,
+            IncompleteReason::SttFailed,
+            Some("pon la serie"),
+        ),
+    ] {
+        let mut b = rig_with(MockConfig {
+            partial_every_frames: Some(5),
+            ..losing(said, false, true)
+        });
+        b.cfg.capture_safety_cut = Duration::from_secs(2);
+        let mut rig = b.start();
+        wait_ready(&mut rig.health).await;
+        let (mut sub, _) = subscribe(&rig).await;
+        start_take(&mut sub).await;
+        let watch = until(&mut sub, |v| {
+            v.activity == UserActivity::Idle && v.notice.is_some()
+        });
+        tokio::join!(watch, speak(&rig, 3000));
+        settle().await;
+        let v = rig.health.conversation();
+        assert_eq!(v.notice, lost(reason, draft.is_some()));
+        assert_eq!(v.draft.as_deref(), draft);
+        assert_eq!(rig.health.snapshot().stats.captures_safety_cut, 1);
+        assert!(rig.agent.shutdown(Duration::from_secs(5)).await.clean);
+    }
+}
+
+/// #127: a system take's owner gets why, its words are not sent, and the chat never notices.
+#[tokio::test(start_paused = true)]
+async fn a_system_take_says_why_its_words_are_incomplete() {
+    for then in [CaptureThen::Deliver, CaptureThen::Send] {
+        for text_sent in [true, false] {
+            let mut rig = rig_with(losing(Said::PhraseTruncated, text_sent, true)).start();
+            wait_ready(&mut rig.health).await;
+            let (mut app, _) = subscribe(&rig).await;
+            ask(&mut app, start(CaptureMode::Hold, CaptureThen::Deliver)).await;
+            let (_, ()) = heard(&mut app, Duration::ZERO, speak(&rig, 1000)).await;
+            tx(&mut app, &end(then)).await;
+            let (got, ()) = heard(&mut app, Duration::from_secs(20), async {}).await;
+            let text = if text_sent { "pon la serie" } else { "" };
+            assert_eq!(dictated(&got), [(text, true)]);
+            assert!(got.iter().any(|r| matches!(r, IpcResponse::Dictated(d)
+                if d.incomplete == Some(IncompleteReason::PhraseTruncated))));
+            assert!(posted(&rig).is_empty());
+            let v = rig.health.conversation();
+            assert_eq!((v.notice, v.draft.as_deref()), (None, None));
+            assert!(rig.agent.shutdown(Duration::from_secs(5)).await.clean);
+        }
+    }
 }
 
 /// The key revoked mid-take (4200): the take ends, nothing is sent, nothing reconnects.
@@ -629,7 +805,50 @@ async fn a_full_audio_queue_cuts_the_take_to_review() {
     assert_eq!(rig.health.snapshot().stats.dictation_audio_cuts, 1);
     let v = until(&mut sub, |v| v.draft.is_some()).await;
     assert_eq!(v.draft.as_deref(), Some("pon la serie"));
+    assert_eq!(v.notice, lost(IncompleteReason::Other, true));
     assert!(posted(&rig).is_empty());
+    assert!(rig.agent.shutdown(Duration::from_secs(5)).await.clean);
+}
+
+/// #127: the link goes away mid-take: its words go with it, and the chat says so until the person
+/// moves on to another conversation.
+#[tokio::test(start_paused = true)]
+async fn a_take_lost_with_the_link_is_explained() {
+    let mut rig = rig_with(MockConfig {
+        partial_every_frames: Some(5),
+        ..MockConfig::default()
+    })
+    .start();
+    wait_ready(&mut rig.health).await;
+    let (mut sub, _) = subscribe(&rig).await;
+    start_take(&mut sub).await;
+    speak(&rig, 500).await;
+    rig.hub.drop_streams();
+    let v = until(&mut sub, |v| v.activity == UserActivity::Idle).await;
+    assert_eq!(v.notice, lost(IncompleteReason::Other, false));
+    assert!(!rig.mic.is_open() && posted(&rig).is_empty());
+    wait_ready(&mut rig.health).await;
+    ask(&mut sub, IpcRequest::NewConversation { agent: None }).await;
+    assert_eq!(rig.health.conversation().notice, None);
+    assert!(rig.agent.shutdown(Duration::from_secs(5)).await.clean);
+}
+
+/// #127: a 4011 after words were heard: the app that dictated is told that they are not whole.
+#[tokio::test(start_paused = true)]
+async fn a_system_take_closed_4011_with_words_is_incomplete() {
+    let mut rig = rig_with(MockConfig {
+        partial_every_frames: Some(5),
+        ..MockConfig::default()
+    })
+    .start();
+    wait_ready(&mut rig.health).await;
+    let (mut app, _) = subscribe(&rig).await;
+    ask(&mut app, start(CaptureMode::Hold, CaptureThen::Deliver)).await;
+    let (_, ()) = heard(&mut app, Duration::ZERO, speak(&rig, 500)).await;
+    assert_eq!(rig.link.close_all(4011, "missing scope"), 1);
+    let (got, ()) = heard(&mut app, Duration::from_secs(5), async {}).await;
+    assert!(got.iter().any(|r| matches!(r, IpcResponse::Dictated(d)
+        if d.text == "pon la serie" && d.incomplete == Some(IncompleteReason::Other))));
     assert!(rig.agent.shutdown(Duration::from_secs(5)).await.clean);
 }
 

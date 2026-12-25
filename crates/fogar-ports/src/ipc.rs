@@ -902,8 +902,9 @@ pub enum IpcResponse {
 /// `MoveToGroup`, `RenameGroup`, `DeleteGroup`, `GroupDone`, `GroupRefused`); 16 = whether the
 /// list came (`ConversationList::state`); 17 = a GitHub link's state (`AskGithubState`,
 /// `GithubState`); 18 = whether the open conversation's history came
-/// (`ConversationView::state`).
-pub const IPC_VERSION: u32 = 18;
+/// (`ConversationView::state`); 19 = why a take's text is incomplete (`Notice::Incomplete` instead
+/// of `PhraseLost`, `Dictation::incomplete`).
+pub const IPC_VERSION: u32 = 19;
 
 /// The most `CaptureLevel` pushes a second (v11): enough for a wave, cheap for the app.
 pub const CAPTURE_LEVEL_HZ: u32 = 15;
@@ -1209,11 +1210,17 @@ pub struct Dictation {
     pub text: String,
     /// The take did not end cleanly (a cut, a failure, a sentence left without its final).
     pub partial: bool,
+    /// Words were lost or cut, and why (v19; `partial` too): not to be pasted as if it were whole.
+    pub incomplete: Option<IncompleteReason>,
 }
 
 impl Dictation {
     pub fn new(text: String, partial: bool) -> Self {
-        Self { text, partial }
+        Self {
+            text,
+            partial,
+            incomplete: None,
+        }
     }
 }
 
@@ -1221,9 +1228,10 @@ impl std::fmt::Debug for Dictation {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "Dictation({} B, partial: {})",
+            "Dictation({} B, partial: {}, incomplete: {:?})",
             self.text.len(),
-            self.partial
+            self.partial,
+            self.incomplete
         )
     }
 }
@@ -1294,12 +1302,36 @@ pub enum UserActivity {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Notice {
-    /// The transcriber lost the phrase (`phrase_interrupted`): ask to repeat it.
-    PhraseLost,
+    /// The gateway lost or cut words of the take (v19): never sent on its own. `has_text`: what
+    /// was heard is in `draft`; otherwise nothing is.
+    Incomplete {
+        reason: IncompleteReason,
+        has_text: bool,
+    },
     /// The take was cut because nothing was heard; the transcript is in `draft`.
     SilenceCut,
     /// The take hit the safety limit; the transcript is in `draft`.
     SafetyCut,
+}
+
+/// Why a take's text may be incomplete (v19; the gateway's `dictation_incomplete`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum IncompleteReason {
+    /// A phrase was cut and withheld.
+    PhraseLost,
+    /// Part of a phrase is missing.
+    PhraseTruncated,
+    /// A half-said phrase never got its final.
+    NoFinal,
+    /// The gateway has no speech now: nothing was heard.
+    SpeechOff,
+    /// Another dictation of this device took over.
+    Replaced,
+    /// The transcriber failed mid-take.
+    SttFailed,
+    /// Not said (an older gateway, a failure on the way) or unknown.
+    Other,
 }
 
 /// Who opened a turn.

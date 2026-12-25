@@ -1,6 +1,5 @@
 //! `/speech/dictation` (client-protocol §16), as gateway 5.0.0's `api/dictation_routes.py` runs
-//! it. The doc at the pin is older on how a take ends (it says "no final after `end`: 4901"); the
-//! released code is what this follows:
+//! it, with 5.22's `dictation_incomplete` before every 4901 and 1011 of its own:
 //! - handshake `{protocol, token}` (same closes as `/ws/stream`: 4001 binary, 4002 too large, 4000
 //!   invalid, 4003 protocol, 4010 key, 4011 scope; 4900 timeout), then 4901 with the STT off
 //!   (`MockConfig::voice = false`); NO `ready`: audio may follow at once;
@@ -12,21 +11,27 @@
 //!   STT finishes nothing at the end of the take: a partial already said waits `dictation_final_wait` and closes 4901,
 //!   otherwise 1000 after `dictation_settle` (the gateway's `pending`);
 //! - one dictation per device: a new one closes the previous with 4901; `Ctl::Close` plays a
-//!   revocation (4200) or anything else, also during the wait after the take.
+//!   revocation (4200) or anything else, also during the wait after the take;
+//! - `dictation_incomplete` ends a take as one that lost text: what was heard, the message, and
+//!   4901 (1011 for `stt_failed`). `dictation_explains = false`: closes without the message.
 //!
 //! Source: fogar-gateway `d77a805` (v5.0.0), `api/dictation_routes.py` and `core/config.py`.
-//! NOT modelled: 1011 (an STT failure mid-take, or an unreadable device config).
+//! The message is from the doc at the pin (5.22.1). NOT modelled: 1011 for an unreadable device
+//! config.
 
 use super::driver::{ClientIn, Ctl, MockConfig, ServerOut, ServerTransport, SharedLog};
 use fogar_proto::{
     ClientMsg,
     client::PROTOCOL_VERSION,
-    close::CLOSE_SPEECH_UNAVAILABLE,
+    close::{CLOSE_INTERNAL_ERROR, CLOSE_SPEECH_UNAVAILABLE},
     decode_client, decode_dictation_handshake,
     limits::HANDSHAKE_MAX_CHARS,
-    server::{ServerMsg, Transcription},
+    server::{DictationIncomplete, IncompleteReason, ServerMsg, Transcription},
 };
-use std::sync::{Arc, Mutex};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, Ordering},
+};
 use tokio::{sync::mpsc, time::Instant};
 
 /// The device's open dictation (its control channel): a new one closes it with 4901.
@@ -64,14 +69,12 @@ pub(crate) async fn run_dictation<T: ServerTransport>(
     let d = Dictation {
         cfg,
         log: log.clone(),
+        text_sent: AtomicBool::new(false),
     };
     if d.handshake(&mut t).await {
         let previous = slot.lock().unwrap().replace(me.clone());
         if let Some(previous) = previous {
-            let _ = previous.try_send(Ctl::Close {
-                code: CLOSE_SPEECH_UNAVAILABLE,
-                reason: SPEECH_UNAVAILABLE.into(),
-            });
+            let _ = previous.try_send(Ctl::Replaced);
         }
         d.take(&mut t, &mut ctl).await;
         let mut s = slot.lock().unwrap();
@@ -85,6 +88,8 @@ pub(crate) async fn run_dictation<T: ServerTransport>(
 struct Dictation {
     cfg: MockConfig,
     log: SharedLog,
+    /// A `transcription` went out in this take.
+    text_sent: AtomicBool,
 }
 
 impl Dictation {
@@ -148,15 +153,35 @@ impl Dictation {
             return self.refuse(t, 4011, "missing scope").await;
         }
         if !self.cfg.voice {
-            return self
-                .refuse(t, CLOSE_SPEECH_UNAVAILABLE, SPEECH_UNAVAILABLE)
-                .await;
+            self.log.lock().unwrap().handshakes_rejected += 1;
+            self.incomplete(t, IncompleteReason::SpeechOff).await;
+            return false;
         }
         self.log.lock().unwrap().handshakes_ok += 1;
         true
     }
 
+    /// The take's text may be incomplete: says why, then closes.
+    async fn incomplete<T: ServerTransport>(&self, t: &mut T, reason: IncompleteReason) {
+        if self.cfg.dictation_explains {
+            let text_sent = self.text_sent.load(Ordering::Relaxed);
+            let m = ServerMsg::DictationIncomplete(DictationIncomplete { reason, text_sent });
+            if !self.say(t, &m).await {
+                return;
+            }
+        }
+        if reason == IncompleteReason::SttFailed {
+            self.close(t, CLOSE_INTERNAL_ERROR, "internal error").await;
+        } else {
+            self.close(t, CLOSE_SPEECH_UNAVAILABLE, SPEECH_UNAVAILABLE)
+                .await;
+        }
+    }
+
     async fn say<T: ServerTransport>(&self, t: &mut T, m: &ServerMsg) -> bool {
+        if matches!(m, ServerMsg::Transcription(_)) {
+            self.text_sent.store(true, Ordering::Relaxed);
+        }
         t.send(ServerOut::Text(
             serde_json::to_string(m).expect("server msg serialises"),
         ))
@@ -186,6 +211,9 @@ impl Dictation {
                 cmd = ctl.recv() => {
                     match cmd {
                         Some(Ctl::Close { code, reason }) => self.close(t, code, &reason).await,
+                        Some(Ctl::Replaced) => {
+                            self.incomplete(t, IncompleteReason::Replaced).await;
+                        }
                         Some(Ctl::Abort) | None => {}
                         // Not a dictation thing: ignored, the idle clock keeps running.
                         Some(Ctl::Push) => continue,
@@ -267,21 +295,24 @@ impl Dictation {
                     .say(t, &ServerMsg::Transcription(self.sentence(true)))
                     .await
             {
-                self.close(t, 1000, NORMAL).await;
+                match self.cfg.dictation_incomplete {
+                    Some(reason) => self.incomplete(t, reason).await,
+                    None => self.close(t, 1000, NORMAL).await,
+                }
             }
+            return;
+        }
+        if let Some(reason) = self.cfg.dictation_incomplete {
+            self.incomplete(t, reason).await;
             return;
         }
         // As the gateway: a half-said sentence (a partial without its final) waits `FINAL_S`
         // and then closes 4901; nothing half-said waits `SETTLE_S` and closes 1000. Either wait
         // still hears a revocation, a new dictation (4901 at once) or the client leaving.
-        let (wait, code, reason) = if pending {
-            (
-                self.cfg.dictation_final_wait,
-                CLOSE_SPEECH_UNAVAILABLE,
-                SPEECH_UNAVAILABLE,
-            )
+        let wait = if pending {
+            self.cfg.dictation_final_wait
         } else {
-            (self.cfg.dictation_settle, 1000, NORMAL)
+            self.cfg.dictation_settle
         };
         let until = Instant::now() + wait;
         loop {
@@ -292,12 +323,20 @@ impl Dictation {
                         self.close(t, code, &reason).await;
                         return;
                     }
+                    Some(Ctl::Replaced) => {
+                        self.incomplete(t, IncompleteReason::Replaced).await;
+                        return;
+                    }
                     Some(Ctl::Push) => {}
                     Some(Ctl::Abort) | None => return,
                 },
                 // Before the client: the gateway does not read at all during this wait.
                 () = tokio::time::sleep_until(until) => {
-                    self.close(t, code, reason).await;
+                    if pending {
+                        self.incomplete(t, IncompleteReason::NoFinal).await;
+                    } else {
+                        self.close(t, 1000, NORMAL).await;
+                    }
                     return;
                 }
                 inp = t.recv() => match inp {

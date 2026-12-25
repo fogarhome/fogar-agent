@@ -5,8 +5,9 @@ use fogar_proto::{
     ClientMsg, Handshake, InputMode, OutputMode, ServerMsg, decode_client, decode_server,
     encode_client, encode_handshake, encode_tts_frame, parse_tts_frame,
     server::{
-        Capabilities, ErrorMsg, Interrupted, PipelineEvent, ProgressPhase, Ready, Status, Token,
-        Transcription, TurnEnd, TurnErrorReason, TurnProgress, TurnStart,
+        Capabilities, DictationIncomplete, ErrorMsg, IncompleteReason, Interrupted, PipelineEvent,
+        ProgressPhase, Ready, Status, Token, Transcription, TurnEnd, TurnErrorReason, TurnProgress,
+        TurnStart,
     },
 };
 use fogar_proto::{CloseAction, classify_close, client::PROTOCOL_VERSION, pairing::WellKnown};
@@ -358,6 +359,13 @@ fn arb_server_msg() -> impl Strategy<Value = ServerMsg> {
                     tool
                 })
             ),
+        (
+            proptest::sample::select(REASONS.map(|(_, r)| r).to_vec()),
+            any::<bool>()
+        )
+            .prop_map(|(reason, text_sent)| ServerMsg::DictationIncomplete(
+                DictationIncomplete { reason, text_sent }
+            )),
     ]
 }
 
@@ -478,6 +486,40 @@ fn debug_output_redacts_user_content() {
         let dbg = format!("{m:?} {m:#?}");
         assert!(!dbg.contains(secret), "{dbg}");
         assert!(dbg.contains("redacted"), "{dbg}");
+    }
+}
+
+/// Every `reason` of `dictation_incomplete` (gateway 5.22 §16).
+const REASONS: [(&str, IncompleteReason); 6] = [
+    ("phrase_lost", IncompleteReason::PhraseLost),
+    ("phrase_truncated", IncompleteReason::PhraseTruncated),
+    ("no_final", IncompleteReason::NoFinal),
+    ("speech_off", IncompleteReason::SpeechOff),
+    ("replaced", IncompleteReason::Replaced),
+    ("stt_failed", IncompleteReason::SttFailed),
+];
+
+/// An unknown reason or an odd field never loses the message: the text may be incomplete.
+#[test]
+fn dictation_incomplete_decodes() {
+    let decoded = |raw: &str| match decode_server(raw).unwrap() {
+        ServerMsg::DictationIncomplete(d) => (d.reason, d.text_sent),
+        other => panic!("{raw}: {other:?}"),
+    };
+    for (name, reason) in REASONS {
+        for sent in [true, false] {
+            let raw = format!(
+                r#"{{"type":"dictation_incomplete","reason":"{name}","text_sent":{sent}}}"#
+            );
+            assert_eq!(decoded(&raw), (reason, sent));
+        }
+    }
+    for odd in [
+        r#"{"type":"dictation_incomplete"}"#,
+        r#"{"type":"dictation_incomplete","reason":"from_the_future","text_sent":"yes"}"#,
+        r#"{"type":"dictation_incomplete","reason":{"a":[1]},"text_sent":null,"zzz":[]}"#,
+    ] {
+        assert_eq!(decoded(odd), (IncompleteReason::Other, false), "{odd}");
     }
 }
 

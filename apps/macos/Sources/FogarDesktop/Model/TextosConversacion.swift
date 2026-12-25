@@ -21,13 +21,20 @@ extension Textos {
 
     static let corteSilencio = "He parado de grabar porque no te oía. Revisa el texto y envíalo."
     static let corteSeguridad = "He parado de grabar porque la toma era muy larga. Revisa el texto y envíalo."
-    static let frasePerdida = "Se me ha escapado la última frase. ¿Me la repites?"
+
+    /// Words of a dictation were lost: what happened and what to do, by what is left of it.
+    static func incompleto(_ motivo: WireIncompleteReason, hayTexto: Bool) -> String {
+        if hayTexto { return "Se perdió parte de lo que dijiste. Revisa el texto y complétalo, o bórralo y repite el dictado." }
+        return motivo == .speechOff
+            ? "La voz no está disponible ahora. Repite el dictado en un rato."
+            : "No se pudo transcribir lo que dijiste. Repite el dictado."
+    }
 
     static func aviso(_ n: WireNotice) -> String {
         switch n {
         case .silenceCut: corteSilencio
         case .safetyCut: corteSeguridad
-        case .phraseLost: frasePerdida
+        case .incomplete(let i): incompleto(i.reason, hayTexto: i.has_text)
         }
     }
 

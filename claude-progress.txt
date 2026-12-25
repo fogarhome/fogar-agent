@@ -1,5 +1,25 @@
 fogar-agent — progress log (honest status; update at the end of every agent session)
 ================================================================================
+2026-12-25  Every incomplete dictation is explained (#127, IPC v19, branch feat/dictado-explicado, on top of PR #132)
+------------------------------------------------------------------------------------------
+The gateway's `dictation_incomplete` (5.22, client-protocol §16) is decoded and becomes
+`Notice::Incomplete { reason, has_text }` (it replaces `PhraseLost`, which nothing produced) or
+`Dictation::incomplete`; a 4901, a 1011 or any other end that loses words does the same without the
+message (`Other`). Never sent; the app never pastes it: copied, and shown with why.
+Decisions: the copy follows what the box holds, not the wire's `text_sent` (a half-said phrase counts
+as text); a `phrase_lost` partial is dropped, as the gateway withheld it; 4011 keeps its own read-only
+line; the cooldown needs `speech_off` (or an old gateway's 4901 before `end` with nothing heard), so
+`replaced` can be repeated at once; the reason weighs more than a silence or safety cut; sending a
+text clears the notice. The mock sends the message (`dictation_incomplete`, `dictation_explains`) and
+its pin is v5.22.1; the stand-in has `incompleto <motivo>`.
+After review: a take cut because the audio queue filled or the microphone went, and a chat take lost
+with the link, are explained too; the first reason stays; a 4011 after words were heard is incomplete;
+the draft goes with its notice when a text is sent; a notice with nothing in the box goes when another
+conversation opens (or speech is back); another account closes the panel's notice.
+Known: sending a pending message now also takes the notice away; a 1000 close with a hanging partial
+counts as incomplete (the gateway does not forward an empty final).
+NOT verified: against the real gateway, on the owner's Mac (panel, clipboard, VoiceOver).
+
 2026-12-22  GitHub PR state in the chat (IPC v17, branch feat/estado-pr-github)
 ------------------------------------------------------------------------------------------
 The agent asks the gateway's `/links/preview` (built from validated parts, never a forwarded URL)

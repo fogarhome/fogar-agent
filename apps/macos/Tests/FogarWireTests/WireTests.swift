@@ -62,7 +62,7 @@ import Testing
 
     /// IPC v6: the conversation view (messages and turns as entries) and the answers.
     @Test func conversationDecodes() throws {
-        let json = #"{"type":"conversation","data":{"id":"0b9d","activity":"recording","live":"pon la","draft":"borrador","entries":[{"type":"message","data":{"id":"r-1","text":"¿qué tiempo hace?","mine":false,"from_name":"Cocina","state":"pending","error_code":null,"history_id":null}},{"type":"turn","data":{"turn_id":"t-3","source":"mine","by_name":"Cocina","by_self":false,"reply":"Soleado.","progress":"tool","tool":"ha_call_service","outcome":null,"error_code":null,"history_id":null,"steps":[{"step":1,"name":"exec","state":"failed","ms":2310,"detail":"ls -la","at":3,"io":true},{"step":0,"name":null,"state":"running","ms":null,"detail":null,"at":0,"io":false}]}},{"type":"turn","data":{"turn_id":"t-4","source":"push","by_name":null,"by_self":false,"reply":"Recuerda la cita.","progress":null,"tool":null,"outcome":"error","error_code":"TURN_ERROR","history_id":null,"steps":[]}},{"type":"message","data":{"id":"","text":"otra","mine":true,"from_name":null,"state":"failed","error_code":"missing_scope","history_id":null}}],"state":"loading","mic":"granted","transcriber":"degraded","notice":"silence_cut","read_only":true,"agents":["main","cocina"],"default_agent":"main","notify_device":true,"has_older":true,"older_from":"h-9"}}"#
+        let json = #"{"type":"conversation","data":{"id":"0b9d","activity":"recording","live":"pon la","draft":"borrador","entries":[{"type":"message","data":{"id":"r-1","text":"¿qué tiempo hace?","mine":false,"from_name":"Cocina","state":"pending","error_code":null,"history_id":null}},{"type":"turn","data":{"turn_id":"t-3","source":"mine","by_name":"Cocina","by_self":false,"reply":"Soleado.","progress":"tool","tool":"ha_call_service","outcome":null,"error_code":null,"history_id":null,"steps":[{"step":1,"name":"exec","state":"failed","ms":2310,"detail":"ls -la","at":3,"io":true},{"step":0,"name":null,"state":"running","ms":null,"detail":null,"at":0,"io":false}]}},{"type":"turn","data":{"turn_id":"t-4","source":"push","by_name":null,"by_self":false,"reply":"Recuerda la cita.","progress":null,"tool":null,"outcome":"error","error_code":"TURN_ERROR","history_id":null,"steps":[]}},{"type":"message","data":{"id":"","text":"otra","mine":true,"from_name":null,"state":"failed","error_code":"missing_scope","history_id":null}}],"state":"loading","mic":"granted","transcriber":"degraded","notice":{"type":"silence_cut"},"read_only":true,"agents":["main","cocina"],"default_agent":"main","notify_device":true,"has_older":true,"older_from":"h-9"}}"#
         guard case .conversation(let c) = try WireCodec.decodeResponse(Data(json.utf8)) else {
             Issue.record("not a conversation"); return
         }
@@ -155,6 +155,19 @@ import Testing
         #expect(c.agents.isEmpty && c.default_agent == nil && c.notify_device == nil && !c.has_older && c.state == .ready)
     }
 
+    /// v19: why words are missing; a notice this app does not know never costs the connection.
+    @Test func theNoticeOfLostWordsDecodes() throws {
+        for (json, ok) in [
+            (#"{"type":"incomplete","data":{"reason":"no_final","has_text":true}}"#,
+             WireNotice.incomplete(WireIncomplete(reason: .noFinal, has_text: true))),
+            (#"{"type":"safety_cut"}"#, .safetyCut),
+            (#"{"type":"from_the_future","data":{"a":1}}"#, nil),
+        ] {
+            let v = #"{"id":null,"activity":"idle","live":"","draft":null,"entries":[],"mic":"granted","transcriber":"up","notice":\#(json),"read_only":false}"#
+            #expect(try JSONDecoder().decode(ConversacionTolerante.self, from: Data(v.utf8)).wire.notice == ok)
+        }
+    }
+
     /// IPC v10: the approvals (the Rust golden JSON).
     @Test func v10ApprovalsDecode() throws {
         let json = #"{"type":"approvals","data":{"items":[{"id":"9f2c","conversation":"c-1","kind":"exec","title":"Ejecutar un comando","summary":"ls -la \"/tmp\"","risk":"high","expires_at":"2026-12-15T18:02:00+00:00","resolved":null,"cut":false},{"id":"41ab","conversation":"c-7","kind":"plugin","title":"Enviar el correo","summary":"","risk":"normal","expires_at":null,"resolved":{"decision":"approved","by":"Sito"},"cut":false}],"can_approve_high":true}}"#
@@ -196,12 +209,14 @@ import Testing
         for (json, ok) in [
             (#"{"type":"capture_mode_set"}"#, WireResponse.captureModeSet),
             (#"{"type":"capture_level","data":{"level":200}}"#, .captureLevel(WireCaptureLevel(level: 200))),
-            (#"{"type":"dictated","data":{"text":"hola \"Fogar\"","partial":true}}"#,
-             .dictated(WireDictated(text: "hola \"Fogar\"", partial: true))),
+            (#"{"type":"dictated","data":{"text":"hola \"Fogar\"","partial":true,"incomplete":null}}"#,
+             .dictated(WireDictated(text: "hola \"Fogar\"", partial: true, incomplete: nil))),
+            (#"{"type":"dictated","data":{"text":"hola","partial":true,"incomplete":"no_final"}}"#,
+             .dictated(WireDictated(text: "hola", partial: true, incomplete: .noFinal))),
         ] {
             #expect(try WireCodec.decodeResponse(Data(json.utf8)) == ok)
         }
-        let d = WireDictated(text: "secreto", partial: false)
+        let d = WireDictated(text: "secreto", partial: false, incomplete: nil)
         #expect(!"\(d)".contains("secreto") && !String(reflecting: d).contains("secreto"))
     }
 

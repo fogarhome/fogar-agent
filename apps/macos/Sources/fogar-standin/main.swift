@@ -37,7 +37,8 @@
 // More stdin words: `push` (Fogar writes on its own), `otro <texto>` (another device, «Cocina»,
 // writes in the open conversation), `pendientes` (a slow reply and, behind it, a text of mine and
 // one of «Cocina» waiting), `solo_lectura` / `escritura` (the account's write scope),
-// `mic <state>`, `transcriber <state>`, `tts <state>`, `silencio`, `seguridad`, `frase_perdida`.
+// `mic <state>`, `transcriber <state>`, `tts <state>`, `silencio`, `seguridad`,
+// `incompleto <motivo>` (`phrase_lost`, `speech_off`…: the open take, of the chat or of any app, loses words).
 //
 // The vocabulary (IPC v10): `list_vocabulary`, `add_vocabulary_term`, `add_vocabulary_rule` and
 // `delete_vocabulary` work on an in-memory list. `aprende <palabra>` / `aprende <oído> <escrito>`
@@ -734,12 +735,12 @@ actor StandIn {
     }
 
     /// The dictation's words, once «transcribed», to the connection that dictated; then the view.
-    private func entregar(_ texto: String, a id: Int) {
+    private func entregar(_ texto: String, a id: Int, incompleto: WireIncompleteReason? = nil) {
         let n = registrar()
         tareas[n] = Task {
             defer { olvidar(n) }
             try? await Task.sleep(for: .milliseconds(600))
-            await empujar(.dictated(WireDictated(text: texto, partial: false)), a: id)
+            await empujar(.dictated(WireDictated(text: texto, partial: incompleto != nil, incomplete: incompleto)), a: id)
             await cambiar { $0.entregada() }
         }
     }
@@ -793,7 +794,19 @@ actor StandIn {
         case ("tts", let e?): await cambiar { $0.tts = WireService(rawValue: e) ?? $0.tts }; await broadcast()
         case ("silencio", _): await cambiar { $0.cortarToma(.silenceCut) }
         case ("seguridad", _): await cambiar { $0.cortarToma(.safetyCut) }
-        case ("frase_perdida", _): await cambiar { $0.notice = .phraseLost }
+        case ("incompleto", let e?):
+            guard let motivo = WireIncompleteReason(rawValue: e) else {
+                FileHandle.standardError.write(Data("fogar-standin: unknown reason \(e)\n".utf8))
+                return true
+            }
+            if sim.deSistema, let id = sim.tomaDe {
+                let (_, texto) = sim.terminarToma(.deliver, conexion: id)
+                await difundir()
+                entregar(texto ?? "", a: id, incompleto: motivo)
+            } else {
+                let hay = !sim.live.isEmpty
+                await cambiar { $0.cortarToma(.incomplete(WireIncomplete(reason: motivo, has_text: hay))) }
+            }
         case ("aprende", let primera?):
             // `aprende main` learns a word; `aprende mina main` a rule (heard → written).
             let resto = palabras.dropFirst(2).joined(separator: " ")

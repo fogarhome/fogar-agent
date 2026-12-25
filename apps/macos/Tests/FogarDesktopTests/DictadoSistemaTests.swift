@@ -8,6 +8,7 @@ import Testing
 @Suite(.serialized) struct DictadoSistemaTests {
     private final class Entregas {
         var hechas: [(texto: String, app: pid_t?)] = []
+        var pegar: [Bool] = []
         let agent: FakeAgent // Gone, it stops listening.
         init(_ agent: FakeAgent) { self.agent = agent }
     }
@@ -16,7 +17,7 @@ import Testing
         let e = Entregas(agent)
         let d = UserDefaults(suiteName: "fogar-t-\(UUID().uuidString)")!
         return (DictadoSistema(defaults: d, enPantalla: false, reserva: ReservaToma(socketPath: agent.path, verificacion: .rutaYUsuario),
-        entregar: { texto, app, _ in e.hechas.append((texto, app)); return da }), e)
+        entregar: { texto, app, _, pegar in e.hechas.append((texto, app)); e.pegar.append(pegar); return da }), e)
     }
 
     /// Each take gives the next text.
@@ -26,18 +27,18 @@ import Testing
         let a = try FakeAgent { req in
             guard case .captureEnd = req else { return base(req) }
             registro.anotar(req)
-            return [.captureEnded, .dictated(WireDictated(text: textos[registro.pedidos.count - 1], partial: false))]
+            return [.captureEnded, .dictated(WireDictated(text: textos[registro.pedidos.count - 1], partial: false, incomplete: nil))]
         }
         try await Task.sleep(for: .milliseconds(200))
         return a
     }
 
-    private func agente(_ texto: String, parcial: Bool = false, _ registro: Registro = Registro()) async throws -> FakeAgent {
+    private func agente(_ texto: String, parcial: Bool = false, incompleto: WireIncompleteReason? = nil, _ registro: Registro = Registro()) async throws -> FakeAgent {
         let base = agenteConversacion(Registro())
         let a = try FakeAgent { req in
             registro.anotar(req)
             guard case .captureEnd = req else { return base(req) }
-            return [.captureEnded, .dictated(WireDictated(text: texto, partial: parcial))]
+            return [.captureEnded, .dictated(WireDictated(text: texto, partial: parcial, incomplete: incompleto))]
         }
         try await Task.sleep(for: .milliseconds(200))
         return a
@@ -98,7 +99,7 @@ import Testing
             }
             #expect(m.recientes.map(\.texto) == (1...6).reversed().map { "dicho \($0)" }.prefix(quedan) + [])
             m.olvidarRecientes()
-            #expect(m.recientes.isEmpty)
+            #expect(m.recientes.isEmpty && !m.hayAviso)
         }
         // The account changes while the words are on their way.
         let (m, e) = modelo(try await agente("compra leche"))
@@ -149,6 +150,29 @@ import Testing
         #expect(!m.visible)
         #expect(await esperar { m.fase == .reposo })
         #expect(!m.visible && e.hechas.isEmpty && agent.accepted == 0)
+    }
+
+    /// #127: words missing are never pasted: copied, and shown with what happened.
+    @Test(arguments: [WireIncompleteReason.phraseLost, .phraseTruncated, .noFinal, .speechOff, .replaced, .sttFailed, .other])
+    func incompleteWordsAreNotPasted(motivo: WireIncompleteReason) async throws {
+        let (m, e) = modelo(try await agente("compra leche", parcial: true, incompleto: motivo), da: .copiado)
+        m.aplicar(.empieza(.manosLibres))
+        m.aplicar(.termina)
+        let porque = Textos.incompleto(motivo, hayTexto: true)
+        #expect(await esperar { m.fase == .aviso("\(porque) \(Textos.dictadoCopiado)", fallo: true, dicho: "compra leche") })
+        #expect(e.pegar == [false])
+        // Nothing left: only why, and the clipboard stays as it was.
+        let (n, f) = modelo(try await agente("", parcial: true, incompleto: motivo))
+        n.aplicar(.empieza(.manosLibres))
+        n.aplicar(.termina)
+        #expect(await esperar { n.fase == .aviso(Textos.incompleto(motivo, hayTexto: false), fallo: true) })
+        #expect(f.hechas.isEmpty)
+        // A whole one is pasted, as always.
+        let (o, g) = modelo(try await agente("compra leche"))
+        o.aplicar(.empieza(.manosLibres))
+        o.aplicar(.termina)
+        #expect(await esperar { o.fase == .reposo })
+        #expect(g.pegar == [true])
     }
 
     @Test func nothingHeardTouchesNothing() async throws {

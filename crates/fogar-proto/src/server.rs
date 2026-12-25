@@ -43,6 +43,8 @@ pub enum ServerMsg {
     /// CERTAIN (3.0.1 §5, #254). Only with `status` in `output_mode`. The turn's current state;
     /// a `token` makes it stale.
     TurnProgress(TurnProgress),
+    /// CERTAIN (5.22 §16). `/speech/dictation` only, right before its 4901 or 1011 close.
+    DictationIncomplete(DictationIncomplete),
     /// Any future or unknown message type. Must never break the session.
     #[serde(other)]
     Unknown,
@@ -478,6 +480,53 @@ impl FromJsonStr for DictationIdStr {
 fn lenient_dictation_id<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
     Ok(d.deserialize_any(Lenient::<DictationIdStr>(PhantomData))?
         .map(|s| s.0))
+}
+
+/// Why the text of a dictation may be incomplete.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IncompleteReason {
+    /// A phrase was cut and the gateway withheld it (it could say the opposite).
+    PhraseLost,
+    /// A final arrived with part of its text missing.
+    PhraseTruncated,
+    /// A half-said phrase got no final after `end`.
+    NoFinal,
+    /// The STT is `off`: nothing was heard.
+    SpeechOff,
+    /// Another dictation of this device took over.
+    Replaced,
+    /// The STT failed mid-take (the close is 1011).
+    SttFailed,
+    /// Any reason this client does not know, or a missing/odd `reason`.
+    Other,
+}
+
+impl FromJsonStr for IncompleteReason {
+    fn from_json_str<E: de::Error>(s: &str) -> Option<Self> {
+        Some(
+            IncompleteReason::deserialize(StrDeserializer::<E>::new(s))
+                .unwrap_or(IncompleteReason::Other),
+        )
+    }
+}
+
+fn lenient_reason<'de, D: Deserializer<'de>>(d: D) -> Result<IncompleteReason, D::Error> {
+    Ok(d.deserialize_any(Lenient::<IncompleteReason>(PhantomData))?
+        .unwrap_or(IncompleteReason::Other))
+}
+
+fn other_reason() -> IncompleteReason {
+    IncompleteReason::Other
+}
+
+/// CERTAIN (5.22 §16). `text_sent`: at least one `transcription` went out in this take.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DictationIncomplete {
+    #[serde(default = "other_reason", deserialize_with = "lenient_reason")]
+    pub reason: IncompleteReason,
+    #[serde(default, deserialize_with = "lenient_bool")]
+    pub text_sent: bool,
 }
 
 /// `<redacted N bytes>`: user content never reaches `{:?}` (review sec#7, LOG-1).

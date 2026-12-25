@@ -9,13 +9,14 @@
 )]
 
 use fogar_ports::gateway::{Frame, GatewayLink, LinkEvent, LinkSession, WsRoute};
-use fogar_proto::{ServerMsg, decode_server};
+use fogar_proto::{ServerMsg, decode_server, server::IncompleteReason};
 use fogar_testkit::{FakeGatewayLink, MockConfig, MockGateway, RouteLog};
 use std::time::Duration;
 
 const HELLO: &str = r#"{"protocol":5,"token":"test-client-key"}"#;
 
-/// What the client saw: the texts of partials (`P:`) and finals (`F:`), then the close code.
+/// What the client saw: the texts of partials (`P:`) and finals (`F:`), why it is
+/// incomplete (`I:`), then the close code.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Seen {
     said: Vec<String>,
@@ -29,6 +30,9 @@ async fn read_all<S: LinkSession>(s: &mut S) -> Seen {
             LinkEvent::Frame(Frame::Text(t)) => match decode_server(&t).unwrap() {
                 ServerMsg::TranscriptionPartial(x) => seen.said.push(format!("P:{}", x.text)),
                 ServerMsg::Transcription(x) => seen.said.push(format!("F:{}", x.text)),
+                ServerMsg::DictationIncomplete(x) => {
+                    seen.said.push(format!("I:{:?} {}", x.reason, x.text_sent));
+                }
                 other => panic!("unexpected on a dictation: {other:?}"),
             },
             LinkEvent::Frame(Frame::Binary(_)) => panic!("no binary on a dictation"),
@@ -118,7 +122,7 @@ async fn stt_off_is_4901_at_the_handshake() {
     assert_eq!(
         seen,
         Seen {
-            said: vec![],
+            said: vec!["I:SpeechOff false".into()],
             close: Some(4901)
         }
     );
@@ -138,7 +142,7 @@ async fn a_sentence_without_its_final_is_4901_only_after_a_partial() {
     assert_eq!(
         seen,
         Seen {
-            said: vec!["P:pon la serie".into()],
+            said: vec!["P:pon la serie".into(), "I:NoFinal false".into()],
             close: Some(4901)
         }
     );
@@ -197,11 +201,34 @@ async fn the_wait_after_the_take_hears_revocation_and_a_new_dictation() {
         .await
         .unwrap();
     c.send(Frame::Text(HELLO.into())).await.unwrap();
-    assert_eq!(read_all(&mut b).await.close, Some(4901));
+    assert_eq!(
+        read_all(&mut b).await,
+        Seen {
+            said: vec!["I:Replaced false".into()],
+            close: Some(4901)
+        }
+    );
     assert!(
         t0.elapsed() < Duration::from_secs(1),
         "at once, not after the settle wait"
     );
+}
+
+/// A take that lost text: what was heard, why, then 4901 (1011 when the STT failed). A gateway
+/// before 5.22 closes without saying why.
+#[tokio::test(start_paused = true)]
+async fn an_incomplete_take_says_why_before_its_close() {
+    let mut cfg = MockConfig::default();
+    cfg.dictation_incomplete = Some(IncompleteReason::PhraseTruncated);
+    let heard = ["P:pon la serie", "F:pon la serie"].map(String::from);
+    let (seen, _) = take(cfg.clone(), HELLO, vec![audio(), end()]).await;
+    assert_eq!(seen.said[..2], heard);
+    assert_eq!(seen.said[2..], ["I:PhraseTruncated true"]);
+    assert_eq!(seen.close, Some(4901));
+    cfg.dictation_incomplete = Some(IncompleteReason::SttFailed);
+    cfg.dictation_explains = false;
+    let (seen, _) = take(cfg, HELLO, vec![audio(), end()]).await;
+    assert_eq!((&seen.said[..], seen.close), (&heard[..], Some(1011)));
 }
 
 /// 10 s without audio, or 310 s in all, end the take like `end` (final, then 1000).

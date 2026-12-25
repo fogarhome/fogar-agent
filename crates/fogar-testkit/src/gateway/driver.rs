@@ -6,8 +6,8 @@ use fogar_proto::{
     decode_client, encode_tts_frame,
     limits::HANDSHAKE_MAX_CHARS,
     server::{
-        Capabilities, ErrorMsg, ProgressPhase, Ready, ServerMsg, Status, Token, Transcription,
-        TurnEnd, TurnEndReason, TurnOrigin, TurnProgress, TurnStart,
+        Capabilities, ErrorMsg, IncompleteReason, ProgressPhase, Ready, ServerMsg, Status, Token,
+        Transcription, TurnEnd, TurnEndReason, TurnOrigin, TurnProgress, TurnStart,
     },
 };
 use std::{
@@ -77,6 +77,11 @@ pub struct MockConfig {
     /// At the end of the take the STT closes nothing: a partial already said gets 4901 after
     /// `dictation_final_wait`, otherwise 1000 after `dictation_settle`.
     pub dictation_hang_final: bool,
+    /// The take ends as one whose text may be incomplete, for this reason: 1011 for `SttFailed`,
+    /// 4901 for the others.
+    pub dictation_incomplete: Option<IncompleteReason>,
+    /// `false` plays a gateway before 5.22: no `dictation_incomplete` before a 4901 or a 1011.
+    pub dictation_explains: bool,
 }
 
 impl Default for MockConfig {
@@ -108,6 +113,8 @@ impl Default for MockConfig {
             dictation_settle: Duration::from_millis(1500),
             dictation_final_every_frames: None,
             dictation_hang_final: false,
+            dictation_incomplete: None,
+            dictation_explains: true,
         }
     }
 }
@@ -115,12 +122,14 @@ impl Default for MockConfig {
 /// Commands from the test to live connections.
 #[derive(Debug, Clone)]
 pub enum Ctl {
-    /// Close with a close frame.
+    /// Close with a close frame (and nothing said before, on a dictation too).
     Close { code: u16, reason: String },
     /// Drop the transport without a close frame (client sees 1006).
     Abort,
     /// Start an agent-initiated turn (push).
     Push,
+    /// Another dictation of the same device took over (`/speech/dictation` only).
+    Replaced,
 }
 
 /// Everything the mock observed. Assertions read a snapshot via `log()`.
@@ -321,6 +330,7 @@ impl Conn {
                 Step::Stop
             }
             Ctl::Abort => Step::Stop,
+            Ctl::Replaced => Step::Continue,
             // 3.0.1 §10: never two pushes open at once. Another conversation's push is dropped
             // (the same conversation's folds in; the mock has no conversations).
             Ctl::Push if self.streaming.as_ref().is_some_and(|s| s.push) => {

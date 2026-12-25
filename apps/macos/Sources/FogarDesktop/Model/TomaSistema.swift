@@ -15,7 +15,8 @@ final class TomaSistema {
         case nivel(UInt8)
         /// The microphone is closed (the person, a silence or a cut): the words are on their way.
         case transcribiendo
-        case texto(String, parcial: Bool)
+        /// `incompleto`: words were lost or cut, and why.
+        case texto(String, parcial: Bool, incompleto: WireIncompleteReason? = nil)
         /// Why there is no take, or no text. The last event, like `texto`.
         case fallo(String)
     }
@@ -153,7 +154,7 @@ final class TomaSistema {
             esperar(Self.plazoTexto)
             avisar(.transcribiendo)
         case .dictated(let d):
-            acabar(.texto(d.text, parcial: d.partial))
+            acabar(.texto(d.text, parcial: d.partial, incompleto: d.incomplete))
         case .captureRefused(let m) where m.reason == .permissionNotDetermined:
             // The system asks now; the next press dictates.
             acabar(.fallo(Textos.dictadoPideMicro))
