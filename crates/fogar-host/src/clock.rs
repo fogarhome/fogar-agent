@@ -37,6 +37,11 @@ impl Clock for TokioClock {
     fn now(&self) -> Mono {
         Mono(Instant::now().saturating_duration_since(self.epoch))
     }
+    fn unix_ms(&self) -> u64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+    }
     async fn sleep(&self, d: Duration) {
         tokio::time::sleep(d).await;
     }

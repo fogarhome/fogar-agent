@@ -54,6 +54,15 @@ pub enum Event {
     /// §14 (gateway ≥ 5.19): the conversation groups changed (here or in OpenClaw). No data:
     /// read `GET /conversations/groups` and `GET /conversations` again.
     ConversationGroups,
+    /// A timer or reminder went off. Its content is not kept: it is a hint to read
+    /// `GET /notices` again, where `ring` and `late` are computed for this moment.
+    Notice,
+    /// Somebody marked that notice seen, here or on another device.
+    NoticeSeen {
+        id: String,
+    },
+    /// The timers and reminders changed: read `GET /automations` again.
+    AutomationsChanged,
     Unknown,
 }
 
@@ -87,9 +96,20 @@ pub fn decode_event(data: &str) -> Event {
             body::<LearnedBody>(data).map(|b| Event::VocabularyLearned(b.into()))
         }
         "conversation_groups" => Some(Event::ConversationGroups),
+        "notice" => Some(Event::Notice),
+        "notice_seen" => body::<IdEv>(data)
+            .and_then(|e| e.id)
+            .map(|id| Event::NoticeSeen { id }),
+        "automations_changed" => Some(Event::AutomationsChanged),
         _ => None,
     };
     ev.unwrap_or(Event::Unknown)
+}
+
+#[derive(Deserialize)]
+struct IdEv {
+    #[serde(default, deserialize_with = "lenient_opt_string")]
+    id: Option<String>,
 }
 
 #[derive(Deserialize)]

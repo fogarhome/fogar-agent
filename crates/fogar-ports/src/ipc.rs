@@ -318,6 +318,28 @@ pub enum IpcRequest {
         pull: bool,
         number: u32,
     },
+    // ---- timers, reminders and what they leave when their time comes (v20). «Alert» here is the
+    // gateway's `notice` (`Notice` already names a take's). Same-signer only: they are the
+    // person's words and they make sound. An `id` is one of the last view's. ----
+    /// From now on the agent pushes `IpcResponse::Alerts` and `IpcResponse::Automations` (latest
+    /// views only). Answered with `AlertsSubscribed` + one of each.
+    WatchAlerts,
+    /// The app has this alert in view (nothing sounds without something visible): if it rings on
+    /// this Mac, its voice plays, once. It stays silent while the person dictates or something
+    /// already sounds; the app then offers `ListenAlert`. Answered with `AlertDone` either way:
+    /// `AlertView::voice` tells what sounds.
+    AlertShown { id: String },
+    /// «Escuchar» an alert: the person asked, so it replaces whatever is being listened to, like
+    /// `Listen`. `StopListening` stops it. Answered with `ListenStarted` or `ActionRefused`.
+    ListenAlert { id: String },
+    /// «Hecho»: seen on every device. Answered with `AlertDone` (also when it was already gone)
+    /// or `ActionRefused`.
+    AlertSeen { id: String },
+    /// «Posponer 10 minutos»: the same thing again in 10 minutes, and this one seen. Answered with
+    /// `AlertDone` once the new one exists, or `ActionRefused` (the alert stays).
+    SnoozeAlert { id: String },
+    /// Cancel an active timer or reminder. Answered like `AlertSeen`.
+    CancelAutomation { id: String },
 }
 
 /// Where a GitHub pull request or issue is (v17), as the gateway says it.
@@ -879,6 +901,15 @@ pub enum IpcResponse {
     GroupRefused(GroupFailure),
     /// The answer to `AskGithubState` (v17).
     GithubState(Option<GithubState>),
+    /// `WatchAlerts` accepted; one `Alerts` and one `Automations` follow, then one per change.
+    AlertsSubscribed,
+    /// Pushed WITHOUT a request after `WatchAlerts` (v20): what nobody has seen yet. `None`: this
+    /// gateway has no timers, or it is not known yet; the app hides the whole feature.
+    Alerts(Option<Vec<AlertView>>),
+    /// Pushed like `Alerts`: the active timers and reminders.
+    Automations(Option<Vec<AutomationView>>),
+    /// `AlertShown`, `AlertSeen`, `SnoozeAlert` or `CancelAutomation` done.
+    AlertDone,
 }
 
 /// IPC protocol version spoken by this build. 2 = S1 (subscribe, discover, pair, unpair);
@@ -903,11 +934,117 @@ pub enum IpcResponse {
 /// list came (`ConversationList::state`); 17 = a GitHub link's state (`AskGithubState`,
 /// `GithubState`); 18 = whether the open conversation's history came
 /// (`ConversationView::state`); 19 = why a take's text is incomplete (`Notice::Incomplete` instead
-/// of `PhraseLost`, `Dictation::incomplete`).
-pub const IPC_VERSION: u32 = 19;
+/// of `PhraseLost`, `Dictation::incomplete`); 20 = timers, reminders and their alerts
+/// (`WatchAlerts`, `AlertShown`, `ListenAlert`, `AlertSeen`, `SnoozeAlert`, `CancelAutomation`,
+/// `AlertsSubscribed`, `Alerts`, `Automations`, `AlertDone`, `ActionRefusal::LimitReached`).
+pub const IPC_VERSION: u32 = 20;
 
 /// The most `CaptureLevel` pushes a second (v11): enough for a wave, cheap for the app.
 pub const CAPTURE_LEVEL_HZ: u32 = 15;
+
+// ---- timers, reminders and their alerts (IPC v20) ----------------------------------------
+//
+// Every time is in ms since 1970 on THIS Mac's clock (the core corrects the gateway's), so the app
+// compares it with its own `Date`. `Debug` prints sizes, never `text`.
+
+/// Most alerts in the view; the ones that ring here go first, then the latest.
+pub const ALERTS_MAX: usize = 64;
+/// Most timers and reminders in the view (the gateway's active limit: 100 of the person and 100
+/// of the home), soonest first.
+pub const AUTOMATIONS_MAX: usize = 200;
+/// Longest text the core keeps (UTF-8 bytes): the gateway's 500 characters. At these caps a list
+/// may not fit one frame: fogar-host's encoder halves the longest text («…») until it does and
+/// only then drops the last item.
+pub const ALERT_TEXT_MAX_BYTES: usize = 2000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum AlertKind {
+    Timer,
+    #[default]
+    Reminder,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Weekday {
+    Mon,
+    Tue,
+    Wed,
+    Thu,
+    Fri,
+    Sat,
+    Sun,
+}
+
+/// A timer or reminder whose time came and nobody has seen. Built by the core; fields are public so
+/// it can fill a `default()` value.
+#[derive(Clone, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub struct AlertView {
+    pub id: String,
+    pub kind: AlertKind,
+    /// `None`: a timer with no name.
+    pub text: Option<String>,
+    pub due_ms: u64,
+    /// It is announced more than a minute after its time (this Mac slept, or was offline).
+    pub late: bool,
+    /// It rings on this Mac: the app brings it forward; else it only waits in the list.
+    pub ring: bool,
+    /// It no longer rings after this moment. `None`: until it is seen.
+    pub ring_until_ms: Option<u64>,
+    /// The home's, not the person's.
+    pub home: bool,
+    /// The conversation it was asked in.
+    pub conversation: Option<String>,
+    /// What its voice is doing; `None`: nothing (not asked, or it ended).
+    pub voice: Option<ListenState>,
+}
+
+impl std::fmt::Debug for AlertView {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AlertView")
+            .field("id", &self.id)
+            .field("kind", &self.kind)
+            .field("text_bytes", &self.text.as_ref().map(String::len))
+            .field("due_ms", &self.due_ms)
+            .field("late", &self.late)
+            .field("ring", &self.ring)
+            .field("ring_until_ms", &self.ring_until_ms)
+            .field("home", &self.home)
+            .field("voice", &self.voice)
+            .finish_non_exhaustive()
+    }
+}
+
+/// An active timer or reminder.
+#[derive(Clone, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub struct AutomationView {
+    pub id: String,
+    pub kind: AlertKind,
+    pub text: Option<String>,
+    /// When it goes off next.
+    pub next_ms: u64,
+    /// A timer's whole length.
+    pub duration_s: Option<u32>,
+    /// The days it repeats, Monday first; empty: once.
+    pub days: Vec<Weekday>,
+    pub home: bool,
+}
+
+impl std::fmt::Debug for AutomationView {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AutomationView")
+            .field("id", &self.id)
+            .field("kind", &self.kind)
+            .field("text_bytes", &self.text.as_ref().map(String::len))
+            .field("next_ms", &self.next_ms)
+            .field("duration_s", &self.duration_s)
+            .field("days", &self.days)
+            .field("home", &self.home)
+            .finish()
+    }
+}
 
 // ---- approvals (IPC v10, gateway §20) ---------------------------------------------------
 //
@@ -1076,6 +1213,8 @@ pub enum ActionRefusal {
     MissingScope,
     /// The oldest entry shown has no history id to page from (live-only or `id: null`).
     NoHistoryId,
+    /// The person or the home has as many timers and reminders as the gateway allows (v20).
+    LimitReached,
 }
 
 /// Where the reply being listened to is (`ConversationView::listen`).

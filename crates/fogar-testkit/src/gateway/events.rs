@@ -65,6 +65,7 @@
 //!
 //! Anything the documents do not say is marked GUESSED below.
 
+use super::automations::{self, Automations, Planted};
 use super::http::{HookReply, HttpRoutes, RouteHook, SeenRequest, StreamStep};
 use super::vocab::{Call, Kind, Vocab};
 use serde_json::{Value, json};
@@ -151,6 +152,12 @@ pub struct HubConfig {
     pub groups: bool,
     /// `conversation_groups` on `/events` after each change (5.19); `false`: a 5.18 gateway.
     pub group_events: bool,
+    /// Timers, reminders and notices; `false`: a gateway without them (404).
+    pub automations: bool,
+    /// Without them, a `GET` answers `200` with the panel's page: an older gateway that has one.
+    pub panel_page: bool,
+    /// Notices ring on this device (else on another, or nowhere).
+    pub ring_here: bool,
 }
 
 /// `/speech` audio: 24 kHz mono PCM16 LE.
@@ -192,6 +199,23 @@ fn speech_script(ms: u64, cut: Option<usize>, stall: Option<usize>) -> Vec<Strea
     steps
 }
 
+impl HubConfig {
+    /// `…/speech` of a reply or a notice.
+    fn speech(&self) -> HookReply {
+        if !self.tts {
+            return detail(503, "tts_unavailable");
+        }
+        HookReply::Script {
+            status: 200,
+            steps: speech_script(
+                self.speech_ms,
+                self.speech_cut_after,
+                self.speech_stall_after,
+            ),
+        }
+    }
+}
+
 impl Default for HubConfig {
     fn default() -> Self {
         Self {
@@ -214,6 +238,9 @@ impl Default for HubConfig {
             vocabulary_write_limit: None,
             groups: true,
             group_events: true,
+            automations: true,
+            panel_page: false,
+            ring_here: true,
         }
     }
 }
@@ -394,6 +421,11 @@ struct State {
     groups: Vec<String>,
     /// `/links/preview` answers: GitHub URL → state; any other URL is `204`.
     links: Vec<(String, &'static str)>,
+    /// Timers, reminders and notices (`automations.rs`).
+    automations: Automations,
+    /// Its wall clock: `WALL_BASE_MS` at `born`, like `TestClock`, plus `wall_ahead`.
+    born: Instant,
+    wall_ahead: Duration,
 }
 
 /// The gateway's cap on the catalogue (`too_many_groups`).
@@ -467,6 +499,11 @@ fn ok(status: u16, v: &Value) -> HookReply {
 }
 
 impl State {
+    fn wall_ms(&self) -> u64 {
+        let ran = self.born.elapsed() + self.wall_ahead;
+        crate::fakes::WALL_BASE_MS + u64::try_from(ran.as_millis()).unwrap_or(0)
+    }
+
     fn next_n(&mut self, prefix: &str) -> String {
         self.counter += 1;
         format!("{prefix}-{}", self.counter)
@@ -866,6 +903,9 @@ impl EventsHub {
             answer_failure: None,
             groups: Vec::new(),
             links: Vec::new(),
+            automations: Automations::default(),
+            born: Instant::now(),
+            wall_ahead: Duration::ZERO,
         };
         Self {
             shared: Arc::new(Shared {
@@ -1185,6 +1225,60 @@ impl EventsHub {
         self.st().posted_dictation.clone()
     }
 
+    // -- timers, reminders and notices ---------------------------------------------------
+
+    /// A timer or reminder made on another device (publishes `automations_changed`); its id.
+    pub fn add_automation(&self, p: &Planted<'_>) -> String {
+        let mut st = self.st();
+        let now = st.wall_ms();
+        let id = st.automations.add(p, now);
+        st.publish(&json!({ "type": "automations_changed" }));
+        id
+    }
+
+    /// Its time came `ago` ago: `notice` and `automations_changed`; the notice's id.
+    pub fn fire(&self, automation: &str, ago: Duration) -> Option<String> {
+        let mut st = self.st();
+        let (now, ring) = (st.wall_ms(), st.cfg.ring_here);
+        let ago = u64::try_from(ago.as_millis()).ok()?;
+        let id = st.automations.fire(automation, now, ago)?;
+        let ev = st.automations.notice_event(&id, now, ring)?;
+        st.publish(&ev);
+        st.publish(&json!({ "type": "automations_changed" }));
+        Some(id)
+    }
+
+    /// Publishes `notice` again for one that is still waiting (a repeated delivery).
+    pub fn repeat_notice(&self, notice: &str) -> bool {
+        let mut st = self.st();
+        let (now, ring) = (st.wall_ms(), st.cfg.ring_here);
+        let ev = st.automations.notice_event(notice, now, ring);
+        ev.map(|ev| st.publish(&ev)).is_some()
+    }
+
+    /// Marked seen on another device (publishes `notice_seen`).
+    pub fn see_elsewhere(&self, notice: &str) -> bool {
+        let mut st = self.st();
+        let ev = st.automations.see(notice);
+        ev.map(|ev| st.publish(&ev)).is_some()
+    }
+
+    /// The active timers and reminders now.
+    pub fn automation_ids(&self) -> Vec<String> {
+        self.st().automations.active_ids()
+    }
+
+    /// The notices nobody has seen now.
+    pub fn notice_ids(&self) -> Vec<String> {
+        self.st().automations.notice_ids()
+    }
+
+    /// The gateway's wall clock moves on by `d` with no time passing (the client's machine slept:
+    /// `TestClock::suspend`; or its clock is wrong).
+    pub fn advance_wall(&self, d: Duration) {
+        self.st().wall_ahead += d;
+    }
+
     /// The row ids of the person's words (`terms`) or rules now.
     pub fn vocabulary_ids(&self, rules: bool) -> Vec<u64> {
         let k = if rules { Kind::Rule } else { Kind::Term };
@@ -1221,6 +1315,8 @@ enum Route<'a> {
     UpdateMe,
     Speech(&'a str, &'a str),
     Vocab(Call<'a>),
+    Automations(automations::Call<'a>),
+    NoticeSpeech(&'a str),
     ListGroups,
     CreateGroup,
     RenameGroup(&'a str),
@@ -1234,6 +1330,7 @@ impl Route<'_> {
     fn needs_write(&self) -> bool {
         match self {
             Route::Vocab(c) => c.is_write(),
+            Route::Automations(c) => c.is_write(),
             _ => matches!(
                 self,
                 Route::Create
@@ -1241,6 +1338,7 @@ impl Route<'_> {
                     | Route::Withdraw(..)
                     | Route::Cancel(_)
                     | Route::Speech(..)
+                    | Route::NoticeSpeech(_)
                     | Route::Answer(_)
                     | Route::CreateGroup
                     | Route::RenameGroup(_)
@@ -1461,6 +1559,12 @@ impl RouteHook for Hook {
             ("DELETE", ["conversations", id, "messages", m]) => Route::Withdraw(id, m),
             ("POST", ["conversations", id, "cancel"]) => Route::Cancel(id),
             ("POST", ["conversations", id, "messages", m, "speech"]) => Route::Speech(id, m),
+            ("GET", ["automations"]) => Route::Automations(automations::Call::List),
+            ("POST", ["automations"]) => Route::Automations(automations::Call::Create),
+            ("DELETE", ["automations", id]) => Route::Automations(automations::Call::Cancel(id)),
+            ("GET", ["notices"]) => Route::Automations(automations::Call::Notices),
+            ("POST", ["notices", id, "seen"]) => Route::Automations(automations::Call::Seen(id)),
+            ("POST", ["notices", id, "speech"]) => Route::NoticeSpeech(id),
             ("GET", ["auth", "me"]) => Route::Me,
             ("PATCH", ["auth", "me"]) => Route::UpdateMe,
             ("GET", ["me", "vocabulary"]) => Route::Vocab(Call::List(Kind::Term)),
@@ -1476,6 +1580,15 @@ impl RouteHook for Hook {
         let mut st = shared.state.lock().unwrap();
         // A gateway before G1 has no such path: 404 before anything asks who you are.
         if matches!(route, Route::Vocab(_)) && !st.cfg.vocabulary {
+            return Some(detail(404, "Not Found"));
+        }
+        if matches!(route, Route::Automations(_) | Route::NoticeSpeech(_)) && !st.cfg.automations {
+            if st.cfg.panel_page && req.method == "GET" {
+                return Some(HookReply::Plain {
+                    status: 200,
+                    body: b"<!doctype html><title>Fogar</title>".to_vec(),
+                });
+            }
             return Some(detail(404, "Not Found"));
         }
         // A gateway before 5.18 has no group routes.
@@ -1812,18 +1925,17 @@ impl RouteHook for Hook {
                 if !reply {
                     return Some(detail(404, "message_not_found"));
                 }
-                let cfg = &st.cfg;
-                if !cfg.tts {
-                    return Some(detail(503, "tts_unavailable"));
+                st.cfg.speech()
+            }
+            Route::NoticeSpeech(id) if st.automations.has_notice(id) => st.cfg.speech(),
+            Route::NoticeSpeech(_) => detail(404, "notice_not_found"),
+            Route::Automations(call) => {
+                let (now, ring) = (st.wall_ms(), st.cfg.ring_here);
+                let done = st.automations.handle(call, &req.body, now, ring);
+                for ev in &done.events {
+                    st.publish(ev);
                 }
-                HookReply::Script {
-                    status: 200,
-                    steps: speech_script(
-                        cfg.speech_ms,
-                        cfg.speech_cut_after,
-                        cfg.speech_stall_after,
-                    ),
-                }
+                done.reply
             }
             Route::Me => ok(200, &st.me_json()),
             Route::Vocab(call) => {

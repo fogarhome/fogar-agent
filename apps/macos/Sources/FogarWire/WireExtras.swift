@@ -16,8 +16,10 @@ import Foundation
 /// `move_to_group`, `rename_group`, `delete_group`); 16 = whether the list came
 /// (`WireConversations.state`); 17 = a GitHub link's state (`ask_github_state`, `github_state`);
 /// 18 = whether the open conversation's history came (`WireConversation.state`);
-/// 19 = why a take's text is incomplete (`WireNotice.incomplete`, `WireDictated.incomplete`).
-public let ipcVersion: UInt32 = 19
+/// 19 = why a take's text is incomplete (`WireNotice.incomplete`, `WireDictated.incomplete`);
+/// 20 = timers, reminders and their alerts (`watch_alerts`, `alert_shown`, `listen_alert`,
+/// `alert_seen`, `snooze_alert`, `cancel_automation`, `alerts`, `automations`, `alert_done`).
+public let ipcVersion: UInt32 = 20
 
 public enum WireCodec {
     public static func encode(_ value: some Encodable) throws -> Data {
@@ -43,6 +45,17 @@ extension WireLogin: CustomStringConvertible, CustomDebugStringConvertible {
 /// The dictated words are the person's: never in a log, `print` or `dump`.
 extension WireDictated: CustomStringConvertible, CustomDebugStringConvertible {
     public var description: String { "WireDictated(\(text.utf8.count) B, partial: \(partial))" }
+    public var debugDescription: String { description }
+}
+
+/// The person's words, like `WireDictated`.
+extension WireAlert: CustomStringConvertible, CustomDebugStringConvertible {
+    public var description: String { "WireAlert(\(id), \(kind), ring: \(ring), text: \(text?.utf8.count ?? 0) B)" }
+    public var debugDescription: String { description }
+}
+
+extension WireAutomation: CustomStringConvertible, CustomDebugStringConvertible {
+    public var description: String { "WireAutomation(\(id), \(kind), text: \(text?.utf8.count ?? 0) B)" }
     public var debugDescription: String { description }
 }
 
