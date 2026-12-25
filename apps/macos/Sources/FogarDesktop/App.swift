@@ -9,6 +9,7 @@ import SwiftUI
 /// not end the conversation, and my own turns are still confirmed visible (the icon says «hablando»).
 @main
 struct FogarDesktopApp: App {
+    @NSApplicationDelegateAdaptor(DelegadoApp.self) private var delegado
     @State private var link: AgentLink
     @State private var conversacion: Conversacion
     /// The person's vocabulary (the learned notice and «Mi vocabulario»), on the same connection.
@@ -52,17 +53,22 @@ struct FogarDesktopApp: App {
 
     var body: some Scene {
         Window("Fogar", id: "main") {
-            RootView()
-                .modifier(AbreDesdeAviso(avisos: avisos, conversacion: conversacion, nav: nav))
-                .environment(link)
-                .environment(conversacion)
-                .environment(vocabulario)
-                .environment(nav)
-                .environment(servicio)
-                .environment(bandeja)
-                .environment(avisos)
-                .environment(dictado)
+            if delegado.sinVentana {
+                CierraVentana { delegado.ventanaCerrada() }
+            } else {
+                RootView()
+                    .modifier(AbreVentana(delegado: delegado, avisos: avisos, conversacion: conversacion, nav: nav))
+                    .environment(link)
+                    .environment(conversacion)
+                    .environment(vocabulario)
+                    .environment(nav)
+                    .environment(servicio)
+                    .environment(bandeja)
+                    .environment(avisos)
+                    .environment(dictado)
+            }
         }
+        .sinAbrirAlLanzar(DelegadoApp.soloAviso(CommandLine.arguments))
         .defaultSize(width: 1100, height: 740)
         .windowStyle(.hiddenTitleBar)
         .commands { FogarCommands(link: link, nav: nav, bandeja: bandeja, avisos: avisos) }
@@ -80,7 +86,7 @@ struct FogarDesktopApp: App {
             // the menu bar panel included (preferredColorScheme does not reach that panel).
             MenuBarIcono(modo: IconoModo(link.state, conversacion, avisos), titular: Textos.titular(link.state, retirado: link.accesoRetirado).titulo,
                          permisos: bandeja.pendientes.count, avisos: avisos.alertas.count)
-                .modifier(AbreDesdeAviso(avisos: avisos, conversacion: conversacion, nav: nav))
+                .modifier(AbreVentana(delegado: delegado, avisos: avisos, conversacion: conversacion, nav: nav))
                 // Every new request is heard, wherever the person is (the label lives with the app).
                 .onChange(of: bandeja.items.map(\.id)) {
                     for a in bandeja.porAnunciar() {
