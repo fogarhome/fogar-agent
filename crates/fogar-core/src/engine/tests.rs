@@ -882,6 +882,8 @@ fn alone(routes: &HttpRoutes) -> Alone {
             client_key: "t".into(),
             ..MockConfig::default()
         })),
+        app: Arc::new(crate::NoAppOpener),
+        watching: watch::channel(0).1,
         in_rx,
         cmd_rx,
         conv: conv_tx,
@@ -1155,6 +1157,8 @@ async fn no_gateway_sequence_opens_the_microphone_or_sounds() {
             stats: stats.clone(),
             http: Arc::new(crate::NoHttp),
             link: Arc::new(FakeGatewayLink::new(MockConfig::default())),
+            app: Arc::new(crate::NoAppOpener),
+            watching: watch::channel(0).1,
             in_rx,
             cmd_rx,
             conv: conv_tx,

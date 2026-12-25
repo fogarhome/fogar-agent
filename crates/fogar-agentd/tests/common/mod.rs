@@ -149,6 +149,7 @@ fn start_agent_on(
         ipc: Some(ipc.clone()),
         http: HttpGateway::new(HttpConfig::default()),
         tailnet: fogar_core::NoTailnet,
+        app: fogar_core::NoAppOpener,
         secrets: secrets.clone(),
         random: Arc::new(SeededRandom::new(11)),
         audio_in: Arc::new(mic),

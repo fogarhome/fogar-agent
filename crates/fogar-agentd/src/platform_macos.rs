@@ -3,7 +3,7 @@
 //! S2 PR 3b); the probe and power policy are partial.
 
 use fogar_agent_macos::{
-    KEYCHAIN_SERVICE, MacAudioSink, MacAudioSource, MacIpcServer, MacKeychainStore,
+    KEYCHAIN_SERVICE, MacAppOpener, MacAudioSink, MacAudioSource, MacIpcServer, MacKeychainStore,
     MacPowerPolicy, MacSystemProbe, MacTailnet,
 };
 use fogar_ports::{
@@ -24,6 +24,7 @@ pub(crate) struct Platform {
     pub(crate) probe: Arc<dyn SystemProbe>,
     pub(crate) ipc: Option<MacIpcServer>,
     pub(crate) tailnet: MacTailnet,
+    pub(crate) app: MacAppOpener,
 }
 
 /// Frozen identity (fogar-macos-daemon hard rule 2): never change across versions.
@@ -76,6 +77,7 @@ pub(crate) fn build(state_dir: &Path, with_ipc: bool) -> std::io::Result<Platfor
         probe: Arc::new(MacSystemProbe),
         ipc,
         tailnet: MacTailnet::default(),
+        app: MacAppOpener::default(),
     })
 }
 

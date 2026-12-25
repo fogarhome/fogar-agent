@@ -10,7 +10,7 @@ use fogar_ports::ipc::{
     ActionRefusal, AlertView, AutomationView, CaptureGesture, CaptureMode, CaptureThen, IpcRequest,
     IpcResponse, ListenState,
 };
-use fogar_testkit::{EventsHub, FakeIpcClient, MockConfig, gateway::Planted};
+use fogar_testkit::{EventsHub, FakeAppOpener, FakeIpcClient, MockConfig, gateway::Planted};
 use std::time::Duration;
 
 const SOON: Duration = Duration::from_secs(2);
@@ -732,5 +732,146 @@ async fn cancelling_and_signing_out() {
     let heard = rig.speaker.played_samples().len();
     app.settle(SOON).await;
     assert_eq!(rig.speaker.played_samples().len(), heard, "silent");
+    stop(rig).await;
+}
+
+// ---- D8: the app is closed ----------------------------------------------------------------
+
+const SEC: Duration = Duration::from_secs(1);
+
+/// The agent with no app. How many times it was opened.
+async fn closed(opener: FakeAppOpener) -> (Rig, impl Fn() -> u64) {
+    let mut b = RigBuilder::fake(MockConfig::default());
+    b.with_ipc = true;
+    let calls = opener.calls.clone();
+    b.opener = opener;
+    let mut rig = b.start();
+    wait_ready(&mut rig.health).await;
+    let opens = move || calls.load(std::sync::atomic::Ordering::Relaxed);
+    (rig, opens)
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_closed_app_is_opened_once_per_alert() {
+    let (rig, opens) = closed(FakeAppOpener::healthy()).await;
+    // Several at once, just after the agent started: one launch, after the grace.
+    let ids = [ring(&rig.hub), ring(&rig.hub), ring(&rig.hub)];
+    tokio::time::sleep(8 * SEC).await;
+    assert_eq!(opens(), 0, "an app that starts with the Mac has its time");
+    tokio::time::sleep(3 * SEC).await;
+    assert_eq!(opens(), 1);
+    // The same ones again, by an event and by a lost place; and it never came.
+    assert!(rig.hub.repeat_notice(&ids[0]));
+    lose_place(&rig, || assert!(rig.hub.repeat_notice(&ids[1])));
+    tokio::time::sleep(5 * MIN).await;
+    assert_eq!(opens(), 1);
+    // Another one, nobody watching for long: at once.
+    ring(&rig.hub);
+    tokio::time::sleep(SEC).await;
+    assert_eq!(opens(), 2);
+    // One more while it opens waits for it; a silent one never opens it.
+    ring(&rig.hub);
+    tokio::time::sleep(5 * SEC).await;
+    assert_eq!(opens(), 2);
+    let mut app = App::open(&rig).await;
+    assert_eq!(app.alerts.as_ref().unwrap().len(), 5);
+    app.settle(MIN).await;
+    drop(app);
+    rig.hub.set_config(|c| c.ring_here = false);
+    ring(&rig.hub);
+    // (With that, this Mac no longer rings for the others either.)
+    tokio::time::sleep(5 * MIN).await;
+    assert_eq!(opens(), 2);
+    stop(rig).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_app_that_watches_is_not_opened() {
+    let (rig, opens) = closed(FakeAppOpener::healthy()).await;
+    let mut app = App::open(&rig).await;
+    tokio::time::sleep(MIN).await;
+    // It has the alert on screen; then the person quits: not opened again for that one.
+    let id = ring(&rig.hub);
+    app.settle(SOON).await;
+    app.show(&id).await;
+    drop(app);
+    tokio::time::sleep(MIN).await;
+    assert_eq!(opens(), 0);
+    // It quits with one it never showed, and is back within the grace.
+    let mut app = App::open(&rig).await;
+    let id = ring(&rig.hub);
+    app.settle(SOON).await;
+    drop(app);
+    tokio::time::sleep(8 * SEC).await;
+    let mut app = App::open(&rig).await;
+    app.settle(MIN).await;
+    assert_eq!(opens(), 0);
+    // Not back this time. A connection that only asks for something else is no app watching.
+    drop(app);
+    let mut other = rig.ipc.as_ref().unwrap().client().await;
+    other.request(IpcRequest::SubscribeConversation).await;
+    tokio::time::sleep(8 * SEC).await;
+    assert_eq!(opens(), 0);
+    tokio::time::sleep(3 * SEC).await;
+    assert_eq!(opens(), 1);
+    let app = App::open(&rig).await;
+    assert!(app.alert(&id).unwrap().ring, "and it finds it ringing");
+    stop(rig).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn what_no_longer_rings_does_not_open_the_app() {
+    // Its time passes, or it is seen elsewhere, during the grace.
+    let (rig, opens) = closed(FakeAppOpener::healthy()).await;
+    let app = App::open(&rig).await;
+    let (_, seen) = (ring(&rig.hub), ring(&rig.hub));
+    tokio::time::sleep(10 * MIN - 5 * SEC).await;
+    drop(app);
+    assert!(rig.hub.see_elsewhere(&seen));
+    tokio::time::sleep(MIN).await;
+    assert_eq!(opens(), 0);
+    // The Mac slept past it.
+    let app = App::open(&rig).await;
+    ring(&rig.hub);
+    tokio::time::sleep(SOON).await;
+    drop(app);
+    tokio::time::sleep(5 * SEC).await;
+    sleep_mac(&rig, 10 * MIN);
+    tokio::time::sleep(MIN).await;
+    assert_eq!(opens(), 0);
+    stop(rig).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_app_that_does_not_open_is_not_tried_again() {
+    for opener in [FakeAppOpener::failing(), FakeAppOpener::hanging()] {
+        let (rig, opens) = closed(opener).await;
+        ring(&rig.hub);
+        tokio::time::sleep(5 * MIN).await;
+        assert_eq!(opens(), 1);
+        assert_eq!(rig.health.snapshot().stats.app_opens_failed, 1);
+        // The next one has its own chance.
+        ring(&rig.hub);
+        tokio::time::sleep(MIN).await;
+        assert_eq!(opens(), 2);
+        stop(rig).await;
+    }
+    let (rig, opens) = closed(FakeAppOpener::unsupported()).await;
+    ring(&rig.hub);
+    tokio::time::sleep(5 * MIN).await;
+    assert_eq!(opens(), 0);
+    stop(rig).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn signed_out_nothing_opens_the_app() {
+    let (rig, opens) = closed(FakeAppOpener::healthy()).await;
+    ring(&rig.hub);
+    tokio::time::sleep(SOON).await;
+    let mut c = rig.ipc.as_ref().unwrap().client().await;
+    let r = c.request(IpcRequest::Logout).await;
+    assert!(matches!(r, Some(IpcResponse::LoggedOut { .. })), "{r:?}");
+    tokio::time::sleep(5 * MIN).await;
+    assert_eq!(opens(), 0);
     stop(rig).await;
 }

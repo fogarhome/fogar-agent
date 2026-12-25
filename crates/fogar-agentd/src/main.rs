@@ -340,6 +340,7 @@ async fn serve(
         ipc: p.ipc,
         http: HttpGateway::new(HttpConfig::default()),
         tailnet: p.tailnet,
+        app: p.app,
         secrets: p.secrets,
         random: Arc::new(PrngRandom::new()),
         audio_in: p.audio_in,

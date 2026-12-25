@@ -7,6 +7,8 @@
 //!   each read. A reply that crossed a sleep of the Mac says nothing about the clock: read again.
 //! - `ring` is resolved against the wall clock when it is used ([`Alerts::expire`]), never by a
 //!   timer armed long before: this Mac may have slept.
+//! - The closed app is opened for an alert that rings at most once, and never for one an app
+//!   already had on screen ([`Alerts::wants_app`]).
 //! - An alert's voice starts by itself at most once ([`Alerts::announce`]).
 
 use crate::conversation;
@@ -175,6 +177,9 @@ pub(crate) struct Alerts {
     /// shortcut: in memory only, so an alert that still rings may sound again after the agent
     /// restarts; store it if that ever bothers.
     announced: HashSet<String>,
+    /// The alerts an app had on screen, or for which it was already asked to open; only ids still
+    /// listed. shortcut: in memory only, like `announced`.
+    app_done: HashSet<String>,
 }
 
 fn kind(k: AutomationKind) -> AlertKind {
@@ -236,6 +241,7 @@ impl Alerts {
         self.set_clock(now, e.wall_ms);
         if let Some(rows) = &self.notices.rows {
             self.announced.retain(|id| rows.iter().any(|n| n.id == *id));
+            self.app_done.retain(|id| rows.iter().any(|n| n.id == *id));
         }
     }
 
@@ -263,6 +269,7 @@ impl Alerts {
     pub(crate) fn remove_alert(&mut self, id: &str) {
         self.notices.remove(|n| n.id == id);
         self.announced.remove(id);
+        self.app_done.remove(id);
     }
 
     pub(crate) fn remove_automation(&mut self, id: &str) {
@@ -280,6 +287,25 @@ impl Alerts {
     pub(crate) fn rings(&self, id: &str) -> bool {
         let rows = self.notices.rows.as_deref().unwrap_or_default();
         rows.iter().any(|n| n.id == id && n.ring)
+    }
+
+    /// An app has it on screen. If the person quits it now, it is not opened again for this one.
+    pub(crate) fn shown(&mut self, id: &str) {
+        if self.has_alert(id) == Some(true) {
+            self.app_done.insert(id.to_owned());
+        }
+    }
+
+    /// Some alert rings, as of the last [`Alerts::expire`], that no app ever showed.
+    pub(crate) fn wants_app(&self) -> bool {
+        let mut rows = self.notices.rows.iter().flatten();
+        rows.any(|n| n.ring && !self.app_done.contains(&n.id))
+    }
+
+    /// The app was asked to open: the one chance of every alert that rings now.
+    pub(crate) fn app_asked(&mut self) {
+        let ringing = self.notices.rows.iter().flatten().filter(|n| n.ring);
+        self.app_done.extend(ringing.map(|n| n.id.clone()));
     }
 
     /// The person listened to it: it does not sound by itself later.

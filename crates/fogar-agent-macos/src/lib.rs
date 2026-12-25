@@ -10,10 +10,11 @@
 //! each block carries a `SAFETY:` comment.
 //!
 //! On other hosts the crate is empty, except under `cfg(test)`, where the OS-free audio parts
-//! (`rt`) are compiled so their unit tests run on Linux CI too.
+//! (`rt`) and `app_opener` are compiled so their unit tests run on Linux CI too.
 #![cfg(any(target_os = "macos", test))]
 #![deny(unsafe_op_in_unsafe_fn)]
 
+mod app_opener;
 mod rt;
 
 #[cfg(target_os = "macos")]
@@ -29,6 +30,7 @@ mod secrets;
 #[cfg(target_os = "macos")]
 mod tailnet;
 
+pub use app_opener::MacAppOpener;
 #[cfg(target_os = "macos")]
 pub use audio::{AudioCounters, MacAudioSink, MacAudioSource, audio_counters};
 #[cfg(target_os = "macos")]

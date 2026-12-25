@@ -29,7 +29,7 @@ fogar-ports = { workspace = true }
 # The OS-free audio parts (src/rt) are unit-tested on every host.
 rtrb = { workspace = true }
 fogar-testalloc = { workspace = true }
-tokio = { workspace = true, features = ["rt", "macros", "net", "io-util", "time"] }
+tokio = { workspace = true, features = ["rt", "macros", "net", "io-util", "time", "process"] }
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 security-framework = { workspace = true }
