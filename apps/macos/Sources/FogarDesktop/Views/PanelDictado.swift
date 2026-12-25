@@ -36,9 +36,7 @@ final class PanelDictado {
     func mostrar() {
         salida?.cancel()
         if modelo?.hayAviso != true { cambiarCierre(.zero) }
-        let raton = NSEvent.mouseLocation
-        let pantalla = NSScreen.screens.first { NSMouseInRect(raton, $0.frame, false) } ?? NSScreen.main
-        if let zona = pantalla?.visibleFrame {
+        if let zona = NSScreen.delPuntero?.visibleFrame {
             panel.setFrameOrigin(NSPoint(x: zona.midX - Self.tamano.width / 2, y: zona.minY + 16))
         }
         panel.orderFrontRegardless()
@@ -83,6 +81,30 @@ final class PanelDictado {
     }
 }
 
+extension NSScreen {
+    /// The one with the pointer: where the person is.
+    static var delPuntero: NSScreen? {
+        let raton = NSEvent.mouseLocation
+        return screens.first { NSMouseInRect(raton, $0.frame, false) } ?? main
+    }
+}
+
+/// What the floating panels (dictation, alerts) are drawn on.
+struct FondoFlotante: View {
+    let radio: CGFloat
+    @Environment(\.accessibilityReduceTransparency) private var opaco
+
+    var body: some View {
+        let forma = RoundedRectangle(cornerRadius: radio, style: .circular)
+        ZStack {
+            forma.fill(opaco ? AnyShapeStyle(Color.noche) : AnyShapeStyle(.regularMaterial))
+            // The tint keeps the text's contrast over any app behind.
+            forma.fill(Color.noche.opacity(opaco ? 1 : 0.82))
+            forma.strokeBorder(Color.veta)
+        }
+    }
+}
+
 /// Fogar's own line (the brand's) says it all, without words (Sito, 2026-12-16): flat while the
 /// microphone opens, alive with the voice, and with an ember running along it while the words
 /// come. Hands-free also shows the key that ends it: nothing else on screen would.
@@ -90,7 +112,6 @@ struct ContenidoPanel: View {
     let modelo: DictadoSistema
     var alCambiarCierre: (CGRect) -> Void = { _ in }
     @Environment(\.accessibilityReduceMotion) private var reduce
-    @Environment(\.accessibilityReduceTransparency) private var opaco
 
     var body: some View {
         VStack {
@@ -101,13 +122,7 @@ struct ContenidoPanel: View {
                     .padding(.horizontal, 18)
                     .padding(.vertical, 10)
                     .frame(minHeight: 44)
-                    .background {
-                        let forma = RoundedRectangle(cornerRadius: 22, style: .circular)
-                        forma.fill(opaco ? AnyShapeStyle(Color.noche) : AnyShapeStyle(.regularMaterial))
-                        // The tint keeps the text's contrast over any app behind.
-                        forma.fill(Color.noche.opacity(opaco ? 1 : 0.82))
-                        forma.strokeBorder(Color.veta)
-                    }
+                    .background { FondoFlotante(radio: 22) }
                     .shadow(color: .black.opacity(0.28), radius: 12, y: 4)
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel(etiqueta)

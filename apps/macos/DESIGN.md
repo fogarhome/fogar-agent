@@ -167,11 +167,30 @@ Three kinds, one look each:
   a notice's ✕: the panel takes the click only while the pointer is on it.
 - **Reduce Motion.** The line does not travel: only its height and colour follow the voice.
 
+## The floating alert (`Views/PanelAviso.swift`, `Views/AvisosView.swift`)
+
+- **A timer or reminder that rings on this Mac**, top right of the screen with the pointer, where
+  macOS shows its notifications; over full screen too, and it never takes the focus. The window is
+  exactly the card, so clicks beside it reach the app below. Same background as the dictation panel.
+- **One at a time**, the one due first, with how many more wait. Never the same one twice.
+- **Its voice starts only once the panel can really be seen.** It closes 8 s after its voice (or as
+  long as a long silent text takes to read), never under the pointer, the keyboard or VoiceOver.
+  Closing is not «seen»: it stays in the list.
+- **The flame dot** is «happening now» and breathes while it speaks. The three buttons weigh the
+  same. A fade only, so Reduce Motion takes nothing away.
+- **It takes clicks and keys half a second after it is in**, so what was meant for the alert before
+  it, or for the app below, never answers it.
+- ⌃⌘A gives it the keyboard (Return is «Hecho», Esc closes it), only with Fogar in front: there is
+  no global shortcut. From another app, the menu bar list has the same actions.
+- **The list** (`ListaAvisos`) is the same in the menu bar panel and in the window (toolbar pill
+  while there is something, or ⌘⇧A): pending alerts, timers, reminders. A gateway without
+  timers: none of it shows.
+
 ## The menu bar panel (`Views/MenuBarView.swift`)
 
 - **A panel that reads like a menu** (Sito, 2026-12-23): full-width rows of one shape, no
   highlighted button. A native menu cannot hold an approval with its whole command.
-- **Fixed order**: pending approvals if any, the state, dictation, the latest dictations, and
+- **Fixed order**: pending approvals if any, alerts and timers, the state, dictation, the latest dictations, and
   Abrir Fogar, Ajustes… and Salir [Plataforma, HIG Menus: what matters or is used most, first].
 - **One line when all is well.** The state's second sentence only comes when something is off
   [Plataforma, HIG Menu bar extras: keep it brief]. The row opens Estado.

@@ -90,7 +90,11 @@ extension Textos {
     static let dictadoIncompleto = "Puede faltar el final: revisa el texto."
 
     static let avisosEnEsteMac = "Recibir avisos en este Mac"
-    static let avisosVozDespues = "Cuando Fogar te escriba por su cuenta, lo verás en la conversación. La voz de los avisos llegará más adelante."
+    /// `suenan`: this gateway has reminders. They ring on the notification device; a timer, where it was asked.
+    static func avisosDetalle(suenan: Bool) -> String {
+        "Cuando Fogar te escriba por su cuenta, lo verás en la conversación."
+            + (suenan ? " Tus recordatorios suenan aquí; un temporizador, en el aparato donde lo pides." : "")
+    }
     static let avisosSinSaber = "Sin conexión con Fogar no se sabe si este Mac recibe los avisos."
 
     static func rechazoToma(_ r: WireCaptureRefusal) -> String {

@@ -119,11 +119,12 @@ private struct FilaInicioSesion: View {
 /// is unknown (offline, no session) it is off and disabled.
 private struct FilaAvisos: View {
     @Environment(Conversacion.self) private var conv
+    @Environment(Avisos.self) private var avisos
 
     var body: some View {
         let estado = conv.vivo ? conv.vista?.notify_device : nil
         FilaInterruptor(titulo: Textos.avisosEnEsteMac,
-                        detalle: estado == nil ? Textos.avisosSinSaber : Textos.avisosVozDespues,
+                        detalle: estado == nil ? Textos.avisosSinSaber : Textos.avisosDetalle(suenan: avisos.disponible),
                         fallo: conv.errorAvisos,
                         encendido: Binding(get: { estado == true }, set: { conv.avisosAhora($0) }))
             .disabled(estado == nil || conv.cambiandoAvisos)
