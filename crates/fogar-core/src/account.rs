@@ -253,6 +253,8 @@ pub(crate) struct Account<C, H, T> {
     pub(crate) changed: watch::Sender<()>,
     /// Bumped by an IPC `Reconnect`; the parked link makes one new attempt on it.
     pub(crate) reconnect: watch::Sender<()>,
+    /// How many IPC connections watch the alerts now.
+    pub(crate) watching: watch::Sender<usize>,
     /// One permit (`queues::ACCOUNT`).
     pub(crate) lock: Arc<Semaphore>,
 }
@@ -269,6 +271,7 @@ impl<C, H, T> Clone for Account<C, H, T> {
             stats: self.stats.clone(),
             changed: self.changed.clone(),
             reconnect: self.reconnect.clone(),
+            watching: self.watching.clone(),
             lock: self.lock.clone(),
         }
     }

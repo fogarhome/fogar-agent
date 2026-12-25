@@ -34,6 +34,7 @@ public enum WireActionRefusal: String, Codable, Sendable, Equatable, Hashable {
 	case busy
 	case missingScope = "missing_scope"
 	case noHistoryId = "no_history_id"
+	case limitReached = "limit_reached"
 }
 
 public struct WireActionRefused: Codable, Sendable, Equatable, Hashable {
@@ -61,6 +62,66 @@ public struct WireAddTerm: Codable, Sendable, Equatable, Hashable {
 
 	public init(term: String) {
 		self.term = term
+	}
+}
+
+public enum WireAlertKind: String, Codable, Sendable, Equatable, Hashable {
+	case timer
+	case reminder
+}
+
+public enum WireListenState: String, Codable, Sendable, Equatable, Hashable {
+	case loading
+	case playing
+	case unavailable
+	case noVoice = "no_voice"
+	case failed
+}
+
+/// Something whose time came and nobody has seen. `ring`: it rings on this Mac (bring it forward)
+/// until `ring_until_ms` (`null`: until seen); else it only waits in the list. `voice`: what its
+/// voice is doing, `null` = nothing.
+public struct WireAlert: Codable, Sendable, Equatable, Hashable {
+	public let id: String
+	public let kind: WireAlertKind
+	public let text: String?
+	public let due_ms: Int
+	public let late: Bool
+	public let ring: Bool
+	public let ring_until_ms: Int?
+	public let home: Bool
+	public let conversation: String?
+	public let voice: WireListenState?
+
+	public init(id: String, kind: WireAlertKind, text: String?, due_ms: Int, late: Bool, ring: Bool, ring_until_ms: Int?, home: Bool, conversation: String?, voice: WireListenState?) {
+		self.id = id
+		self.kind = kind
+		self.text = text
+		self.due_ms = due_ms
+		self.late = late
+		self.ring = ring
+		self.ring_until_ms = ring_until_ms
+		self.home = home
+		self.conversation = conversation
+		self.voice = voice
+	}
+}
+
+/// The alert, or the timer or reminder, a request is about.
+public struct WireAlertId: Codable, Sendable, Equatable, Hashable {
+	public let id: String
+
+	public init(id: String) {
+		self.id = id
+	}
+}
+
+/// `alerts: null` = this gateway has no timers, or not known yet: hide the feature.
+public struct WireAlerts: Codable, Sendable, Equatable, Hashable {
+	public let alerts: [WireAlert]?
+
+	public init(alerts: [WireAlert]?) {
+		self.alerts = alerts
 	}
 }
 
@@ -167,6 +228,46 @@ public struct WireAutoMode: Codable, Sendable, Equatable, Hashable {
 
 	public init(silence_ms: UInt16) {
 		self.silence_ms = silence_ms
+	}
+}
+
+public enum WireWeekday: String, Codable, Sendable, Equatable, Hashable {
+	case mon
+	case tue
+	case wed
+	case thu
+	case fri
+	case sat
+	case sun
+}
+
+/// An active timer or reminder; `days` empty = once.
+public struct WireAutomation: Codable, Sendable, Equatable, Hashable {
+	public let id: String
+	public let kind: WireAlertKind
+	public let text: String?
+	public let next_ms: Int
+	public let duration_s: UInt32?
+	public let days: [WireWeekday]
+	public let home: Bool
+
+	public init(id: String, kind: WireAlertKind, text: String?, next_ms: Int, duration_s: UInt32?, days: [WireWeekday], home: Bool) {
+		self.id = id
+		self.kind = kind
+		self.text = text
+		self.next_ms = next_ms
+		self.duration_s = duration_s
+		self.days = days
+		self.home = home
+	}
+}
+
+/// The active timers and reminders, soonest first; `null` as in `WireAlerts`.
+public struct WireAutomations: Codable, Sendable, Equatable, Hashable {
+	public let automations: [WireAutomation]?
+
+	public init(automations: [WireAutomation]?) {
+		self.automations = automations
 	}
 }
 
@@ -414,14 +515,6 @@ public enum WireNotice: Codable, Sendable, Equatable, Hashable {
 			try container.encode(content, forKey: .data)
 		}
 	}
-}
-
-public enum WireListenState: String, Codable, Sendable, Equatable, Hashable {
-	case loading
-	case playing
-	case unavailable
-	case noVoice = "no_voice"
-	case failed
 }
 
 /// The reply being listened to (v8): its conversation (not necessarily the open one: it plays
@@ -1174,6 +1267,12 @@ public enum WireRequest: Codable, Sendable, Equatable, Hashable {
 	case renameGroup(WireRenameGroup)
 	case deleteGroup(WireGroupName)
 	case askGithubState(WireGithubLink)
+	case watchAlerts
+	case alertShown(WireAlertId)
+	case listenAlert(WireAlertId)
+	case alertSeen(WireAlertId)
+	case snoozeAlert(WireAlertId)
+	case cancelAutomation(WireAlertId)
 
 	enum CodingKeys: String, CodingKey, Codable {
 		case hello,
@@ -1210,7 +1309,13 @@ public enum WireRequest: Codable, Sendable, Equatable, Hashable {
 			moveToGroup = "move_to_group",
 			renameGroup = "rename_group",
 			deleteGroup = "delete_group",
-			askGithubState = "ask_github_state"
+			askGithubState = "ask_github_state",
+			watchAlerts = "watch_alerts",
+			alertShown = "alert_shown",
+			listenAlert = "listen_alert",
+			alertSeen = "alert_seen",
+			snoozeAlert = "snooze_alert",
+			cancelAutomation = "cancel_automation"
 	}
 
 	private enum ContainerCodingKeys: String, CodingKey {
@@ -1374,6 +1479,34 @@ public enum WireRequest: Codable, Sendable, Equatable, Hashable {
 					self = .askGithubState(content)
 					return
 				}
+			case .watchAlerts:
+				self = .watchAlerts
+				return
+			case .alertShown:
+				if let content = try? container.decode(WireAlertId.self, forKey: .data) {
+					self = .alertShown(content)
+					return
+				}
+			case .listenAlert:
+				if let content = try? container.decode(WireAlertId.self, forKey: .data) {
+					self = .listenAlert(content)
+					return
+				}
+			case .alertSeen:
+				if let content = try? container.decode(WireAlertId.self, forKey: .data) {
+					self = .alertSeen(content)
+					return
+				}
+			case .snoozeAlert:
+				if let content = try? container.decode(WireAlertId.self, forKey: .data) {
+					self = .snoozeAlert(content)
+					return
+				}
+			case .cancelAutomation:
+				if let content = try? container.decode(WireAlertId.self, forKey: .data) {
+					self = .cancelAutomation(content)
+					return
+				}
 			}
 		}
 		throw DecodingError.typeMismatch(WireRequest.self, DecodingError.Context(codingPath: decoder.codingPath, debugDescription: "Wrong type for WireRequest"))
@@ -1476,6 +1609,23 @@ public enum WireRequest: Codable, Sendable, Equatable, Hashable {
 		case .askGithubState(let content):
 			try container.encode(CodingKeys.askGithubState, forKey: .type)
 			try container.encode(content, forKey: .data)
+		case .watchAlerts:
+			try container.encode(CodingKeys.watchAlerts, forKey: .type)
+		case .alertShown(let content):
+			try container.encode(CodingKeys.alertShown, forKey: .type)
+			try container.encode(content, forKey: .data)
+		case .listenAlert(let content):
+			try container.encode(CodingKeys.listenAlert, forKey: .type)
+			try container.encode(content, forKey: .data)
+		case .alertSeen(let content):
+			try container.encode(CodingKeys.alertSeen, forKey: .type)
+			try container.encode(content, forKey: .data)
+		case .snoozeAlert(let content):
+			try container.encode(CodingKeys.snoozeAlert, forKey: .type)
+			try container.encode(content, forKey: .data)
+		case .cancelAutomation(let content):
+			try container.encode(CodingKeys.cancelAutomation, forKey: .type)
+			try container.encode(content, forKey: .data)
 		}
 	}
 }
@@ -1527,6 +1677,10 @@ public enum WireResponse: Codable, Sendable, Equatable, Hashable {
 	case groupDone
 	case groupRefused(WireGroupRefused)
 	case githubState(WireGithubStateIs)
+	case alertsSubscribed
+	case alerts(WireAlerts)
+	case automations(WireAutomations)
+	case alertDone
 
 	enum CodingKeys: String, CodingKey, Codable {
 		case hello,
@@ -1574,7 +1728,11 @@ public enum WireResponse: Codable, Sendable, Equatable, Hashable {
 			conversationGroups = "conversation_groups",
 			groupDone = "group_done",
 			groupRefused = "group_refused",
-			githubState = "github_state"
+			githubState = "github_state",
+			alertsSubscribed = "alerts_subscribed",
+			alerts,
+			automations,
+			alertDone = "alert_done"
 	}
 
 	private enum ContainerCodingKeys: String, CodingKey {
@@ -1779,6 +1937,22 @@ public enum WireResponse: Codable, Sendable, Equatable, Hashable {
 					self = .githubState(content)
 					return
 				}
+			case .alertsSubscribed:
+				self = .alertsSubscribed
+				return
+			case .alerts:
+				if let content = try? container.decode(WireAlerts.self, forKey: .data) {
+					self = .alerts(content)
+					return
+				}
+			case .automations:
+				if let content = try? container.decode(WireAutomations.self, forKey: .data) {
+					self = .automations(content)
+					return
+				}
+			case .alertDone:
+				self = .alertDone
+				return
 			}
 		}
 		throw DecodingError.typeMismatch(WireResponse.self, DecodingError.Context(codingPath: decoder.codingPath, debugDescription: "Wrong type for WireResponse"))
@@ -1907,6 +2081,16 @@ public enum WireResponse: Codable, Sendable, Equatable, Hashable {
 		case .githubState(let content):
 			try container.encode(CodingKeys.githubState, forKey: .type)
 			try container.encode(content, forKey: .data)
+		case .alertsSubscribed:
+			try container.encode(CodingKeys.alertsSubscribed, forKey: .type)
+		case .alerts(let content):
+			try container.encode(CodingKeys.alerts, forKey: .type)
+			try container.encode(content, forKey: .data)
+		case .automations(let content):
+			try container.encode(CodingKeys.automations, forKey: .type)
+			try container.encode(content, forKey: .data)
+		case .alertDone:
+			try container.encode(CodingKeys.alertDone, forKey: .type)
 		}
 	}
 }

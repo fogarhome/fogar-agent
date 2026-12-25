@@ -882,6 +882,8 @@ fn alone(routes: &HttpRoutes) -> Alone {
             client_key: "t".into(),
             ..MockConfig::default()
         })),
+        app: Arc::new(crate::NoAppOpener),
+        watching: watch::channel(0).1,
         in_rx,
         cmd_rx,
         conv: conv_tx,
@@ -892,6 +894,8 @@ fn alone(routes: &HttpRoutes) -> Alone {
         status: status_tx,
         system: system_tx,
         approvals: approvals_tx,
+        alerts: watch::channel(None).0,
+        automations: watch::channel(None).0,
     };
     let mic = FakeMic::healthy();
     let speaker = FakeSpeaker::healthy();
@@ -1108,7 +1112,10 @@ fn random_event_json(r: &mut Rng) -> String {
     let id = *r.pick(&["t-1", "t-2", "", "x"]);
     let text = *r.pick(&["", "pon la serie", "hola", "  "]);
     let conv = *r.pick(&["c-1", "c-2", ""]);
-    match r.next() % 10 {
+    match r.next() % 13 {
+        10 => r#"{"type":"notice","id":"n-1","kind":"timer","ring":true}"#.into(),
+        11 => r#"{"type":"notice_seen","id":"n-1"}"#.into(),
+        12 => r#"{"type":"automations_changed"}"#.into(),
         0 => format!(
             r#"{{"type":"message","id":"m","conversation":"{conv}","text":"{text}","state":"delivered","from":{{"source":"device","self":false}}}}"#
         ),
@@ -1150,6 +1157,8 @@ async fn no_gateway_sequence_opens_the_microphone_or_sounds() {
             stats: stats.clone(),
             http: Arc::new(crate::NoHttp),
             link: Arc::new(FakeGatewayLink::new(MockConfig::default())),
+            app: Arc::new(crate::NoAppOpener),
+            watching: watch::channel(0).1,
             in_rx,
             cmd_rx,
             conv: conv_tx,
@@ -1160,6 +1169,8 @@ async fn no_gateway_sequence_opens_the_microphone_or_sounds() {
             status: watch::channel(EngineStatus::default()).0,
             system: watch::channel((0, None)).0,
             approvals: watch::channel(ApprovalsView::default()).0,
+            alerts: watch::channel(None).0,
+            automations: watch::channel(None).0,
         };
         let mic = FakeMic::healthy();
         let speaker = FakeSpeaker::healthy();

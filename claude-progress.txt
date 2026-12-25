@@ -1,5 +1,18 @@
 fogar-agent — progress log (honest status; update at the end of every agent session)
 ================================================================================
+2026-12-25  Timers, reminders and alerts on the Mac (IPC v20, branch feature/avisos: PRs #135-#139)
+------------------------------------------------------------------------------------------
+Built against the contract agreed with the gateway (vault, 2026-12-25) and the mock, then run against
+the real gateway's feature/avisos (c9a84693) and one without them (060c0f8). GATEWAY_REF,
+SPEC_GATEWAY_COMMIT and SPEC_BLOB now point at gateway 5.26.0 (ddd01ad1), which has them. The `notice` event is only a hint: lists are read
+again, one read at a time, stale ones dropped, failed ones retried only while they fail.
+The Clock port gives wall time too (`unix_ms`): ring_until is a date, and the monotonic clock stops
+while the Mac sleeps. An automatic voice already playing ends its sentence; after a sleep it stops.
+Memory of what was announced, shown and opened is lost when the agent restarts.
+Verified / NOT verified: see features.json alerts-timers-reminders.
+Known: BloquesMarkdownTests.veinteKBEnQuinientosTrozos and TomaSistemaTests.aDeadReadyConnectionIsNotUsed
+fail now and then on a loaded Mac, also without this work (fixed times inside the tests).
+
 2026-12-25  Every incomplete dictation is explained (#127, IPC v19, branch feat/dictado-explicado, on top of PR #132)
 ------------------------------------------------------------------------------------------
 The gateway's `dictation_incomplete` (5.22, client-protocol §16) is decoded and becomes

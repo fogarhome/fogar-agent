@@ -54,3 +54,8 @@ fn decode_event() {
 fn vocabulary_rows() {
     run("vocabulary_rows", fogar_fuzz::vocabulary_rows);
 }
+
+#[test]
+fn automations_rows() {
+    run("automations_rows", fogar_fuzz::automations_rows);
+}

@@ -189,63 +189,68 @@ impl Raw {
     }
 }
 
-/// A JSON object read as [`Raw`]; anything else is `None` (a row that is not an object is
+/// A JSON object read as `T`; anything else is `None` (a row that is not an object is
 /// skipped).
-struct Slot(Option<Raw>);
+struct Slot<T>(Option<T>);
 
-impl<'de> Deserialize<'de> for Slot {
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for Slot<T> {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        struct V;
-        impl<'de> Visitor<'de> for V {
-            type Value = Slot;
+        struct V<T>(PhantomData<T>);
+        impl<'de, T: Deserialize<'de>> Visitor<'de> for V<T> {
+            type Value = Slot<T>;
             fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
                 f.write_str("any JSON value")
             }
-            fn visit_map<A: MapAccess<'de>>(self, a: A) -> Result<Slot, A::Error> {
-                Raw::deserialize(de::value::MapAccessDeserializer::new(a)).map(|r| Slot(Some(r)))
+            fn visit_map<A: MapAccess<'de>>(self, a: A) -> Result<Slot<T>, A::Error> {
+                T::deserialize(de::value::MapAccessDeserializer::new(a)).map(|r| Slot(Some(r)))
             }
-            fn visit_seq<A: SeqAccess<'de>>(self, a: A) -> Result<Slot, A::Error> {
+            fn visit_seq<A: SeqAccess<'de>>(self, a: A) -> Result<Slot<T>, A::Error> {
                 drain_seq(a)?;
                 Ok(Slot(None))
             }
-            fn visit_str<E: de::Error>(self, _: &str) -> Result<Slot, E> {
+            fn visit_str<E: de::Error>(self, _: &str) -> Result<Slot<T>, E> {
                 Ok(Slot(None))
             }
             lenient_other!(Slot(None));
         }
-        d.deserialize_any(V)
+        d.deserialize_any(V(PhantomData))
     }
 }
 
-/// The objects of a JSON array, at most `cap` kept (the rest is skipped without being kept);
+/// The objects of a JSON array, at most `CAP` kept (the rest is skipped without being kept);
 /// anything but an array is an error.
-struct Raws {
-    rows: Vec<Raw>,
-}
+struct RowsVisitor<T, const CAP: usize>(PhantomData<T>);
 
-struct RawsVisitor<const CAP: usize>;
-
-impl<'de, const CAP: usize> Visitor<'de> for RawsVisitor<CAP> {
-    type Value = Raws;
+impl<'de, T: Deserialize<'de>, const CAP: usize> Visitor<'de> for RowsVisitor<T, CAP> {
+    type Value = Vec<T>;
     fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("an array")
     }
-    fn visit_seq<A: SeqAccess<'de>>(self, mut a: A) -> Result<Raws, A::Error> {
+    fn visit_seq<A: SeqAccess<'de>>(self, mut a: A) -> Result<Vec<T>, A::Error> {
         let mut rows = Vec::new();
-        while let Some(Slot(slot)) = a.next_element::<Slot>()? {
+        while let Some(Slot(slot)) = a.next_element::<Slot<T>>()? {
             if let Some(r) = slot.filter(|_| rows.len() < CAP) {
                 rows.push(r);
             }
         }
-        Ok(Raws { rows })
+        Ok(rows)
     }
+}
+
+/// `deserialize_with` for a bounded list of rows (see [`RowsVisitor`]).
+pub(crate) fn rows<'de, D, T, const CAP: usize>(d: D) -> Result<Vec<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    d.deserialize_seq(RowsVisitor::<T, CAP>(PhantomData))
 }
 
 fn raws<const CAP: usize>(body: &[u8]) -> Option<Vec<Raw>> {
     let mut de = serde_json::Deserializer::from_slice(body);
-    let r = de.deserialize_seq(RawsVisitor::<CAP>).ok()?;
+    let r = rows::<_, Raw, CAP>(&mut de).ok()?;
     de.end().ok()?;
-    Some(r.rows)
+    Some(r)
 }
 
 /// `GET /me/vocabulary`: the rows that are well formed, at most [`LIST_MAX`]. `None`: not a
@@ -360,7 +365,7 @@ impl<'de> Visitor<'de> for LearnedVisitor {
     }
     fn visit_seq<A: SeqAccess<'de>>(self, mut a: A) -> Result<Self::Value, A::Error> {
         let mut out = Vec::new();
-        while let Some(Slot(slot)) = a.next_element::<Slot>()? {
+        while let Some(Slot(slot)) = a.next_element::<Slot<Raw>>()? {
             if out.len() >= LEARNED_MAX {
                 continue; // skipped, not kept
             }

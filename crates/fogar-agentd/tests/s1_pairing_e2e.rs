@@ -18,13 +18,16 @@ use common::*;
 use fogar_core::LinkState;
 use fogar_ports::{
     ipc::{
-        CaptureGesture, CaptureMode, CaptureRefusal, CaptureThen, IpcRequest, IpcResponse,
-        LinkPhase, ListenState, MessageState, ServiceState, TurnOutcome, UserText, ViewEntry,
-        VocabularyEntry, VocabularyFailure, VocabularyKind,
+        AlertView, CaptureGesture, CaptureMode, CaptureRefusal, CaptureThen, IpcRequest,
+        IpcResponse, LinkPhase, ListenState, MessageState, ServiceState, TurnOutcome, UserActivity,
+        UserText, ViewEntry, VocabularyEntry, VocabularyFailure, VocabularyKind,
     },
     secrets::{ExposeSecret as _, SecretKey, SecretStore as _},
 };
-use fogar_testkit::{EventsHub, FakeMic, FakeSpeaker, Learn, MockConfig, MockGateway, tone_chunks};
+use fogar_testkit::{
+    EventsHub, FakeIpcClient, FakeMic, FakeSpeaker, Learn, MockConfig, MockGateway,
+    gateway::Planted, tone_chunks,
+};
 use std::{sync::atomic::Ordering, time::Duration};
 
 /// signed out -> login -> ready -> stream lost -> ready again -> revoked (401) -> account deleted
@@ -451,6 +454,91 @@ async fn listen_against_the_mock_gateway() {
     gw.shutdown().await;
 }
 
+/// IPC v20 end to end on the real HTTP adapter and clock against the mock (whose own clock says
+/// another day): a timer goes off, its alert comes with this Mac's times, sounds once it is on
+/// screen, and is snoozed in one call.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_alert_against_the_mock_gateway() {
+    let cfg = MockConfig {
+        client_key: "key-1".into(),
+        ..MockConfig::default()
+    };
+    let gw = MockGateway::start(cfg).await.unwrap();
+    let hub = EventsHub::new();
+    hub.install(&gw.routes());
+    hub.set_config(|c| c.speech_ms = 500);
+    gw.routes()
+        .set("POST", "/auth/login", 201, login_ok("key-1"));
+    let speaker = FakeSpeaker::healthy();
+    let (agent, _secrets, ipc) = start_agent_listening(speaker.clone());
+    let mut h = agent.health();
+    let mut login_app = ipc.client().await;
+    login(
+        &mut login_app,
+        &gw.addr().to_string(),
+        "sito",
+        "contraseña-1",
+    )
+    .await;
+    ready(&mut h, 1).await;
+    let mut app = ipc.client().await;
+    let wait = Duration::from_secs(10);
+    assert_eq!(
+        within(wait, app.request(IpcRequest::WatchAlerts)).await,
+        Some(IpcResponse::AlertsSubscribed)
+    );
+    let timer = hub.add_automation(&Planted {
+        text: Some("pasta"),
+        in_s: 60,
+        ..Planted::default()
+    });
+    let id = hub.fire(&timer, Duration::ZERO).unwrap();
+    let alert = within(wait, async {
+        loop {
+            if let Some(IpcResponse::Alerts(Some(l))) = app.next().await
+                && let Some(a) = l.into_iter().find(|a| a.id == id)
+            {
+                return a;
+            }
+        }
+    })
+    .await;
+    assert!(alert.ring && !alert.late);
+    assert_eq!(alert.text.as_deref(), Some("pasta"));
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    assert!(alert.due_ms.abs_diff(now) < 15_000, "on this Mac's clock");
+    assert!(speaker.played_samples().is_empty(), "not on screen yet");
+
+    /// The answer to `r`, past the pushes.
+    async fn ask(app: &mut FakeIpcClient, r: IpcRequest) -> IpcResponse {
+        let mut next = app.request(r).await;
+        while let Some(IpcResponse::Alerts(_) | IpcResponse::Automations(_)) = next {
+            next = app.next().await;
+        }
+        next.expect("the agent closed the connection")
+    }
+    let shown = IpcRequest::AlertShown { id: id.clone() };
+    let done = within(wait, ask(&mut app, shown)).await;
+    assert_eq!(done, IpcResponse::AlertDone);
+    within(wait, async {
+        while speaker.played_samples().len() < 12_000 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    let snooze = IpcRequest::SnoozeAlert { id: id.clone() };
+    let done = within(wait, ask(&mut app, snooze)).await;
+    assert_eq!(done, IpcResponse::AlertDone);
+    assert!(hub.notice_ids().is_empty());
+    assert_eq!(hub.automation_ids().len(), 1, "again in ten minutes");
+    drop((app, login_app));
+    assert!(agent.shutdown(Duration::from_secs(5)).await.clean);
+    gw.shutdown().await;
+}
+
 /// The real gateway, driven over `launch.py`'s line protocol. Dropping it closes stdin, which
 /// stops the gateway and its fakes.
 struct RealGateway {
@@ -758,6 +846,97 @@ async fn writing_for_real(chat: &mut App, gw: &mut RealGateway) {
     );
 }
 
+/// The alert that says `text`, if it is listed.
+fn alert<'a>(app: &'a App, text: &str) -> Option<&'a AlertView> {
+    let mut all = app.alerts.iter().flatten();
+    all.find(|a| a.text.as_deref() == Some(text))
+}
+
+/// IPC v20 against the real gateway: reminders another device of the person creates ring here, its
+/// notification device. Leaves one that goes off during the next `restart`. `false`: this gateway
+/// has none of it, and nothing shows.
+async fn alerts_for_real(app: &mut App, gw: &mut RealGateway) -> bool {
+    let (long, short) = (Duration::from_secs(30), Duration::from_secs(10));
+    assert_eq!(
+        app.ask(IpcRequest::WatchAlerts).await,
+        IpcResponse::AlertsSubscribed
+    );
+    if gw.cmd("other", "other", short).await == "no" {
+        app.settle(Duration::from_secs(1)).await;
+        assert_eq!((&app.alerts, &app.automations), (&None, &None));
+        return false;
+    }
+    app.until("both lists, empty", long, |a| {
+        a.alerts.as_ref().is_some_and(Vec::is_empty)
+            && a.automations.as_ref().is_some_and(Vec::is_empty)
+    })
+    .await;
+    assert_eq!(
+        app.ask(IpcRequest::SetNotifyDevice { on: true }).await,
+        IpcResponse::NotifyDeviceSet
+    );
+
+    // It rings here; «Hecho» is for every device.
+    gw.cmd("plant 1 uno", "planted", short).await;
+    app.until("it rings", long, |a| alert(a, "uno").is_some())
+        .await;
+    let one = alert(app, "uno").unwrap().clone();
+    assert!(one.ring && !one.late, "{one:?}");
+    assert_eq!(
+        app.ask(IpcRequest::AlertSeen { id: one.id }).await,
+        IpcResponse::AlertDone
+    );
+    app.until("seen", long, |a| alert(a, "uno").is_none()).await;
+    assert_eq!(gw.cmd("left", "left", short).await, "0 0");
+
+    // Snoozed: gone, and one like it in ten minutes. Cancelling that empties the list.
+    // (The one that went off may stay in the list for a moment: hence its length.)
+    gw.cmd("plant 1 dos", "planted", short).await;
+    app.until("the second", long, |a| alert(a, "dos").is_some())
+        .await;
+    let id = alert(app, "dos").unwrap().id.clone();
+    assert_eq!(
+        app.ask(IpcRequest::SnoozeAlert { id }).await,
+        IpcResponse::AlertDone
+    );
+    app.until("again in ten minutes", long, |a| {
+        alert(a, "dos").is_none()
+            && matches!(a.automations.as_deref(), Some([t]) if t.duration_s == Some(600))
+    })
+    .await;
+    assert_eq!(gw.cmd("left", "left", short).await, "1 0");
+    let again = app.automations.as_ref().unwrap()[0].clone();
+    assert_eq!(again.text.as_deref(), Some("dos"));
+    assert_eq!(
+        app.ask(IpcRequest::CancelAutomation { id: again.id }).await,
+        IpcResponse::AlertDone
+    );
+    app.until("cancelled", long, |a| {
+        a.automations.as_ref().is_some_and(Vec::is_empty)
+    })
+    .await;
+    assert_eq!(gw.cmd("left", "left", short).await, "0 0");
+
+    // Seen on the other device: gone here.
+    gw.cmd("plant 1 tres", "planted", short).await;
+    app.until("the third", long, |a| alert(a, "tres").is_some())
+        .await;
+    let id = alert(app, "tres").unwrap().id.clone();
+    gw.cmd(&format!("seen {id}"), "seen", short).await;
+    app.until("seen elsewhere", long, |a| alert(a, "tres").is_none())
+        .await;
+
+    // Longer than the gateway takes to stop (15 s at most).
+    gw.cmd("plant 20 cuatro", "planted", short).await;
+    app.until(
+        "listed",
+        long,
+        |a| matches!(a.automations.as_deref(), Some([t]) if t.text.as_deref() == Some("cuatro")),
+    )
+    .await;
+    true
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn pairing_lifecycle_against_the_real_gateway() {
     let Some(mut gw) = RealGateway::start().await else {
@@ -831,6 +1010,11 @@ async fn pairing_lifecycle_against_the_real_gateway() {
             && a.view.entries.iter().any(|e| matches!(e, ViewEntry::Turn(t) if !t.reply.is_empty()))
     })
     .await;
+    assert_eq!(
+        h.snapshot().stats.rest_failures,
+        0,
+        "also without `/notices`"
+    );
     writing_for_real(&mut chat, &mut gw).await;
     // S4 PR 5b: the CI gateway has no STT (`STT_PROVIDER=off`): a take opens, the dictation
     // handshake gets 4901 (not 4000/4003: the handshake itself is right), the take ends, the
@@ -845,7 +1029,7 @@ async fn pairing_lifecycle_against_the_real_gateway() {
         IpcResponse::CaptureStarted
     );
     chat.until("no transcriber", Duration::from_secs(30), |a| {
-        a.view.transcriber == ServiceState::Down
+        a.view.transcriber == ServiceState::Down && a.view.activity == UserActivity::Idle
     })
     .await;
     assert_eq!(
@@ -862,6 +1046,8 @@ async fn pairing_lifecycle_against_the_real_gateway() {
         "the notification switch reopened `/events`, never a new session"
     );
     drop(chat);
+    let mut alerts = App::open(&ipc).await;
+    let has_alerts = alerts_for_real(&mut alerts, &mut gw).await;
 
     // Restart: the `/events` stream ends; the link reconnects by itself once the gateway is
     // back, same token.
@@ -873,6 +1059,28 @@ async fn pairing_lifecycle_against_the_real_gateway() {
     )
     .await;
     assert_eq!(secrets.account_deletes.load(Ordering::SeqCst), 0);
+
+    if has_alerts {
+        // It went off while the gateway was down: there once, and only once.
+        alerts
+            .until("the one of the restart", Duration::from_secs(30), |a| {
+                alert(a, "cuatro").is_some() && a.automations.as_ref().is_some_and(Vec::is_empty)
+            })
+            .await;
+        alerts.settle(Duration::from_secs(2)).await;
+        let all = alerts.alerts.as_deref().unwrap();
+        assert!(matches!(all, [a] if a.ring), "{all:?}");
+        let left = gw.cmd("left", "left", Duration::from_secs(10)).await;
+        assert_eq!(left, "0 1");
+        eprintln!("alerts E2E: ran against this gateway");
+    } else {
+        alerts.settle(Duration::from_secs(2)).await;
+        assert_eq!((&alerts.alerts, &alerts.automations), (&None, &None));
+        eprintln!("alerts E2E: this gateway has none, and nothing showed");
+    }
+    drop(alerts);
+    // The first connection was quiet for too long: the agent closed it.
+    app = ipc.client().await;
 
     // The admin removes the device: the stream is cut, the reopen gets 401, the account is
     // deleted once, no retry.

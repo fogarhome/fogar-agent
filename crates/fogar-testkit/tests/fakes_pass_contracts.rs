@@ -9,6 +9,7 @@ mod healthy {
     fogar_testkit::power_policy_contract!(FakePowerPolicy::healthy());
     fogar_testkit::random_contract!(SeededRandom::new(42));
     fogar_testkit::clock_contract!(TestClock::new());
+    fogar_testkit::app_opener_contract!(FakeAppOpener::healthy());
     fogar_testkit::tailnet_contract!(FakeTailnet::with_named_peers(&[
         ("100.64.0.10", Some("green-house.tail1234.ts.net.")),
         ("100.64.0.11", Some("printer.lan")),
@@ -35,6 +36,7 @@ mod healthy {
 
 mod minimal {
     use fogar_testkit::*;
+    fogar_testkit::app_opener_contract!(FakeAppOpener::unsupported());
     fogar_testkit::tailnet_contract!(FakeTailnet::unsupported());
     fogar_testkit::system_probe_contract!(FakeSystemProbe::minimal());
     fogar_testkit::audio_source_contract!(FakeMic::minimal());
@@ -44,6 +46,7 @@ mod minimal {
 
 mod denied {
     use fogar_testkit::*;
+    fogar_testkit::app_opener_contract!(FakeAppOpener::failing());
     fogar_testkit::audio_source_contract!(FakeMic::denied());
 }
 

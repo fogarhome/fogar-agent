@@ -26,6 +26,7 @@
 //! `dictation_incomplete`, 5.22), the 10 s / 310 s ends of a take and one dictation per device; both
 //! transports pick it by route.
 //! Approvals (§20, 5.11+; `GET /approvals` 5.16) are served by [`EventsHub`] too.
+//! Timers, reminders and notices (`automations.rs`, contract of 2026-12-25) are served by it as well.
 //! NOT modelled: STT/barge-in from audio partials, conversations, tool calls, pipeline events,
 //! `phrase_interrupted`, `turn_step` (5.9; the turn's and the history's `steps` are always
 //! empty: the mock runs no tools), `vocabulary_learned` (5.17, §16 «Learning»), the optional
@@ -39,10 +40,11 @@
 
 /// fogar-gateway commit (tag `v5.22.1`) whose `docs/client-protocol.md` this mock
 /// was last checked against.
-pub const SPEC_GATEWAY_COMMIT: &str = "060c0f8d416154c3ab3eaab0b662f2747696fe17";
+pub const SPEC_GATEWAY_COMMIT: &str = "ddd01ad1fff84fc38db6dba2b0d5dd626d6e8cea";
 /// `git hash-object docs/client-protocol.md` at [`SPEC_GATEWAY_COMMIT`].
-pub const SPEC_BLOB: &str = "9ce200c1cda324a7112f890809c9cfa21dbf3965";
+pub const SPEC_BLOB: &str = "2df32d9d4869e9645db80aa64d6c4ecb539bf3fc";
 
+mod automations;
 mod dictation;
 mod driver;
 mod events;
@@ -51,6 +53,7 @@ mod memory;
 mod vocab;
 mod ws;
 
+pub use automations::Planted;
 pub use driver::{
     Ctl, GatewayLog, MockConfig, REASON_BAD_JSON, REASON_BAD_KEY, REASON_NOT_TEXT, REASON_PROTOCOL,
     REASON_TIMEOUT, REASON_TOO_LARGE,

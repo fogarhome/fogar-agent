@@ -10,6 +10,7 @@
 //! - `POST …/messages/{id}/speech` is opened under `http_timeout`; every `chunk()` runs under
 //!   [`IDLE`] (a bit above the gateway's own 30 s cap without TTS progress). The body is PCM16 LE
 //!   mono 24 kHz; an odd byte is carried to the next chunk, so the engine only sees whole samples.
+//! - An alert's voice (IPC v20, `POST /notices/{id}/speech`) is the same stream, asked directly.
 //! - The audio goes over `queues::LISTEN_AUDIO`, tagged with the listen's sequence (a replaced
 //!   listen's late chunks are dropped). The task awaits room (backpressure on the stream, never a
 //!   drop); the engine reads only while the gate has little queued.
@@ -69,17 +70,21 @@ pub(crate) enum Outcome {
     OwnerGone,
 }
 
+/// Where the voice comes from.
+pub(crate) enum Source {
+    /// This streamed call.
+    Call(HttpCall),
+    /// A live reply of `conv` whose `turn_end` had no history id: found by its text.
+    Find { conv: PathId, reply: String },
+}
+
 /// One listen.
 pub(crate) struct Task<C, H> {
     pub(crate) clock: Arc<C>,
     pub(crate) http: Arc<H>,
     pub(crate) addr: GatewayAddr,
     pub(crate) token: SecretString,
-    pub(crate) conv: PathId,
-    /// The reply's history id; `None`: a live reply whose `turn_end` had none, found by `reply`
-    /// in the history.
-    pub(crate) message: Option<PathId>,
-    pub(crate) reply: String,
+    pub(crate) source: Source,
     pub(crate) seq: u64,
     pub(crate) audio: mpsc::Sender<(u64, Piece)>,
     pub(crate) http_timeout: Duration,
@@ -108,23 +113,22 @@ impl<C: Clock, H: GatewayHttp> Task<C, H> {
     }
 
     async fn work(&self) -> Outcome {
-        let message = match &self.message {
-            Some(m) => m.clone(),
-            None => match self.find().await {
+        let call = match &self.source {
+            Source::Call(c) => c.clone(),
+            Source::Find { conv, reply } => match self.find(conv, reply).await {
                 Ok(Some(m)) => {
                     let found = Piece::Found(m.as_str().to_owned());
                     if self.audio.send((self.seq, found)).await.is_err() {
                         return Outcome::OwnerGone;
                     }
-                    m
+                    HttpCall::Speech {
+                        id: conv.clone(),
+                        message: m,
+                    }
                 }
                 Ok(None) => return Outcome::Unavailable,
                 Err(o) => return o,
             },
-        };
-        let call = HttpCall::Speech {
-            id: self.conv.clone(),
-            message,
         };
         let open = self
             .http
@@ -163,9 +167,9 @@ impl<C: Clock, H: GatewayHttp> Task<C, H> {
     }
 
     /// The history id of the newest assistant message whose text is the reply's.
-    async fn find(&self) -> Result<Option<PathId>, Outcome> {
+    async fn find(&self, conv: &PathId, reply: &str) -> Result<Option<PathId>, Outcome> {
         let call = HttpCall::GetMessages {
-            id: self.conv.clone(),
+            id: conv.clone(),
             before: None,
             limit: HISTORY_LIMIT,
         };
@@ -184,7 +188,7 @@ impl<C: Clock, H: GatewayHttp> Task<C, H> {
         Ok(h.messages
             .iter()
             .rev()
-            .find(|m| m.role == Role::Assistant && same_reply(&m.text, &self.reply))
+            .find(|m| m.role == Role::Assistant && same_reply(&m.text, reply))
             .and_then(|m| m.id.as_deref())
             .and_then(PathId::new))
     }

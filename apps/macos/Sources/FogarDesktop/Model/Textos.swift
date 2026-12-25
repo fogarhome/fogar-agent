@@ -212,7 +212,7 @@ enum Textos {
         switch r {
         case .missingScope, .agentNotAllowed: "Este Mac no tiene permiso para ver el estado del gateway."
         case .notReady: "El estado del gateway llegará cuando el agente esté conectado."
-        case .busy, .noHistoryId: "El agente está ocupado. Vuelve a esta pantalla en un momento."
+        case .busy, .noHistoryId, .limitReached: "El agente está ocupado. Vuelve a esta pantalla en un momento."
         }
     }
 

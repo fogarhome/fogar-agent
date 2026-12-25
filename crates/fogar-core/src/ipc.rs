@@ -23,9 +23,10 @@
 use crate::{
     account::Account,
     agent::HealthProbe,
+    alerts::resolve_ring,
     capture::{OPEN_DEADLINE, Outlet, Start},
     conversation::ID_MAX_BYTES,
-    engine::Command,
+    engine::{AlertAction, Command},
     groups,
     link::LinkView,
     queues::IPC_MAX_CONNS,
@@ -37,9 +38,9 @@ use fogar_ports::{
     clock::Clock,
     gateway_http::{GatewayHttp, GithubRef},
     ipc::{
-        ActionRefusal, ApprovalOutcome, CaptureGesture, CaptureMode, CaptureRefusal, CaptureThen,
-        Dictation, IPC_VERSION, IpcConn, IpcError, IpcRequest, IpcResponse, IpcServer, LoginForm,
-        PeerCheck, SEND_TEXT_MAX_BYTES, ServiceState, StatusReport, SystemStateError,
+        ActionRefusal, AlertView, ApprovalOutcome, CaptureGesture, CaptureMode, CaptureRefusal,
+        CaptureThen, Dictation, IPC_VERSION, IpcConn, IpcError, IpcRequest, IpcResponse, IpcServer,
+        LoginForm, PeerCheck, SEND_TEXT_MAX_BYTES, ServiceState, StatusReport, SystemStateError,
         SystemStateUpdate, TextRefusal,
     },
     tailnet::TailnetPeers,
@@ -310,6 +311,30 @@ impl<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers> Conn<K, C, H, T> {
         }
     }
 
+    /// Seen, snooze or cancel, answered after the gateway did.
+    async fn alert(&mut self, action: AlertAction, id: String) -> IpcResponse {
+        let within = self.limits.rest_wait;
+        match self
+            .ask_within(within, |tx| Command::Alert(action, id, tx))
+            .await
+        {
+            Some(Ok(())) => IpcResponse::AlertDone,
+            Some(Err(r)) => IpcResponse::ActionRefused(r),
+            None => BUSY,
+        }
+    }
+
+    /// The alerts to push: what rings, at this moment (the Mac may have slept since they were
+    /// published).
+    fn alerts_now(&self, alerts: Option<Vec<AlertView>>) -> IpcResponse {
+        let mut alerts = alerts;
+        resolve_ring(
+            alerts.as_deref_mut().unwrap_or_default(),
+            self.clock.unix_ms(),
+        );
+        IpcResponse::Alerts(alerts)
+    }
+
     /// `&mut`: the future must stay `Send` without requiring `K: Sync`.
     async fn ask<R>(&mut self, make: impl FnOnce(oneshot::Sender<R>) -> Command) -> Option<R> {
         let timeout = self.limits.write_timeout;
@@ -401,6 +426,22 @@ async fn recv_within<C: Clock, K: IpcConn>(
     }
 }
 
+/// Counts a connection that watches the alerts, while it lives.
+struct Watching(watch::Sender<usize>);
+
+impl Watching {
+    fn new(count: &watch::Sender<usize>) -> Self {
+        count.send_modify(|n| *n += 1);
+        Self(count.clone())
+    }
+}
+
+impl Drop for Watching {
+    fn drop(&mut self) {
+        self.0.send_modify(|n| *n -= 1);
+    }
+}
+
 async fn serve<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers>(mut c: Conn<K, C, H, T>) {
     serve_requests(&mut c).await;
     // The agent stops with a system take open: its owner still gets its one `Dictated` (best
@@ -427,6 +468,10 @@ async fn serve_requests<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers>(
     let mut approvals = c.health.approvals.clone();
     // This connection watches the approvals tray (v10).
     let mut approvals_watch = false;
+    let mut alerts = c.health.alerts.clone();
+    let mut automations = c.health.automations.clone();
+    // This connection watches the alerts and the timers (v20).
+    let mut alerts_watch: Option<Watching> = None;
     // Sending half of this connection's watch of the home's state (v9): dropping it (off, the
     // connection closes, a `Forbidden` read) takes this connection out of the reads.
     let mut system_owner: Option<oneshot::Sender<Infallible>> = None;
@@ -463,7 +508,7 @@ async fn serve_requests<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers>(
                 }
                 // Requests BEFORE pushes (review M2): a dense token stream must never starve a
                 // CancelTurn/SendText on a subscribed connection.
-                r = recv_within(&*c.clock, &mut c.conn, (!subscribed && !conv_subscribed && !list_subscribed && !approvals_watch).then_some(c.limits.idle_timeout)) => match r {
+                r = recv_within(&*c.clock, &mut c.conn, (!subscribed && !conv_subscribed && !list_subscribed && !approvals_watch && alerts_watch.is_none()).then_some(c.limits.idle_timeout)) => match r {
                     Some(Ok(Some(req))) => req,
                     // Idle, peer gone or a bad frame: close the connection (dropping it).
                     None | Some(Ok(None) | Err(_)) => return,
@@ -557,6 +602,28 @@ async fn serve_requests<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers>(
                     }
                     continue;
                 }
+                // The alerts and the timers, while this connection watches them.
+                r = alerts.changed(), if alerts_watch.is_some() => {
+                    if r.is_err() {
+                        return;
+                    }
+                    let latest = alerts.borrow_and_update().clone();
+                    let latest = c.alerts_now(latest);
+                    if !c.send(latest).await {
+                        return;
+                    }
+                    continue;
+                }
+                r = automations.changed(), if alerts_watch.is_some() => {
+                    if r.is_err() {
+                        return;
+                    }
+                    let latest = automations.borrow_and_update().clone();
+                    if !c.send(IpcResponse::Automations(latest)).await {
+                        return;
+                    }
+                    continue;
+                }
                 // The list (its own watch: tokens never wake this branch).
                 r = list.changed(), if list_subscribed => {
                     if r.is_err() {
@@ -588,11 +655,14 @@ async fn serve_requests<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers>(
                 subscribed &= version_ok;
                 conv_subscribed &= version_ok;
                 list_subscribed &= version_ok;
+                alerts_watch = alerts_watch.filter(|_| version_ok);
+                if !conv_subscribed && alerts_watch.is_none() {
+                    _listen_owner = None;
+                }
                 if !conv_subscribed {
                     take_owner = None;
                     c.level = None;
                     c.dictated = None;
-                    _listen_owner = None;
                 }
                 if !version_ok {
                     system_owner = None;
@@ -645,6 +715,12 @@ async fn serve_requests<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers>(
             | IpcRequest::RenameGroup { .. }
             | IpcRequest::DeleteGroup { .. }
             | IpcRequest::AskGithubState { .. }
+            | IpcRequest::WatchAlerts
+            | IpcRequest::AlertShown { .. }
+            | IpcRequest::ListenAlert { .. }
+            | IpcRequest::AlertSeen { .. }
+            | IpcRequest::SnoozeAlert { .. }
+            | IpcRequest::CancelAutomation { .. }
                 if c.peer_check != PeerCheck::SameSigner =>
             {
                 IpcResponse::Refused {
@@ -1022,6 +1098,58 @@ async fn serve_requests<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers>(
                 approvals_watch = true;
                 IpcResponse::Approvals(approvals.borrow_and_update().clone())
             }
+            IpcRequest::WatchAlerts => {
+                if !c.send(IpcResponse::AlertsSubscribed).await {
+                    return;
+                }
+                if alerts_watch.is_none() {
+                    alerts_watch = Some(Watching::new(&c.account.watching));
+                }
+                let latest = alerts.borrow_and_update().clone();
+                let latest = c.alerts_now(latest);
+                if !c.send(latest).await {
+                    return;
+                }
+                IpcResponse::Automations(automations.borrow_and_update().clone())
+            }
+            // Like `Listen`: only what the app of this connection can be showing.
+            IpcRequest::AlertShown { .. } if alerts_watch.is_none() => IpcResponse::AlertDone,
+            IpcRequest::ListenAlert { .. } if alerts_watch.is_none() => {
+                IpcResponse::ActionRefused(ActionRefusal::NotReady)
+            }
+            IpcRequest::AlertShown { id } => {
+                let (owner_tx, owner) = oneshot::channel::<Infallible>();
+                match c
+                    .ask(|reply| Command::AlertShown { id, owner, reply })
+                    .await
+                {
+                    Some(started) => {
+                        // Only if it sounds: else what this connection listens to would stop.
+                        if started {
+                            _listen_owner = Some(owner_tx);
+                        }
+                        IpcResponse::AlertDone
+                    }
+                    None => BUSY,
+                }
+            }
+            IpcRequest::ListenAlert { id } => {
+                let (owner_tx, owner) = oneshot::channel::<Infallible>();
+                match c
+                    .ask(|reply| Command::ListenAlert { id, owner, reply })
+                    .await
+                {
+                    Some(Ok(())) => {
+                        _listen_owner = Some(owner_tx);
+                        IpcResponse::ListenStarted
+                    }
+                    Some(Err(r)) => IpcResponse::ActionRefused(r),
+                    None => BUSY,
+                }
+            }
+            IpcRequest::AlertSeen { id } => c.alert(AlertAction::Seen, id).await,
+            IpcRequest::SnoozeAlert { id } => c.alert(AlertAction::Snooze, id).await,
+            IpcRequest::CancelAutomation { id } => c.alert(AlertAction::Cancel, id).await,
             // Answered after the gateway did (or `NotReady` when the engine could not in time).
             IpcRequest::AnswerApproval { id, approve } => {
                 let within = c.limits.rest_wait;
