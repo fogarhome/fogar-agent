@@ -268,6 +268,7 @@ final class Avisos {
 
     /// «Escuchar»: on the subscribed connection, which owns the voice.
     func escuchar(_ id: String) async {
+        guard !ocupados.contains(id) else { return } // A second click is not a refusal.
         let antes = (pedida, pedidaSuena)
         pedida = id
         pedidaSuena = false
