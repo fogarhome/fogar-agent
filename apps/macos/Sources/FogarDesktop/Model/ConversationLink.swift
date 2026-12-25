@@ -26,10 +26,11 @@ enum EnlaceConversacion: Equatable {
 /// wait on a gateway call in the agent.)
 ///
 /// No request ids on the wire: the agent answers a connection's requests in order, and the only
-/// frames it sends unasked here are `conversation`, `conversations` and `conversation_groups`. So every other frame
-/// answers the oldest request still waiting. A request that gets no answer in time (counted from when its frame was written)
-/// closes the connection (the order could no longer be trusted) and every waiting request fails;
-/// the loop reconnects.
+/// frames it sends unasked here are `conversation`, `conversations`, `conversation_groups` and what
+/// each watch pushes (approvals, alerts, the home's state). So every other frame answers the oldest
+/// request still waiting. A request that gets no answer in time (counted from when its frame was
+/// written) closes the connection (the order could no longer be trusted) and every waiting request
+/// fails; the loop reconnects.
 ///
 /// Before a byte is sent, the server is authenticated (`VerificacionPar`, ADR-0002 mirrored).
 /// The app keeps the view in memory only: never on disk, never in logs.
@@ -54,12 +55,19 @@ final class ConversationLink {
     /// The approvals tray (IPC v10) as the agent last pushed it on this connection; `nil` while
     /// not subscribed (no connection, or refused): never a stale count.
     private(set) var permisos: WireApprovals?
+    /// The alerts nobody has seen and the active timers and reminders (IPC v20), kept like `lista`
+    /// (what the person does while offline fails next to its row). `nil` = this gateway has none:
+    /// the app hides the feature.
+    private(set) var alertas: [WireAlert]?
+    private(set) var automatizaciones: [WireAutomation]?
     /// The latest watch turn taken (`nuevoTurnoCasa`).
     @ObservationIgnored private var turnoCasa = 0
     /// A watch is on (asked, not stopped): a read already on its way when the stop goes is dropped.
     @ObservationIgnored private var vigilando = false
     /// Called on every new view, before `vista` changes (the model takes the draft from here).
     @ObservationIgnored var alCambiar: (WireConversation) -> Void = { _ in }
+    /// Called after `alertas` changed, and when the connection drops (their voice ended with it).
+    @ObservationIgnored var alCambiarAlertas: () -> Void = {}
     /// Called when the connection drops (any take on it ended with `discard` in the agent).
     @ObservationIgnored var alPerder: () -> Void = {}
 
@@ -83,6 +91,9 @@ final class ConversationLink {
     /// Forgotten on a live connection that has not pushed a view since: if it ends first, what is
     /// on show goes then.
     @ObservationIgnored private var olvidoPendiente = false
+    /// The same for what comes in its own pushes: another view's must not count as theirs.
+    @ObservationIgnored private var olvidoAlertas = false
+    @ObservationIgnored private var olvidoAutomatizaciones = false
     @ObservationIgnored private var aparteEsperan: [CheckedContinuation<Void, Never>] = []
 
     init(socketPath: String = AgentLink.defaultSocketPath, verificacion: VerificacionPar = AgentLink.verificacionPorDefecto) {
@@ -113,6 +124,8 @@ final class ConversationLink {
     func olvidarCuenta() {
         cuenta += 1
         olvidoPendiente = enlace == .viva
+        olvidoAlertas = olvidoPendiente
+        olvidoAutomatizaciones = olvidoPendiente
         if !olvidoPendiente { vaciar() }
     }
 
@@ -124,6 +137,15 @@ final class ConversationLink {
         grupos = nil
         casa = nil
         casaError = nil
+        vaciarAlertas()
+        alCambiarAlertas()
+    }
+
+    private func vaciarAlertas() {
+        olvidoAlertas = false
+        olvidoAutomatizaciones = false
+        alertas = nil
+        automatizaciones = nil
     }
 
     // MARK: Subscription
@@ -166,7 +188,14 @@ final class ConversationLink {
                 // The approvals on this same connection (the agent caps connections): asked
                 // after the handshake, whose loop takes no other frame; `approvals_subscribed`
                 // answers it like any request, and the pushes follow.
-                Task { _ = try? await pedir(.watchApprovals) }
+                // The alerts the same way; an agent that refuses them has none to show.
+                Task {
+                    _ = try? await pedir(.watchApprovals)
+                    if case .refused? = try? await pedir(.watchAlerts) {
+                        recibir(.alerts(WireAlerts(alerts: nil)))
+                        recibir(.automations(WireAutomations(automations: nil)))
+                    }
+                }
                 backoff = .milliseconds(500)
                 defer { soltar(c) }
                 while !Task.isCancelled {
@@ -186,7 +215,7 @@ final class ConversationLink {
         }
     }
 
-    private func recibir(_ r: WireResponse) {
+    func recibir(_ r: WireResponse) {
         switch r {
         case .conversation(let v):
             // Before `vista` moves on: the model compares the new view with the one it replaces.
@@ -200,6 +229,13 @@ final class ConversationLink {
             grupos = g.groups
         case .approvals(let a):
             permisos = a
+        case .alerts(let a):
+            alertas = a.alerts
+            olvidoAlertas = false
+            alCambiarAlertas()
+        case .automations(let a):
+            automatizaciones = a.automations
+            olvidoAutomatizaciones = false
         case .systemState(let s):
             guard vigilando else { break }
             if let json = s.json, let leido = EstadoSistema.leer(json) {
@@ -235,6 +271,8 @@ final class ConversationLink {
         for p in fallidos { p.k.resume(throwing: CommandError.noAnswer) }
         if enlace == .viva { enlace = .buscando }
         if olvidoPendiente { vaciar() }
+        if olvidoAlertas || olvidoAutomatizaciones { vaciarAlertas() }
+        alCambiarAlertas()
         alPerder()
     }
 
@@ -356,7 +394,8 @@ final class ConversationLink {
             return try await withDeadline(plazo) {
                 while true {
                     switch try WireCodec.decodeResponseTolerante(await c.receive()) {
-                    case .event, .status, .conversation, .conversations, .conversationGroups, .systemState, .approvals, .captureLevel, .dictated: continue // never the answer
+                    case .event, .status, .conversation, .conversations, .conversationGroups, .systemState, .approvals, .alerts, .automations,
+                         .captureLevel, .dictated: continue // never the answer
                     case let answer: return answer
                     }
                 }

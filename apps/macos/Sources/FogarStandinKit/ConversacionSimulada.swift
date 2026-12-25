@@ -75,6 +75,8 @@ public struct ConversacionSimulada: Sendable {
     public var vocabularioRechaza: WireVocabularyFailure?
     private var siguienteFila = 1
     private var secuenciaAprendido = 0
+    /// Timers, reminders and their alerts (v20).
+    public var avisos = AvisosSimulados()
     /// OpenClaw's group catalogue (v15), in its order; `nil` = a gateway before groups.
     public var grupos: [String]? = []
     /// Renaming and deleting a group need an administrator (the gateway's `manage`).
@@ -220,6 +222,7 @@ public struct ConversacionSimulada: Sendable {
         if let motivo { return .captureRefused(WireCaptureRefused(reason: motivo)) }
         tomaDe = conexion
         deSistema = sistema
+        avisos.callar()
         escucha = nil // starting to dictate stops a reply's voice
         escuchaDe = nil
         activity = .recording
@@ -280,6 +283,7 @@ public struct ConversacionSimulada: Sendable {
     public mutating func conexionPerdida(_ conexion: Int) {
         if tomaDe == conexion { _ = terminarToma(.discard) }
         if escuchaDe == conexion { escucha = nil; escuchaDe = nil }
+        if avisos.vozDe == conexion { avisos.callar() }
     }
 
     // MARK: Listen (v8)
@@ -293,6 +297,7 @@ public struct ConversacionSimulada: Sendable {
             guard case .turn(let t) = $0, t.outcome != nil, !t.reply.isEmpty else { return false }
             return l.history_id.map { $0 == t.history_id } ?? (l.turn_id == t.turn_id && !t.turn_id.isEmpty)
         }
+        avisos.callar() // one voice at a time
         escucha = WireListenView(conversation: l.conversation, turn_id: l.turn_id, history_id: l.history_id, state: hay ? .loading : .unavailable)
         escuchaDe = conexion
         return .listenStarted
@@ -310,9 +315,44 @@ public struct ConversacionSimulada: Sendable {
 
     /// `stop_listening`: idempotent.
     public mutating func pararEscucha() -> WireResponse {
+        avisos.callar()
         escucha = nil
         escuchaDe = nil
         return .listenStopped
+    }
+
+    // MARK: Alerts (v20)
+
+    /// `alert_shown`: its voice starts, once, unless the person dictates or something sounds.
+    public mutating func avisoVisto(_ id: String, conexion: Int, ahora: Date) -> WireResponse {
+        let ocupado = activity == .recording || activity == .transcribing || escucha?.state == .loading
+            || escucha?.state == .playing || avisos.vozDe != nil
+        avisos.enPantalla(id, callado: ocupado, conexion: conexion, ahora: ahora)
+        return .alertDone
+    }
+
+    /// `listen_alert`: the person asked, so it replaces whatever sounds.
+    public mutating func escucharAviso(_ id: String, conexion: Int) -> WireResponse {
+        guard listo, avisos.hay(id) else { return .actionRefused(WireActionRefused(reason: .notReady)) }
+        escucha = nil
+        escuchaDe = nil
+        avisos.callar()
+        avisos.hablar(id, conexion: conexion)
+        return .listenStarted
+    }
+
+    /// `alert_seen`, `snooze_alert`, `cancel_automation`: writes on the gateway.
+    public mutating func zanjarAviso(_ r: WireRequest, ahora: Date) -> WireResponse {
+        guard listo else { return .actionRefused(WireActionRefused(reason: .notReady)) }
+        if soloLectura { return .actionRefused(WireActionRefused(reason: .missingScope)) }
+        switch r {
+        case .alertSeen(let a): avisos.visto(a.id)
+        case .snoozeAlert(let a):
+            guard avisos.posponer(a.id, ahora: ahora) else { return .actionRefused(WireActionRefused(reason: .limitReached)) }
+        case .cancelAutomation(let a): avisos.cancelar(a.id)
+        default: return .refused(WireRefused(reason: "unsupported request"))
+        }
+        return .alertDone
     }
 
     /// `cancel_turn`: the open conversation's turn ends `cancelled`, and its pending messages are

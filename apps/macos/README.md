@@ -159,6 +159,12 @@ administrator's app watches the home's state and gets a synthetic `/system/state
 once: `swift run fogar-standin --phase ready --tts up` and type `tts down` or `openclaw down` to see the headline
 change.
 
+Timers, reminders and alerts (IPC v20): a timer goes off 30 s after start; with it, a longer one and
+three reminders. Their voice is only its states. On stdin: `aviso [texto]` (rings now),
+`aviso_callado <texto>` (only waits in the list), `aviso_tarde [texto]` (from yesterday), `aviso_visto`
+(another device sees the first one), `avisos no|si` (a gateway without them), `avisos lleno|sitio`
+(snoozing refused with limit_reached) and `voz_avisos unavailable|no_voice|failed|ok`.
+
 ## Wire types
 
 `Sources/FogarWire/Wire.swift` is generated; never edit it.
