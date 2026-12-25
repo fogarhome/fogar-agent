@@ -8,7 +8,13 @@ stdin commands:
   user     -> `user <username> <password>` (creates a member account over the admin API, once)
   devices  -> `devices <n>` (devices not retired: personal ones are what a login creates)
   revoke   -> `revoked <n>` (retires every device: live sessions close with 4200)
-  restart  -> `restarted` (SIGTERM, i.e. close 1012, then the same port again)
+  restart  -> `restarted` (SIGTERM, i.e. close 1012, then the same port again, once the last
+              `plant` is due: it goes off while the gateway is down)
+  other    -> `other yes|no` (a second device of that user signs in; whether the gateway has
+              `/automations`)
+  plant <in_s> <text> -> `planted` (the other device creates a reminder)
+  seen <id> -> `seen` (the other device marks that notice)
+  left     -> `left <automations> <notices>` (what the other device still sees)
   queue on|off -> `queue on|off` (the fake OpenClaw's `queue` mode: one run at a time per
               conversation, the others wait in its queue, so a message sent during a turn stays
               `pending`; a text starting with `hold` keeps its run open until aborted)
@@ -31,6 +37,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import time
 
 import httpx
 
@@ -109,15 +116,21 @@ async def main() -> None:
             hdr = {"X-Admin-Token": ADMIN}
             print(f"ready {port}", flush=True)
             loop = asyncio.get_running_loop()
+            due = 0.0
+            password = ""
             try:
-                async with httpx.AsyncClient(base_url=base, headers=hdr) as c:
+                async with (
+                    httpx.AsyncClient(base_url=base, headers=hdr) as c,
+                    httpx.AsyncClient(base_url=base) as phone,  # the second device
+                ):
                     while line := await loop.run_in_executor(None, sys.stdin.readline):
                         cmd = line.strip()
                         if cmd == "user":
                             password = secrets.token_hex(16)
                             r = await c.post("/home/users", json={
                                 "username": "sito", "display_name": "Sito",
-                                "password": password, "role": "member"})
+                                "password": password, "role": "member",
+                                "allowed_agents": None})  # all; older gateways ignore it
                             r.raise_for_status()
                             print(f"user sito {password}", flush=True)
                         elif cmd == "devices":
@@ -134,8 +147,42 @@ async def main() -> None:
                         elif cmd == "restart":
                             # Off the loop: the fake OpenClaw keeps answering while uvicorn drains.
                             await loop.run_in_executor(None, stop, gw)
+                            if due:
+                                assert time.time() < due, "it went off before the gateway stopped"
+                                await asyncio.sleep(due - time.time())
+                                due = 0.0
                             gw = await start(env, port)
                             print("restarted", flush=True)
+                        elif cmd == "other":
+                            r = await c.post("/auth/login", json={
+                                "username": "sito", "password": password, "device_name": "Other"})
+                            r.raise_for_status()
+                            phone.headers["Authorization"] = f"Bearer {r.json()['token']}"
+                            r = await phone.get("/automations")
+                            # Without them: 404, or the panel's page. Anything else is a failure.
+                            has = r.status_code != 404 and "json" in r.headers["content-type"]
+                            if r.status_code != 404:
+                                r.raise_for_status()
+                            print(f"other {'yes' if has else 'no'}", flush=True)
+                        elif cmd.startswith("plant "):
+                            _, in_s, text = cmd.split(" ", 2)
+                            r = await phone.post("/automations", json={
+                                "kind": "reminder", "in_s": int(in_s), "text": text,
+                                "request_id": secrets.token_hex(8)})
+                            r.raise_for_status()
+                            due = time.time() + int(in_s) + 1  # whole seconds, rounded up
+                            print("planted", flush=True)
+                        elif cmd.startswith("seen "):
+                            r = await phone.post(f"/notices/{cmd[5:]}/seen")
+                            r.raise_for_status()
+                            print("seen", flush=True)
+                        elif cmd == "left":
+                            n = []
+                            for what in ("automations", "notices"):
+                                r = await phone.get(f"/{what}")
+                                r.raise_for_status()
+                                n.append(len(r.json()[what]))
+                            print(f"left {n[0]} {n[1]}", flush=True)
                         elif cmd in ("queue on", "queue off"):
                             oc.queue = cmd == "queue on"
                             print(cmd, flush=True)
