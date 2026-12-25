@@ -1839,6 +1839,37 @@ pub mod ipc_server {
     }
 }
 
+pub mod app_opener {
+    use fogar_ports::app_opener::{AppOpener, OpenAppError};
+    use std::time::Duration;
+
+    /// `Unavailable` exactly when unsupported. A real adapter runs this from a test binary, which
+    /// is in no app: it must be unsupported there and open nothing.
+    pub async fn answer_matches_caps<A: AppOpener>(a: &A) {
+        let caps = a.capabilities();
+        let r = tokio::time::timeout(Duration::from_secs(5), a.open())
+            .await
+            .expect("app opener clause timed out");
+        assert_eq!(r == Err(OpenAppError::Unavailable), !caps.is_available());
+        assert_eq!(caps, a.capabilities(), "caps must not change");
+    }
+
+    #[macro_export]
+    macro_rules! app_opener_contract {
+        ($make:expr) => {
+            mod app_opener_contract {
+                #[allow(unused_imports)]
+                use super::*;
+                use $crate::contract::app_opener as c;
+                #[test]
+                fn answer_matches_caps() {
+                    $crate::run_async(async { c::answer_matches_caps(&$make).await })
+                }
+            }
+        };
+    }
+}
+
 pub mod tailnet {
     use fogar_ports::tailnet::{
         MAX_TAILNET_PEERS, TailnetError, TailnetPeers, is_tailnet_ip, tailnet_dns_name,

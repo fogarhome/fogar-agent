@@ -426,6 +426,22 @@ async fn recv_within<C: Clock, K: IpcConn>(
     }
 }
 
+/// Counts a connection that watches the alerts, while it lives.
+struct Watching(watch::Sender<usize>);
+
+impl Watching {
+    fn new(count: &watch::Sender<usize>) -> Self {
+        count.send_modify(|n| *n += 1);
+        Self(count.clone())
+    }
+}
+
+impl Drop for Watching {
+    fn drop(&mut self) {
+        self.0.send_modify(|n| *n -= 1);
+    }
+}
+
 async fn serve<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers>(mut c: Conn<K, C, H, T>) {
     serve_requests(&mut c).await;
     // The agent stops with a system take open: its owner still gets its one `Dictated` (best
@@ -455,7 +471,7 @@ async fn serve_requests<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers>(
     let mut alerts = c.health.alerts.clone();
     let mut automations = c.health.automations.clone();
     // This connection watches the alerts and the timers (v20).
-    let mut alerts_watch = false;
+    let mut alerts_watch: Option<Watching> = None;
     // Sending half of this connection's watch of the home's state (v9): dropping it (off, the
     // connection closes, a `Forbidden` read) takes this connection out of the reads.
     let mut system_owner: Option<oneshot::Sender<Infallible>> = None;
@@ -492,7 +508,7 @@ async fn serve_requests<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers>(
                 }
                 // Requests BEFORE pushes (review M2): a dense token stream must never starve a
                 // CancelTurn/SendText on a subscribed connection.
-                r = recv_within(&*c.clock, &mut c.conn, (!subscribed && !conv_subscribed && !list_subscribed && !approvals_watch && !alerts_watch).then_some(c.limits.idle_timeout)) => match r {
+                r = recv_within(&*c.clock, &mut c.conn, (!subscribed && !conv_subscribed && !list_subscribed && !approvals_watch && alerts_watch.is_none()).then_some(c.limits.idle_timeout)) => match r {
                     Some(Ok(Some(req))) => req,
                     // Idle, peer gone or a bad frame: close the connection (dropping it).
                     None | Some(Ok(None) | Err(_)) => return,
@@ -587,7 +603,7 @@ async fn serve_requests<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers>(
                     continue;
                 }
                 // The alerts and the timers, while this connection watches them.
-                r = alerts.changed(), if alerts_watch => {
+                r = alerts.changed(), if alerts_watch.is_some() => {
                     if r.is_err() {
                         return;
                     }
@@ -598,7 +614,7 @@ async fn serve_requests<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers>(
                     }
                     continue;
                 }
-                r = automations.changed(), if alerts_watch => {
+                r = automations.changed(), if alerts_watch.is_some() => {
                     if r.is_err() {
                         return;
                     }
@@ -639,8 +655,8 @@ async fn serve_requests<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers>(
                 subscribed &= version_ok;
                 conv_subscribed &= version_ok;
                 list_subscribed &= version_ok;
-                alerts_watch &= version_ok;
-                if !conv_subscribed && !alerts_watch {
+                alerts_watch = alerts_watch.filter(|_| version_ok);
+                if !conv_subscribed && alerts_watch.is_none() {
                     _listen_owner = None;
                 }
                 if !conv_subscribed {
@@ -1086,7 +1102,9 @@ async fn serve_requests<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers>(
                 if !c.send(IpcResponse::AlertsSubscribed).await {
                     return;
                 }
-                alerts_watch = true;
+                if alerts_watch.is_none() {
+                    alerts_watch = Some(Watching::new(&c.account.watching));
+                }
                 let latest = alerts.borrow_and_update().clone();
                 let latest = c.alerts_now(latest);
                 if !c.send(latest).await {
@@ -1095,8 +1113,8 @@ async fn serve_requests<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers>(
                 IpcResponse::Automations(automations.borrow_and_update().clone())
             }
             // Like `Listen`: only what the app of this connection can be showing.
-            IpcRequest::AlertShown { .. } if !alerts_watch => IpcResponse::AlertDone,
-            IpcRequest::ListenAlert { .. } if !alerts_watch => {
+            IpcRequest::AlertShown { .. } if alerts_watch.is_none() => IpcResponse::AlertDone,
+            IpcRequest::ListenAlert { .. } if alerts_watch.is_none() => {
                 IpcResponse::ActionRefused(ActionRefusal::NotReady)
             }
             IpcRequest::AlertShown { id } => {

@@ -37,7 +37,9 @@ mod time;
 mod vocabulary;
 
 pub use account::AccountRecord;
-pub use agent::{Agent, AgentPorts, HealthProbe, NoHttp, NoIpc, NoTailnet, ShutdownReport};
+pub use agent::{
+    Agent, AgentPorts, HealthProbe, NoAppOpener, NoHttp, NoIpc, NoTailnet, ShutdownReport,
+};
 pub use config::Config;
 pub use link::LinkView;
 pub use stats::{Health, LinkState, StatsSnapshot};

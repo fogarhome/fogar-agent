@@ -172,6 +172,8 @@ counters! {
     dictations_unavailable: "dictations closed 4901 (no transcriber, or a sentence left without its final)",
     dictation_failures: "dictations that failed: connect, handshake, transport, or a close other than 1000/4901",
     listens_started: "replies listened to on demand (`/speech` opened or looked up, S4 PR 6)",
+    app_opens: "times the app was asked to open in the background for an alert (nobody was watching)",
+    app_opens_failed: "... that failed or ran into `engine::OPEN_APP_TIMEOUT` (the alert waits in the list)",
     listens_failed: "listens that ended without their voice: no such reply, no TTS, no answer, cut or stalled",
     mic_permission_requests: "explicit permission requests passed to the OS",
     dictation_ids_sent: "messages posted with the `dictation_id` of the take they came from (vocabulary learning)",

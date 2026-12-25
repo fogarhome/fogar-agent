@@ -64,6 +64,9 @@
 //!   else sounds or records, once) or by `ListenAlert` (the person asked). It stops when the alert
 //!   is dealt with anywhere.
 //!
+//! - An alert that rings while no connection watches the alerts opens the app in the background
+//!   (`AppOpener`), once per alert, after `OPEN_APP_GRACE` without any (an app that restarts).
+//!
 //! S2 Decision 1: the microphone is never opened at start. The engine does not hold the
 //! microphone at all: it owns the consent gate (`capture.rs`), the single point that can open a
 //! take, and only on a `Command::CaptureStart` carrying the person's `UserAct`. Gateway events
@@ -89,6 +92,7 @@ use crate::{
     vocabulary,
 };
 use fogar_ports::{
+    app_opener::AppOpener,
     audio::MicPermission,
     clock::{Clock, Mono},
     gateway::GatewayLink,
@@ -141,6 +145,16 @@ const FETCH_RETRY_AFTER: Duration = Duration::from_secs(5);
 const DICTATION_ID_TTL: Duration = Duration::from_secs(10 * 60);
 /// «Posponer 10 minutos».
 const SNOOZE_S: u32 = 10 * 60;
+/// The app is opened for an alert only after this long with no app watching: the agent just
+/// started, or the app restarts, updates or is still opening.
+const OPEN_APP_GRACE: Duration = Duration::from_secs(10);
+/// ... and at most `OPEN_APP_MAX` times in any `OPEN_APP_WINDOW`, whatever the gateway sends: it
+/// must not be able to keep open an app the person closes. The window does not count the time the
+/// Mac sleeps, so with a sleep in it it only gets longer.
+const OPEN_APP_MAX: usize = 3;
+const OPEN_APP_WINDOW: Duration = Duration::from_secs(30 * 60);
+/// The system takes this long at most to take the request.
+const OPEN_APP_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long a `vocabulary_learned` stays in the view (the app shows it when it arrives; one that
 /// connects later within this still sees it, an old one never comes back).
 const LEARNED_SHOWN_FOR: Duration = Duration::from_secs(30);
@@ -354,13 +368,17 @@ impl std::fmt::Debug for Command {
 /// The answer to a `LoadOlder`.
 pub(crate) type OlderReply = oneshot::Sender<Result<Box<OlderPage>, ActionRefusal>>;
 
-pub(crate) struct Engine<C, H, L> {
+pub(crate) struct Engine<C, H, L, A> {
     pub(crate) clock: Arc<C>,
     pub(crate) cfg: Arc<Config>,
     pub(crate) stats: Arc<Stats>,
     pub(crate) http: Arc<H>,
     /// `/speech/dictation`, one session per take.
     pub(crate) link: Arc<L>,
+    /// Opens the desktop app in the background.
+    pub(crate) app: Arc<A>,
+    /// How many connections watch the alerts; closed: no IPC, so no app to show anything.
+    pub(crate) watching: watch::Receiver<usize>,
     pub(crate) in_rx: mpsc::Receiver<Inbound>,
     pub(crate) cmd_rx: mpsc::Receiver<Command>,
     pub(crate) conv: watch::Sender<ConversationView>,
@@ -657,6 +675,12 @@ struct State {
     appr_unsupported: bool,
     /// Alerts, timers and reminders (`alerts.rs`).
     alerts: Alerts,
+    /// Since when no app watches them (`None`: one does, or there is no IPC).
+    unwatched: Option<Mono>,
+    /// The app being opened (one at a time).
+    opens: JoinSet<()>,
+    /// The last times it was, oldest first. Not in `alerts`: a sign-out does not forget them.
+    opened: [Option<Mono>; OPEN_APP_MAX],
     /// The `dictation_id` of the take whose text is waiting to be sent (the draft in the app's
     /// box, or a send that could not start) and when it stops being worth sending. In memory
     /// only; cleared when used, by a new take, a sign-out or another account. Never printed.
@@ -720,7 +744,7 @@ fn min_opt(a: Option<Mono>, b: Option<Mono>) -> Option<Mono> {
     }
 }
 
-impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
+impl<C: Clock, H: GatewayHttp, L: GatewayLink, A: AppOpener> Engine<C, H, L, A> {
     /// `capture` is the single consent point, the only holder of the microphone; `playback`
     /// the single output point, the only holder of the speaker. Both live in the task's state
     /// (not in `Engine`, which `&self` methods share across awaits).
@@ -785,6 +809,9 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
             appr_retry: Retry::Unused,
             appr_unsupported: false,
             alerts: Alerts::default(),
+            unwatched: Some(self.clock.now()),
+            opens: JoinSet::new(),
+            opened: [None; OPEN_APP_MAX],
             dictation_id: None,
             learned_seq: 0,
             learned_until: None,
@@ -797,6 +824,7 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
         self.refresh_mic(&st);
         // No IPC (or it stopped): the closed channel must not turn the branch into a hot loop.
         let mut cmds_open = true;
+        let mut ipc_open = true;
         loop {
             let retry_at = min_opt(
                 min_opt(st.me_retry.at(), st.agents_retry.at()),
@@ -812,7 +840,10 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
                         min_opt(st.stt_down_until, st.learned_until),
                         self.listen_poll(&st),
                     ),
-                    min_opt(st.tray.next_at(), self.alerts_wake(&st)),
+                    min_opt(
+                        st.tray.next_at(),
+                        min_opt(self.alerts_wake(&st), self.open_app_at(&st)),
+                    ),
                 ),
             );
             let room = st.playback.queued_samples() < listen::AHEAD;
@@ -844,6 +875,12 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
                         self.on_done(&mut st, done);
                     }
                 }
+                Some(_) = st.opens.join_next(), if !st.opens.is_empty() => {}
+                r = self.watching.changed(), if ipc_open => {
+                    ipc_open = r.is_ok();
+                    let nobody = *self.watching.borrow_and_update() == 0;
+                    st.unwatched = (ipc_open && nobody).then(|| self.clock.now());
+                }
                 ev = self.in_rx.recv() => match ev {
                     None => break,
                     Some(ev) => self.on_inbound(&mut st, ev),
@@ -858,12 +895,14 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
             }
             self.listen_tick(&mut st);
             self.check_ringing(&mut st);
+            self.open_app(&mut st);
         }
         // Agent stop (`ingress`): calls in flight are dropped, the take closes, the output goes
         // silent, and both devices are closed (gate tasks). The dictation is discarded: it
         // gets `dictation::CLOSE_ON_STOP` to close its socket, then it is aborted.
         st.rest.abort_all();
         st.listens.abort_all();
+        st.opens.abort_all();
         st.dictation = None;
         let clock = &*self.clock;
         let dictations = &mut st.dictations;
@@ -1335,6 +1374,43 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
         }
     }
 
+    /// When the app is to be opened for an alert nobody could see (`None`: no need).
+    fn open_app_at(&self, st: &State) -> Option<Mono> {
+        let since = st.unwatched?;
+        let wanted = st.alerts.wants_app()
+            && st.opens.is_empty()
+            // `unwatched` may be a step behind.
+            && *self.watching.borrow() == 0
+            && self.app.capabilities().is_available();
+        let grace = since.saturating_add(OPEN_APP_GRACE);
+        let allowed = st.opened[0].map_or(grace, |t| t.saturating_add(OPEN_APP_WINDOW));
+        wanted.then(|| grace.max(allowed))
+    }
+
+    /// Opens it if it is time, right after [`Engine::check_ringing`]. If it does not come, the
+    /// alerts wait in the list: never tried again for them.
+    fn open_app(&self, st: &mut State) {
+        let now = self.clock.now();
+        if self.open_app_at(st).is_none_or(|at| at.0 > now.0) {
+            return;
+        }
+        st.alerts.app_asked();
+        // An alert that comes while it opens gives it the same time to connect.
+        st.unwatched = Some(now);
+        st.opened.rotate_left(1);
+        st.opened[OPEN_APP_MAX - 1] = Some(now);
+        Stats::inc(&self.stats.app_opens);
+        let (clock, app, stats) = (self.clock.clone(), self.app.clone(), self.stats.clone());
+        st.opens.spawn(async move {
+            if !matches!(
+                deadline(&*clock, OPEN_APP_TIMEOUT, app.open()).await,
+                Some(Ok(()))
+            ) {
+                Stats::inc(&stats.app_opens_failed);
+            }
+        });
+    }
+
     /// The failed reads asked again, the next alert that stops ringing, and, while a voice that
     /// started by itself sounds, a look at the wall clock. Nothing at rest.
     fn alerts_wake(&self, st: &State) -> Option<Mono> {
@@ -1413,6 +1489,7 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
         id: String,
         owner: oneshot::Receiver<Infallible>,
     ) -> bool {
+        st.alerts.shown(&id);
         // The Mac may have slept past its ringing since the last look.
         self.check_ringing(st);
         if matches!(self.may_listen(st), Err(ActionRefusal::NotReady)) {

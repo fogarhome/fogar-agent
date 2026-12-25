@@ -3,8 +3,8 @@
 #![allow(dead_code)]
 
 use fogar_core::{
-    AccountRecord, Agent, AgentPorts, Config, HealthProbe, LinkState, LinkView, NoIpc, NoTailnet,
-    crashloop::BootMode,
+    AccountRecord, Agent, AgentPorts, Config, HealthProbe, LinkState, LinkView, NoAppOpener, NoIpc,
+    NoTailnet, crashloop::BootMode,
 };
 use fogar_ports::{
     gateway::{GatewayAddr, GatewayLink},
@@ -13,8 +13,9 @@ use fogar_ports::{
     secrets::{SecretKey, SecretStore},
 };
 use fogar_testkit::{
-    EventsHub, FakeGatewayHttp, FakeGatewayLink, FakeIpc, FakeMic, FakeSpeaker, FakeSystemProbe,
-    FakeTailnet, HttpRoutes, MemorySecretStore, MockConfig, SeededRandom, TestClock,
+    EventsHub, FakeAppOpener, FakeGatewayHttp, FakeGatewayLink, FakeIpc, FakeMic, FakeSpeaker,
+    FakeSystemProbe, FakeTailnet, HttpRoutes, MemorySecretStore, MockConfig, SeededRandom,
+    TestClock,
 };
 use std::{sync::Arc, time::Duration};
 
@@ -82,6 +83,7 @@ pub(crate) struct RigBuilder<L: GatewayLink> {
     /// Addresses where a gateway answers `routes` (all share them).
     pub(crate) http_addrs: Vec<&'static str>,
     pub(crate) tailnet: FakeTailnet,
+    pub(crate) opener: FakeAppOpener,
     /// Host names resolve to a LAN IP: like the host adapter, every call carrying a secret to a
     /// name is `Refused` (discovery still answers).
     pub(crate) names_resolve_to_lan: bool,
@@ -164,6 +166,7 @@ impl<L: GatewayLink + Clone> RigBuilder<L> {
             hub: EventsHub::new(),
             http_addrs: vec![GW_ADDR],
             tailnet: FakeTailnet::unsupported(),
+            opener: FakeAppOpener::unsupported(),
             names_resolve_to_lan: false,
             silent_hosts: Vec::new(),
         }
@@ -195,6 +198,7 @@ impl<L: GatewayLink + Clone> RigBuilder<L> {
                 self.silent_hosts,
             ),
             tailnet: self.tailnet,
+            app: self.opener,
             secrets: self.secrets.clone(),
             random: Arc::new(SeededRandom::new(7)),
             audio_in: Arc::new(self.mic.clone()),
@@ -254,6 +258,7 @@ pub(crate) fn start_no_ipc<L: GatewayLink + Clone>(
         ipc: None,
         http: FakeGatewayHttp::at(b.routes.clone(), GatewayAddr::parse(GW_ADDR).unwrap()),
         tailnet: NoTailnet,
+        app: NoAppOpener,
         secrets: b.secrets.clone(),
         random: Arc::new(SeededRandom::new(7)),
         audio_in: Arc::new(b.mic.clone()),

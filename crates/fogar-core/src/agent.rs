@@ -30,6 +30,7 @@ use crate::{
     time::deadline,
 };
 use fogar_ports::{
+    app_opener::{AppOpener, OpenAppError},
     audio::{AudioSink, AudioSource},
     clock::Clock,
     gateway::{GatewayAddr, GatewayLink},
@@ -49,7 +50,7 @@ use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 /// Everything the engine needs from the outside world, built by the composition root.
 #[allow(missing_debug_implementations)] // holds trait objects without Debug
-pub struct AgentPorts<C, L, I, H = NoHttp, T = NoTailnet> {
+pub struct AgentPorts<C, L, I, H = NoHttp, T = NoTailnet, A = NoAppOpener> {
     pub clock: Arc<C>,
     /// The voice WebSocket: one `/speech/dictation` per take (S4 PR 5b; the chat goes over
     /// `http`).
@@ -61,6 +62,8 @@ pub struct AgentPorts<C, L, I, H = NoHttp, T = NoTailnet> {
     pub http: H,
     /// Tailnet peers for discovery; `NoTailnet` where there is no adapter.
     pub tailnet: T,
+    /// Opens the closed app for an alert that rings; `NoAppOpener` where there is no adapter.
+    pub app: A,
     pub secrets: Arc<dyn SecretStore>,
     pub random: Arc<dyn Random>,
     pub audio_in: Arc<dyn AudioSource>,
@@ -187,12 +190,17 @@ pub struct Agent<C> {
 
 impl<C: Clock> Agent<C> {
     /// Spawns the services on the current tokio runtime. Must be called inside a runtime.
-    pub fn start<L, I, H, T>(ports: AgentPorts<C, L, I, H, T>, cfg: Config, boot: BootMode) -> Self
+    pub fn start<L, I, H, T, A>(
+        ports: AgentPorts<C, L, I, H, T, A>,
+        cfg: Config,
+        boot: BootMode,
+    ) -> Self
     where
         L: GatewayLink,
         I: IpcServer,
         H: GatewayHttp,
         T: TailnetPeers,
+        A: AppOpener,
     {
         let cfg = Arc::new(cfg);
         let stats = Arc::new(Stats::default());
@@ -229,6 +237,9 @@ impl<C: Clock> Agent<C> {
         // The alerts and the timers (`queues`: watch, coalescing).
         let (alerts_tx, alerts_rx) = watch::channel(None);
         let (automations_tx, automations_rx) = watch::channel(None);
+        // How many connections watch the alerts (`queues`: watch, coalescing). Without IPC the
+        // sender goes at once: no app could show anything.
+        let (watching_tx, watching) = watch::channel(0);
         let health = HealthProbe {
             stats: stats.clone(),
             view: view_rx,
@@ -264,6 +275,8 @@ impl<C: Clock> Agent<C> {
             stats: stats.clone(),
             http: http.clone(),
             link: Arc::new(ports.link),
+            app: Arc::new(ports.app),
+            watching,
             in_rx,
             cmd_rx,
             conv: conv_tx,
@@ -312,6 +325,7 @@ impl<C: Clock> Agent<C> {
                 stats: stats.clone(),
                 changed: account_tx,
                 reconnect: reconnect_tx,
+                watching: watching_tx,
                 lock: Arc::new(Semaphore::new(queues::ACCOUNT)),
             };
             edge.spawn(crate::ipc::run(
@@ -438,7 +452,7 @@ pub(crate) fn start_for_test(
     mic: fogar_testkit::FakeMic,
     speaker: fogar_testkit::FakeSpeaker,
 ) -> Agent<fogar_testkit::TestClock> {
-    let ports: AgentPorts<_, _, NoIpc, _, NoTailnet> = AgentPorts {
+    let ports: AgentPorts<_, _, NoIpc, _> = AgentPorts {
         clock: Arc::new(fogar_testkit::TestClock::new()),
         // The dictation's key is the account's (`"k"` in the engine tests).
         link: fogar_testkit::FakeGatewayLink::new(fogar_testkit::MockConfig {
@@ -448,6 +462,7 @@ pub(crate) fn start_for_test(
         ipc: None,
         http,
         tailnet: NoTailnet,
+        app: NoAppOpener,
         secrets,
         random: Arc::new(fogar_testkit::SeededRandom::new(7)),
         audio_in: Arc::new(mic),
@@ -494,6 +509,19 @@ impl TailnetPeers for NoTailnet {
     }
     async fn peers(&self) -> Result<Vec<fogar_ports::tailnet::TailnetPeer>, TailnetError> {
         Err(TailnetError::Unavailable)
+    }
+}
+
+/// For platforms without an adapter: an alert waits until the app is opened.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NoAppOpener;
+
+impl AppOpener for NoAppOpener {
+    fn capabilities(&self) -> fogar_ports::Support {
+        fogar_ports::Support::Unsupported
+    }
+    async fn open(&self) -> Result<(), OpenAppError> {
+        Err(OpenAppError::Unavailable)
     }
 }
 

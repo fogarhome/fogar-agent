@@ -9,6 +9,8 @@ import SwiftUI
 /// not end the conversation, and my own turns are still confirmed visible (the icon says «hablando»).
 @main
 struct FogarDesktopApp: App {
+    @NSApplicationDelegateAdaptor(DelegadoApp.self) private var delegado
+    @Environment(\.openWindow) private var openWindow
     @State private var link: AgentLink
     @State private var conversacion: Conversacion
     /// The person's vocabulary (the learned notice and «Mi vocabulario»), on the same connection.
@@ -50,19 +52,36 @@ struct FogarDesktopApp: App {
         _avisos = State(initialValue: Avisos(link: c))
     }
 
-    var body: some Scene {
-        Window("Fogar", id: "main") {
-            RootView()
-                .modifier(AbreDesdeAviso(avisos: avisos, conversacion: conversacion, nav: nav))
-                .environment(link)
-                .environment(conversacion)
-                .environment(vocabulario)
-                .environment(nav)
-                .environment(servicio)
-                .environment(bandeja)
-                .environment(avisos)
-                .environment(dictado)
+    /// Before anything is on screen, and from here, not from a view: with the window closed and the
+    /// menu bar item hidden there is none that could open it.
+    private func conectarVentana() {
+        delegado.abridor = { openWindow(id: "main") }
+        avisos.alAbrir = { id in
+            nav.seccion = .conversacion
+            delegado.abrirVentana()
+            NSApp.activate()
+            conversacion.abrirAhora(id)
         }
+    }
+
+    var body: some Scene {
+        let _ = conectarVentana()
+        Window("Fogar", id: "main") {
+            if delegado.sinVentana {
+                Color.clear // Opened for an alert: the delegate closes it.
+            } else {
+                RootView()
+                    .environment(link)
+                    .environment(conversacion)
+                    .environment(vocabulario)
+                    .environment(nav)
+                    .environment(servicio)
+                    .environment(bandeja)
+                    .environment(avisos)
+                    .environment(dictado)
+            }
+        }
+        .sinAbrirAlLanzar(DelegadoApp.soloAviso(CommandLine.arguments))
         .defaultSize(width: 1100, height: 740)
         .windowStyle(.hiddenTitleBar)
         .commands { FogarCommands(link: link, nav: nav, bandeja: bandeja, avisos: avisos) }
@@ -80,7 +99,6 @@ struct FogarDesktopApp: App {
             // the menu bar panel included (preferredColorScheme does not reach that panel).
             MenuBarIcono(modo: IconoModo(link.state, conversacion, avisos), titular: Textos.titular(link.state, retirado: link.accesoRetirado).titulo,
                          permisos: bandeja.pendientes.count, avisos: avisos.alertas.count)
-                .modifier(AbreDesdeAviso(avisos: avisos, conversacion: conversacion, nav: nav))
                 // Every new request is heard, wherever the person is (the label lives with the app).
                 .onChange(of: bandeja.items.map(\.id)) {
                     for a in bandeja.porAnunciar() {

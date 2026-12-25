@@ -19,6 +19,7 @@ pub(crate) struct Platform {
     pub(crate) probe: Arc<dyn SystemProbe>,
     pub(crate) ipc: Option<UdsIpcServer>,
     pub(crate) tailnet: fogar_core::NoTailnet,
+    pub(crate) app: fogar_core::NoAppOpener,
 }
 
 /// systemd keeps stderr in the journal: no file of its own.
@@ -54,5 +55,6 @@ pub(crate) fn build(state_dir: &Path, with_ipc: bool) -> std::io::Result<Platfor
         probe: Arc::new(ProcSystemProbe),
         ipc,
         tailnet: fogar_core::NoTailnet,
+        app: fogar_core::NoAppOpener,
     })
 }
