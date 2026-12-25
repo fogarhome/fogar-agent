@@ -1,5 +1,5 @@
 use fogar_proto::automations::{
-    AUTOMATIONS_MAX, AutomationKind, NOTICES_MAX, NewAutomation, TEXT_MAX_CHARS, Weekday,
+    AUTOMATIONS_MAX, AutomationKind, NOTICES_MAX, Snooze, TEXT_MAX_CHARS, Weekday,
     decode_automations, decode_notices, parse_utc_ms,
 };
 use fogar_proto::events::{Event, decode_event};
@@ -117,23 +117,14 @@ fn odd_rows_are_dropped_and_the_rest_is_bounded() {
 }
 
 #[test]
-fn new_automation_body() {
-    let mut n = NewAutomation {
-        kind: AutomationKind::Reminder,
-        text: Some("cita".into()),
+fn snooze_body() {
+    let s = Snooze {
         in_s: 600,
-        conversation: Some("c-1".into()),
-        request_id: "r-1".into(),
+        request_id: "r-1",
     };
     assert_eq!(
-        serde_json::to_string(&n).unwrap(),
-        r#"{"kind":"reminder","text":"cita","in_s":600,"conversation":"c-1","request_id":"r-1"}"#
-    );
-    assert!(!format!("{n:?}").contains("cita"));
-    (n.kind, n.text, n.conversation) = (AutomationKind::Timer, None, None);
-    assert_eq!(
-        serde_json::to_string(&n).unwrap(),
-        r#"{"kind":"timer","in_s":600,"request_id":"r-1"}"#
+        serde_json::to_string(&s).unwrap(),
+        r#"{"in_s":600,"request_id":"r-1"}"#
     );
 }
 

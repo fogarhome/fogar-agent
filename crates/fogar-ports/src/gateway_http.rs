@@ -64,6 +64,8 @@ pub const MAX_LIST_BODY_BYTES: usize = 256 * 1024;
 
 /// Largest `GET /automations` and `GET /notices` body: 200 rows (the gateway's active limit, 100 of
 /// the person and 100 of the home) of a 500-character text, at 4 bytes each, and its other fields.
+/// shortcut: `GET /notices` has no cap of its own; over this the list stops updating. Page it if
+/// unseen notices ever pile up that far.
 pub const MAX_AUTOMATIONS_BODY_BYTES: usize = 512 * 1024;
 
 /// Room kept in an IPC frame for the JSON envelope around a `/system/state` text.
@@ -258,14 +260,15 @@ pub enum HttpCall {
     /// (contract agreed 2026-12-25, not shipped yet; a gateway without it answers 404), like the
     /// five calls below
     ListAutomations,
-    /// `POST /automations`: `201`, or `200` for a repeated `request_id`.
-    CreateAutomation,
     /// `DELETE /automations/{id}`: `204`.
     DeleteAutomation { id: PathId },
     /// `GET /notices`: the ones nobody has seen.
     ListNotices,
     /// `POST /notices/{id}/seen`: `204`, also when repeated.
     NoticeSeen { id: PathId },
+    /// `POST /notices/{id}/snooze`: the same again later and this one seen, in one step. `201`, or
+    /// `200` for a repeated `request_id`; `409` `notice_seen` or `automations_limit`.
+    SnoozeNotice { id: PathId },
     /// `POST /notices/{id}/speech` (stream): its voice, like `Speech`.
     NoticeSpeech { id: PathId },
 }
@@ -307,7 +310,7 @@ impl HttpCall {
             | AddTerm
             | AddRule
             | AnswerApproval { .. }
-            | CreateAutomation
+            | SnoozeNotice { .. }
             | NoticeSeen { .. }
             | NoticeSpeech { .. }
             | CreateGroup => "POST",
@@ -372,10 +375,11 @@ impl HttpCall {
                 format!("/conversations/groups/{}", name.as_str())
             }
             SetGroup { id } => format!("/conversations/{}/group", id.as_str()),
-            ListAutomations | CreateAutomation => "/automations".into(),
+            ListAutomations => "/automations".into(),
             DeleteAutomation { id } => format!("/automations/{}", id.as_str()),
             ListNotices => "/notices".into(),
             NoticeSeen { id } => format!("/notices/{}/seen", id.as_str()),
+            SnoozeNotice { id } => format!("/notices/{}/snooze", id.as_str()),
             NoticeSpeech { id } => format!("/notices/{}/speech", id.as_str()),
             // The parts are `[A-Za-z0-9._-]`: only the URL's own `:` and `/` need encoding.
             LinkPreview { link } => format!(
@@ -886,9 +890,9 @@ mod tests {
                 false,
             ),
             (
-                HttpCall::CreateAutomation,
+                HttpCall::SnoozeNotice { id: id() },
                 "POST",
-                "/automations",
+                "/notices/c1/snooze",
                 true,
                 false,
             ),

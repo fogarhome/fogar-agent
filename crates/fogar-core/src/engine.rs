@@ -57,6 +57,13 @@
 //!   `ListVocabulary`/`Add…`/`DeleteVocabulary` are one REST call each (`vocabulary.rs`), answered
 //!   when the gateway did. Counters only: no text and no id is ever printed or stored.
 //!
+//! - IPC v20, timers, reminders and their alerts (`alerts.rs`): both lists are read on every fresh
+//!   link and `resync` and when an event says they changed (never by polling; a read that failed is
+//!   asked again until it comes). An alert's voice is a listen like any other (one slot, one output
+//!   point), started by `AlertShown` (the app has it on screen: only if it rings now and nothing
+//!   else sounds or records, once) or by `ListenAlert` (the person asked). It stops when the alert
+//!   is dealt with anywhere.
+//!
 //! S2 Decision 1: the microphone is never opened at start. The engine does not hold the
 //! microphone at all: it owns the consent gate (`capture.rs`), the single point that can open a
 //! take, and only on a `Command::CaptureStart` carrying the person's `UserAct`. Gateway events
@@ -66,6 +73,7 @@
 //! (`playback.rs`), the single output point.
 
 use crate::{
+    alerts::{self, Alerts},
     approvals::{self, Added, Change, Tray},
     capture::{CaptureGate, Cut, Dictated, GateEvent, Outlet, Owner, Readiness, Reply, Start},
     config::Config,
@@ -86,16 +94,17 @@ use fogar_ports::{
     gateway::GatewayLink,
     gateway_http::{GatewayHttp, HttpCall, HttpError, HttpReply, PathId},
     ipc::{
-        AccountInfo, ActionRefusal, ApprovalDecision, ApprovalOutcome, ApprovalsView, CaptureMode,
-        CaptureRefusal, CaptureThen, ConversationList, ConversationView, IncompleteReason,
-        ListenState, ListenView, Notice, OlderPage, SYSTEM_STATE_EVERY,
-        SYSTEM_STATE_TOO_LARGE_EVERY, ServiceState, SystemStateError, SystemStateUpdate,
-        TextRefusal, UserActivity,
+        AccountInfo, ActionRefusal, AlertView, ApprovalDecision, ApprovalOutcome, ApprovalsView,
+        AutomationView, CaptureMode, CaptureRefusal, CaptureThen, ConversationList,
+        ConversationView, IncompleteReason, ListenState, ListenView, Notice, OlderPage,
+        SYSTEM_STATE_EVERY, SYSTEM_STATE_TOO_LARGE_EVERY, ServiceState, SystemStateError,
+        SystemStateUpdate, TextRefusal, UserActivity,
     },
 };
 use fogar_proto::{
     account::{ApiError, Me, Scope, UpdateMe},
     approvals::{AnswerApproval, ApprovalAnswered, decode_approvals},
+    automations::Snooze,
     close::CLOSE_SPEECH_UNAVAILABLE,
     conversations::{
         Agents, CancelTurn, Conversation, ConversationState, CreateConversation, History,
@@ -130,6 +139,8 @@ const FETCH_RETRY_AFTER: Duration = Duration::from_secs(5);
 /// The window runs on the monotonic clock, which may stop while the Mac sleeps: after a sleep an
 /// id can outlive the gateway's 10 minutes, and then the gateway finds nothing to pair.
 const DICTATION_ID_TTL: Duration = Duration::from_secs(10 * 60);
+/// «Posponer 10 minutos».
+const SNOOZE_S: u32 = 10 * 60;
 /// How long a `vocabulary_learned` stays in the view (the app shows it when it arrives; one that
 /// connects later within this still sees it, an old one never comes back).
 const LEARNED_SHOWN_FOR: Duration = Duration::from_secs(30);
@@ -251,6 +262,24 @@ pub(crate) enum Command {
         approve: bool,
         reply: oneshot::Sender<ApprovalOutcome>,
     },
+    /// The app shows this alert: its voice starts if it may. Answers whether it did.
+    AlertShown {
+        id: String,
+        owner: oneshot::Receiver<Infallible>,
+        reply: oneshot::Sender<bool>,
+    },
+    /// «Escuchar» an alert, like `Listen`.
+    ListenAlert {
+        id: String,
+        owner: oneshot::Receiver<Infallible>,
+        reply: oneshot::Sender<Result<(), ActionRefusal>>,
+    },
+    /// Seen, snooze or cancel; answered after the gateway did.
+    Alert(
+        AlertAction,
+        String,
+        oneshot::Sender<Result<(), ActionRefusal>>,
+    ),
     /// The person's vocabulary (list, add, delete); answered after the gateway did.
     Vocabulary(vocabulary::Request, oneshot::Sender<vocabulary::Answer>),
     /// A conversation group request (create, move, rename, delete); answered after the gateway
@@ -261,6 +290,14 @@ pub(crate) enum Command {
         fogar_ports::gateway_http::GithubRef,
         oneshot::Sender<Option<fogar_ports::ipc::GithubState>>,
     ),
+}
+
+/// What the person does with an alert, or with a timer or reminder (`Cancel`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AlertAction {
+    Seen,
+    Snooze,
+    Cancel,
 }
 
 /// Redacting `Debug`: the text is the user's.
@@ -304,6 +341,9 @@ impl std::fmt::Debug for Command {
                     conversation::bounded(id)
                 )
             }
+            Command::AlertShown { .. } => f.write_str("AlertShown"),
+            Command::ListenAlert { .. } => f.write_str("ListenAlert"),
+            Command::Alert(a, ..) => write!(f, "Alert({a:?})"),
             Command::Vocabulary(r, _) => write!(f, "Vocabulary({r:?})"),
             Command::Groups(r, _) => write!(f, "Groups({r:?})"),
             Command::GithubState(r, _) => write!(f, "GithubState({r:?})"),
@@ -338,6 +378,10 @@ pub(crate) struct Engine<C, H, L> {
     pub(crate) system: watch::Sender<SystemStateFeed>,
     /// The approvals tray as the app draws it (IPC v10).
     pub(crate) approvals: watch::Sender<ApprovalsView>,
+    /// The alerts nobody has seen, and the active timers and reminders (IPC v20); `None` = this
+    /// gateway has none, or not known yet.
+    pub(crate) alerts: watch::Sender<Option<Vec<AlertView>>>,
+    pub(crate) automations: watch::Sender<Option<Vec<AutomationView>>>,
 }
 
 /// What a REST call was for. Holds the user's text for a write (never printed).
@@ -399,6 +443,15 @@ enum Job {
     SystemState,
     /// `GET /approvals`: replaces the tray.
     Approvals,
+    /// `GET /notices` and `GET /automations`: each replaces its list.
+    Notices,
+    Automations,
+    /// An alert seen or snoozed, or an automation cancelled; answered when the gateway did.
+    Alert {
+        action: AlertAction,
+        id: String,
+        reply: oneshot::Sender<Result<(), ActionRefusal>>,
+    },
     /// `GET /links/preview` for the app; a read, one at a time (`State::link_read`).
     Link {
         reply: oneshot::Sender<Option<fogar_ports::ipc::GithubState>>,
@@ -420,6 +473,7 @@ impl Job {
                 | Job::Withdraw { .. }
                 | Job::UpdateMe
                 | Job::Answer { .. }
+                | Job::Alert { .. }
                 | Job::Group { .. }
         ) || matches!(self, Job::Vocab { shape, .. } if shape.is_write())
     }
@@ -476,21 +530,40 @@ impl Dictation {
     }
 }
 
-/// The reply being listened to.
+/// What is being listened to.
+enum Heard {
+    Reply {
+        /// Its conversation (it plays on when another one is opened).
+        conversation: String,
+        /// The matched entry's live turn id, and the history id `/speech` uses (`None` while a
+        /// live reply's is still being looked up). The view shows both: the app matches either.
+        turn_id: Option<String>,
+        history_id: Option<String>,
+    },
+    Alert {
+        id: String,
+        /// It started by itself, not by `ListenAlert`: when (this clock, and the wall's).
+        own: Option<(Mono, u64)>,
+    },
+}
+
+/// The reply or alert being listened to.
 struct Listening {
     seq: u64,
-    /// Its conversation (it plays on when another one is opened).
-    conversation: String,
-    /// The matched entry's live turn id, and the history id `/speech` uses (`None` while a live
-    /// reply's is still being looked up). The view shows both: the app matches either.
-    turn_id: Option<String>,
-    history_id: Option<String>,
+    what: Heard,
     state: ListenState,
     /// The task ended (its audio may still be sounding).
     ended: bool,
     /// ... cut or stalled after some audio (counted failed once it played out).
     cut: bool,
     task: AbortHandle,
+}
+
+impl Listening {
+    /// It sounds or is about to (a failed one only shows its error).
+    fn active(&self) -> bool {
+        matches!(self.state, ListenState::Loading | ListenState::Playing)
+    }
 }
 
 struct State {
@@ -582,6 +655,8 @@ struct State {
     /// `GET /approvals` answered 404 (a gateway before 5.16): only live events until the next
     /// fresh link.
     appr_unsupported: bool,
+    /// Alerts, timers and reminders (`alerts.rs`).
+    alerts: Alerts,
     /// The `dictation_id` of the take whose text is waiting to be sent (the draft in the app's
     /// box, or a send that could not start) and when it stops being worth sending. In memory
     /// only; cleared when used, by a new take, a sign-out or another account. Never printed.
@@ -709,6 +784,7 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
             appr_replay: Vec::new(),
             appr_retry: Retry::Unused,
             appr_unsupported: false,
+            alerts: Alerts::default(),
             dictation_id: None,
             learned_seq: 0,
             learned_until: None,
@@ -736,7 +812,7 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
                         min_opt(st.stt_down_until, st.learned_until),
                         self.listen_poll(&st),
                     ),
-                    st.tray.next_at(),
+                    min_opt(st.tray.next_at(), self.alerts_wake(&st)),
                 ),
             );
             let room = st.playback.queued_samples() < listen::AHEAD;
@@ -781,6 +857,7 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
                 }
             }
             self.listen_tick(&mut st);
+            self.check_ringing(&mut st);
         }
         // Agent stop (`ingress`): calls in flight are dropped, the take closes, the output goes
         // silent, and both devices are closed (gate tasks). The dictation is discarded: it
@@ -930,6 +1007,8 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
         self.stop_system_state(st);
         st.tray.clear();
         self.publish_approvals(st);
+        st.alerts = Alerts::default();
+        self.publish_alerts(st);
         self.status.send_if_modified(|s| s.account.take().is_some());
     }
 
@@ -1208,6 +1287,230 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
         if changed {
             self.publish_approvals(st);
         }
+    }
+
+    /// Both lists as the app draws them, each pushed only if it changed. The voice of an alert that
+    /// is no longer listed stops: nothing sounds without something visible.
+    fn publish_alerts(&self, st: &mut State) {
+        let gone = matches!(&st.listen, Some(Listening { what: Heard::Alert { id, .. }, .. })
+            if st.alerts.has_alert(id) != Some(true));
+        if gone {
+            // It publishes the lists again.
+            self.stop_listen(st);
+            return;
+        }
+        let voice = st.listen.as_ref().and_then(|l| match &l.what {
+            Heard::Alert { id, .. } => Some((id.as_str(), l.state)),
+            Heard::Reply { .. } => None,
+        });
+        let alerts = st.alerts.alerts(voice);
+        self.alerts.send_if_modified(|v| {
+            let changed = *v != alerts;
+            *v = alerts;
+            changed
+        });
+        let automations = st.alerts.automations();
+        self.automations.send_if_modified(|v| {
+            let changed = *v != automations;
+            *v = automations;
+            changed
+        });
+    }
+
+    /// What no longer rings is published so, and a voice that started by itself for it stops if
+    /// nothing of it sounded yet or the Mac slept since. Awake, one that sounds ends its sentence.
+    fn check_ringing(&self, st: &mut State) {
+        let wall_ms = self.clock.unix_ms();
+        if st.alerts.expire(wall_ms) {
+            self.publish_alerts(st);
+        }
+        let Some((id, (since, since_ms), state)) = st.listen.as_ref().and_then(own_voice) else {
+            return;
+        };
+        let awake = self.clock.now().saturating_since(since).as_millis();
+        let slept = u128::from(wall_ms.abs_diff(since_ms)).abs_diff(awake)
+            > u128::from(alerts::CLOCK_SLACK_MS);
+        if !st.alerts.rings(id) && (slept || state == ListenState::Loading) {
+            self.stop_listen(st);
+        }
+    }
+
+    /// The failed reads asked again, the next alert that stops ringing, and, while a voice that
+    /// started by itself sounds, a look at the wall clock. Nothing at rest.
+    fn alerts_wake(&self, st: &State) -> Option<Mono> {
+        let a = &st.alerts;
+        let ring = a
+            .ring_check(self.clock.unix_ms())
+            .map(|d| self.clock.now().saturating_add(d));
+        let voice = st
+            .listen
+            .as_ref()
+            .and_then(own_voice)
+            .map(|_| self.clock.now().saturating_add(listen::POLL));
+        min_opt(
+            min_opt(ring, voice),
+            min_opt(a.notices.retry_at(), a.automations.retry_at()),
+        )
+    }
+
+    fn read_notices(&self, st: &mut State) {
+        if st.alerts.notices.want() {
+            let sent = self.clock.unix_ms();
+            let started = self.call(st, Job::Notices, HttpCall::ListNotices, None);
+            st.alerts.notices.started(started.then_some(sent));
+        }
+    }
+
+    fn read_automations(&self, st: &mut State) {
+        if st.alerts.automations.want() {
+            let sent = self.clock.unix_ms();
+            let started = self.call(st, Job::Automations, HttpCall::ListAutomations, None);
+            st.alerts.automations.started(started.then_some(sent));
+        }
+    }
+
+    /// A read of the alerts (`notices`) or of the timers ended.
+    fn on_alerts_read(
+        &self,
+        st: &mut State,
+        notices: bool,
+        reply: Option<&HttpReply>,
+        too_large: bool,
+        class: HttpClass,
+    ) {
+        // A 404 is an older gateway, not a failure.
+        if class != HttpClass::Ok && reply.is_none_or(|r| r.status != 404) {
+            Stats::inc(&self.stats.rest_failures);
+        }
+        let ended = alerts::Ended {
+            reply,
+            retry: class == HttpClass::Retry && !too_large,
+            now: self.clock.now(),
+            wall_ms: self.clock.unix_ms(),
+            longest: self.cfg.http_timeout,
+            retry_after: (FETCH_RETRY_AFTER, UNKNOWN_REFRESH_EVERY),
+        };
+        if notices {
+            st.alerts.notices_read(&ended);
+            if st.alerts.notices.reread() {
+                self.read_notices(st);
+            }
+        } else {
+            st.alerts.automations_read(&ended);
+            if st.alerts.automations.reread() {
+                self.read_automations(st);
+            }
+        }
+        self.publish_alerts(st);
+    }
+
+    /// `AlertShown`: its voice starts by itself if it rings now and nothing else sounds or
+    /// records. Its one chance: silent now, it stays silent until the person asks. Without a link
+    /// it keeps the chance for when the app says it again.
+    fn alert_shown(
+        &self,
+        st: &mut State,
+        id: String,
+        owner: oneshot::Receiver<Infallible>,
+    ) -> bool {
+        // The Mac may have slept past its ringing since the last look.
+        self.check_ringing(st);
+        if matches!(self.may_listen(st), Err(ActionRefusal::NotReady)) {
+            return false;
+        }
+        let own = Some((self.clock.now(), self.clock.unix_ms()));
+        st.alerts.announce(&id)
+            && !st.listen.as_ref().is_some_and(Listening::active)
+            && self.listen_alert(st, id, own, owner).is_ok()
+    }
+
+    /// The voice of an alert, asked for or its own (`own`: [`Heard::Alert`]).
+    fn listen_alert(
+        &self,
+        st: &mut State,
+        id: String,
+        own: Option<(Mono, u64)>,
+        owner: oneshot::Receiver<Infallible>,
+    ) -> Result<(), ActionRefusal> {
+        let api = self.may_listen(st)?;
+        let path = PathId::new(&id)
+            .filter(|_| st.alerts.has_alert(&id) == Some(true))
+            .ok_or(ActionRefusal::NotReady)?;
+        st.alerts.listened(&id);
+        let source = listen::Source::Call(HttpCall::NoticeSpeech { id: path });
+        self.play(st, api, source, Heard::Alert { id, own }, owner);
+        Ok(())
+    }
+
+    /// Seen, snooze or cancel. An id no longer listed was dealt with already: done, no call.
+    fn alert_action(
+        &self,
+        st: &mut State,
+        action: AlertAction,
+        id: String,
+        reply: oneshot::Sender<Result<(), ActionRefusal>>,
+    ) {
+        let listed = match action {
+            AlertAction::Seen | AlertAction::Snooze => st.alerts.has_alert(&id),
+            AlertAction::Cancel => st.alerts.has_automation(&id),
+        };
+        let refusal = match (listed, st.online) {
+            (Some(false), _) => Some(Ok(())),
+            _ if st.write_denied => Some(Err(ActionRefusal::MissingScope)),
+            (None, _) | (_, false) => Some(Err(ActionRefusal::NotReady)),
+            (Some(true), true) => None,
+        };
+        if let Some(answer) = refusal {
+            let _ = reply.send(answer);
+            return;
+        }
+        let Some(path) = PathId::new(&id) else {
+            let _ = reply.send(Err(ActionRefusal::NotReady));
+            return;
+        };
+        let (call, body) = match action {
+            AlertAction::Seen => (HttpCall::NoticeSeen { id: path }, None),
+            AlertAction::Cancel => (HttpCall::DeleteAutomation { id: path }, None),
+            AlertAction::Snooze => {
+                // The notice's id, the same for every try: a lost answer never makes a second.
+                let body = serde_json::to_vec(&Snooze {
+                    in_s: SNOOZE_S,
+                    request_id: &id,
+                });
+                (HttpCall::SnoozeNotice { id: path }, body.ok())
+            }
+        };
+        let job = Job::Alert { action, id, reply };
+        if let Err(Job::Alert { reply, .. }) = self.try_call(st, job, call, body) {
+            let _ = reply.send(Err(ActionRefusal::Busy));
+        }
+    }
+
+    fn on_alert_action(
+        &self,
+        st: &mut State,
+        action: AlertAction,
+        id: &str,
+        reply: Option<&HttpReply>,
+        class: HttpClass,
+    ) -> Result<(), ActionRefusal> {
+        let code = reply.and_then(detail);
+        match (reply.map(|r| r.status), code.as_deref()) {
+            // Done, or somebody had dealt with it.
+            (Some(200..=299 | 404), _) | (Some(409), Some("notice_seen")) => {}
+            (Some(409), Some("automations_limit")) => return Err(ActionRefusal::LimitReached),
+            _ if class == HttpClass::MissingScope => return Err(ActionRefusal::MissingScope),
+            _ => {
+                Stats::inc(&self.stats.rest_failures);
+                return Err(ActionRefusal::NotReady);
+            }
+        }
+        match action {
+            AlertAction::Seen | AlertAction::Snooze => st.alerts.remove_alert(id),
+            AlertAction::Cancel => st.alerts.remove_automation(id),
+        }
+        self.publish_alerts(st);
+        Ok(())
     }
 
     fn publish_activity(&self, st: &State) {
@@ -1535,6 +1838,12 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
         if st.appr_retry.due(now) {
             self.read_approvals(st);
         }
+        if st.alerts.notices.due(now) {
+            self.read_notices(st);
+        }
+        if st.alerts.automations.due(now) {
+            self.read_automations(st);
+        }
         if st.tray.tick(now) {
             self.publish_approvals(st);
         }
@@ -1700,6 +2009,22 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
                 if !reply.is_closed() {
                     let r = self.start_listen(st, conversation, turn_id, history_id, owner);
                     let _ = reply.send(r);
+                }
+            }
+            Command::AlertShown { id, owner, reply } => {
+                if !reply.is_closed() {
+                    let started = self.alert_shown(st, id, owner);
+                    let _ = reply.send(started);
+                }
+            }
+            Command::ListenAlert { id, owner, reply } => {
+                if !reply.is_closed() {
+                    let _ = reply.send(self.listen_alert(st, id, None, owner));
+                }
+            }
+            Command::Alert(action, id, reply) => {
+                if !reply.is_closed() {
+                    self.alert_action(st, action, id, reply);
                 }
             }
             Command::StopListening(reply) => {
@@ -2358,6 +2683,7 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
                     st.appr_replay.clear();
                     st.appr_retry = Retry::Unused;
                     st.appr_unsupported = false;
+                    st.alerts.forget_reads();
                     st.list_in_flight = false;
                     st.list_missing = false;
                     st.groups_in_flight = false;
@@ -2390,6 +2716,8 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
                     self.refresh_agents(st);
                     self.refresh_list(st);
                     self.read_approvals(st);
+                    self.read_notices(st);
+                    self.read_automations(st);
                     if let Some(id) = open {
                         self.open(st, &id);
                     }
@@ -2398,6 +2726,14 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
                     // change (§14): both lists are read again on every reconnect.
                     st.list_missing = false;
                     self.refresh_list(st);
+                    // The stream does not repeat an event it delivered: a read it asked for and
+                    // that never came is still owed.
+                    if st.alerts.notices.owed() {
+                        self.read_notices(st);
+                    }
+                    if st.alerts.automations.owed() {
+                        self.read_automations(st);
+                    }
                 }
                 self.refresh_groups(st);
                 if resumed
@@ -2492,6 +2828,8 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
                 self.refresh_agents(st);
                 self.refresh_list(st);
                 self.read_approvals(st);
+                self.read_notices(st);
+                self.read_automations(st);
                 self.reopen(st);
             }
             // Approvals get their own branch (the tray), never the conversation store.
@@ -2521,6 +2859,27 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
                     self.refresh_list(st);
                     self.refresh_groups(st);
                     return;
+                }
+                match ev {
+                    // Only a hint: `ring` and `late` are computed when the list is read.
+                    Event::Notice => {
+                        drop(charge);
+                        self.read_notices(st);
+                        self.read_automations(st);
+                        return;
+                    }
+                    Event::AutomationsChanged => {
+                        drop(charge);
+                        self.read_automations(st);
+                        return;
+                    }
+                    Event::NoticeSeen { id } => {
+                        drop(charge);
+                        st.alerts.remove_alert(&id);
+                        self.publish_alerts(st);
+                        return;
+                    }
+                    _ => {}
                 }
                 match &ev {
                     Event::TurnStart(_) => Stats::inc(&self.stats.turns_started),
@@ -2555,11 +2914,7 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
         }
         // Silence, and release the output device while offline (energy); once a listen ends,
         // the gate's idle close releases it.
-        if !st
-            .listen
-            .as_ref()
-            .is_some_and(|l| matches!(l.state, ListenState::Loading | ListenState::Playing))
-        {
+        if !st.listen.as_ref().is_some_and(Listening::active) {
             st.playback.link_down(self.clock.now());
         }
     }
@@ -2591,6 +2946,9 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
                 Job::Group { reply, .. } => {
                     let _ = reply.send(Err(fogar_ports::ipc::GroupFailure::NotReady));
                 }
+                Job::Alert { reply, .. } => {
+                    let _ = reply.send(Err(ActionRefusal::NotReady));
+                }
                 _ => {}
             }
             return;
@@ -2609,6 +2967,11 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
             self.on_groups_read(st, reply.as_ref());
             return;
         }
+        if matches!(job, Job::Notices | Job::Automations) {
+            let notices = matches!(job, Job::Notices);
+            self.on_alerts_read(st, notices, reply.as_ref(), too_large, class);
+            return;
+        }
         // No preview (204), an older gateway (404) or GitHub's limit is no state, not a failure.
         if let Job::Link { reply: answer } = job {
             let _ = answer.send(links::state(reply.as_ref()));
@@ -2616,7 +2979,12 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
         }
         // A vocabulary job counts its own failures below: a 404 on a delete, a 409, 422 or 429 is
         // the person's answer, not a REST failure.
-        if !ok && !matches!(job, Job::Vocab { .. } | Job::Group { .. }) {
+        if !ok
+            && !matches!(
+                job,
+                Job::Vocab { .. } | Job::Group { .. } | Job::Alert { .. }
+            )
+        {
             Stats::inc(&self.stats.rest_failures);
         }
         // A missing scope on a write is the account's (the gateway's `/me/vocabulary` writes need
@@ -2662,6 +3030,15 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
         }
         if let Job::Answer { id, reply: answer } = job {
             self.on_answer(st, &id, reply.as_ref(), answer);
+            return;
+        }
+        if let Job::Alert {
+            action,
+            id,
+            reply: answer,
+        } = job
+        {
+            let _ = answer.send(self.on_alert_action(st, action, &id, reply.as_ref(), class));
             return;
         }
         if let Job::Group { reply: answer, .. } = job {
@@ -2920,9 +3297,26 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
             | Job::Group { .. }
             | Job::Vocab { .. }
             | Job::Approvals
+            | Job::Notices
+            | Job::Automations
+            | Job::Alert { .. }
             | Job::Link { .. }
             | Job::Answer { .. } => {}
         }
+    }
+
+    /// Who to ask for a voice; refused without a link, read-only, or during a take.
+    fn may_listen(&self, st: &State) -> Result<Api, ActionRefusal> {
+        if st.write_denied {
+            return Err(ActionRefusal::MissingScope);
+        }
+        if st.capture.is_active() || st.dictation.is_some() {
+            return Err(ActionRefusal::Busy);
+        }
+        st.api
+            .clone()
+            .filter(|_| st.online)
+            .ok_or(ActionRefusal::NotReady)
     }
 
     /// «Escuchar»: a finished reply of the open conversation, as the view names it. Replaces the
@@ -2935,27 +3329,39 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
         history_id: Option<String>,
         owner: oneshot::Receiver<Infallible>,
     ) -> Result<(), ActionRefusal> {
-        if st.write_denied {
-            return Err(ActionRefusal::MissingScope);
-        }
-        if st.capture.is_active() || st.dictation.is_some() {
-            return Err(ActionRefusal::Busy);
-        }
-        let api = st
-            .api
-            .clone()
-            .filter(|_| st.online)
-            .ok_or(ActionRefusal::NotReady)?;
+        let api = self.may_listen(st)?;
         let (live, hist, text) = self
             .chat
             .borrow()
             .finished_reply(&conversation, turn_id.as_deref(), history_id.as_deref())
             .ok_or(ActionRefusal::NotReady)?;
         let conv = PathId::new(&conversation).ok_or(ActionRefusal::NotReady)?;
-        let message = match &hist {
-            Some(h) => Some(PathId::new(h).ok_or(ActionRefusal::NotReady)?),
-            None => None,
+        let source = match &hist {
+            Some(h) => listen::Source::Call(HttpCall::Speech {
+                id: conv,
+                message: PathId::new(h).ok_or(ActionRefusal::NotReady)?,
+            }),
+            None => listen::Source::Find { conv, reply: text },
         };
+        let what = Heard::Reply {
+            conversation,
+            turn_id: live,
+            history_id: hist,
+        };
+        self.play(st, api, source, what, owner);
+        Ok(())
+    }
+
+    /// Starts a listen in place of the one there is. The caller knows that what is heard is on
+    /// screen.
+    fn play(
+        &self,
+        st: &mut State,
+        api: Api,
+        source: listen::Source,
+        what: Heard,
+        owner: oneshot::Receiver<Infallible>,
+    ) {
         self.stop_listen(st);
         st.listen_seq += 1;
         let seq = st.listen_seq;
@@ -2964,24 +3370,20 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
             http: self.http.clone(),
             addr: api.addr,
             token: api.token,
-            conv,
-            message,
-            reply: text,
+            source,
             seq,
             audio: st.listen_tx.clone(),
             http_timeout: self.cfg.http_timeout,
         };
         let task = st.listens.spawn(task.run(owner));
-        // Pressing Listen is the confirmation that the reply is on screen: visible at once.
+        // Pressing Listen (or `AlertShown`) is the confirmation that it is on screen: visible at once.
         let now = self.clock.now();
         let key = listen_key(seq);
         st.playback.follow(Some((&key, gate_seq(seq))), now);
         st.playback.visible(&key, now);
         st.listen = Some(Listening {
             seq,
-            conversation,
-            turn_id: live,
-            history_id: hist,
+            what,
             state: ListenState::Loading,
             ended: false,
             cut: false,
@@ -2989,14 +3391,13 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
         });
         Stats::inc(&self.stats.listens_started);
         self.publish_listen(st);
-        Ok(())
     }
 
     /// Silence the reply being listened to (and forget a failed one shown).
     fn stop_listen(&self, st: &mut State) {
         if let Some(l) = st.listen.take() {
             // A cut stream still playing out has not been counted yet (`listen_tick` would).
-            if l.cut && matches!(l.state, ListenState::Loading | ListenState::Playing) {
+            if l.cut && l.active() {
                 Stats::inc(&self.stats.listens_failed);
             }
             l.task.abort();
@@ -3007,32 +3408,43 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
         }
     }
 
-    fn publish_listen(&self, st: &State) {
-        let l = st.listen.as_ref().map(|l| {
-            ListenView::new(
-                l.conversation.clone(),
-                l.turn_id.clone(),
-                l.history_id.clone(),
+    /// The conversation view says which reply is heard, the alerts which alert.
+    fn publish_listen(&self, st: &mut State) {
+        let l = st.listen.as_ref().and_then(|l| match &l.what {
+            Heard::Reply {
+                conversation,
+                turn_id,
+                history_id,
+            } => Some(ListenView::new(
+                conversation.clone(),
+                turn_id.clone(),
+                history_id.clone(),
                 l.state,
-            )
+            )),
+            Heard::Alert { .. } => None,
         });
         self.conv
             .send_if_modified(|v| conversation::set_listen(v, l));
+        self.publish_alerts(st);
     }
 
     fn on_listen_piece(&self, st: &mut State, seq: u64, piece: listen::Piece) {
+        // The first thing to run after a sleep may be this.
+        self.check_ringing(st);
         let Some(l) = st.listen.as_mut().filter(|l| l.seq == seq) else {
             return; // a replaced listen's late audio
         };
         let pcm = match piece {
             listen::Piece::Found(h) => {
-                l.history_id = Some(conversation::bounded(&h).to_owned());
+                if let Heard::Reply { history_id, .. } = &mut l.what {
+                    *history_id = Some(conversation::bounded(&h).to_owned());
+                }
                 self.publish_listen(st);
                 return;
             }
             listen::Piece::Pcm(pcm) => pcm,
         };
-        if !matches!(l.state, ListenState::Loading | ListenState::Playing) {
+        if !l.active() {
             return;
         }
         let first = l.state == ListenState::Loading;
@@ -3092,10 +3504,7 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
         let Some(l) = st.listen.as_ref() else {
             return;
         };
-        let done = l.ended
-            && matches!(l.state, ListenState::Loading | ListenState::Playing)
-            && st.listen_rx.is_empty()
-            && !st.playback.playing();
+        let done = l.ended && l.active() && st.listen_rx.is_empty() && !st.playback.playing();
         if !done {
             return;
         }
@@ -3142,6 +3551,14 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
 /// `/speech/dictation` closes a device without `conversations:write` with this (before the STT
 /// check), like `/ws/stream` (`fogar_proto::close`).
 const CLOSE_MISSING_SCOPE: u16 = 4011;
+
+/// The alert whose voice started by itself and sounds or is about to, since when, and its state.
+fn own_voice(l: &Listening) -> Option<(&str, (Mono, u64), ListenState)> {
+    match &l.what {
+        Heard::Alert { id, own: Some(at) } if l.active() => Some((id, *at, l.state)),
+        _ => None,
+    }
+}
 
 /// What the person is doing: recording, waiting for the take's transcript, or nothing.
 fn activity(st: &State) -> UserActivity {

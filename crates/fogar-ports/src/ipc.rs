@@ -326,7 +326,9 @@ pub enum IpcRequest {
     WatchAlerts,
     /// The app has this alert in view (nothing sounds without something visible): if it rings on
     /// this Mac, its voice plays, once. It stays silent while the person dictates or something
-    /// already sounds; the app then offers `ListenAlert`. Answered with `AlertDone` either way:
+    /// already sounds; the app then offers `ListenAlert`. That was its one chance, except without a
+    /// link: say it again once it is back. A voice that has not started when `ring_until_ms`
+    /// passes, or that a sleep carried past it, stops. Answered with `AlertDone` either way:
     /// `AlertView::voice` tells what sounds.
     AlertShown { id: String },
     /// «Escuchar» an alert: the person asked, so it replaces whatever is being listened to, like
@@ -336,7 +338,8 @@ pub enum IpcRequest {
     /// or `ActionRefused`.
     AlertSeen { id: String },
     /// «Posponer 10 minutos»: the same thing again in 10 minutes, and this one seen. Answered with
-    /// `AlertDone` once the new one exists, or `ActionRefused` (the alert stays).
+    /// `AlertDone` once the new one exists (also when somebody had already seen it), or
+    /// `ActionRefused` (the alert stays; asking again never makes two).
     SnoozeAlert { id: String },
     /// Cancel an active timer or reminder. Answered like `AlertSeen`.
     CancelAutomation { id: String },

@@ -166,6 +166,13 @@ async fn uid_only_peers_are_refused_even_with_the_pairing_opt_in() {
             pull: true,
             number: 1,
         },
+        // v20: the person's words, and they make sound.
+        IpcRequest::WatchAlerts,
+        IpcRequest::AlertShown { id: "n-1".into() },
+        IpcRequest::ListenAlert { id: "n-1".into() },
+        IpcRequest::AlertSeen { id: "n-1".into() },
+        IpcRequest::SnoozeAlert { id: "n-1".into() },
+        IpcRequest::CancelAutomation { id: "a-1".into() },
     ] {
         assert_eq!(
             c.request(req).await,
