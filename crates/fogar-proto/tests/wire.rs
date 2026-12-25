@@ -617,6 +617,7 @@ fn scope_other_is_never_sent() {
         client_type: None,
         capabilities: None,
         scopes: Some(vec![Scope::ConversationsWrite, Scope::Other]),
+        installation_id: None,
     };
     assert!(serde_json::to_string(&req).is_err());
     for (s, w) in [
@@ -659,6 +660,7 @@ fn login_request_shape() {
         client_type: None,
         capabilities: None,
         scopes: None,
+        installation_id: None,
     };
     assert_eq!(
         serde_json::to_string(&req).unwrap(),
@@ -667,9 +669,10 @@ fn login_request_shape() {
     req.client_type = Some(ClientType::App);
     req.capabilities = Some(vec!["mic".into(), "speaker".into()]);
     req.scopes = Some(vec![Scope::ConversationsWrite]);
+    req.installation_id = Some("0123456789abcdef0123456789abcdef".into());
     assert_eq!(
         serde_json::to_string(&req).unwrap(),
-        r#"{"username":"ana","password":"pw","device_name":"Mac de Ana","client_type":"app","capabilities":["mic","speaker"],"scopes":["conversations:write"]}"#
+        r#"{"username":"ana","password":"pw","device_name":"Mac de Ana","client_type":"app","capabilities":["mic","speaker"],"scopes":["conversations:write"],"installation_id":"0123456789abcdef0123456789abcdef"}"#
     );
 }
 
@@ -856,6 +859,7 @@ fn secrets_are_redacted() {
         client_type: None,
         capabilities: None,
         scopes: None,
+        installation_id: Some("sekret-installation".into()),
     };
     let resp: LoginResponse = serde_json::from_str(
         r#"{"client_id":"c","token":"sekret-login","scopes":[],"user":{"id":"u","username":"a","display_name":"A","role":"member"},"home":null}"#,

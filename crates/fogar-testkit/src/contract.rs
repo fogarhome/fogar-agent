@@ -236,6 +236,7 @@ pub mod secret_store {
             SecretKey::GatewayClientKey,
             SecretKey::GatewayPairing,
             SecretKey::GatewayAccount,
+            SecretKey::InstallationId,
         ] {
             put_get_delete_one(s, k);
         }

@@ -5,7 +5,8 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
-/// xorshift64* seeded from std's per-process random hasher keys. NOT cryptographic: jitter only.
+/// xorshift64* seeded from std's per-process random hasher keys. NOT cryptographic: jitter, and
+/// ids that are not secrets.
 #[derive(Debug)]
 pub struct PrngRandom(AtomicU64);
 

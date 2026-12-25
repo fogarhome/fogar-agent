@@ -28,6 +28,7 @@ use fogar_ports::{
     gateway::{GatewayAddr, Scheme, unmap_ipv4},
     gateway_http::{GatewayHttp, HttpCall, token_is_sendable},
     ipc::{GatewayInfo, LoginFailure, Password},
+    random::Random,
     secrets::{ExposeSecret, SecretError, SecretKey, SecretStore, SecretString},
     tailnet::{TailnetPeers, is_tailnet_ip},
 };
@@ -245,6 +246,7 @@ pub(crate) struct Account<C, H, T> {
     /// Discovery's peers, and the tailnet check of a sign-in address.
     pub(crate) tailnet: Arc<T>,
     pub(crate) secrets: Arc<dyn SecretStore>,
+    pub(crate) random: Arc<dyn Random>,
     pub(crate) cfg: Arc<Config>,
     pub(crate) stats: Arc<Stats>,
     /// Bumped after every account write/delete; the link restarts on it.
@@ -262,6 +264,7 @@ impl<C, H, T> Clone for Account<C, H, T> {
             http: self.http.clone(),
             tailnet: self.tailnet.clone(),
             secrets: self.secrets.clone(),
+            random: self.random.clone(),
             cfg: self.cfg.clone(),
             stats: self.stats.clone(),
             changed: self.changed.clone(),
@@ -334,6 +337,7 @@ impl<C: Clock, H: GatewayHttp, T: TailnetPeers> Account<C, H, T> {
             Probe::Unreachable => return Err(LoginFailure::Unreachable),
             Probe::Refused => return Err(LoginFailure::NeedsSecureAddress),
         };
+        let installation_id = self.installation_id();
         let req = LoginRequest {
             username: Cow::Borrowed(username),
             password: Cow::Borrowed(password.expose()),
@@ -341,11 +345,12 @@ impl<C: Clock, H: GatewayHttp, T: TailnetPeers> Account<C, H, T> {
             client_type: Some(ClientType::App),
             capabilities: None,
             scopes: Some(SCOPES.to_vec()),
+            installation_id: installation_id.as_deref().map(Cow::Borrowed),
         };
         // Pre-sized for the worst case (every byte escaped as `\uXXXX`): a reallocation would
         // free an unwiped copy of the password.
         let raw = username.len() + password.expose().len() + self.cfg.client_name.len();
-        let mut body = Zeroizing::new(Vec::with_capacity(raw * 6 + 256));
+        let mut body = Zeroizing::new(Vec::with_capacity(raw * 6 + 384));
         serde_json::to_writer(&mut *body, &req).map_err(|_| LoginFailure::GatewayError)?;
         drop(req);
         let reply = deadline(
@@ -408,6 +413,28 @@ impl<C: Clock, H: GatewayHttp, T: TailnetPeers> Account<C, H, T> {
         self.delete_legacy();
         self.changed.send_replace(());
         Ok(record.info())
+    }
+
+    /// Made at the first sign-in and kept through sign-outs: with it this Mac stays the same device
+    /// (its notifications choice too). `None` if it cannot be kept: signing in goes on without it.
+    fn installation_id(&self) -> Option<String> {
+        // A damaged one is replaced: the gateway would refuse every sign-in with it (422).
+        let stored = self.secrets.get(SecretKey::InstallationId).ok()?;
+        if let Some(id) = stored.as_ref().map(|s| s.expose_secret())
+            && id.len() == 32
+            && id.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            return Some(id.to_owned());
+        }
+        let id = format!(
+            "{:016x}{:016x}",
+            self.random.next_u64(),
+            self.random.next_u64()
+        );
+        self.secrets
+            .put(SecretKey::InstallationId, id.clone().into())
+            .ok()?;
+        Some(id)
     }
 
     /// Write, then read back: only a record the store returns intact counts as stored.
