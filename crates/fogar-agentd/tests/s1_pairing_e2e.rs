@@ -928,9 +928,11 @@ async fn alerts_for_real(app: &mut App, gw: &mut RealGateway) -> bool {
 
     // Longer than the gateway takes to stop (15 s at most).
     gw.cmd("plant 20 cuatro", "planted", short).await;
-    app.until("listed", long, |a| {
-        a.automations.as_ref().is_some_and(|l| l.len() == 1)
-    })
+    app.until(
+        "listed",
+        long,
+        |a| matches!(a.automations.as_deref(), Some([t]) if t.text.as_deref() == Some("cuatro")),
+    )
     .await;
     true
 }

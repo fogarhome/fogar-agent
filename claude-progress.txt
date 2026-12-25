@@ -1,9 +1,11 @@
 fogar-agent — progress log (honest status; update at the end of every agent session)
 ================================================================================
-2026-12-25  Timers, reminders and alerts on the Mac (IPC v20, branch feature/avisos: PRs #135-#138)
+2026-12-25  Timers, reminders and alerts on the Mac (IPC v20, branch feature/avisos: PRs #135-#139)
 ------------------------------------------------------------------------------------------
-Built against the contract agreed with the gateway (vault, 2026-12-25) and the mock: no gateway has
-shipped it, so SPEC_GATEWAY_COMMIT does not move. The `notice` event is only a hint: lists are read
+Built against the contract agreed with the gateway (vault, 2026-12-25) and the mock, then run against
+the real gateway's feature/avisos (ef073048) and the pinned one (060c0f8). It is not in the gateway's
+main yet, so GATEWAY_REF, SPEC_GATEWAY_COMMIT and SPEC_BLOB do not move: raise the three together
+when it is. The `notice` event is only a hint: lists are read
 again, one read at a time, stale ones dropped, failed ones retried only while they fail.
 The Clock port gives wall time too (`unix_ms`): ring_until is a date, and the monotonic clock stops
 while the Mac sleeps. An automatic voice already playing ends its sentence; after a sleep it stops.

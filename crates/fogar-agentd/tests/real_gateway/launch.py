@@ -116,7 +116,7 @@ async def main() -> None:
             hdr = {"X-Admin-Token": ADMIN}
             print(f"ready {port}", flush=True)
             loop = asyncio.get_running_loop()
-            due = 0.0
+            due = earliest = 0.0
             password = ""
             try:
                 async with (
@@ -148,7 +148,7 @@ async def main() -> None:
                             # Off the loop: the fake OpenClaw keeps answering while uvicorn drains.
                             await loop.run_in_executor(None, stop, gw)
                             if due:
-                                assert time.time() < due, "it went off before the gateway stopped"
+                                assert time.time() < earliest, "it went off before the gateway stopped"
                                 await asyncio.sleep(due - time.time())
                                 due = 0.0
                             gw = await start(env, port)
@@ -163,9 +163,14 @@ async def main() -> None:
                             has = r.status_code != 404 and "json" in r.headers["content-type"]
                             if r.status_code != 404:
                                 r.raise_for_status()
+                            # A gateway that lost them is not an older one.
+                            with open("docs/client-protocol.md", encoding="utf-8") as f:
+                                assert has == ("### `GET /automations`" in f.read()), \
+                                    "/automations: what it documents is not what it serves"
                             print(f"other {'yes' if has else 'no'}", flush=True)
                         elif cmd.startswith("plant "):
                             _, in_s, text = cmd.split(" ", 2)
+                            earliest = time.time() + int(in_s)
                             r = await phone.post("/automations", json={
                                 "kind": "reminder", "in_s": int(in_s), "text": text,
                                 "request_id": secrets.token_hex(8)})
