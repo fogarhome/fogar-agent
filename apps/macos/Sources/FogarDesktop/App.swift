@@ -53,6 +53,7 @@ struct FogarDesktopApp: App {
     var body: some Scene {
         Window("Fogar", id: "main") {
             RootView()
+                .modifier(AbreDesdeAviso(avisos: avisos, conversacion: conversacion, nav: nav))
                 .environment(link)
                 .environment(conversacion)
                 .environment(vocabulario)

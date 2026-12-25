@@ -65,7 +65,8 @@ struct ContenidoAviso: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             .scrollBounceBehavior(.basedOnSize)
-            .frame(maxHeight: 200)
+            // Eight lines and a half: the cut one says there is more.
+            .frame(maxHeight: 188)
             .fixedSize(horizontal: false, vertical: true)
         }
         .contentShape(Rectangle())
@@ -83,6 +84,8 @@ struct ContenidoAviso: View {
             BotonVozAviso(aviso: a, modelo: modelo)
         }
         .buttonStyle(Pildora(pequena: true))
+        // No room for an icon beside «Posponer 10 minutos».
+        .labelStyle(.titleOnly)
         .disabled(ocupado)
     }
 }
@@ -149,6 +152,7 @@ struct ListaAvisos: View {
         where T: Hashable {
         if !cosas.isEmpty {
             Text(titulo).font(Tipo.texto(12, peso: 550)).foregroundStyle(Color.huesoTenue)
+                .padding(.top, 4)
                 .accessibilityAddTraits(.isHeader)
             ForEach(cosas, id: \.self) { fila($0) }
         }
@@ -282,8 +286,9 @@ struct PildoraAvisos: View {
     }
 }
 
-/// Opens the conversation of a clicked alert. On the menu bar's label, which lives as long as the
-/// app: only a view of a scene can open the window, and the floating panel is not in one.
+/// Opens the conversation of a clicked alert: only a view of a scene can open the window, and the
+/// floating panel is not in one. On the menu bar's label, which lives as long as the app, and on the
+/// window for when that item is hidden. The first of the two takes it.
 struct AbreDesdeAviso: ViewModifier {
     let avisos: Avisos
     let conversacion: Conversacion
@@ -291,8 +296,8 @@ struct AbreDesdeAviso: ViewModifier {
     @Environment(\.openWindow) private var openWindow
 
     func body(content: Content) -> some View {
-        content.onChange(of: avisos.porAbrir) { _, id in
-            guard let id else { return }
+        content.onChange(of: avisos.porAbrir) {
+            guard let id = avisos.porAbrir else { return }
             avisos.porAbrir = nil
             avisos.mostrar = false
             nav.seccion = .conversacion

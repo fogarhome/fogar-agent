@@ -1,0 +1,286 @@
+import AppKit
+import FogarWire
+import SwiftUI
+import Testing
+@testable import FogarDesktop
+
+private let t0 = Date(timeIntervalSince1970: 1_800_000_000) // Friday 15 January 2027, 8:00 UTC
+private let utc = TimeZone(identifier: "UTC")!
+
+nonisolated private func aviso(_ id: String = "a", _ texto: String? = "Llamar al taller", kind: WireAlertKind = .reminder, hace: Int = 0, late: Bool = false,
+                   ring: Bool = true, hasta: Int? = nil, home: Bool = false, voz: WireListenState? = nil) -> WireAlert {
+    WireAlert(id: id, kind: kind, text: texto, due_ms: 1_800_000_000_000 - hace * 1000, late: late, ring: ring,
+              ring_until_ms: hasta.map { 1_800_000_000_000 + $0 * 1000 }, home: home, conversation: "c1", voice: voz)
+}
+
+/// Waits are recorded, and end when the test says.
+@MainActor private final class Reloj {
+    var ahora = t0
+    private(set) var plazos: [Duration] = []
+    private var esperan: [CheckedContinuation<Void, Never>] = []
+
+    func dormir(_ d: Duration) async {
+        plazos.append(d)
+        await withCheckedContinuation { esperan.append($0) }
+    }
+
+    func vencer() {
+        let e = esperan
+        esperan = []
+        e.forEach { $0.resume() }
+    }
+}
+
+/// The model with alerts pushed by hand, without an agent or a panel.
+@MainActor private func modelo(_ r: Reloj) -> Avisos {
+    Avisos(link: ConversationLink(socketPath: "/nonexistent"), enPantalla: false, ahora: { r.ahora }, dormir: { await r.dormir($0) })
+}
+
+@MainActor private func llegan(_ m: Avisos, _ a: [WireAlert]?) { m.link.recibir(.alerts(WireAlerts(alerts: a))) }
+
+@Suite struct AvisoFlotante {
+    @Test func soloSeAbreElQueSuenaAqui() {
+        let r = Reloj(), m = modelo(r)
+        llegan(m, [aviso(ring: false), aviso("b", hasta: -1)])
+        #expect(!m.abierto, "it does not ring here, or no longer")
+        #expect(m.alertas.count == 2, "both wait in the list")
+        llegan(m, [aviso("c", hasta: 1)])
+        #expect(m.flotante?.id == "c")
+        r.vencer()
+    }
+
+    @Test func nuncaDosVecesElMismo() {
+        let r = Reloj(), m = modelo(r)
+        llegan(m, [aviso()])
+        m.enVista(true)
+        m.cerrar()
+        #expect(m.alertas.map(\.id) == ["a"], "closing is not «seen»")
+        llegan(m, [aviso()])
+        llegan(m, nil)
+        llegan(m, [aviso()])
+        #expect(!m.abierto)
+        r.vencer()
+    }
+
+    @Test func seCierraALosOchoSegundosSiNadieLoRetiene() async {
+        let r = Reloj(), m = modelo(r)
+        llegan(m, [aviso()])
+        #expect(m.plazo == nil, "not on screen yet")
+        m.enVista(true)
+        #expect(m.plazo == .seconds(8))
+        #expect(await esperar { r.plazos == [.seconds(8)] })
+        m.puntero(encima: true)
+        #expect(m.plazo == nil)
+        r.vencer()
+        try? await Task.sleep(for: .milliseconds(50))
+        #expect(m.abierto, "the pointer is on it")
+        m.puntero(encima: false)
+        m.lector(encima: true)
+        #expect(m.plazo == nil, "VoiceOver is on it")
+        m.lector(encima: false)
+        m.enfocar()
+        #expect(m.plazo == nil && m.conTeclado, "the keyboard is on it")
+        m.teclado(false)
+        #expect(m.plazo == .seconds(8), "a whole wait again")
+        try? await Task.sleep(for: .milliseconds(50))
+        r.vencer()
+        #expect(await esperar { !m.abierto })
+        #expect(m.alertas.count == 1)
+    }
+
+    /// 500 characters are not read in eight seconds.
+    @Test func unTextoLargoSinVozEsperaALeerse() {
+        let r = Reloj(), m = modelo(r)
+        llegan(m, [aviso("a", String(repeating: "a", count: 360))])
+        m.enVista(true)
+        #expect(m.plazo == .seconds(20))
+        r.vencer()
+    }
+
+    @Test func vistoEnOtroSitioLoCierraYPasaAlSiguiente() {
+        let r = Reloj(), m = modelo(r)
+        llegan(m, [aviso("nuevo"), aviso("viejo", hace: 60), aviso("lista", ring: false)])
+        #expect(m.flotante?.id == "viejo" && m.enCola == 1)
+        m.enVista(true)
+        llegan(m, [aviso("nuevo"), aviso("lista", ring: false)])
+        #expect(m.flotante?.id == "nuevo" && m.enCola == 0)
+        llegan(m, [aviso("lista", ring: false)])
+        #expect(!m.abierto)
+        r.vencer()
+    }
+
+    @Test func siDejaDeSonarConLaPantallaBloqueadaEsperaEnLaLista() {
+        let r = Reloj(), m = modelo(r)
+        llegan(m, [aviso(kind: .timer, hasta: 600)])
+        m.enVista(false)
+        r.ahora = t0.addingTimeInterval(601)
+        m.enVista(true)
+        #expect(!m.abierto && m.alertas.count == 1)
+    }
+
+    @Test func sinLaFuncionNoHayNada() {
+        let r = Reloj(), m = modelo(r)
+        #expect(!m.disponible)
+        llegan(m, [])
+        #expect(m.disponible && !m.abierto)
+        llegan(m, [aviso()])
+        llegan(m, nil)
+        #expect(!m.disponible && !m.abierto)
+    }
+
+    /// The panel is as big as its card, and never reaches the dictation's on the smallest screen.
+    @Test func elPanelNoPisaElDelDictado() {
+        let r = Reloj(), m = modelo(r)
+        llegan(m, [aviso("a", String(repeating: "palabra ", count: 62), late: true)])
+        let t = NSHostingView(rootView: ContenidoAviso(modelo: m)).fittingSize
+        #expect(t.width == PanelAviso.ancho && t.height > 100)
+        let zona = CGRect(x: 0, y: 0, width: 1024, height: 600)
+        let marco = PanelAviso.marco(t, en: zona)
+        #expect(zona.contains(marco))
+        #expect(!marco.intersects(CGRect(x: 512 - 230, y: 16, width: 460, height: 210)))
+    }
+}
+
+/// Over a real socket, with an agent that answers like the core.
+@Suite(.serialized) struct AvisosPorElSocket {
+    private func montar(_ registro: Registro, _ alertas: [WireAlert], _ propia: @escaping @Sendable (WireRequest) -> [WireResponse]?)
+        async throws -> (FakeAgent, Avisos, Reloj) {
+        let base = agenteConversacion(registro)
+        let agent = try FakeAgent { req in
+            if let r = propia(req) { registro.anotar(req); return r }
+            if case .watchAlerts = req {
+                registro.anotar(req)
+                return [.alertsSubscribed, .alerts(WireAlerts(alerts: alertas)), .automations(WireAutomations(automations: []))]
+            }
+            return base(req)
+        }
+        try await Task.sleep(for: .milliseconds(200))
+        let r = Reloj()
+        let link = ConversationLink(socketPath: agent.path, verificacion: .rutaYUsuario)
+        let m = Avisos(link: link, enPantalla: false, ahora: { r.ahora }, dormir: { await r.dormir($0) })
+        link.start()
+        return (agent, m, r)
+    }
+
+    @Test func laVozSoloEmpiezaConElAvisoALaVista() async throws {
+        let registro = Registro()
+        let visto = WireRequest.alertShown(WireAlertId(id: "a"))
+        let (agent, m, r) = try await montar(registro, [aviso(), aviso("b")]) { req in
+            switch req {
+            // The push comes before the answer: it must not take its place.
+            case .alertShown(let x) where x.id == "a":
+                [.alerts(WireAlerts(alerts: [aviso(voz: .playing), aviso("b")])), .alertDone]
+            case .alertShown: [.alertDone]
+            case .alertSeen: [.alertDone]
+            default: nil
+            }
+        }
+        defer { m.link.stop(); r.vencer(); _ = agent }
+        #expect(await esperar { m.abierto })
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(registro.cuantos(visto) == 0)
+        m.enVista(true)
+        m.enVista(true)
+        #expect(await esperar { m.flotante.map(m.hablando) == true })
+        #expect(m.plazo == nil, "it speaks")
+        #expect(registro.cuantos(visto) == 1)
+        await m.hecho("a")
+        #expect(m.flotante?.id == "b", "the next one")
+        m.enVista(true)
+        #expect(await esperar { registro.cuantos(.alertShown(WireAlertId(id: "b"))) == 1 })
+        #expect(try await m.link.pedir(.cancelTurn) == .turnCancelSent, "the answers keep their order")
+    }
+
+    @Test func alBloquearCallaLaVozQueNadiePidio() async throws {
+        let registro = Registro()
+        let (agent, m, r) = try await montar(registro, [aviso(voz: .playing)]) { req in
+            switch req {
+            case .alertShown: [.alertDone]
+            case .stopListening: [.listenStopped]
+            case .listenAlert: [.listenStarted]
+            default: nil
+            }
+        }
+        defer { m.link.stop(); r.vencer(); _ = agent }
+        #expect(await esperar { m.abierto })
+        m.enVista(true)
+        await m.escuchar("a")
+        m.pantallaApagada()
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(registro.cuantos(.stopListening) == 0, "asked for: it plays on")
+        m.enVista(true)
+        llegan(m, [aviso()])
+        llegan(m, [aviso(voz: .playing)])
+        m.pantallaApagada()
+        #expect(await esperar { registro.cuantos(.stopListening) == 1 })
+    }
+
+    @Test func loQueFallaSeDiceYElAvisoSigue() async throws {
+        let (agent, m, r) = try await montar(Registro(), [aviso()]) { req in
+            switch req {
+            case .alertShown: [.alertDone]
+            case .snoozeAlert: [.actionRefused(WireActionRefused(reason: .limitReached))]
+            default: nil
+            }
+        }
+        defer { r.vencer(); _ = agent }
+        #expect(await esperar { m.abierto })
+        m.enVista(true)
+        await m.posponer("a")
+        #expect(m.abierto && m.fallos["a"] == Textos.rechazoAccion(.limitReached))
+        #expect(m.plazo == .seconds(8))
+        // Offline: what there was stays, and trying says why it cannot be done.
+        m.link.stop()
+        #expect(await esperar { m.link.enlace != .viva })
+        #expect(m.alertas.count == 1)
+        await m.escuchar("a")
+        #expect(m.fallos["a"] == Textos.fallo(CommandError.agentNotRunning))
+        #expect(m.ocupados.isEmpty)
+    }
+
+    @Test func unAgenteQueNoLosDaNoEnsenaNada() async throws {
+        let registro = Registro()
+        let (agent, m, _) = try await montar(registro, []) { req in
+            if case .watchAlerts = req { [.refused(WireRefused(reason: "unsupported request"))] } else { nil }
+        }
+        defer { m.link.stop(); _ = agent }
+        #expect(await esperar { registro.cuantos(.watchAlerts) == 1 })
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(!m.disponible && m.link.enlace == .viva)
+    }
+}
+
+@Suite struct TextosDeAvisos {
+    @Test func laCuentaAtrasNuncaEsNegativa() {
+        func c(_ s: Double) -> String { Textos.cuentaAtras(t0.addingTimeInterval(s), ahora: t0) }
+        #expect(c(3725) == "1:02:05")
+        #expect(c(245) == "4:05")
+        #expect(c(0.4) == "0:01")
+        #expect(c(0) == "Terminando…")
+        #expect(c(-30) == "Terminando…")
+        #expect(Textos.quedan(t0.addingTimeInterval(3660), ahora: t0) == "quedan 1 hora y 1 minuto")
+        #expect(Textos.quedan(t0.addingTimeInterval(60), ahora: t0) == "queda 1 minuto")
+    }
+
+    @Test func elQueLlegaTardeDiceSuHora() {
+        #expect(Textos.cabecera(aviso(), ahora: t0, zona: utc) == "Recordatorio")
+        #expect(Textos.cabecera(aviso(hace: 3600, late: true), ahora: t0, zona: utc) == "Recordatorio · era a las 7:00")
+        #expect(Textos.cabecera(aviso(hace: 86_400, late: true, home: true), ahora: t0, zona: utc)
+            == "Recordatorio para la casa · era ayer a las 8:00")
+        #expect(Textos.texto(aviso("a", nil, kind: .timer)) == "Ha terminado el temporizador")
+        #expect(Textos.texto(aviso("a", " \n", kind: .timer)) == "Ha terminado el temporizador")
+    }
+
+    @Test func cuandoTocaYQueDias() {
+        func m(_ h: Double) -> String { Textos.momento(t0.addingTimeInterval(h * 3600), ahora: t0, zona: utc) }
+        #expect(m(5) == "a las 13:00")
+        #expect(m(17) == "mañana a la 1:00")
+        #expect(m(72) == "el lunes a las 8:00")
+        #expect(m(24 * 7) == "el 22 de enero a las 8:00")
+        #expect(Textos.repite([]) == nil)
+        #expect(Textos.repite([.sun, .sat, .fri, .thu, .wed, .tue, .mon]) == "todos los días")
+        #expect(Textos.repite([.mon, .tue, .wed, .thu, .fri]) == "de lunes a viernes")
+        #expect(Textos.repite([.fri, .mon, .wed]) == "los lunes, miércoles y viernes")
+        #expect(Textos.repite([.sun]) == "los domingos")
+    }
+}

@@ -54,6 +54,12 @@
 // `--casa` scripts the reads: `grande` too_large, `caida` unavailable, `prohibido` forbidden (the
 // watch stops). On stdin: `cuenta admin|miembro` (losing admin stops the watch with forbidden),
 // `openclaw <state>`, `casa <modo>`.
+// Timers, reminders and alerts (IPC v20, signed app only): a timer that goes off 30 s after start, a
+// longer one, and reminders. Their voice is only its states (loading, playing, ended). On stdin:
+// `aviso [texto]` one that rings now, `aviso_callado <texto>` one that only waits in the list,
+// `aviso_tarde [texto]` one from yesterday, `aviso_visto` another device sees the first one,
+// `avisos no|si` a gateway without them or with them, `avisos lleno|sitio` snoozing is refused
+// (limit_reached) or not, `voz_avisos <unavailable|no_voice|failed|ok>` how the next voices go.
 // The approvals (IPC v10, signed app only): synthetic requests of every kind (normal, high risk,
 // a command cut by the agent, closed in OpenClaw, expired); the first expires 90 s after start.
 // `--permisos muchos`: the core's cap, 64 pending, one of them a command several KB long.
@@ -153,6 +159,10 @@ actor StandIn {
     /// The approvals tray (IPC v10, synthetic) and the connections that watch it.
     private var permisos: PermisosSimulados
     private var vigiasPermisos: [Int: FramedConnection] = [:]
+    /// The connections that watch the alerts, and what they were last sent.
+    private var vigiasAvisos: [Int: FramedConnection] = [:]
+    private var ultimosAvisos: AvisosSimulados?
+    private var relojAvisos: Task<Void, Never>?
 
     init(_ options: Options) {
         self.options = options
@@ -165,6 +175,7 @@ actor StandIn {
         sim = ConversacionSimulada(mic: options.mic, transcriber: options.transcriber, tts: options.tts,
                                    listo: options.phase == "ready", ejemplos: true)
         sim.sinMicro = options.noMic
+        sim.avisos = AvisosSimulados(ejemplosEn: Date())
     }
 
     /// Every task the stand-in starts, kept until done.
@@ -431,7 +442,8 @@ actor StandIn {
         case .subscribeConversation, .sendText, .captureStart, .captureEnd, .setCaptureMode, .cancelTurn,
              .requestMicPermission, .listConversations, .openConversation, .newConversation, .withdraw, .loadOlder, .setNotifyDevice,
              .listen, .stopListening, .listVocabulary, .addVocabularyTerm, .addVocabularyRule, .deleteVocabulary, .stepIo,
-             .createGroup, .moveToGroup, .renameGroup, .deleteGroup, .askGithubState: true
+             .createGroup, .moveToGroup, .renameGroup, .deleteGroup, .askGithubState,
+             .alertShown, .listenAlert, .alertSeen, .snoozeAlert, .cancelAutomation: true
         default: false
         }
     }
@@ -500,6 +512,15 @@ actor StandIn {
             if sim.escucha?.state == .loading { simularVoz() }
         case .stopListening:
             respuesta = sim.pararEscucha()
+        case .alertShown(let a):
+            respuesta = sim.avisoVisto(a.id, conexion: id, ahora: Date())
+            simularVozAviso()
+        case .listenAlert(let a):
+            respuesta = sim.escucharAviso(a.id, conexion: id)
+            simularVozAviso()
+        case .alertSeen, .snoozeAlert, .cancelAutomation:
+            try? await Task.sleep(for: .milliseconds(300)) // the gateway call
+            respuesta = sim.zanjarAviso(request, ahora: Date())
         case .stepIo(let p):
             respuesta = sim.entradaSalida(p.turn, p.step)
         case .cancelTurn:
@@ -573,6 +594,7 @@ actor StandIn {
         conversacion[id] = nil
         listas[id] = nil
         vigiasPermisos[id] = nil
+        vigiasAvisos[id] = nil
         if vigias.removeValue(forKey: id) != nil { pararLatido(); await broadcast() }
         sim.conexionPerdida(id)
         await difundir()
@@ -589,6 +611,7 @@ actor StandIn {
                 sim.conexionPerdida(id)
             }
         }
+        await difundirAvisos()
         var cambios: [WireResponse] = []
         if sim.grupos != ultimosGrupos {
             ultimosGrupos = sim.grupos
@@ -605,6 +628,61 @@ actor StandIn {
                     c.cancel()
                 }
             }
+        }
+    }
+
+    // MARK: The alerts (IPC v20)
+
+    /// `watch_alerts` from connection `id`: like the core, signed app only.
+    func vigilarAvisos(conexion id: Int, _ c: FramedConnection) -> WireResponse {
+        guard options.peer == .sameSigner, !options.old else { return soloAppFirmada }
+        vigiasAvisos[id] = c
+        ponerRelojAvisos()
+        return .alertsSubscribed
+    }
+
+    func vistaAvisos() -> [WireResponse] {
+        [.alerts(sim.avisos.vistaAlertas), .automations(sim.avisos.vistaAutomatizaciones)]
+    }
+
+    /// Both views to every watcher when something changed (a slow one is dropped, like the core).
+    private func difundirAvisos() async {
+        guard sim.avisos != ultimosAvisos else { return }
+        ultimosAvisos = sim.avisos
+        ponerRelojAvisos()
+        for push in vistaAvisos() {
+            for (id, c) in vigiasAvisos {
+                do { try await withDeadline(.seconds(2)) { try await c.send(WireCodec.encode(push)) } } catch {
+                    vigiasAvisos[id] = nil
+                    c.cancel()
+                }
+            }
+        }
+    }
+
+    /// One sleep until the next one is due.
+    private func ponerRelojAvisos() {
+        relojAvisos?.cancel()
+        guard let ms = sim.avisos.siguienteMs else { return }
+        relojAvisos = Task {
+            try? await Task.sleep(for: .seconds(max(0, Double(ms) / 1000 - Date().timeIntervalSince1970)))
+            guard !Task.isCancelled else { return }
+            await cambiar { $0.avisos.vencer(ahora: Date()) }
+        }
+    }
+
+    /// The voice of an alert (no sound): loading for a moment, playing for ~3 s, then nothing.
+    private func simularVozAviso() {
+        guard let id = sim.avisos.cargando else { return }
+        let n = registrar()
+        tareas[n] = Task {
+            defer { olvidar(n) }
+            try? await Task.sleep(for: .milliseconds(700))
+            guard sim.avisos.cargando == id else { return }
+            await cambiar { $0.avisos.sonar() }
+            try? await Task.sleep(for: .seconds(3))
+            guard sim.avisos.sonando == id else { return }
+            await cambiar { $0.avisos.callar() }
         }
     }
 
@@ -763,6 +841,10 @@ actor StandIn {
         }
     }
 
+    private func resto(_ palabras: [String]) -> String? {
+        palabras.count > 1 ? palabras.dropFirst().joined(separator: " ") : nil
+    }
+
     /// A word typed on the stand-in's stdin. Returns false when it is not a conversation word.
     func orden(_ palabras: [String]) async -> Bool {
         switch (palabras.first ?? "", palabras.dropFirst().first) {
@@ -822,6 +904,25 @@ actor StandIn {
                 return true
             }
             await cambiar { $0.vocabularioRechaza = WireVocabularyFailure(rawValue: e) }
+        case ("aviso", _):
+            await cambiar { $0.avisos.avisar(resto(palabras), ahora: Date()) }
+        case ("aviso_callado", _):
+            await cambiar { $0.avisos.avisar(resto(palabras), suena: false, ahora: Date()) }
+        case ("aviso_tarde", _):
+            await cambiar { $0.avisos.avisar(resto(palabras), hace: 86_400, ahora: Date()) }
+        case ("aviso_visto", _):
+            await cambiar { s in if let a = s.avisos.alertas.first { s.avisos.visto(a.id) } }
+        case ("avisos", let e?):
+            await cambiar { s in
+                switch e {
+                case "no": s.avisos.disponible = false
+                case "si": s.avisos.disponible = true
+                case "lleno": s.avisos.lleno = true
+                default: s.avisos.lleno = false
+                }
+            }
+        case ("voz_avisos", let e?):
+            await cambiar { $0.avisos.fallaVoz = WireListenState(rawValue: e) }
         case ("cuenta", let e?): await cambiarAdmin(e == "admin")
         case ("openclaw", let e?): openclaw = WireService(rawValue: e) ?? openclaw; await broadcast()
         case ("casa", let e?): casa = e
@@ -860,6 +961,8 @@ func serve(_ c: FramedConnection, _ agent: StandIn) async {
                 response = await agent.vigilar(w.on, conexion: id, c)
             } else if case .watchApprovals = request {
                 response = await agent.vigilarPermisos(conexion: id, c)
+            } else if case .watchAlerts = request {
+                response = await agent.vigilarAvisos(conexion: id, c)
             } else if case .answerApproval(let a) = request {
                 response = await agent.contestarPermiso(a)
             } else if StandIn.esDeConversacion(request) {
@@ -873,6 +976,9 @@ func serve(_ c: FramedConnection, _ agent: StandIn) async {
             // Like the core: the first read soon after the watch starts.
             if case .systemStateWatch(let w) = response, w.on { await agent.empujarCasa() }
             if case .approvalsSubscribed = response { try await enviar(c, await agent.vistaPermisos()) }
+            if case .alertsSubscribed = response {
+                for v in await agent.vistaAvisos() { try await enviar(c, v) }
+            }
             if case .subscribe = request, case .subscribed = response {
                 await agent.subscribe(c)
                 try await enviar(c, WireResponse.event(await agent.status))
