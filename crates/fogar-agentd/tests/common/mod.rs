@@ -166,6 +166,9 @@ pub(crate) struct App {
     pub(crate) c: FakeIpcClient,
     pub(crate) view: fogar_ports::ipc::ConversationView,
     pub(crate) list: Vec<fogar_ports::ipc::ConversationSummary>,
+    /// Pushed after `WatchAlerts`.
+    pub(crate) alerts: Option<Vec<fogar_ports::ipc::AlertView>>,
+    pub(crate) automations: Option<Vec<fogar_ports::ipc::AutomationView>>,
 }
 
 impl App {
@@ -174,6 +177,8 @@ impl App {
             c: ipc.client().await,
             view: Default::default(),
             list: Vec::new(),
+            alerts: None,
+            automations: None,
         };
         assert_eq!(
             app.ask(IpcRequest::SubscribeConversation).await,
@@ -190,6 +195,8 @@ impl App {
         match r {
             IpcResponse::Conversation(v) => self.view = v,
             IpcResponse::Conversations(l) => self.list = l.conversations,
+            IpcResponse::Alerts(a) => self.alerts = a,
+            IpcResponse::Automations(a) => self.automations = a,
             IpcResponse::Event(_)
             | IpcResponse::CaptureLevel(_)
             | IpcResponse::ConversationGroups(_) => {}
@@ -226,7 +233,10 @@ impl App {
                     }
                 }
                 Ok(None) => panic!("the agent closed the connection"),
-                Err(_) => panic!("never: {what} (view {:?}, list {:?})", self.view, self.list),
+                Err(_) => panic!(
+                    "never: {what} (view {:?}, list {:?}, alerts {:?}, automations {:?})",
+                    self.view, self.list, self.alerts, self.automations
+                ),
             }
         }
     }
