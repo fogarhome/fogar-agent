@@ -27,8 +27,8 @@ use crate::{
 
 /// Active automations one device can see: 100 of the person and 100 of the home.
 pub const AUTOMATIONS_MAX: usize = 200;
-/// Notices kept of one `GET /notices`: the latest ones. The contract gives that list no limit and
-/// no order, and the one that just went off must never be the one left out.
+/// Notices kept of one `GET /notices`: the latest ones. That list has no limit and comes oldest
+/// first, and the one that just went off must never be the one left out.
 pub const NOTICES_MAX: usize = 200;
 /// Notices read of one reply before keeping the latest; more than fit in a body the size allowed.
 const NOTICES_READ_MAX: usize = 4096;

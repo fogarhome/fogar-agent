@@ -168,7 +168,7 @@ proptest! {
     }
 }
 
-/// The list has no limit nor order in the contract: the one that just went off is never lost.
+/// The list has no limit and comes oldest first: the one that just went off is never lost.
 #[test]
 fn the_latest_notices_are_kept() {
     let row = |i: usize| {

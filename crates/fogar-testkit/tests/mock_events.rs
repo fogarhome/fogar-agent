@@ -5,6 +5,7 @@
 use fogar_ports::gateway_http::{GatewayHttp, HttpCall, PathId, ResponseBody};
 use fogar_proto::account::ApiError;
 use fogar_proto::approvals::{AnswerApproval, ApprovalAnswered, decode_approvals};
+use fogar_proto::automations::{decode_automations, decode_notices};
 use fogar_proto::events::{
     ApprovalDecision, ApprovalEv, ApprovalKind, ApprovalResolvedEv, ApprovalRisk, Event,
     decode_event,
@@ -1396,6 +1397,19 @@ async fn automations_repeat_cancel_limit_and_an_older_gateway() {
     ] {
         assert_eq!(call_json(&http, call, None).await.0, 404);
     }
+    // One with a panel answers its page to a path it does not know: no list either.
+    hub.set_config(|c| c.panel_page = true);
+    let r = http
+        .request(
+            &http.addr(),
+            &HttpCall::ListAutomations,
+            Some(&token()),
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.status, 200);
+    assert!(decode_automations(&r.body).is_none() && decode_notices(&r.body).is_none());
 }
 
 #[tokio::test(start_paused = true)]

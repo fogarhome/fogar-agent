@@ -154,6 +154,8 @@ pub struct HubConfig {
     pub group_events: bool,
     /// Timers, reminders and notices; `false`: a gateway without them (404).
     pub automations: bool,
+    /// Without them, a `GET` answers `200` with the panel's page: an older gateway that has one.
+    pub panel_page: bool,
     /// Notices ring on this device (else on another, or nowhere).
     pub ring_here: bool,
 }
@@ -237,6 +239,7 @@ impl Default for HubConfig {
             groups: true,
             group_events: true,
             automations: true,
+            panel_page: false,
             ring_here: true,
         }
     }
@@ -1580,6 +1583,12 @@ impl RouteHook for Hook {
             return Some(detail(404, "Not Found"));
         }
         if matches!(route, Route::Automations(_) | Route::NoticeSpeech(_)) && !st.cfg.automations {
+            if st.cfg.panel_page && req.method == "GET" {
+                return Some(HookReply::Plain {
+                    status: 200,
+                    body: b"<!doctype html><title>Fogar</title>".to_vec(),
+                });
+            }
             return Some(detail(404, "Not Found"));
         }
         // A gateway before 5.18 has no group routes.
@@ -1919,7 +1928,7 @@ impl RouteHook for Hook {
                 st.cfg.speech()
             }
             Route::NoticeSpeech(id) if st.automations.has_notice(id) => st.cfg.speech(),
-            Route::NoticeSpeech(_) => ok(404, &json!({"detail": {"code": "notice_not_found"}})),
+            Route::NoticeSpeech(_) => detail(404, "notice_not_found"),
             Route::Automations(call) => {
                 let (now, ring) = (st.wall_ms(), st.cfg.ring_here);
                 let done = st.automations.handle(call, &req.body, now, ring);
