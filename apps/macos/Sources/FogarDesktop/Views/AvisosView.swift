@@ -55,7 +55,7 @@ struct ContenidoAviso: View {
     private func abrible<V: View>(_ a: WireAlert, @ViewBuilder _ que: () -> V) -> some View {
         let v = que().contentShape(Rectangle()).accessibilityElement(children: .combine)
         if let c = a.conversation {
-            Button { modelo.porAbrir = c } label: { v }
+            Button { modelo.abrir(c) } label: { v }
                 .buttonStyle(.plain)
                 .help("Abrir la conversación")
                 .accessibilityHint("Abre la conversación")
@@ -188,7 +188,7 @@ private struct FilaAviso: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             if let c = aviso.conversation {
-                Button { avisos.porAbrir = c } label: { texto }
+                Button { avisos.abrir(c) } label: { texto }
                     .buttonStyle(.plain)
                     .help("Abrir la conversación")
                     .accessibilityHint("Abre la conversación")
@@ -303,35 +303,6 @@ struct PildoraAvisos: View {
             .padding(16)
             .frame(width: 420, alignment: .leading)
             .background(Color.noche)
-        }
-    }
-}
-
-/// Opens the window for the Dock, and the conversation of a clicked alert: only a view of a scene
-/// can, and neither the app's delegate nor the floating panel is in one. On the menu bar's label, which lives as long as the app, and on the
-/// window for when that item is hidden. The first of the two takes it.
-struct AbreVentana: ViewModifier {
-    let delegado: DelegadoApp
-    let avisos: Avisos
-    let conversacion: Conversacion
-    let nav: Navegacion
-    @Environment(\.openWindow) private var openWindow
-
-    func body(content: Content) -> some View {
-        content.onChange(of: avisos.porAbrir) {
-            guard let id = avisos.porAbrir else { return }
-            avisos.porAbrir = nil
-            avisos.mostrar = false
-            nav.seccion = .conversacion
-            openWindow(id: "main")
-            NSApp.activate()
-            conversacion.abrirAhora(id)
-        }
-        .onChange(of: delegado.porAbrir) {
-            guard delegado.porAbrir else { return }
-            delegado.porAbrir = false
-            NSApp.windows.first { $0.isMiniaturized }?.deminiaturize(nil)
-            openWindow(id: "main")
         }
     }
 }

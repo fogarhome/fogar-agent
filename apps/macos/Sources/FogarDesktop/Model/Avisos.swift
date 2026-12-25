@@ -23,8 +23,8 @@ final class Avisos {
     private(set) var fallos: [String: String] = [:]
     /// The window's popover (the toolbar pill, ⌘⇧A).
     var mostrar = false
-    /// The conversation of a clicked alert, until the view that can open the window takes it.
-    var porAbrir: String?
+    /// Brings the window to the conversation of a clicked alert.
+    @ObservationIgnored var alAbrir: (String) -> Void = { _ in }
     /// The panel has the keyboard, because the person asked for it.
     private(set) var conTeclado = false
 
@@ -241,6 +241,12 @@ final class Avisos {
     }
 
     // MARK: What the person does
+
+    /// A click on the alert: its conversation.
+    func abrir(_ conversacion: String) {
+        mostrar = false
+        alAbrir(conversacion)
+    }
 
     /// «Hecho»: seen on every device.
     func hecho(_ id: String) async { await zanjar(id, .alertSeen(WireAlertId(id: id))) }
