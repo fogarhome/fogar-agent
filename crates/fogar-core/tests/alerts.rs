@@ -237,6 +237,77 @@ async fn a_mac_that_slept_past_its_ringing_does_not_sound() {
     stop(rig).await;
 }
 
+/// Its voice already sounds when the Mac sleeps past its ringing: on wake it is over, unless the
+/// person asked for it.
+#[tokio::test(start_paused = true)]
+async fn a_voice_that_slept_past_its_ringing_stops() {
+    let (rig, mut app) = rig().await;
+    let id = ring(&rig.hub);
+    app.settle(SOON).await;
+    // Within its ringing the voice goes on.
+    assert_eq!(app.show(&id).await, Some(ListenState::Playing));
+    sleep_mac(&rig, MIN);
+    app.settle(SOON).await;
+    assert_eq!(app.voice(&id), Some(ListenState::Playing));
+    let heard = rig.speaker.played_samples().len();
+    sleep_mac(&rig, 10 * MIN);
+    rig.speaker.drain(); // room for more, if more came
+    app.settle(SOON).await;
+    assert_eq!(app.voice(&id), None);
+    assert!(!app.alert(&id).unwrap().ring);
+    assert_eq!(rig.speaker.played_samples().len(), heard, "not a sample");
+
+    let id = ring(&rig.hub);
+    app.settle(SOON).await;
+    let r = app.ask(IpcRequest::ListenAlert { id: id.clone() }).await;
+    assert_eq!(r, IpcResponse::ListenStarted);
+    app.settle(SOON).await;
+    let heard = rig.speaker.played_samples().len();
+    sleep_mac(&rig, 10 * MIN);
+    rig.speaker.drain(); // room for more, if more came
+    app.settle(SOON).await;
+    assert_eq!(app.voice(&id), Some(ListenState::Playing));
+    assert!(rig.speaker.played_samples().len() > heard);
+    stop(rig).await;
+}
+
+/// Awake, its ringing ends: a voice that sounds ends its sentence, one still loading does not start.
+#[tokio::test(start_paused = true)]
+async fn a_voice_that_sounds_when_the_ringing_ends_finishes() {
+    let (rig, mut app) = rig().await;
+    for (stall, then) in [(None, Some(ListenState::Playing)), (Some(0), None)] {
+        rig.hub.set_config(|c| c.speech_stall_after = stall);
+        let id = ring(&rig.hub);
+        app.settle(10 * MIN - Duration::from_secs(5)).await;
+        assert!(app.show(&id).await.is_some());
+        app.settle(Duration::from_secs(10)).await;
+        assert!(!app.alert(&id).unwrap().ring);
+        assert_eq!(app.voice(&id), then);
+        for _ in 0..30 {
+            rig.speaker.drain();
+            app.settle(Duration::from_secs(1)).await;
+        }
+        assert_eq!(app.voice(&id), None);
+    }
+    stop(rig).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn without_a_link_the_chance_to_sound_is_kept() {
+    let (rig, mut app) = rig().await;
+    let id = ring(&rig.hub);
+    app.settle(SOON).await;
+    rig.routes.set("GET", "/events", 502, "");
+    rig.hub.drop_streams();
+    app.settle(SOON).await;
+    assert_eq!(app.show(&id).await, None);
+    rig.routes.unset("GET", "/events");
+    app.settle(2 * MIN).await;
+    assert_eq!(app.voice(&id), None, "not by itself");
+    assert_eq!(app.show(&id).await, Some(ListenState::Playing));
+    stop(rig).await;
+}
+
 #[tokio::test(start_paused = true)]
 async fn seen_anywhere_it_goes_and_its_voice_stops() {
     let (rig, mut app) = rig().await;
@@ -343,10 +414,16 @@ async fn a_failed_read_does_not_lose_the_alert() {
     app.settle(3 * MIN).await;
     assert!(app.alert(&id).is_none());
     assert!(app.alerts.is_some(), "the last list stays");
-    // Also across a reconnect that resumes (its event does not come again).
+    // Also when its retry fell due without a link, which then resumes (its event does not come
+    // again).
+    rig.routes.set("GET", "/events", 502, "");
     rig.hub.drop_streams();
-    rig.routes.unset("GET", "/notices");
     app.settle(MIN).await;
+    rig.routes.unset("GET", "/notices");
+    let before = reads(&rig);
+    rig.routes.unset("GET", "/events");
+    app.settle(2 * MIN).await;
+    assert_eq!(reads(&rig), before + 1, "only the owed one: no resync");
     assert!(app.alert(&id).unwrap().ring);
     let before = reads(&rig);
     app.settle(300 * MIN).await;
@@ -476,6 +553,48 @@ async fn an_alert_is_silent_while_dictating_and_a_take_cuts_it() {
     app.settle(MIN).await;
     assert_eq!((app.voice(&a), app.voice(&b)), (None, None), "not queued");
     assert_eq!(voices(&rig), 1);
+    stop(rig).await;
+}
+
+/// A take or a listen the person starts while the alert's voice still loads takes its place.
+#[tokio::test(start_paused = true)]
+async fn what_the_person_starts_replaces_a_voice_still_loading() {
+    let mut reply = None;
+    let (rig, mut app) = rig_with(|h| {
+        h.seed_conversation("c-1", "Serie");
+        h.seed_history("c-1", "user", "hola");
+        reply = h.seed_history("c-1", "assistant", "Hola, Sito.");
+        h.set_config(|c| c.speech_stall_after = Some(0));
+    })
+    .await;
+    let open = IpcRequest::OpenConversation { id: "c-1".into() };
+    assert_eq!(app.ask(open).await, IpcResponse::ConversationOpened);
+    let (a, b) = (ring(&rig.hub), ring(&rig.hub));
+    app.settle(SOON).await;
+
+    assert_eq!(app.show(&a).await, Some(ListenState::Loading));
+    assert_eq!(app.ask(TAKE).await, IpcResponse::CaptureStarted);
+    app.settle(SOON).await;
+    assert_eq!(app.voice(&a), None);
+    let end = IpcRequest::CaptureEnd {
+        then: CaptureThen::Discard,
+    };
+    assert_eq!(app.ask(end).await, IpcResponse::CaptureEnded);
+    app.settle(SOON).await;
+    assert!(rig.speaker.played_samples().is_empty());
+
+    assert_eq!(app.show(&b).await, Some(ListenState::Loading));
+    rig.hub.set_config(|c| c.speech_stall_after = None);
+    let listen = IpcRequest::Listen {
+        conversation: "c-1".into(),
+        turn_id: None,
+        history_id: reply,
+    };
+    assert_eq!(app.ask(listen).await, IpcResponse::ListenStarted);
+    app.settle(SOON).await;
+    assert_eq!(app.voice(&b), None);
+    let heard = rig.health.conversation().listen.map(|l| l.state);
+    assert_eq!(heard, Some(ListenState::Playing));
     stop(rig).await;
 }
 

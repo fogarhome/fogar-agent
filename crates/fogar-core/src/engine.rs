@@ -540,8 +540,11 @@ enum Heard {
         turn_id: Option<String>,
         history_id: Option<String>,
     },
-    /// An alert, by its id.
-    Alert(String),
+    Alert {
+        id: String,
+        /// It started by itself, not by `ListenAlert`: when (this clock, and the wall's).
+        own: Option<(Mono, u64)>,
+    },
 }
 
 /// The reply or alert being listened to.
@@ -854,9 +857,7 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
                 }
             }
             self.listen_tick(&mut st);
-            if st.alerts.expire(self.clock.unix_ms()) {
-                self.publish_alerts(&mut st);
-            }
+            self.check_ringing(&mut st);
         }
         // Agent stop (`ingress`): calls in flight are dropped, the take closes, the output goes
         // silent, and both devices are closed (gate tasks). The dictation is discarded: it
@@ -1291,7 +1292,7 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
     /// Both lists as the app draws them, each pushed only if it changed. The voice of an alert that
     /// is no longer listed stops: nothing sounds without something visible.
     fn publish_alerts(&self, st: &mut State) {
-        let gone = matches!(&st.listen, Some(Listening { what: Heard::Alert(id), .. })
+        let gone = matches!(&st.listen, Some(Listening { what: Heard::Alert { id, .. }, .. })
             if st.alerts.has_alert(id) != Some(true));
         if gone {
             // It publishes the lists again.
@@ -1299,7 +1300,7 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
             return;
         }
         let voice = st.listen.as_ref().and_then(|l| match &l.what {
-            Heard::Alert(id) => Some((id.as_str(), l.state)),
+            Heard::Alert { id, .. } => Some((id.as_str(), l.state)),
             Heard::Reply { .. } => None,
         });
         let alerts = st.alerts.alerts(voice);
@@ -1316,14 +1317,38 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
         });
     }
 
-    /// The failed reads asked again, and the next alert that stops ringing. Nothing at rest.
+    /// What no longer rings is published so, and a voice that started by itself for it stops if
+    /// nothing of it sounded yet or the Mac slept since. Awake, one that sounds ends its sentence.
+    fn check_ringing(&self, st: &mut State) {
+        let wall_ms = self.clock.unix_ms();
+        if st.alerts.expire(wall_ms) {
+            self.publish_alerts(st);
+        }
+        let Some((id, (since, since_ms), state)) = st.listen.as_ref().and_then(own_voice) else {
+            return;
+        };
+        let awake = self.clock.now().saturating_since(since).as_millis();
+        let slept = u128::from(wall_ms.abs_diff(since_ms)).abs_diff(awake)
+            > u128::from(alerts::CLOCK_SLACK_MS);
+        if !st.alerts.rings(id) && (slept || state == ListenState::Loading) {
+            self.stop_listen(st);
+        }
+    }
+
+    /// The failed reads asked again, the next alert that stops ringing, and, while a voice that
+    /// started by itself sounds, a look at the wall clock. Nothing at rest.
     fn alerts_wake(&self, st: &State) -> Option<Mono> {
         let a = &st.alerts;
         let ring = a
             .ring_check(self.clock.unix_ms())
             .map(|d| self.clock.now().saturating_add(d));
+        let voice = st
+            .listen
+            .as_ref()
+            .and_then(own_voice)
+            .map(|_| self.clock.now().saturating_add(listen::POLL));
         min_opt(
-            ring,
+            min_opt(ring, voice),
             min_opt(a.notices.retry_at(), a.automations.retry_at()),
         )
     }
@@ -1380,7 +1405,8 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
     }
 
     /// `AlertShown`: its voice starts by itself if it rings now and nothing else sounds or
-    /// records. Its one chance: silent now, it stays silent until the person asks.
+    /// records. Its one chance: silent now, it stays silent until the person asks. Without a link
+    /// it keeps the chance for when the app says it again.
     fn alert_shown(
         &self,
         st: &mut State,
@@ -1388,19 +1414,22 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
         owner: oneshot::Receiver<Infallible>,
     ) -> bool {
         // The Mac may have slept past its ringing since the last look.
-        if st.alerts.expire(self.clock.unix_ms()) {
-            self.publish_alerts(st);
+        self.check_ringing(st);
+        if matches!(self.may_listen(st), Err(ActionRefusal::NotReady)) {
+            return false;
         }
+        let own = Some((self.clock.now(), self.clock.unix_ms()));
         st.alerts.announce(&id)
             && !st.listen.as_ref().is_some_and(Listening::active)
-            && self.listen_alert(st, id, owner).is_ok()
+            && self.listen_alert(st, id, own, owner).is_ok()
     }
 
-    /// The voice of an alert, asked for or its own.
+    /// The voice of an alert, asked for or its own (`own`: [`Heard::Alert`]).
     fn listen_alert(
         &self,
         st: &mut State,
         id: String,
+        own: Option<(Mono, u64)>,
         owner: oneshot::Receiver<Infallible>,
     ) -> Result<(), ActionRefusal> {
         let api = self.may_listen(st)?;
@@ -1409,7 +1438,7 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
             .ok_or(ActionRefusal::NotReady)?;
         st.alerts.listened(&id);
         let source = listen::Source::Call(HttpCall::NoticeSpeech { id: path });
-        self.play(st, api, source, Heard::Alert(id), owner);
+        self.play(st, api, source, Heard::Alert { id, own }, owner);
         Ok(())
     }
 
@@ -1990,7 +2019,7 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
             }
             Command::ListenAlert { id, owner, reply } => {
                 if !reply.is_closed() {
-                    let _ = reply.send(self.listen_alert(st, id, owner));
+                    let _ = reply.send(self.listen_alert(st, id, None, owner));
                 }
             }
             Command::Alert(action, id, reply) => {
@@ -3392,7 +3421,7 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
                 history_id.clone(),
                 l.state,
             )),
-            Heard::Alert(_) => None,
+            Heard::Alert { .. } => None,
         });
         self.conv
             .send_if_modified(|v| conversation::set_listen(v, l));
@@ -3400,6 +3429,8 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
     }
 
     fn on_listen_piece(&self, st: &mut State, seq: u64, piece: listen::Piece) {
+        // The first thing to run after a sleep may be this.
+        self.check_ringing(st);
         let Some(l) = st.listen.as_mut().filter(|l| l.seq == seq) else {
             return; // a replaced listen's late audio
         };
@@ -3520,6 +3551,14 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
 /// `/speech/dictation` closes a device without `conversations:write` with this (before the STT
 /// check), like `/ws/stream` (`fogar_proto::close`).
 const CLOSE_MISSING_SCOPE: u16 = 4011;
+
+/// The alert whose voice started by itself and sounds or is about to, since when, and its state.
+fn own_voice(l: &Listening) -> Option<(&str, (Mono, u64), ListenState)> {
+    match &l.what {
+        Heard::Alert { id, own: Some(at) } if l.active() => Some((id, *at, l.state)),
+        _ => None,
+    }
+}
 
 /// What the person is doing: recording, waiting for the take's transcript, or nothing.
 fn activity(st: &State) -> UserActivity {

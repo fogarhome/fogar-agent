@@ -25,7 +25,7 @@ use std::{collections::HashSet, time::Duration};
 
 /// The gateway's `now` has whole seconds and arrives late: a correction this close to the last one
 /// is the same (else every read would move every time shown).
-const CLOCK_SLACK_MS: u64 = 2_000;
+pub(crate) const CLOCK_SLACK_MS: u64 = 2_000;
 /// While something rings until a given time, that time is checked at least this often: a timer
 /// stops while the Mac sleeps and would come late by as much.
 const RING_CHECK: Duration = Duration::from_secs(30);
@@ -172,6 +172,8 @@ pub(crate) struct Alerts {
     /// This Mac's clock minus the gateway's, in ms.
     offset_ms: i64,
     /// The alerts whose turn to sound by themselves passed; only ids still listed.
+    /// shortcut: in memory only, so an alert that still rings may sound again after the agent
+    /// restarts; store it if that ever bothers.
     announced: HashSet<String>,
 }
 
@@ -271,8 +273,13 @@ impl Alerts {
     /// itself, whether or not something else keeps it silent (its voice is never queued).
     /// After [`Alerts::expire`].
     pub(crate) fn announce(&mut self, id: &str) -> bool {
+        self.rings(id) && self.announced.insert(id.to_owned())
+    }
+
+    /// As of the last [`Alerts::expire`].
+    pub(crate) fn rings(&self, id: &str) -> bool {
         let rows = self.notices.rows.as_deref().unwrap_or_default();
-        rows.iter().any(|n| n.id == id && n.ring) && self.announced.insert(id.to_owned())
+        rows.iter().any(|n| n.id == id && n.ring)
     }
 
     /// The person listened to it: it does not sound by itself later.
@@ -301,11 +308,15 @@ impl Alerts {
             .map(|t| Duration::from_millis(self.local(t).saturating_sub(wall_ms)).min(RING_CHECK))
     }
 
-    /// The ones that ring first, then the latest. `voice`: the alert being listened to.
+    /// The one being heard first (never sounding out of view), then the ones that ring, then the
+    /// latest. `voice`: the alert being listened to.
     pub(crate) fn alerts(&self, voice: Option<(&str, ListenState)>) -> Option<Vec<AlertView>> {
         let mut rows: Vec<&Notice> = self.notices.rows.as_ref()?.iter().collect();
         // Stable: they came latest first.
-        rows.sort_by_key(|n| !n.ring);
+        let heard = voice
+            .filter(|(_, s)| matches!(s, ListenState::Loading | ListenState::Playing))
+            .map(|(id, _)| id);
+        rows.sort_by_key(|n| (heard != Some(n.id.as_str()), !n.ring));
         let view = |n: &Notice| {
             let mut v = AlertView::default();
             v.id = n.id.clone();
@@ -505,6 +516,9 @@ mod tests {
         assert_eq!(got.len(), ALERTS_MAX);
         assert_eq!(&got[..2], ["old", "n-59"], "what rings, then the latest");
         assert_eq!(a.has_alert("n-0"), Some(true), "kept beyond the view");
+        let first = |s| a.alerts(Some(("n-0", s))).unwrap()[0].id.clone();
+        assert_eq!(first(ListenState::Playing), "n-0", "heard, so in view");
+        assert_eq!(first(ListenState::Failed), "old");
         assert_eq!(a.has_alert("a/b"), Some(false));
 
         let list = json!({"automations": [
