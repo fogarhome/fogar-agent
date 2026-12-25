@@ -269,8 +269,11 @@ impl<C: Clock, L: GatewayLink> Task<C, L> {
                     out.dictation_id = t.dictation_id;
                 }
             }
-            // Its `text_sent` is not needed: what was heard is here.
-            Ok(ServerMsg::DictationIncomplete(d)) => out.incomplete = Some(reason(d.reason)),
+            // Its `text_sent` is not needed: what was heard is here. Only the first counts: a second
+            // one must not bring back a phrase that the gateway withheld.
+            Ok(ServerMsg::DictationIncomplete(d)) => {
+                out.incomplete.get_or_insert(reason(d.reason));
+            }
             // Nothing else is said on a dictation; ignored.
             _ => {}
         }
@@ -487,6 +490,12 @@ mod tests {
         ] {
             task.heard(frame, &mut out);
             assert_eq!(out.dictation_id.as_deref(), Some(want));
+        }
+        // Why words are missing: the first reason stays.
+        for why in ["phrase_lost", "stt_failed"] {
+            let frame = format!(r#"{{"type":"dictation_incomplete","reason":"{why}"}}"#);
+            task.heard(&frame, &mut out);
+            assert_eq!(out.incomplete, Some(IncompleteReason::PhraseLost));
         }
     }
 

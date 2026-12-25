@@ -518,12 +518,18 @@ async fn lost_words_are_never_sent_and_always_explained() {
             let down = said == Said::SpeechOff && !text_sent;
             assert_eq!(v.transcriber == ServiceState::Down, down, "{said:?}");
             assert_eq!(rig.link.log().connections, 1, "never repeated on its own");
+            if down {
+                // There is speech again: «not available now» is no longer true.
+                tokio::time::sleep(Duration::from_secs(31)).await;
+                assert_eq!(rig.health.conversation().notice, None);
+            }
             let send = IpcRequest::SendText {
                 text: UserText("pon la serie".into()),
                 interrupt: false,
             };
             assert_eq!(ask(&mut sub, send).await, IpcResponse::TextAccepted);
-            assert_eq!(rig.health.conversation().notice, None);
+            let v = rig.health.conversation();
+            assert_eq!((v.notice, v.draft), (None, None));
             assert!(rig.agent.shutdown(Duration::from_secs(5)).await.clean);
         }
     }
@@ -799,7 +805,50 @@ async fn a_full_audio_queue_cuts_the_take_to_review() {
     assert_eq!(rig.health.snapshot().stats.dictation_audio_cuts, 1);
     let v = until(&mut sub, |v| v.draft.is_some()).await;
     assert_eq!(v.draft.as_deref(), Some("pon la serie"));
+    assert_eq!(v.notice, lost(IncompleteReason::Other, true));
     assert!(posted(&rig).is_empty());
+    assert!(rig.agent.shutdown(Duration::from_secs(5)).await.clean);
+}
+
+/// #127: the link goes away mid-take: its words go with it, and the chat says so until the person
+/// moves on to another conversation.
+#[tokio::test(start_paused = true)]
+async fn a_take_lost_with_the_link_is_explained() {
+    let mut rig = rig_with(MockConfig {
+        partial_every_frames: Some(5),
+        ..MockConfig::default()
+    })
+    .start();
+    wait_ready(&mut rig.health).await;
+    let (mut sub, _) = subscribe(&rig).await;
+    start_take(&mut sub).await;
+    speak(&rig, 500).await;
+    rig.hub.drop_streams();
+    let v = until(&mut sub, |v| v.activity == UserActivity::Idle).await;
+    assert_eq!(v.notice, lost(IncompleteReason::Other, false));
+    assert!(!rig.mic.is_open() && posted(&rig).is_empty());
+    wait_ready(&mut rig.health).await;
+    ask(&mut sub, IpcRequest::NewConversation { agent: None }).await;
+    assert_eq!(rig.health.conversation().notice, None);
+    assert!(rig.agent.shutdown(Duration::from_secs(5)).await.clean);
+}
+
+/// #127: a 4011 after words were heard: the app that dictated is told that they are not whole.
+#[tokio::test(start_paused = true)]
+async fn a_system_take_closed_4011_with_words_is_incomplete() {
+    let mut rig = rig_with(MockConfig {
+        partial_every_frames: Some(5),
+        ..MockConfig::default()
+    })
+    .start();
+    wait_ready(&mut rig.health).await;
+    let (mut app, _) = subscribe(&rig).await;
+    ask(&mut app, start(CaptureMode::Hold, CaptureThen::Deliver)).await;
+    let (_, ()) = heard(&mut app, Duration::ZERO, speak(&rig, 500)).await;
+    assert_eq!(rig.link.close_all(4011, "missing scope"), 1);
+    let (got, ()) = heard(&mut app, Duration::from_secs(5), async {}).await;
+    assert!(got.iter().any(|r| matches!(r, IpcResponse::Dictated(d)
+        if d.text == "pon la serie" && d.incomplete == Some(IncompleteReason::Other))));
     assert!(rig.agent.shutdown(Duration::from_secs(5)).await.clean);
 }
 

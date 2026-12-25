@@ -363,6 +363,7 @@ final class DictadoSistema {
     func olvidarRecientes() {
         recientes = []
         secreto = true // Nor those still on their way; the next take says again.
+        if hayAviso { cerrar() }
     }
 
     func aplicar(_ accion: GestoDictado.Accion?) {

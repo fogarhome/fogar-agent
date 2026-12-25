@@ -728,7 +728,7 @@ nonisolated func agenteConversacion(_ registro: Registro, inicial: WireConversat
     @Test func loPerdidoSeExplica() {
         func aviso(_ r: WireIncompleteReason, _ hay: Bool) -> String { Textos.aviso(.incomplete(WireIncomplete(reason: r, has_text: hay))) }
         for r in [WireIncompleteReason.phraseLost, .phraseTruncated, .noFinal, .replaced, .sttFailed, .other] {
-            #expect(aviso(r, true) == "Se perdió parte de lo que dijiste. Revisa el texto y complétalo, o repite el dictado.")
+            #expect(aviso(r, true) == "Se perdió parte de lo que dijiste. Revisa el texto y complétalo, o bórralo y repite el dictado.")
             #expect(aviso(r, false) == "No se pudo transcribir lo que dijiste. Repite el dictado.")
         }
         #expect(aviso(.speechOff, true) == aviso(.other, true))

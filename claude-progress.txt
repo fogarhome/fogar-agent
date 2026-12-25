@@ -12,6 +12,12 @@ line; the cooldown needs `speech_off` (or an old gateway's 4901 before `end` wit
 `replaced` can be repeated at once; the reason weighs more than a silence or safety cut; sending a
 text clears the notice. The mock sends the message (`dictation_incomplete`, `dictation_explains`) and
 its pin is v5.22.1; the stand-in has `incompleto <motivo>`.
+After review: a take cut because the audio queue filled or the microphone went, and a chat take lost
+with the link, are explained too; the first reason stays; a 4011 after words were heard is incomplete;
+the draft goes with its notice when a text is sent; a notice with nothing in the box goes when another
+conversation opens (or speech is back); another account closes the panel's notice.
+Known: sending a pending message now also takes the notice away; a 1000 close with a hanging partial
+counts as incomplete (the gateway does not forward an empty final).
 NOT verified: against the real gateway, on the owner's Mac (panel, clipboard, VoiceOver).
 
 2026-12-22  GitHub PR state in the chat (IPC v17, branch feat/estado-pr-github)

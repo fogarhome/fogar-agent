@@ -1526,6 +1526,7 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
         }
         if st.stt_down_until.is_some_and(|t| t.0 <= now.0) {
             st.stt_down_until = None;
+            self.drop_empty_notice(|r| r == IncompleteReason::SpeechOff);
             self.publish_transcriber(st);
         }
         if st.sys_at.is_some_and(|t| t.0 <= now.0) {
@@ -1743,8 +1744,11 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
                 }
                 match self.send_text(st, text, interrupt) {
                     TextOutcome::Accepted => {
-                        // The person has dealt with it.
-                        self.conv.send_if_modified(|v| v.notice.take().is_some());
+                        // The person has dealt with it: the box's text does not come back later
+                        // without its notice.
+                        self.conv.send_if_modified(|v| {
+                            v.notice.take().is_some() | v.draft.take().is_some()
+                        });
                         let _ = reply.send(Ok(()));
                     }
                     TextOutcome::Refused(why, _) => {
@@ -1793,6 +1797,7 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
                 st.new_agent = None;
                 // The draft of a take belongs to the conversation it was dictated in.
                 st.dictation_id = None;
+                self.drop_empty_notice(|_| true);
                 self.open(st, &id);
                 let _ = reply.send(());
             }
@@ -1820,6 +1825,7 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
                 st.new_agent = agent;
                 // The draft of a take belongs to the conversation it was dictated in.
                 st.dictation_id = None;
+                self.drop_empty_notice(|_| true);
                 // A late state, history or reopen of the old one must not bring it back.
                 st.open_seq += 1;
                 st.reopen_at = None;
@@ -2143,6 +2149,17 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
         });
     }
 
+    /// The notice of a take that left nothing in the box goes once it says nothing useful.
+    fn drop_empty_notice(&self, gone: impl Fn(IncompleteReason) -> bool) {
+        self.conv.send_if_modified(|v| match v.notice {
+            Some(Notice::Incomplete {
+                reason,
+                has_text: false,
+            }) if gone(reason) => v.notice.take().is_some(),
+            _ => false,
+        });
+    }
+
     /// A partial of the take still recording: the live line, and something new was heard.
     fn on_partial(&self, st: &mut State, take: u64, text: &str) {
         let Some(d) = st
@@ -2201,14 +2218,17 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
         let (mut then, cut) = d.ended.unwrap_or((Cut::Safety.then(d.then), None));
         let mut notice = cut.and_then(Cut::notice);
         let unheard = text.is_empty() && hanging.is_empty();
-        // Words lost or cut: the gateway says why (5.22), or how it ended does.
+        // Words lost or cut: the gateway says why (5.22), or how it ended does, or why it was cut.
+        let cut_short =
+            matches!(cut, Some(Cut::Backlog | Cut::DeviceEnded)).then_some(IncompleteReason::Other);
         let incomplete = told.or(match ending {
             Ending::Closed(CLOSE_SPEECH_UNAVAILABLE) if !sent_end && unheard => {
                 Some(IncompleteReason::SpeechOff)
             }
-            Ending::Closed(1000) if !truncated && hanging.is_empty() => None,
+            Ending::Closed(1000) if !truncated && hanging.is_empty() => cut_short,
             // The view already says that the account is read-only.
-            Ending::Closed(CLOSE_MISSING_SCOPE) | Ending::Discarded => None,
+            Ending::Closed(CLOSE_MISSING_SCOPE) if unheard => None,
+            Ending::Discarded => None,
             Ending::Closed(_) | Ending::TimedOut | Ending::Failed => Some(IncompleteReason::Other),
         });
         match ending {
@@ -2322,7 +2342,7 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
                     // unless the account changed: B must not hear A's reply.
                     if other {
                         // Defensive (`Down` closes it): one account's words never go to another.
-                        self.close_take(st);
+                        self.close_take(st, None);
                         self.stop_listen(st);
                         // Who is signed in, and whether they may see the home, is asked again.
                         self.forget_account(st);
@@ -2398,7 +2418,12 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
             Inbound::Down => {
                 // The open turns stay: a resumed stream replays what was missed (or `resync`).
                 st.online = false;
-                self.close_take(st);
+                // Its words are gone with it: said, or the box would be empty for no reason.
+                let lost = Notice::Incomplete {
+                    reason: IncompleteReason::Other,
+                    has_text: false,
+                };
+                self.close_take(st, Some(lost));
                 self.publish_transcriber(st);
                 self.publish_notify(st);
             }
@@ -2442,7 +2467,7 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
                 // Signed out (or the credential revoked): its reply stops too.
                 self.stop_listen(st);
                 self.forget_account(st);
-                self.close_take(st);
+                self.close_take(st, None);
                 self.publish_transcriber(st);
                 self.publish_read_only(st);
                 self.publish_notify(st);
@@ -2513,10 +2538,11 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
         }
     }
 
-    /// The link is gone (or the account): close the take and discard its dictation. A reply
+    /// The link is gone (or the account): close the take and discard its dictation; `lost` tells the
+    /// chat that its words went with it. A reply
     /// being listened to plays on (Sito 2026-12-01: asked for, it plays to the end; `/speech` is
     /// its own HTTP stream): the output stays while it does.
-    fn close_take(&self, st: &mut State) {
+    fn close_take(&self, st: &mut State, lost: Option<Notice>) {
         let took = st
             .capture
             .close(self.clock.now(), CaptureRefusal::NotReady)
@@ -2524,7 +2550,8 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink> Engine<C, H, L> {
         // A system take's owner is told by the drop.
         let system = st.dictation.take().map(|d| d.system());
         if took || system.is_some() {
-            self.show_take_ended(st, system.unwrap_or(false), None);
+            let notice = lost.filter(|_| system == Some(false));
+            self.show_take_ended(st, system.unwrap_or(false), notice);
         }
         // Silence, and release the output device while offline (energy); once a listen ends,
         // the gate's idle close releases it.

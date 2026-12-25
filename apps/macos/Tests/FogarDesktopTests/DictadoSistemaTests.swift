@@ -99,7 +99,7 @@ import Testing
             }
             #expect(m.recientes.map(\.texto) == (1...6).reversed().map { "dicho \($0)" }.prefix(quedan) + [])
             m.olvidarRecientes()
-            #expect(m.recientes.isEmpty)
+            #expect(m.recientes.isEmpty && !m.hayAviso)
         }
         // The account changes while the words are on their way.
         let (m, e) = modelo(try await agente("compra leche"))
