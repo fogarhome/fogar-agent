@@ -10,6 +10,7 @@ struct MenuBarView: View {
     @Environment(DictadoSistema.self) private var dictado
     @Environment(Navegacion.self) private var nav
     @Environment(Bandeja.self) private var bandeja
+    @Environment(Avisos.self) private var avisos
     @Environment(\.openWindow) private var openWindow
     @Environment(\.openURL) private var openURL
     @Environment(\.dismiss) private var dismiss
@@ -25,6 +26,12 @@ struct MenuBarView: View {
                 }
                 .padding(.horizontal, 10)
                 .padding(.vertical, 8)
+                Raya()
+            }
+            if avisos.disponible {
+                ListaAvisos(alto: bandeja.items.isEmpty ? 300 : 150)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
                 Raya()
             }
             estado
@@ -273,10 +280,10 @@ private struct UltimosDictados: View {
 enum IconoModo: Equatable {
     case reposo, desconectado, grabando, hablando
 
-    init(_ state: AgentState, _ c: Conversacion) {
-        // `hablando`: a reply the person asked to hear (notices' own voice is not wired yet).
+    init(_ state: AgentState, _ c: Conversacion, _ a: Avisos) {
+        // `hablando`: a reply the person asked to hear, or an alert.
         if c.grabando { self = .grabando }
-        else if c.sonando { self = .hablando }
+        else if c.sonando || a.alertas.contains(where: a.hablando) { self = .hablando }
         else { self = state.status?.phase == .ready ? .reposo : .desconectado }
     }
 
@@ -297,13 +304,16 @@ struct MenuBarIcono: View {
     let titular: String
     /// Pending approvals: a filled badge on the F (the count is in the label and the tooltip).
     var permisos = 0
+    /// Alerts nobody has seen: the same badge.
+    var avisos = 0
 
     var body: some View {
         let estado = modo.texto.map { $0.prefix(1).uppercased() + $0.dropFirst() } ?? titular
         let pide = permisos == 0 ? "" : permisos == 1 ? ". 1 permiso pendiente" : ". \(permisos) permisos pendientes"
-        Image(nsImage: Self.icono(modo, aviso: permisos > 0))
-            .accessibilityLabel("Fogar: \(estado)\(pide)")
-            .help("Fogar: \(estado)\(pide)")
+        let avisa = avisos == 0 ? "" : avisos == 1 ? ". 1 aviso pendiente" : ". \(avisos) avisos pendientes"
+        Image(nsImage: Self.icono(modo, aviso: permisos > 0 || avisos > 0))
+            .accessibilityLabel("Fogar: \(estado)\(pide)\(avisa)")
+            .help("Fogar: \(estado)\(pide)\(avisa)")
     }
 
     private struct Clave: Hashable { let modo: IconoModo; let aviso: Bool }

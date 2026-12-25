@@ -14,6 +14,8 @@ struct FogarDesktopApp: App {
     /// The person's vocabulary (the learned notice and «Mi vocabulario»), on the same connection.
     @State private var vocabulario: Vocabulario
     @State private var bandeja: Bandeja
+    /// Timers, reminders and their alerts, with the floating panel.
+    @State private var avisos: Avisos
     @State private var nav = Navegacion()
     /// The agent's LaunchAgent (registered once at first launch; S2 PR 6).
     @State private var servicio = ServicioAgente()
@@ -44,6 +46,8 @@ struct FogarDesktopApp: App {
         _conversacion = State(initialValue: conv)
         _vocabulario = State(initialValue: voc)
         _bandeja = State(initialValue: Bandeja(link: c))
+        // Here too: an alert comes forward with the menu bar item hidden or no window open.
+        _avisos = State(initialValue: Avisos(link: c))
     }
 
     var body: some Scene {
@@ -55,11 +59,12 @@ struct FogarDesktopApp: App {
                 .environment(nav)
                 .environment(servicio)
                 .environment(bandeja)
+                .environment(avisos)
                 .environment(dictado)
         }
         .defaultSize(width: 1100, height: 740)
         .windowStyle(.hiddenTitleBar)
-        .commands { FogarCommands(link: link, nav: nav, bandeja: bandeja) }
+        .commands { FogarCommands(link: link, nav: nav, bandeja: bandeja, avisos: avisos) }
 
         MenuBarExtra {
             MenuBarView()
@@ -67,12 +72,14 @@ struct FogarDesktopApp: App {
                 .environment(conversacion)
                 .environment(nav)
                 .environment(bandeja)
+                .environment(avisos)
                 .environment(dictado)
         } label: {
             // The label lives as long as the app: it applies the appearance to every window,
             // the menu bar panel included (preferredColorScheme does not reach that panel).
-            MenuBarIcono(modo: IconoModo(link.state, conversacion), titular: Textos.titular(link.state, retirado: link.accesoRetirado).titulo,
-                         permisos: bandeja.pendientes.count)
+            MenuBarIcono(modo: IconoModo(link.state, conversacion, avisos), titular: Textos.titular(link.state, retirado: link.accesoRetirado).titulo,
+                         permisos: bandeja.pendientes.count, avisos: avisos.alertas.count)
+                .modifier(AbreDesdeAviso(avisos: avisos, conversacion: conversacion, nav: nav))
                 // Every new request is heard, wherever the person is (the label lives with the app).
                 .onChange(of: bandeja.items.map(\.id)) {
                     for a in bandeja.porAnunciar() {
@@ -201,6 +208,7 @@ struct FogarCommands: Commands {
     let link: AgentLink
     let nav: Navegacion
     let bandeja: Bandeja
+    let avisos: Avisos
     @Environment(\.openWindow) private var openWindow
 
     var body: some Commands {
@@ -233,6 +241,18 @@ struct FogarCommands: Commands {
             }
             .keyboardShortcut("p", modifiers: [.command, .shift])
             .disabled(bandeja.items.isEmpty)
+            if avisos.disponible {
+                Button("Avisos y temporizadores") {
+                    nav.seccion = nav.seccion == .iniciarSesion ? .estado : nav.seccion
+                    openWindow(id: "main")
+                    avisos.mostrar = true
+                }
+                .keyboardShortcut("a", modifiers: [.command, .shift])
+                // The panel never takes the keyboard by itself.
+                Button("Ir al aviso en pantalla") { avisos.enfocar() }
+                    .keyboardShortcut("a", modifiers: [.command, .control])
+                    .disabled(!avisos.abierto)
+            }
             Divider()
         }
     }
