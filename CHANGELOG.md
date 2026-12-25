@@ -1,5 +1,22 @@
 # Changelog
 
+## [1.26.0](https://github.com/fogarhome/fogar-agent/compare/v1.25.0...v1.26.0) (2026-12-25)
+
+### Features
+
+* **agent:** volver a entrar es el mismo dispositivo ([d150c12](https://github.com/fogarhome/fogar-agent/commit/d150c12674b96700ba646fd0763481f941ad9d16))
+* **agent:** volver a entrar es el mismo dispositivo ([#132](https://github.com/fogarhome/fogar-agent/issues/132)) ([339f278](https://github.com/fogarhome/fogar-agent/commit/339f2783793378785b49481572876ccfd9ff08d3))
+* **app:** abrir un chat deja de parecer vacío y tarda menos ([1bf070b](https://github.com/fogarhome/fogar-agent/commit/1bf070bb1f5143d102fc39f2ca3f7ae4b533dbfb))
+* **app:** abrir un chat deja de parecer vacío y tarda menos ([#131](https://github.com/fogarhome/fogar-agent/issues/131)) ([9633379](https://github.com/fogarhome/fogar-agent/commit/9633379f504e4ddd801b4fb4c3af74c944a19c2f))
+* **proto:** el gateway dice por qué falta texto de un dictado ([3b582ce](https://github.com/fogarhome/fogar-agent/commit/3b582ce32f6f017cba1a18839a70472c90255378)), references [#127](https://github.com/fogarhome/fogar-agent/issues/127)
+* un dictado incompleto se explica y nunca se envía ni se pega solo ([00cdbcb](https://github.com/fogarhome/fogar-agent/commit/00cdbcb56d5070e7bd3cbdd99e071c2161dc8d7e)), references [#127](https://github.com/fogarhome/fogar-agent/issues/127)
+* un dictado incompleto se explica y nunca se envía ni se pega solo ([#133](https://github.com/fogarhome/fogar-agent/issues/133)) ([5955cfc](https://github.com/fogarhome/fogar-agent/commit/5955cfc127ef6896d3566ea6355b695325d8418e)), references [#127](https://github.com/fogarhome/fogar-agent/issues/127) [#131](https://github.com/fogarhome/fogar-agent/issues/131)
+
+### Bug Fixes
+
+* **core:** un identificador de instalación dañado se cambia por otro ([35c9b2c](https://github.com/fogarhome/fogar-agent/commit/35c9b2c97b26e5cbc53f1c30443cdb5a12aea7b0))
+* un dictado cortado por el propio Mac o por la conexión también se explica ([5e992d1](https://github.com/fogarhome/fogar-agent/commit/5e992d1edb1348c4a00f737bdf9bbc3c570f99c9))
+
 ## [1.25.0](https://github.com/fogarhome/fogar-agent/compare/v1.24.0...v1.25.0) (2026-12-23)
 
 ### Features
