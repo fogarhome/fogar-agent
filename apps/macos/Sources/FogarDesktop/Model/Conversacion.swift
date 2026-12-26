@@ -883,11 +883,18 @@ final class Conversacion {
         guard !enToma else { return }
         aviso = nil
         toma = .abriendo(fin: nil)
-        tomaDe = .some(chatDeLaCaja)
+        let pedida = cambiando
+        let chat = pedida ? abriendo : chatDeLaCaja
+        let mia = caja
         lanzar { [weak self] in
             guard let self else { return }
             do {
                 let r = try await self.link.pedir(.captureStart(WireCaptureStart(gesture: .toggle, mode: .hold, then: .review)))
+                // Only once it starts: refused, the words of the one before may still be coming.
+                // Its chat may have just been created (`caja` is then the same).
+                if case .captureStarted = r {
+                    self.tomaDe = .some(!pedida && mia == self.caja ? self.chatDeLaCaja : chat)
+                }
                 self.alAbrir(r)
             } catch {
                 self.toma = .ninguna

@@ -265,8 +265,9 @@ extension Textos {
     /// the box.
     static let conversacionCerrada = "La conversación se ha cerrado. Lo que escribías sigue en la caja: si lo envías, empezará una nueva."
 
-    /// The transcript came with another conversation open.
-    static let dictadoEnSuChat = "Lo que dictaste te espera sin enviar en la caja del chat donde lo dictaste."
+    /// The transcript came with another conversation open (or could not be sent to its own, and it
+    /// may have arrived).
+    static let dictadoEnSuChat = "Lo que dictaste está en la caja del chat donde lo dictaste. Mira que no aparezca ya allí antes de enviarlo."
 
     /// «Enviar ya» on a pending message, and another conversation opened meanwhile.
     static let reenvioEnLaCaja = "Tu mensaje pendiente ha vuelto a la caja de su conversación. Mira que no siga allí antes de enviarlo."

@@ -429,6 +429,8 @@ enum Job {
         conv: String,
         text: String,
         seen: usize,
+        /// The take (`State::take_seq`) whose words these are, as they came.
+        take: Option<u64>,
     },
     /// `seq`: `State::open_seq` when it was asked for.
     Create {
@@ -1982,13 +1984,14 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink, A: AppOpener> Engine<C, H, L, A> 
 
     /// The person's text (typed, or a take ended with `Send`): with a conversation open
     /// `POST …/messages`, with none `POST /conversations {message}`. Not sent gives the text back.
-    /// `to`: a conversation, or `None` = a new one.
+    /// `to`: a conversation, or `None` = a new one. `take`: the take it comes from, if any.
     fn send_text(
         &self,
         st: &mut State,
         to: Option<String>,
         text: String,
         interrupt: bool,
+        take: Option<u64>,
     ) -> TextOutcome {
         if st.write_denied {
             return TextOutcome::Refused(TextRefusal::MissingScope, text);
@@ -2017,6 +2020,7 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink, A: AppOpener> Engine<C, H, L, A> 
                     conv: id,
                     text,
                     seen,
+                    take,
                 };
                 self.try_call(st, job, HttpCall::PostMessage { id: path }, Some(body))
             }
@@ -2163,7 +2167,7 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink, A: AppOpener> Engine<C, H, L, A> 
                     let _ = reply.send(Err(TextRefusal::Recording));
                     return;
                 }
-                match self.send_text(st, self.open_id(), text, interrupt) {
+                match self.send_text(st, self.open_id(), text, interrupt, None) {
                     TextOutcome::Accepted => {
                         // The person has dealt with it: the box's text does not come back later
                         // without its notice.
@@ -2706,7 +2710,7 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink, A: AppOpener> Engine<C, H, L, A> 
                     &mut st.dictation_id,
                     dictation_id.map(|id| (id, now.saturating_add(DICTATION_ID_TTL))),
                 );
-                let sent = self.send_text(st, self.open_id(), text, false);
+                let sent = self.send_text(st, self.open_id(), text, false, None);
                 st.dictation_id = draft_id;
                 match sent {
                     TextOutcome::Accepted => None,
@@ -2738,7 +2742,7 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink, A: AppOpener> Engine<C, H, L, A> 
             // Dictated for a new conversation, and another opened since: starting it now would
             // surprise, and nothing would show it failing. It waits as a draft.
             CaptureThen::Send if moved && to.is_none() => Some(text),
-            CaptureThen::Send => match self.send_text(st, to, text, false) {
+            CaptureThen::Send => match self.send_text(st, to, text, false, Some(d.take)) {
                 TextOutcome::Accepted => None,
                 // Not sent (offline, read-only, a create in flight): the words are not lost.
                 TextOutcome::Refused(_, text) | TextOutcome::Busy(text) => Some(text),
@@ -3355,7 +3359,12 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink, A: AppOpener> Engine<C, H, L, A> 
             }
             // A newer open replaced it.
             Job::State { .. } | Job::History { .. } => {}
-            Job::Send { conv, text, seen } => {
+            Job::Send {
+                conv,
+                text,
+                seen,
+                take,
+            } => {
                 // Shown only in its own conversation (else counted in `rest_failures` only);
                 // if it did arrive, its `message` replaces the failed entry.
                 if reply.is_none() {
@@ -3363,6 +3372,12 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink, A: AppOpener> Engine<C, H, L, A> 
                         let changed = c.send_failed_in(&conv, &text, code, seen);
                         (changed, changed)
                     });
+                    // Dictated there and another open since: its words come back as the draft of
+                    // that take, unless a newer one has the box.
+                    if take == Some(st.take_seq) && self.open_id().as_deref() != Some(&*conv) {
+                        self.conv
+                            .send_if_modified(|v| conversation::draft(v, &text));
+                    }
                 }
             }
             Job::Create { text, seq } => {

@@ -247,6 +247,22 @@ async fn a_take_is_sent_to_the_conversation_it_was_dictated_in() {
     }
 }
 
+/// The same, and that message fails: shown nowhere, its words come back as the draft.
+#[tokio::test(start_paused = true)]
+async fn a_take_that_fails_out_of_sight_comes_back_as_the_draft() {
+    let b = rig_with(with_id());
+    b.hub.seed_conversation("c2", "Otra");
+    let mut rig = b.start();
+    wait_ready(&mut rig.health).await;
+    let mut app = app_with_c1(&rig).await;
+    rig.routes
+        .set("POST", "/conversations/c1/messages", 404, "{}");
+    take_moving(&rig, &mut app, CaptureThen::Send, Some(open("c2"))).await;
+    until(&mut app, |v| v.draft.as_deref() == Some(TEXT)).await;
+    assert_eq!(rig.health.conversation().id.as_deref(), Some("c2"));
+    assert!(rig.agent.shutdown(Duration::from_secs(5)).await.clean);
+}
+
 /// Dictated for a new conversation and another opened meanwhile: neither sent there nor lost, it
 /// waits as a draft. And its id does not go with what is written in the other.
 #[tokio::test(start_paused = true)]
