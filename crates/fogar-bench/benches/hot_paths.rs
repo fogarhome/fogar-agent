@@ -43,6 +43,16 @@ fn main() {
     bench("clone(ConversationView ~45 KiB)", 2_000, || {
         black_box(black_box(&view).clone());
     });
+    // The core's side of one streamed token in a long open conversation: apply it, re-render.
+    let (mut chat, mut tokens) = streaming_chat(2_200);
+    let mut shown = fogar_ports::ipc::ConversationView::default();
+    chat.render(&mut shown);
+    assert!(shown.entries.len() >= 30, "the history and the running turn are shown");
+    bench("token+render(open conversation ~45 KiB)", 2_000, || {
+        let (ev, bytes) = tokens.next().unwrap();
+        chat.on_event_sized(None, ev, bytes);
+        black_box(chat.render(&mut shown));
+    });
     let mut vad = fogar_core::vad::EnergyVad::new(fogar_core::vad::VadConfig::default());
     bench("EnergyVad::process (20 ms chunk)", 100_000, || {
         black_box(vad.process(black_box(&samples)));
@@ -67,4 +77,55 @@ fn long_conversation() -> fogar_ports::ipc::ConversationView {
         v.entries.push(ViewEntry::Turn(t));
     }
     v
+}
+
+/// `c-1` open with 20 long exchanges of history and a turn running, plus `n` token events of it.
+fn streaming_chat(
+    n: usize,
+) -> (
+    fogar_core::conversation::Chat,
+    std::vec::IntoIter<(fogar_proto::events::Event, usize)>,
+) {
+    use fogar_proto::events::decode_event;
+    use serde_json::json;
+    let reply = "Una respuesta larga con `código`, \"comillas\" y\nvarias líneas. ".repeat(30);
+    let messages: Vec<_> = (0..20)
+        .flat_map(|i| {
+            [
+                json!({"role":"user","text":format!("pregunta {i}")}),
+                json!({"role":"assistant","text":reply}),
+            ]
+        })
+        .collect();
+    let mut chat = fogar_core::conversation::Chat::default();
+    chat.set_list(&[serde_json::from_value(
+        json!({"id":"c-1","agent":"main","created_at":"x","title":"T"}),
+    )
+    .unwrap()]);
+    chat.open("c-1");
+    chat.on_state(
+        "c-1",
+        serde_json::from_value(json!({"id":"c-1","agent":"main","created_at":"x","as_of":1}))
+            .unwrap(),
+    );
+    chat.on_history(
+        "c-1",
+        serde_json::from_value(
+            json!({"conversation_id":"c-1","messages":messages,"has_more":false}),
+        )
+        .unwrap(),
+    );
+    let start = json!({"type":"turn_start","turn_id":"t-x","conversation":"c-1","origin":"user",
+        "by":{"device_id":"d","name":"Cocina","self":false}})
+    .to_string();
+    chat.on_event_sized(None, decode_event(&start), start.len());
+    let tokens: Vec<_> = (0..n)
+        .map(|i| {
+            let t = json!({"type":"token","turn_id":"t-x","conversation":"c-1",
+                "text":format!("pal{i} ")})
+            .to_string();
+            (decode_event(&t), t.len())
+        })
+        .collect();
+    (chat, tokens.into_iter())
 }

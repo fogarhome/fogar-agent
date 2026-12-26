@@ -14,6 +14,7 @@ fogar-core = { workspace = true }
 [dev-dependencies]
 fogar-host = { workspace = true }
 fogar-ports = { workspace = true }
+serde_json = { workspace = true, features = ["std"] }
 
 [[bench]]
 name = "hot_paths"
