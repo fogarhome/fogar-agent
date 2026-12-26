@@ -52,6 +52,8 @@ struct ConversacionView: View {
             if conv.aLaVista { conv.github.refrescar(conv.vista?.id) }
         }
         .onChange(of: conv.borradorNuevo) { cajaEnfocada = true }
+        // The new field (`conv.caja`) starts without the cursor the one before had.
+        .onChange(of: conv.caja) { if cajaEnfocada { Task { cajaEnfocada = true } } }
         // Esc and Return in a take only count in this window (`Conversacion.admiteTeclasDeToma`).
         .background(VentanaAccesor { conv.ventana = $0 })
         .onChange(of: conv.grabando && conv.enToma) { _, g in
@@ -711,7 +713,7 @@ private struct CampoTexto: View {
             .padding(.horizontal, 6)
             .padding(.vertical, 7)
             .focused(cajaEnfocada)
-            .id(conv.cuenta)
+            .id(conv.caja)
             .onSubmit { conv.enviarAhora() }
             .accessibilityLabel("Mensaje para Fogar")
             .accessibilityHint("Intro envía. Opción e Intro añade una línea.")
