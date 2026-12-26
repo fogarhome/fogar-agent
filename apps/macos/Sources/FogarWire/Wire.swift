@@ -623,6 +623,34 @@ public struct WireConversationGroups: Codable, Sendable, Equatable, Hashable {
 	}
 }
 
+/// What changed in the conversation since the connection's previous `conversation` or
+/// `conversation_patch` (v21). The new entries are `old[drop .. drop + keep]`, then `append` is
+/// added to the `reply` of the last of them (always a turn), then `tail` follows. A reader that
+/// cannot apply it exactly (wrong `seq`, a range or `count` that does not match, `append` on a
+/// message) keeps what it shows and asks for the whole view again (`subscribe_conversation`).
+public struct WireConversationPatch: Codable, Sendable, Equatable, Hashable {
+	/// The previous one's plus 1; the first after a `conversation` is 1.
+	public let seq: UInt32
+	/// Every field but `entries` (sent empty), when any of them changed.
+	public let head: WireConversation?
+	public let drop: UInt32
+	public let keep: UInt32
+	public let append: String?
+	public let tail: [WireEntry]
+	/// How many entries there are after applying it.
+	public let count: UInt32
+
+	public init(seq: UInt32, head: WireConversation?, drop: UInt32, keep: UInt32, append: String?, tail: [WireEntry], count: UInt32) {
+		self.seq = seq
+		self.head = head
+		self.drop = drop
+		self.keep = keep
+		self.append = append
+		self.tail = tail
+		self.count = count
+	}
+}
+
 public struct WireSummary: Codable, Sendable, Equatable, Hashable {
 	public let id: String
 	public let title: String?
@@ -1643,6 +1671,7 @@ public enum WireResponse: Codable, Sendable, Equatable, Hashable {
 	case reconnecting
 	case conversationSubscribed
 	case conversation(WireConversation)
+	case conversationPatch(WireConversationPatch)
 	case captureStarted
 	case captureRefused(WireCaptureRefused)
 	case captureEnded
@@ -1695,6 +1724,7 @@ public enum WireResponse: Codable, Sendable, Equatable, Hashable {
 			reconnecting,
 			conversationSubscribed = "conversation_subscribed",
 			conversation,
+			conversationPatch = "conversation_patch",
 			captureStarted = "capture_started",
 			captureRefused = "capture_refused",
 			captureEnded = "capture_ended",
@@ -1795,6 +1825,11 @@ public enum WireResponse: Codable, Sendable, Equatable, Hashable {
 			case .conversation:
 				if let content = try? container.decode(WireConversation.self, forKey: .data) {
 					self = .conversation(content)
+					return
+				}
+			case .conversationPatch:
+				if let content = try? container.decode(WireConversationPatch.self, forKey: .data) {
+					self = .conversationPatch(content)
 					return
 				}
 			case .captureStarted:
@@ -1993,6 +2028,9 @@ public enum WireResponse: Codable, Sendable, Equatable, Hashable {
 			try container.encode(CodingKeys.conversationSubscribed, forKey: .type)
 		case .conversation(let content):
 			try container.encode(CodingKeys.conversation, forKey: .type)
+			try container.encode(content, forKey: .data)
+		case .conversationPatch(let content):
+			try container.encode(CodingKeys.conversationPatch, forKey: .type)
 			try container.encode(content, forKey: .data)
 		case .captureStarted:
 			try container.encode(CodingKeys.captureStarted, forKey: .type)

@@ -1243,6 +1243,43 @@ impl std::fmt::Debug for WireConversation {
     }
 }
 
+/// What changed in the conversation since the connection's previous `conversation` or
+/// `conversation_patch` (v21). The new entries are `old[drop .. drop + keep]`, then `append` is
+/// added to the `reply` of the last of them (always a turn), then `tail` follows. A reader that
+/// cannot apply it exactly (wrong `seq`, a range or `count` that does not match, `append` on a
+/// message) keeps what it shows and asks for the whole view again (`subscribe_conversation`).
+#[cfg_attr(typeshare, typeshare)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WireConversationPatch {
+    /// The previous one's plus 1; the first after a `conversation` is 1.
+    pub seq: u32,
+    /// Every field but `entries` (sent empty), when any of them changed.
+    pub head: Option<WireConversation>,
+    pub drop: u32,
+    pub keep: u32,
+    pub append: Option<String>,
+    pub tail: Vec<WireEntry>,
+    /// How many entries there are after applying it.
+    pub count: u32,
+}
+
+impl std::fmt::Debug for WireConversationPatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "WireConversationPatch(#{}, head {}, drop {}, keep {}, append {} B, tail {}, count {})",
+            self.seq,
+            self.head.is_some(),
+            self.drop,
+            self.keep,
+            self.append.as_ref().map_or(0, String::len),
+            self.tail.len(),
+            self.count
+        )
+    }
+}
+
 #[cfg_attr(typeshare, typeshare)]
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1408,6 +1445,7 @@ pub enum WireResponse {
     Reconnecting,
     ConversationSubscribed,
     Conversation(WireConversation),
+    ConversationPatch(WireConversationPatch),
     CaptureStarted,
     CaptureRefused(WireCaptureRefused),
     CaptureEnded,
@@ -2597,16 +2635,32 @@ fn halve(s: &mut String) {
     s.truncate(cut);
 }
 
+/// Borrowing twin of `WireResponse::Conversation` (same tag attributes, same bytes): one push per
+/// streamed token must not clone a view of up to 64 KiB just to serialize it.
+#[derive(Serialize)]
+#[serde(tag = "type", content = "data", rename_all = "snake_case")]
+enum ConversationRef<'a> {
+    Conversation(&'a WireConversation),
+}
+
 /// Encodes a conversation so the frame ALWAYS fits `MAX_FRAME_BYTES`, whatever the content
 /// (JSON escaping can make text up to 6x larger): drops the oldest entries first, then halves the
 /// longest text field. Lossy only in that extreme; the core keeps its own budget well below.
-fn encode_conversation(mut c: WireConversation) -> Result<Vec<u8>, IpcError> {
+/// `c` is left as it was sent (cut, in that extreme).
+fn encode_conversation(c: &mut WireConversation) -> Result<Vec<u8>, IpcError> {
+    encode_conversation_cut(c).map(|(body, _)| body)
+}
+
+/// [`encode_conversation`], and whether it had to cut.
+fn encode_conversation_cut(c: &mut WireConversation) -> Result<(Vec<u8>, bool), IpcError> {
+    let mut cut = false;
     loop {
-        let body = serde_json::to_vec(&WireResponse::Conversation(c.clone()))
+        let body = serde_json::to_vec(&ConversationRef::Conversation(c))
             .map_err(|_| IpcError::Malformed)?;
         if body.len() <= MAX_FRAME_BYTES {
-            return Ok(body);
+            return Ok((body, cut));
         }
+        cut = true;
         // The newest history entry never goes (texts are halved instead): it is the app's cursor,
         // and paging from the core's own `older_from` would skip what the frame left out.
         let last_history =
@@ -2659,6 +2713,336 @@ fn encode_conversation(mut c: WireConversation) -> Result<Vec<u8>, IpcError> {
                 max: MAX_FRAME_BYTES,
             });
         }
+    }
+}
+
+// ---- incremental conversation (v21) -------------------------------------------------------
+
+/// Borrowing twin of `WireResponse::ConversationPatch` (same bytes).
+#[derive(Serialize)]
+#[serde(tag = "type", content = "data", rename_all = "snake_case")]
+enum PatchRef<'a> {
+    ConversationPatch(&'a WireConversationPatch),
+}
+
+/// Server side of one connection (v21): encodes responses like [`encode_response`], but a
+/// conversation goes whole only when it must (the first one, after `conversation_subscribed`,
+/// another `id` or `state`, nothing left in common, a patch too large for a frame) and otherwise
+/// as a [`WireConversationPatch`] against what THIS connection was last sent (cut included), so a
+/// slow reader that skipped versions of the watch still gets an exact patch: the reader always
+/// holds what `decode_response(encode_response(v))` would give, cut included. Keeps one copy of
+/// the last view sent (at most one frame of it). The frames must reach the peer in order and none may
+/// be lost: a failed or late write closes the connection (the core does), and a new one starts
+/// with a whole view.
+#[derive(Debug, Default)]
+pub struct ResponseEncoder {
+    sent: Option<WireConversation>,
+    /// `sent` was cut to fit a frame: the next view is cut the same way before it is compared.
+    cut: bool,
+    /// Upper bound of the length of `sent` as a whole frame (exact after a whole view).
+    sent_len: usize,
+    seq: u32,
+}
+
+impl ResponseEncoder {
+    pub fn encode(&mut self, r: IpcResponse) -> Result<Vec<u8>, IpcError> {
+        match r {
+            IpcResponse::Conversation(v) => self.conversation(conversation_to_wire(v)),
+            IpcResponse::ConversationSubscribed => {
+                // Answers a (re)subscription: the next view goes whole.
+                self.sent = None;
+                encode_response(IpcResponse::ConversationSubscribed)
+            }
+            other => encode_response(other),
+        }
+    }
+
+    fn conversation(&mut self, mut new: WireConversation) -> Result<Vec<u8>, IpcError> {
+        // While views do not fit a frame, the reader has them cut: patch cut against cut (the
+        // whole encode then costs what it cost before v21, only in that extreme).
+        let mut whole = None;
+        if self.cut {
+            whole = Some(encode_conversation_cut(&mut new)?);
+        }
+        if let Some(old) = self.sent.take() {
+            let mut patch = self.patch(&old, &new)?;
+            // `sent_len + patch` bounds the length of the whole view from above. Only when the
+            // bound passes a frame, measure it: if it no longer fits, the reader must get it cut,
+            // exactly as a whole view would show it.
+            if whole.is_none()
+                && patch
+                    .as_ref()
+                    .is_some_and(|(body, _)| self.sent_len + body.len() > MAX_FRAME_BYTES)
+            {
+                let w = encode_conversation_cut(&mut new)?;
+                if w.1 {
+                    patch = self.patch(&old, &new)?;
+                }
+                whole = Some(w);
+            }
+            if let Some((body, seq)) = patch {
+                self.seq = seq;
+                // Out of the extreme as soon as a view fits again.
+                self.cut = whole.as_ref().is_some_and(|(_, cut)| *cut);
+                self.sent_len = match &whole {
+                    Some((w, _)) => w.len(),
+                    None => self.sent_len + body.len(),
+                };
+                self.sent = Some(new);
+                return Ok(body);
+            }
+        }
+        let (body, cut) = match whole {
+            Some(w) => w,
+            None => encode_conversation_cut(&mut new)?,
+        };
+        self.seq = 0;
+        self.cut = cut;
+        self.sent_len = body.len();
+        self.sent = Some(new);
+        Ok(body)
+    }
+
+    /// The patch from `old` to `new` and its seq, if there is one and it fits a frame.
+    fn patch(
+        &self,
+        old: &WireConversation,
+        new: &WireConversation,
+    ) -> Result<Option<(Vec<u8>, u32)>, IpcError> {
+        let Some(p) = conversation_patch(old, new, self.seq.wrapping_add(1)) else {
+            return Ok(None);
+        };
+        let body = serde_json::to_vec(&PatchRef::ConversationPatch(&p))
+            .map_err(|_| IpcError::Malformed)?;
+        Ok((body.len() <= MAX_FRAME_BYTES).then_some((body, p.seq)))
+    }
+}
+
+/// Client side of one connection (v21): like [`decode_response`], and applies each
+/// `conversation_patch` to the last view, answering the whole `IpcResponse::Conversation`. A
+/// patch that does not apply exactly is `Malformed` and leaves no view until the next whole one
+/// (re-subscribe to get it).
+#[derive(Debug, Default)]
+pub struct ResponseDecoder {
+    view: Option<WireConversation>,
+    seq: u32,
+}
+
+impl ResponseDecoder {
+    pub fn decode(&mut self, body: &[u8]) -> Result<IpcResponse, IpcError> {
+        match serde_json::from_slice::<WireResponse>(body).map_err(|_| IpcError::Malformed)? {
+            WireResponse::Conversation(c) => {
+                self.seq = 0;
+                self.view = Some(c.clone());
+                Ok(IpcResponse::Conversation(conversation_from_wire(c)))
+            }
+            WireResponse::ConversationPatch(p) => {
+                let Some(mut view) = self.view.take() else {
+                    return Err(IpcError::Malformed);
+                };
+                let seq = p.seq;
+                apply_conversation_patch(&mut view, self.seq, p)?;
+                self.seq = seq;
+                self.view = Some(view.clone());
+                Ok(IpcResponse::Conversation(conversation_from_wire(view)))
+            }
+            WireResponse::ConversationSubscribed => {
+                self.view = None;
+                Ok(IpcResponse::ConversationSubscribed)
+            }
+            other => response_from_wire(other),
+        }
+    }
+}
+
+/// Applies `p` to `view`, the conversation after the frame numbered `seq`. All or nothing: on
+/// `Err` (`Malformed`) `view` is untouched.
+pub fn apply_conversation_patch(
+    view: &mut WireConversation,
+    seq: u32,
+    p: WireConversationPatch,
+) -> Result<(), IpcError> {
+    let drop = usize::try_from(p.drop).map_err(|_| IpcError::Malformed)?;
+    let keep = usize::try_from(p.keep).map_err(|_| IpcError::Malformed)?;
+    let end = drop
+        .checked_add(keep)
+        .filter(|&e| e <= view.entries.len())
+        .ok_or(IpcError::Malformed)?;
+    let appendable = p.append.is_none()
+        || (keep > 0 && matches!(view.entries.get(end - 1), Some(WireEntry::Turn(_))));
+    let count = keep.checked_add(p.tail.len());
+    if p.seq != seq.wrapping_add(1)
+        || !appendable
+        || count != usize::try_from(p.count).ok()
+        || p.head.as_ref().is_some_and(|h| !h.entries.is_empty())
+    {
+        return Err(IpcError::Malformed);
+    }
+    view.entries.truncate(end);
+    view.entries.drain(..drop);
+    if let (Some(a), Some(WireEntry::Turn(t))) = (p.append, view.entries.last_mut()) {
+        t.reply.push_str(&a);
+    }
+    view.entries.extend(p.tail);
+    if let Some(mut head) = p.head {
+        head.entries = std::mem::take(&mut view.entries);
+        *view = head;
+    }
+    Ok(())
+}
+
+/// The patch from `old` to `new`, or `None` when `new` must go whole (another conversation,
+/// its history (re)read, or nothing in common).
+fn conversation_patch(
+    old: &WireConversation,
+    new: &WireConversation,
+    seq: u32,
+) -> Option<WireConversationPatch> {
+    if old.id != new.id || old.state != new.state {
+        return None;
+    }
+    let (o, n) = (&old.entries, &new.entries);
+    // The core drops the oldest entries first and changes or adds only at the end: find where
+    // the new ones start among the old ones, then how far they stay the same.
+    let first = n.first()?;
+    let drop = o
+        .iter()
+        .position(|e| e == first || grown(e, first).is_some())?;
+    let mut keep = o[drop..].iter().zip(n).take_while(|(a, b)| a == b).count();
+    let mut append = None;
+    if let (Some(a), Some(b)) = (o.get(drop + keep), n.get(keep))
+        && let Some(more) = grown(a, b)
+    {
+        append = Some(more.to_owned());
+        keep += 1;
+    }
+    if keep == 0 {
+        return None;
+    }
+    Some(WireConversationPatch {
+        seq,
+        head: (!same_head(old, new)).then(|| head_of(new)),
+        drop: u32::try_from(drop).ok()?,
+        keep: u32::try_from(keep).ok()?,
+        append,
+        tail: n[keep..].to_vec(),
+        count: u32::try_from(n.len()).ok()?,
+    })
+}
+
+/// What `b`'s reply adds to `a`'s when `b` is turn `a` with only a longer reply.
+fn grown<'b>(a: &WireEntry, b: &'b WireEntry) -> Option<&'b str> {
+    let (WireEntry::Turn(a), WireEntry::Turn(b)) = (a, b) else {
+        return None;
+    };
+    let WireTurn {
+        turn_id,
+        source,
+        by_name,
+        by_self,
+        reply,
+        progress,
+        tool,
+        outcome,
+        error_code,
+        history_id,
+        steps,
+    } = a;
+    let more = b
+        .reply
+        .strip_prefix(reply.as_str())
+        .filter(|m| !m.is_empty())?;
+    (*turn_id == b.turn_id
+        && *source == b.source
+        && *by_name == b.by_name
+        && *by_self == b.by_self
+        && *progress == b.progress
+        && *tool == b.tool
+        && *outcome == b.outcome
+        && *error_code == b.error_code
+        && *history_id == b.history_id
+        && *steps == b.steps)
+        .then_some(more)
+}
+
+/// Every field but `entries` is equal.
+fn same_head(a: &WireConversation, b: &WireConversation) -> bool {
+    let WireConversation {
+        id,
+        activity,
+        live,
+        draft,
+        entries: _,
+        state,
+        mic,
+        transcriber,
+        notice,
+        read_only,
+        agents,
+        default_agent,
+        notify_device,
+        has_older,
+        older_from,
+        listen,
+        learned,
+    } = a;
+    *id == b.id
+        && *activity == b.activity
+        && *live == b.live
+        && *draft == b.draft
+        && *state == b.state
+        && *mic == b.mic
+        && *transcriber == b.transcriber
+        && *notice == b.notice
+        && *read_only == b.read_only
+        && *agents == b.agents
+        && *default_agent == b.default_agent
+        && *notify_device == b.notify_device
+        && *has_older == b.has_older
+        && *older_from == b.older_from
+        && *listen == b.listen
+        && *learned == b.learned
+}
+
+/// `c` without its entries.
+fn head_of(c: &WireConversation) -> WireConversation {
+    let WireConversation {
+        id,
+        activity,
+        live,
+        draft,
+        entries: _,
+        state,
+        mic,
+        transcriber,
+        notice,
+        read_only,
+        agents,
+        default_agent,
+        notify_device,
+        has_older,
+        older_from,
+        listen,
+        learned,
+    } = c;
+    WireConversation {
+        id: id.clone(),
+        activity: *activity,
+        live: live.clone(),
+        draft: draft.clone(),
+        entries: Vec::new(),
+        state: *state,
+        mic: *mic,
+        transcriber: *transcriber,
+        notice: *notice,
+        read_only: *read_only,
+        agents: agents.clone(),
+        default_agent: default_agent.clone(),
+        notify_device: *notify_device,
+        has_older: *has_older,
+        older_from: older_from.clone(),
+        listen: listen.clone(),
+        learned: learned.clone(),
     }
 }
 
@@ -3052,7 +3436,7 @@ pub fn encode_response(r: IpcResponse) -> Result<Vec<u8>, IpcError> {
         }
         IpcResponse::Reconnecting => WireResponse::Reconnecting,
         IpcResponse::ConversationSubscribed => WireResponse::ConversationSubscribed,
-        IpcResponse::Conversation(c) => return encode_conversation(conversation_to_wire(c)),
+        IpcResponse::Conversation(c) => return encode_conversation(&mut conversation_to_wire(c)),
         IpcResponse::CaptureStarted => WireResponse::CaptureStarted,
         IpcResponse::CaptureRefused(r) => WireResponse::CaptureRefused(WireCaptureRefused {
             reason: capture_refusal_to_wire(r),
@@ -3197,124 +3581,126 @@ pub fn encode_response(r: IpcResponse) -> Result<Vec<u8>, IpcError> {
 
 /// Client side: frame body -> port response. `Refused` loses its free-text reason (the port
 /// type holds only static strings).
+/// A `conversation_patch` is `Malformed` here: only a [`ResponseDecoder`] can apply it.
 pub fn decode_response(body: &[u8]) -> Result<IpcResponse, IpcError> {
-    Ok(
-        match serde_json::from_slice::<WireResponse>(body).map_err(|_| IpcError::Malformed)? {
-            WireResponse::Hello(h) => IpcResponse::Hello { version: h.version },
-            WireResponse::Status(s) => IpcResponse::Status(status_from_wire(s)),
-            WireResponse::Refused(_) => IpcResponse::Refused { reason: "refused" },
-            WireResponse::Subscribed => IpcResponse::Subscribed,
-            WireResponse::Event(s) => IpcResponse::Event(status_from_wire(s)),
-            WireResponse::Discovered(d) => IpcResponse::Discovered(
-                d.gateways
-                    .into_iter()
-                    .map(|c| GatewayCandidate::new(c.address, c.name, c.version))
-                    .collect(),
-            ),
-            WireResponse::LoggedIn(g) => IpcResponse::LoggedIn(Box::new(gateway_from_wire(g))),
-            WireResponse::LoginFailed(f) => {
-                IpcResponse::LoginFailed(login_failure_from_wire(f.reason))
-            }
-            WireResponse::LoggedOut(o) => IpcResponse::LoggedOut {
-                gateway_reached: o.gateway_reached,
-            },
-            WireResponse::Reconnecting => IpcResponse::Reconnecting,
-            WireResponse::ConversationSubscribed => IpcResponse::ConversationSubscribed,
-            WireResponse::Conversation(c) => IpcResponse::Conversation(conversation_from_wire(c)),
-            WireResponse::CaptureStarted => IpcResponse::CaptureStarted,
-            WireResponse::CaptureRefused(r) => {
-                IpcResponse::CaptureRefused(capture_refusal_from_wire(r.reason))
-            }
-            WireResponse::CaptureEnded => IpcResponse::CaptureEnded,
-            WireResponse::CaptureModeSet => IpcResponse::CaptureModeSet,
-            WireResponse::CaptureLevel(l) => IpcResponse::CaptureLevel(l.level),
-            WireResponse::Dictated(d) => {
-                let mut r = Dictation::new(d.text, d.partial);
-                r.incomplete = d.incomplete.map(incomplete_from_wire);
-                IpcResponse::Dictated(r)
-            }
-            WireResponse::TextAccepted => IpcResponse::TextAccepted,
-            WireResponse::TextRefused(r) => {
-                IpcResponse::TextRefused(text_refusal_from_wire(r.reason))
-            }
-            WireResponse::TurnCancelSent => IpcResponse::TurnCancelSent,
-            WireResponse::TurnCancelNotReady => IpcResponse::TurnCancelNotReady,
-            WireResponse::MicPermission(m) => IpcResponse::MicPermission(mic_from_wire(m.state)),
-            WireResponse::ListSubscribed => IpcResponse::ListSubscribed,
-            WireResponse::Conversations(l) => {
-                let mut list = ConversationList::default();
-                list.conversations = l.conversations.into_iter().map(summary_from_wire).collect();
-                list.state = list_state_from_wire(l.state);
-                IpcResponse::Conversations(list)
-            }
-            WireResponse::ConversationOpened => IpcResponse::ConversationOpened,
-            WireResponse::Withdrawn => IpcResponse::Withdrawn,
-            WireResponse::OlderPage(p) => IpcResponse::OlderPage(Box::new(older_from_wire(p))),
-            WireResponse::NotifyDeviceSet => IpcResponse::NotifyDeviceSet,
-            WireResponse::ActionRefused(r) => {
-                IpcResponse::ActionRefused(action_refusal_from_wire(r.reason))
-            }
-            WireResponse::ListenStarted => IpcResponse::ListenStarted,
-            WireResponse::ListenStopped => IpcResponse::ListenStopped,
-            WireResponse::SystemStateWatch(w) => IpcResponse::SystemStateWatch { on: w.on },
-            WireResponse::SystemState(s) => IpcResponse::SystemState(system_state_from_wire(s)),
-            WireResponse::VocabularyList(l) => {
-                IpcResponse::VocabularyList(Box::new(VocabularyList::new(
-                    vocab_kind_from_wire(l.kind),
-                    l.entries
-                        .into_iter()
-                        .filter_map(vocab_entry_from_wire)
-                        .collect(),
-                )))
-            }
-            WireResponse::VocabularyAdded(e) => match vocab_entry_from_wire(e) {
-                Some(e) => IpcResponse::VocabularyAdded(Box::new(e)),
-                None => return Err(IpcError::Malformed),
-            },
-            WireResponse::VocabularyDeleted => IpcResponse::VocabularyDeleted,
-            WireResponse::VocabularyRefused(r) => {
-                IpcResponse::VocabularyRefused(vocab_failure_from_wire(r.reason))
-            }
-            WireResponse::ConversationGroups(g) => {
-                IpcResponse::ConversationGroups(g.groups.map(GroupNames))
-            }
-            WireResponse::GroupDone => IpcResponse::GroupDone,
-            WireResponse::GroupRefused(r) => {
-                IpcResponse::GroupRefused(group_failure_from_wire(r.reason))
-            }
-            WireResponse::GithubState(s) => IpcResponse::GithubState(s.state.map(|s| match s {
-                WireGithubState::Open => GithubState::Open,
-                WireGithubState::Draft => GithubState::Draft,
-                WireGithubState::Merged => GithubState::Merged,
-                WireGithubState::Closed => GithubState::Closed,
-            })),
-            WireResponse::AlertsSubscribed => IpcResponse::AlertsSubscribed,
-            WireResponse::Alerts(v) => IpcResponse::Alerts(
-                v.alerts
-                    .map(|v| v.into_iter().map(alert_from_wire).collect()),
-            ),
-            WireResponse::Automations(v) => IpcResponse::Automations(
-                v.automations
-                    .map(|v| v.into_iter().map(automation_from_wire).collect()),
-            ),
-            WireResponse::AlertDone => IpcResponse::AlertDone,
-            WireResponse::ApprovalsSubscribed => IpcResponse::ApprovalsSubscribed,
-            WireResponse::Approvals(v) => IpcResponse::Approvals(approvals_from_wire(v)),
-            WireResponse::ApprovalAnswered(a) => {
-                IpcResponse::ApprovalAnswered(outcome_from_wire(a.outcome))
-            }
-            WireResponse::StepIo(w) => IpcResponse::StepIo(w.found.then(|| {
-                let mut io = StepIo::default();
-                io.turn = w.turn;
-                io.step = w.step;
-                io.detail = w.detail;
-                io.input = w.input;
-                io.output = w.output;
-                io.cut = w.cut;
-                io
-            })),
-        },
+    response_from_wire(
+        serde_json::from_slice::<WireResponse>(body).map_err(|_| IpcError::Malformed)?,
     )
+}
+
+fn response_from_wire(w: WireResponse) -> Result<IpcResponse, IpcError> {
+    Ok(match w {
+        WireResponse::Hello(h) => IpcResponse::Hello { version: h.version },
+        WireResponse::Status(s) => IpcResponse::Status(status_from_wire(s)),
+        WireResponse::Refused(_) => IpcResponse::Refused { reason: "refused" },
+        WireResponse::Subscribed => IpcResponse::Subscribed,
+        WireResponse::Event(s) => IpcResponse::Event(status_from_wire(s)),
+        WireResponse::Discovered(d) => IpcResponse::Discovered(
+            d.gateways
+                .into_iter()
+                .map(|c| GatewayCandidate::new(c.address, c.name, c.version))
+                .collect(),
+        ),
+        WireResponse::LoggedIn(g) => IpcResponse::LoggedIn(Box::new(gateway_from_wire(g))),
+        WireResponse::LoginFailed(f) => IpcResponse::LoginFailed(login_failure_from_wire(f.reason)),
+        WireResponse::LoggedOut(o) => IpcResponse::LoggedOut {
+            gateway_reached: o.gateway_reached,
+        },
+        WireResponse::Reconnecting => IpcResponse::Reconnecting,
+        WireResponse::ConversationSubscribed => IpcResponse::ConversationSubscribed,
+        WireResponse::Conversation(c) => IpcResponse::Conversation(conversation_from_wire(c)),
+        WireResponse::ConversationPatch(_) => return Err(IpcError::Malformed),
+        WireResponse::CaptureStarted => IpcResponse::CaptureStarted,
+        WireResponse::CaptureRefused(r) => {
+            IpcResponse::CaptureRefused(capture_refusal_from_wire(r.reason))
+        }
+        WireResponse::CaptureEnded => IpcResponse::CaptureEnded,
+        WireResponse::CaptureModeSet => IpcResponse::CaptureModeSet,
+        WireResponse::CaptureLevel(l) => IpcResponse::CaptureLevel(l.level),
+        WireResponse::Dictated(d) => {
+            let mut r = Dictation::new(d.text, d.partial);
+            r.incomplete = d.incomplete.map(incomplete_from_wire);
+            IpcResponse::Dictated(r)
+        }
+        WireResponse::TextAccepted => IpcResponse::TextAccepted,
+        WireResponse::TextRefused(r) => IpcResponse::TextRefused(text_refusal_from_wire(r.reason)),
+        WireResponse::TurnCancelSent => IpcResponse::TurnCancelSent,
+        WireResponse::TurnCancelNotReady => IpcResponse::TurnCancelNotReady,
+        WireResponse::MicPermission(m) => IpcResponse::MicPermission(mic_from_wire(m.state)),
+        WireResponse::ListSubscribed => IpcResponse::ListSubscribed,
+        WireResponse::Conversations(l) => {
+            let mut list = ConversationList::default();
+            list.conversations = l.conversations.into_iter().map(summary_from_wire).collect();
+            list.state = list_state_from_wire(l.state);
+            IpcResponse::Conversations(list)
+        }
+        WireResponse::ConversationOpened => IpcResponse::ConversationOpened,
+        WireResponse::Withdrawn => IpcResponse::Withdrawn,
+        WireResponse::OlderPage(p) => IpcResponse::OlderPage(Box::new(older_from_wire(p))),
+        WireResponse::NotifyDeviceSet => IpcResponse::NotifyDeviceSet,
+        WireResponse::ActionRefused(r) => {
+            IpcResponse::ActionRefused(action_refusal_from_wire(r.reason))
+        }
+        WireResponse::ListenStarted => IpcResponse::ListenStarted,
+        WireResponse::ListenStopped => IpcResponse::ListenStopped,
+        WireResponse::SystemStateWatch(w) => IpcResponse::SystemStateWatch { on: w.on },
+        WireResponse::SystemState(s) => IpcResponse::SystemState(system_state_from_wire(s)),
+        WireResponse::VocabularyList(l) => {
+            IpcResponse::VocabularyList(Box::new(VocabularyList::new(
+                vocab_kind_from_wire(l.kind),
+                l.entries
+                    .into_iter()
+                    .filter_map(vocab_entry_from_wire)
+                    .collect(),
+            )))
+        }
+        WireResponse::VocabularyAdded(e) => match vocab_entry_from_wire(e) {
+            Some(e) => IpcResponse::VocabularyAdded(Box::new(e)),
+            None => return Err(IpcError::Malformed),
+        },
+        WireResponse::VocabularyDeleted => IpcResponse::VocabularyDeleted,
+        WireResponse::VocabularyRefused(r) => {
+            IpcResponse::VocabularyRefused(vocab_failure_from_wire(r.reason))
+        }
+        WireResponse::ConversationGroups(g) => {
+            IpcResponse::ConversationGroups(g.groups.map(GroupNames))
+        }
+        WireResponse::GroupDone => IpcResponse::GroupDone,
+        WireResponse::GroupRefused(r) => {
+            IpcResponse::GroupRefused(group_failure_from_wire(r.reason))
+        }
+        WireResponse::GithubState(s) => IpcResponse::GithubState(s.state.map(|s| match s {
+            WireGithubState::Open => GithubState::Open,
+            WireGithubState::Draft => GithubState::Draft,
+            WireGithubState::Merged => GithubState::Merged,
+            WireGithubState::Closed => GithubState::Closed,
+        })),
+        WireResponse::AlertsSubscribed => IpcResponse::AlertsSubscribed,
+        WireResponse::Alerts(v) => IpcResponse::Alerts(
+            v.alerts
+                .map(|v| v.into_iter().map(alert_from_wire).collect()),
+        ),
+        WireResponse::Automations(v) => IpcResponse::Automations(
+            v.automations
+                .map(|v| v.into_iter().map(automation_from_wire).collect()),
+        ),
+        WireResponse::AlertDone => IpcResponse::AlertDone,
+        WireResponse::ApprovalsSubscribed => IpcResponse::ApprovalsSubscribed,
+        WireResponse::Approvals(v) => IpcResponse::Approvals(approvals_from_wire(v)),
+        WireResponse::ApprovalAnswered(a) => {
+            IpcResponse::ApprovalAnswered(outcome_from_wire(a.outcome))
+        }
+        WireResponse::StepIo(w) => IpcResponse::StepIo(w.found.then(|| {
+            let mut io = StepIo::default();
+            io.turn = w.turn;
+            io.step = w.step;
+            io.detail = w.detail;
+            io.input = w.input;
+            io.output = w.output;
+            io.cut = w.cut;
+            io
+        })),
+    })
 }
 
 #[cfg(test)]
@@ -4350,6 +4736,49 @@ mod tests {
         assert_eq!(back, small);
     }
 
+    /// The borrowed encoding is byte for byte the owned `WireResponse::Conversation` one, for
+    /// views that fit and for one that must be cut.
+    #[test]
+    fn conversation_encodes_like_the_owned_response() {
+        let owned = |c: &WireConversation| {
+            serde_json::to_vec(&WireResponse::Conversation(c.clone())).unwrap()
+        };
+        let mut steps = conversation();
+        let mut t = TurnView::default();
+        t.reply = "r\"ñ\u{1}".into();
+        t.steps = (1..=3)
+            .map(|n| {
+                let mut s = StepView::default();
+                s.step = n;
+                s.name = Some(format!("step {n}"));
+                s.detail = Some("d".into());
+                s
+            })
+            .collect();
+        steps.entries.push(ViewEntry::Turn(t));
+        let mut big = conversation();
+        big.live = "\u{1}".repeat(70 * 1024);
+        for view in [ConversationView::default(), conversation(), steps, big] {
+            let mut w = conversation_to_wire(view);
+            let expected = owned(&w);
+            assert_eq!(
+                serde_json::to_vec(&ConversationRef::Conversation(&w)).unwrap(),
+                expected
+            );
+            let body = encode_conversation(&mut w).unwrap();
+            if expected.len() <= MAX_FRAME_BYTES {
+                assert_eq!(body, expected);
+            } else {
+                // Cut: still exactly what the owned response of the cut view encodes to.
+                let WireResponse::Conversation(cut) = serde_json::from_slice(&body).unwrap() else {
+                    panic!("not a conversation")
+                };
+                assert!(body.len() <= MAX_FRAME_BYTES);
+                assert_eq!(body, owned(&cut));
+            }
+        }
+    }
+
     /// A turn with all its steps (`TURN_STEPS_MAX`) at the core's bounds fits one frame as is;
     /// steps the core never sends (huge or full of escapes) are cut by the encoder, never fail.
     #[test]
@@ -5299,5 +5728,559 @@ mod tests {
                 IpcRequest::Login(l) if l.password.is_none()
             ));
         }
+    }
+}
+
+/// v21: the incremental conversation. The oracle everywhere: what a reader rebuilds is exactly
+/// what the encoder last sent, and that is the core's view itself whenever a patch went (a whole
+/// view may be cut to fit, byte for byte like `encode_response`).
+#[cfg(test)]
+mod patch_tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+    use fogar_ports::ipc::ProgressKind;
+
+    /// Deterministic xorshift: no new dependency, the same sequence everywhere.
+    struct Rng(u64);
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0
+        }
+        fn below(&mut self, n: usize) -> usize {
+            usize::try_from(self.next() % (n as u64)).unwrap()
+        }
+    }
+
+    /// Tokens that split what a person sees as one character (emoji with joiners, a combining
+    /// accent) and that JSON must escape.
+    const TOKENS: [&str; 12] = [
+        "pal ",
+        "ñ",
+        "👨",
+        "\u{200D}",
+        "👩",
+        "\u{200D}👧",
+        "e",
+        "\u{301}",
+        "\"q\"\n",
+        "\u{1}",
+        "`código` ",
+        "🇪🇸",
+    ];
+
+    fn running(v: &mut ConversationView) -> Option<&mut TurnView> {
+        match v.entries.last_mut() {
+            Some(ViewEntry::Turn(t)) if t.outcome.is_none() => Some(t),
+            _ => None,
+        }
+    }
+
+    fn new_turn(v: &mut ConversationView, n: usize) {
+        let mut m = MessageView::default();
+        m.text = format!("pregunta {n} 🙂");
+        m.mine = true;
+        v.entries.push(ViewEntry::Message(m));
+        let mut t = TurnView::default();
+        t.turn_id = format!("t-{n}");
+        t.by_self = true;
+        t.progress = Some(ProgressKind::Thinking);
+        v.entries.push(ViewEntry::Turn(t));
+    }
+
+    /// One change of the kind the core makes; `huge` allows the ones that force a cut.
+    fn mutate(v: &mut ConversationView, r: &mut Rng, n: usize, huge: bool) {
+        match r.below(100) {
+            0..=44 => match running(v) {
+                Some(t) => {
+                    t.progress = None;
+                    t.reply.push_str(TOKENS[r.below(TOKENS.len())]);
+                }
+                None => new_turn(v, n),
+            },
+            45..=51 => new_turn(v, n),
+            52..=57 => {
+                if let Some(t) = running(v) {
+                    let mut s = StepView::default();
+                    s.step = u32::try_from(t.steps.len() + 1).unwrap();
+                    s.name = Some("exec".into());
+                    s.detail = Some("ls -la ñ".into());
+                    s.at = u32::try_from(t.reply.encode_utf16().count()).unwrap();
+                    t.steps.push(s);
+                    t.progress = Some(ProgressKind::Tool);
+                    t.tool = Some("exec".into());
+                }
+            }
+            58..=61 => {
+                if let Some(s) = running(v).and_then(|t| t.steps.last_mut()) {
+                    s.state = StepState::Done;
+                    s.ms = Some(120);
+                    s.io = true;
+                }
+            }
+            62..=66 => {
+                if let Some(t) = running(v) {
+                    t.outcome = Some(if r.below(2) == 0 {
+                        TurnOutcome::Done
+                    } else {
+                        TurnOutcome::Cancelled
+                    });
+                    t.progress = None;
+                }
+            }
+            67..=72 => {
+                // The core's bounds: the oldest go first.
+                if v.entries.len() > 4 {
+                    v.entries.remove(0);
+                }
+            }
+            73..=78 => {
+                v.live = TOKENS[r.below(TOKENS.len())].repeat(r.below(4));
+                v.activity = if v.live.is_empty() {
+                    UserActivity::Idle
+                } else {
+                    UserActivity::Recording
+                };
+            }
+            79..=80 => v.notice = (r.below(2) == 0).then_some(Notice::SilenceCut),
+            81..=82 => {
+                // Another conversation opened mid-turn.
+                v.id = Some(format!("c-{}", r.below(3)));
+                v.entries.truncate(r.below(3));
+            }
+            83 => {
+                // Its history read again.
+                v.state = ListState::Loading;
+            }
+            84..=85 => v.state = ListState::Ready,
+            86 => {
+                // Signed out or another account: the core empties the view.
+                *v = ConversationView::default();
+            }
+            87..=89 => {
+                // A text shed in place (not a prefix of what was there).
+                if let Some(ViewEntry::Turn(t)) = v.entries.first_mut() {
+                    let cut = t.reply.chars().count() / 2;
+                    t.reply = t.reply.chars().take(cut).collect();
+                }
+            }
+            90 if huge => {
+                // Escapes make it larger than a frame: the whole view is cut to fit.
+                let mut m = MessageView::default();
+                m.text = "\u{1}".repeat(12_000);
+                v.entries.push(ViewEntry::Message(m));
+            }
+            92..=93 => {
+                if let Some(t) = running(v) {
+                    // A reply that is not a continuation (replaced): never appended.
+                    t.reply = format!("otra {n}");
+                }
+            }
+            _ => v.has_older = !v.has_older,
+        }
+        // The core's turn bound.
+        while v.entries.len() > 2 * fogar_ports::ipc::CONVERSATION_MAX_TURNS {
+            v.entries.remove(0);
+        }
+    }
+
+    struct Reader {
+        enc: ResponseEncoder,
+        dec: ResponseDecoder,
+        bytes: usize,
+        patches: usize,
+        wholes: usize,
+    }
+
+    impl Reader {
+        fn new() -> Self {
+            Self {
+                enc: ResponseEncoder::default(),
+                dec: ResponseDecoder::default(),
+                bytes: 0,
+                patches: 0,
+                wholes: 0,
+            }
+        }
+
+        fn resubscribe(&mut self) {
+            let body = self
+                .enc
+                .encode(IpcResponse::ConversationSubscribed)
+                .unwrap();
+            assert!(matches!(
+                self.dec.decode(&body).unwrap(),
+                IpcResponse::ConversationSubscribed
+            ));
+        }
+
+        /// Sends `v` and checks the reader's rebuild.
+        fn push(&mut self, v: &ConversationView) {
+            let body = self
+                .enc
+                .encode(IpcResponse::Conversation(v.clone()))
+                .unwrap();
+            assert!(body.len() <= MAX_FRAME_BYTES);
+            self.bytes += body.len();
+            let is_patch = matches!(
+                serde_json::from_slice::<WireResponse>(&body).unwrap(),
+                WireResponse::ConversationPatch(_)
+            );
+            let IpcResponse::Conversation(_) = self.dec.decode(&body).unwrap() else {
+                panic!("not a conversation")
+            };
+            let sent = self.enc.sent.as_ref().unwrap();
+            assert_eq!(
+                self.dec.view.as_ref(),
+                Some(sent),
+                "the rebuild is what was sent"
+            );
+            // What a whole view would show at this moment, cut included (as v20 sent it).
+            let expected = encode_response(IpcResponse::Conversation(v.clone())).unwrap();
+            let WireResponse::Conversation(w) = serde_json::from_slice(&expected).unwrap() else {
+                panic!("not a conversation")
+            };
+            assert_eq!(*sent, w, "the rebuild is the whole view");
+            if is_patch {
+                self.patches += 1;
+            } else {
+                self.wholes += 1;
+                assert_eq!(body, expected);
+            }
+        }
+    }
+
+    /// C1/C2: random sequences of the core's changes, read by a reader that gets every view and
+    /// by a slow one that only gets some (a watch skips versions), with re-subscriptions.
+    #[test]
+    fn patches_rebuild_every_view_for_fast_and_slow_readers() {
+        for seed in 1..=8u64 {
+            let mut r = Rng(0x9E37_79B9_7F4A_7C15 ^ seed);
+            let mut v = ConversationView::default();
+            v.id = Some("c-0".into());
+            v.state = ListState::Ready;
+            let (mut fast, mut slow) = (Reader::new(), Reader::new());
+            for n in 0..1000 {
+                mutate(&mut v, &mut r, n, seed <= 2);
+                fast.push(&v);
+                if r.below(5) == 0 {
+                    slow.push(&v);
+                }
+                if r.below(200) == 0 {
+                    fast.resubscribe();
+                }
+            }
+            assert!(
+                fast.patches > 5 * fast.wholes,
+                "seed {seed}: mostly patches ({} patches, {} whole)",
+                fast.patches,
+                fast.wholes
+            );
+            assert!(slow.patches > 0, "seed {seed}");
+        }
+    }
+
+    /// F1: a view that grows past a frame through patches reaches the reader cut, exactly as a
+    /// whole view would show it, at every step on the way in and on the way out.
+    #[test]
+    fn a_view_crossing_the_frame_limit_is_cut_like_a_whole_one() {
+        let mut v = ConversationView::default();
+        v.id = Some("c-1".into());
+        v.state = ListState::Ready;
+        let mut n = 0;
+        let mut reader = Reader::new();
+        // Up to just under a frame, uncut.
+        while encode_response(IpcResponse::Conversation(v.clone()))
+            .unwrap()
+            .len()
+            < MAX_FRAME_BYTES - 3_000
+        {
+            new_turn(&mut v, n);
+            if let Some(t) = running(&mut v) {
+                t.progress = None;
+                t.reply = "Código con \"comillas\" y\nlíneas. ".repeat(40);
+                t.outcome = Some(TurnOutcome::Done);
+            }
+            n += 1;
+        }
+        new_turn(&mut v, n);
+        reader.push(&v);
+        let mut crossed = false;
+        for i in 0..600 {
+            if let Some(t) = running(&mut v) {
+                t.progress = None;
+                t.reply.push_str(TOKENS[i % TOKENS.len()]);
+            }
+            reader.push(&v);
+            crossed |= reader.enc.cut;
+        }
+        assert!(crossed, "the stream went past a frame");
+        assert!(reader.patches > 500, "{} patches", reader.patches);
+        // Back under a frame: the oldest go, and the reader leaves the cut view.
+        while reader.enc.cut {
+            v.entries.remove(0);
+            reader.push(&v);
+        }
+        if let Some(t) = running(&mut v) {
+            t.reply.push_str("fin");
+        }
+        reader.push(&v);
+        assert!(!reader.enc.cut);
+    }
+
+    fn long_open_conversation() -> ConversationView {
+        let mut v = ConversationView::default();
+        v.id = Some("c-1".into());
+        v.state = ListState::Ready;
+        for i in 0..20 {
+            new_turn(&mut v, i);
+            if let Some(t) = running(&mut v) {
+                t.progress = None;
+                t.reply = "Una respuesta larga con `código`, \"comillas\" y\nlíneas. ".repeat(30);
+                t.outcome = Some(TurnOutcome::Done);
+            }
+        }
+        new_turn(&mut v, 99);
+        v
+    }
+
+    /// A streamed token costs a few bytes, not the whole view.
+    #[test]
+    fn a_token_is_sent_as_its_text() {
+        let mut v = long_open_conversation();
+        let mut enc = ResponseEncoder::default();
+        let whole = enc.encode(IpcResponse::Conversation(v.clone())).unwrap();
+        assert!(whole.len() > 40_000);
+        running(&mut v).unwrap().progress = None;
+        enc.encode(IpcResponse::Conversation(v.clone())).unwrap();
+        running(&mut v).unwrap().reply.push_str("Vale, ");
+        let body = enc.encode(IpcResponse::Conversation(v)).unwrap();
+        assert!(body.len() < 200, "{} B", body.len());
+        let WireResponse::ConversationPatch(p) = serde_json::from_slice(&body).unwrap() else {
+            panic!("not a patch")
+        };
+        assert_eq!(
+            (
+                p.seq,
+                p.drop,
+                p.keep,
+                p.append.as_deref(),
+                p.tail.len(),
+                p.head.is_none()
+            ),
+            (2, 0, 42, Some("Vale, "), 0, true)
+        );
+    }
+
+    /// Whole again: after `conversation_subscribed`, for another conversation, when its history
+    /// is read again, with nothing in common.
+    #[test]
+    fn the_view_goes_whole_when_in_doubt() {
+        let whole = |body: &[u8]| {
+            matches!(
+                serde_json::from_slice::<WireResponse>(body).unwrap(),
+                WireResponse::Conversation(_)
+            )
+        };
+        let mut v = long_open_conversation();
+        let mut enc = ResponseEncoder::default();
+        assert!(whole(
+            &enc.encode(IpcResponse::Conversation(v.clone())).unwrap()
+        ));
+        running(&mut v).unwrap().reply.push('a');
+        assert!(!whole(
+            &enc.encode(IpcResponse::Conversation(v.clone())).unwrap()
+        ));
+        enc.encode(IpcResponse::ConversationSubscribed).unwrap();
+        assert!(whole(
+            &enc.encode(IpcResponse::Conversation(v.clone())).unwrap()
+        ));
+        v.state = ListState::Loading;
+        assert!(whole(
+            &enc.encode(IpcResponse::Conversation(v.clone())).unwrap()
+        ));
+        v.state = ListState::Ready;
+        assert!(whole(
+            &enc.encode(IpcResponse::Conversation(v.clone())).unwrap()
+        ));
+        v.id = Some("c-2".into());
+        assert!(whole(
+            &enc.encode(IpcResponse::Conversation(v.clone())).unwrap()
+        ));
+        let mut other = ConversationView::default();
+        other.id = v.id.clone();
+        other.state = ListState::Ready;
+        new_turn(&mut other, 77);
+        assert!(whole(
+            &enc.encode(IpcResponse::Conversation(other)).unwrap()
+        ));
+    }
+
+    fn base() -> (WireConversation, WireConversationPatch) {
+        base_of(long_open_conversation())
+    }
+
+    fn base_of(mut v: ConversationView) -> (WireConversation, WireConversationPatch) {
+        running(&mut v).unwrap().progress = None;
+        let mid = conversation_to_wire(v.clone());
+        running(&mut v).unwrap().reply.push_str("ok");
+        let p = conversation_patch(&mid, &conversation_to_wire(v), 2).unwrap();
+        (mid, p)
+    }
+
+    /// C3: a patch that does not fit exactly is refused whole, and the view is left as it was.
+    #[test]
+    fn a_patch_that_does_not_fit_is_refused_and_changes_nothing() {
+        let (view, good) = base();
+        let mut ok = view.clone();
+        apply_conversation_patch(&mut ok, 1, good.clone()).unwrap();
+        type Spoil = Box<dyn Fn(&mut WireConversationPatch)>;
+        let bad: [(u32, Spoil); 7] = [
+            (0, Box::new(|_| {})),                // a gap: frame 1 was missed
+            (1, Box::new(|p| p.count += 1)),      // count does not match
+            (1, Box::new(|p| p.keep += 1)),       // past the end
+            (1, Box::new(|p| p.drop = u32::MAX)), // overflow
+            (1, Box::new(|p| p.keep -= 1)),       // append lands on the message
+            (1, Box::new(|p| p.keep = 0)),        // append with nothing kept
+            (1, Box::new(|p| p.head = Some(view_with_entries()))), // a head with entries
+        ];
+        for (i, (seq, spoil)) in bad.iter().enumerate() {
+            let mut p = good.clone();
+            spoil(&mut p);
+            if i != 1 {
+                // Each case fails its own check, not the count one.
+                p.count = p.keep.wrapping_add(u32::try_from(p.tail.len()).unwrap());
+            }
+            let mut v = view.clone();
+            assert!(
+                apply_conversation_patch(&mut v, *seq, p).is_err(),
+                "case {i}"
+            );
+            assert_eq!(v, view, "case {i}: untouched");
+        }
+    }
+
+    fn view_with_entries() -> WireConversation {
+        conversation_to_wire(long_open_conversation())
+    }
+
+    /// A reader that missed a frame never shows a patched view: it needs a whole one.
+    #[test]
+    fn a_reader_that_missed_a_frame_needs_a_whole_view() {
+        let mut v = long_open_conversation();
+        let mut enc = ResponseEncoder::default();
+        let mut dec = ResponseDecoder::default();
+        dec.decode(&enc.encode(IpcResponse::Conversation(v.clone())).unwrap())
+            .unwrap();
+        running(&mut v).unwrap().reply.push('a');
+        let _lost = enc.encode(IpcResponse::Conversation(v.clone())).unwrap();
+        running(&mut v).unwrap().reply.push('b');
+        let next = enc.encode(IpcResponse::Conversation(v.clone())).unwrap();
+        assert!(dec.decode(&next).is_err());
+        running(&mut v).unwrap().reply.push('c');
+        assert!(
+            dec.decode(&enc.encode(IpcResponse::Conversation(v.clone())).unwrap())
+                .is_err()
+        );
+        enc.encode(IpcResponse::ConversationSubscribed).unwrap();
+        let IpcResponse::Conversation(back) = dec
+            .decode(&enc.encode(IpcResponse::Conversation(v.clone())).unwrap())
+            .unwrap()
+        else {
+            panic!("not a conversation")
+        };
+        assert_eq!(back, conversation_from_wire(conversation_to_wire(v)));
+    }
+
+    /// The vectors the Swift app replays (apps/macos/Tests/FogarWireTests/conversation-patches.json):
+    /// short texts, every kind of change, re-subscriptions, and patches it must refuse. Regenerate
+    /// with `FOGAR_WRITE_PATCH_VECTORS=1 cargo test -p fogar-host patch_vectors`.
+    #[test]
+    fn patch_vectors_are_current() {
+        let mut r = Rng(0x5EED);
+        let mut v = ConversationView::default();
+        v.id = Some("c-0".into());
+        v.state = ListState::Ready;
+        let mut enc = ResponseEncoder::default();
+        let mut frames = Vec::new();
+        for n in 0..120 {
+            if n % 41 == 40 {
+                let body = enc.encode(IpcResponse::ConversationSubscribed).unwrap();
+                frames.push(serde_json::json!({
+                    "frame": serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
+                    "view": serde_json::Value::Null,
+                }));
+            }
+            mutate(&mut v, &mut r, n, false);
+            // Small views keep the file small; the random test covers long ones.
+            while v.entries.len() > 8 {
+                v.entries.remove(0);
+            }
+            let body = enc.encode(IpcResponse::Conversation(v.clone())).unwrap();
+            frames.push(serde_json::json!({
+                "frame": serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
+                "view": serde_json::to_value(enc.sent.as_ref().unwrap()).unwrap(),
+            }));
+        }
+        let mut small = ConversationView::default();
+        small.id = Some("c-9".into());
+        small.state = ListState::Ready;
+        new_turn(&mut small, 1);
+        let (view, good) = base_of(small);
+        let mut refused = Vec::new();
+        for (seq, change) in [
+            (0u32, "gap"),
+            (1, "count"),
+            (1, "keep_past_end"),
+            (1, "append_on_message"),
+            (1, "overflow"),
+            (1, "keep_zero"),
+            (1, "head_with_entries"),
+        ] {
+            let mut p = good.clone();
+            match change {
+                "count" => p.count += 1,
+                "keep_past_end" => p.keep += 1,
+                "append_on_message" => p.keep -= 1,
+                "overflow" => p.drop = u32::MAX,
+                "keep_zero" => p.keep = 0,
+                "head_with_entries" => p.head = Some(view.clone()),
+                _ => {}
+            }
+            if change != "count" {
+                // Each case fails its own check, not the count one.
+                p.count = p.keep + u32::try_from(p.tail.len()).unwrap();
+            }
+            assert!(apply_conversation_patch(&mut view.clone(), seq, p.clone()).is_err());
+            refused.push(serde_json::json!({
+                "case": change,
+                "view": serde_json::to_value(&view).unwrap(),
+                "seq": seq,
+                "frame": serde_json::to_value(WireResponse::ConversationPatch(p)).unwrap(),
+            }));
+        }
+        // One case per line: readable diffs, no pretty-printing bulk.
+        let lines = |v: &[serde_json::Value]| {
+            v.iter()
+                .map(|x| serde_json::to_string(x).unwrap())
+                .collect::<Vec<_>>()
+                .join(",\n")
+        };
+        let text = format!(
+            "{{\"frames\": [\n{}\n],\n\"refused\": [\n{}\n]}}\n",
+            lines(&frames),
+            lines(&refused)
+        );
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../apps/macos/Tests/FogarWireTests/conversation-patches.json");
+        if std::env::var_os("FOGAR_WRITE_PATCH_VECTORS").is_some() {
+            std::fs::write(&path, &text).unwrap();
+        }
+        assert!(
+            std::fs::read_to_string(&path).is_ok_and(|t| t == text),
+            "stale: FOGAR_WRITE_PATCH_VECTORS=1 cargo test -p fogar-host patch_vectors"
+        );
     }
 }

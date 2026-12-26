@@ -15,7 +15,15 @@ enum RespuestaMarkdown {
     private static var leidas: [String: AttributedString] = [:]
     static let leidasMax = 4096
 
+    #if DEBUG
+    /// How many times `texto` ran, so the tests can count the builds of one render. Debug only.
+    private(set) static var construcciones = 0
+    #endif
+
     static func texto(_ s: String, tarjetas: Bool = false) -> AttributedString {
+        #if DEBUG
+        construcciones += 1
+        #endif
         var salida = AttributedString()
         for (n, l) in s.split(separator: "\n", omittingEmptySubsequences: false).enumerated() {
             if n > 0 { salida += AttributedString("\n") }

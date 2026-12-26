@@ -301,6 +301,7 @@ dependencies = [
  "fogar-proto",
  "fogar-testkit",
  "rustix",
+ "serde_json",
  "tokio",
  "zeroize",
 ]
@@ -317,7 +318,10 @@ name = "fogar-bench"
 version = "1.27.1"
 dependencies = [
  "fogar-core",
+ "fogar-host",
+ "fogar-ports",
  "fogar-proto",
+ "serde_json",
 ]
 
 [[package]]

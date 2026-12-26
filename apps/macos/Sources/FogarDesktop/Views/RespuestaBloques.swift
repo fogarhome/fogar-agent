@@ -69,15 +69,36 @@ struct RespuestaBloques: View {
     }
 
     private func prosa(_ t: String, _ fuente: Font = Tipo.texto(16)) -> some View {
-        RespuestaTexto(md: RespuestaMarkdown.texto(t, tarjetas: tarjetas))
+        ProsaBloque(markdown: t, tarjetas: tarjetas)
             .font(fuente).lineSpacing(6)
             .textSelection(.enabled)
-            .accessibilityLabel(RespuestaMarkdown.hablado(RespuestaMarkdown.texto(t, tarjetas: tarjetas)))
+    }
+
+    /// A text block as it is drawn and as VoiceOver reads it, from one build: the label is said
+    /// from the same `AttributedString` the view shows.
+    static func pintado(_ t: String, tarjetas: Bool) -> (md: AttributedString, hablado: String) {
+        let md = RespuestaMarkdown.texto(t, tarjetas: tarjetas)
+        return (md, RespuestaMarkdown.hablado(md))
     }
 
     /// The marks' width at each level: 14 pt fit «•» and «9.»; each digit more needs its own 9.
     private static func anchos(_ items: [Bloque.Elemento]) -> [CGFloat] {
         items.reduce(into: [14, 14, 14, 14]) { $0[$1.nivel] = max($0[$1.nivel], 14 + 9 * CGFloat($1.marca.count - 2)) }
+    }
+}
+
+/// A text block, built from its Markdown here and not in `RespuestaBloques.body`: while a reply
+/// grows, SwiftUI compares this view's `String` and skips the blocks that did not change, instead
+/// of comparing a freshly built `AttributedString` with the last one. The label goes on the same
+/// `Text` as before; the font, spacing and selection reach it through the environment.
+private struct ProsaBloque: View {
+    let markdown: String
+    let tarjetas: Bool
+
+    var body: some View {
+        let p = RespuestaBloques.pintado(markdown, tarjetas: tarjetas)
+        return RespuestaTexto(md: p.md, tarjetas: tarjetas)
+            .accessibilityLabel(p.hablado)
     }
 }
 
@@ -142,7 +163,7 @@ private struct BloqueTabla: View {
         GridRow {
             ForEach(Array(zip(celdas, alineacion).enumerated()), id: \.offset) { _, c in
                 AnchoMaximo(260) {
-                    RespuestaTexto(md: RespuestaMarkdown.texto(c.0, tarjetas: tarjetas))
+                    RespuestaTexto(md: RespuestaMarkdown.texto(c.0, tarjetas: tarjetas), tarjetas: tarjetas)
                         .font(Tipo.texto(14, peso: peso)).foregroundStyle(Color.hueso).lineSpacing(3)
                         .multilineTextAlignment(c.1 == .inicio ? .leading : c.1 == .centro ? .center : .trailing)
                         .textSelection(.enabled)
@@ -218,6 +239,8 @@ struct BotonCopiar: View {
 /// and `repo#n` in the link's place. Still one `Text`, so it wraps, selects and reads as prose.
 struct RespuestaTexto: View {
     let md: AttributedString
+    /// `md` was built with GitHub badges: the reply is finished.
+    let tarjetas: Bool
     @Environment(Conversacion.self) private var conv
 
     /// The GitHub links of a reply, to ask for their state.
@@ -225,8 +248,16 @@ struct RespuestaTexto: View {
         md.runs[Pieza.self].compactMap { p, _ in if case .github(let g)? = p { g } else { nil } }
     }
 
+    /// What the badges' task is keyed on: nothing while the reply is written (built without
+    /// badges, `md` has no refs and asking would do nothing), so the task is not restarted on
+    /// every token; the text once it is finished.
+    static func peticion(_ md: AttributedString, tarjetas: Bool) -> AttributedString? {
+        tarjetas ? md : nil
+    }
+
     var body: some View {
         let estados = conv.github.estados
+        let peticion = Self.peticion(md, tarjetas: tarjetas)
         return md.runs[Pieza.self].reduce(Text("")) { t, par in
             let (pieza, r) = par
             let trozo = AttributedString(md[r])
@@ -252,7 +283,10 @@ struct RespuestaTexto: View {
             }
         }
         // Badges exist only once the reply is finished: only whole URLs are asked about.
-        .task(id: md) { conv.github.pedir(Self.refs(md), en: conv.vista?.id) }
+        .task(id: peticion) {
+            guard tarjetas else { return }
+            conv.github.pedir(Self.refs(md), en: conv.vista?.id)
+        }
     }
 
     /// Inline code on a veil. A link looks like one: the link colour and an underline (it is under 3:1 against the text
