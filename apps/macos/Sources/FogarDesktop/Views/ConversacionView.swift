@@ -31,7 +31,7 @@ struct ConversacionView: View {
             aparecida = true
             conv.aLaVista = ventanaVisible
             // Back from Estado or Ajustes: the conversation is the same, no change says so.
-            if ventanaVisible { conv.github.refrescar(conv.vista?.id) }
+            if ventanaVisible { conv.github.refrescar(conv.cabecera?.id) }
             cajaEnfocada = true
         }
         .onDisappear {
@@ -43,13 +43,13 @@ struct ConversacionView: View {
         }
         .onChange(of: ventanaVisible) { _, v in
             conv.aLaVista = aparecida && v
-            if v { conv.github.refrescar(conv.vista?.id) } else { conv.github.ocultar() }
+            if v { conv.github.refrescar(conv.cabecera?.id) } else { conv.github.ocultar() }
         }
         // A PR merged meanwhile turns purple when its conversation is opened again, or on coming
         // back from the browser with this window in sight all along.
-        .onChange(of: conv.vista?.id) { _, id in conv.github.refrescar(id) }
+        .onChange(of: conv.cabecera?.id) { _, id in conv.github.refrescar(id) }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            if conv.aLaVista { conv.github.refrescar(conv.vista?.id) }
+            if conv.aLaVista { conv.github.refrescar(conv.cabecera?.id) }
         }
         .onChange(of: conv.borradorNuevo) { cajaEnfocada = true }
         // The new field (`conv.caja`) starts without the cursor the one before had.
@@ -60,7 +60,7 @@ struct ConversacionView: View {
             if g { AccessibilityNotification.Announcement("Grabando").post() }
         }
         // Heard as well as seen: an automatic cut, a lost phrase, a refusal.
-        .onChange(of: conv.vista?.notice) { _, n in
+        .onChange(of: conv.cabecera?.notice) { _, n in
             if let n { AccessibilityNotification.Announcement(Textos.aviso(n)).post() }
         }
         .onChange(of: conv.aviso) { _, a in
@@ -109,7 +109,7 @@ private struct PermisosDeLaConversacion: View {
     @Environment(Bandeja.self) private var bandeja
 
     var body: some View {
-        let lista = bandeja.de(conversacion: conv.vista?.id)
+        let lista = bandeja.de(conversacion: conv.cabecera?.id)
         if !lista.isEmpty {
             ListaPermisos(items: lista, alto: 260)
                 .transition(.opacity)
@@ -365,7 +365,9 @@ private struct Pendientes: View {
     @Environment(\.accessibilityReduceMotion) private var reduce
 
     var body: some View {
-        let lista = Conversacion.pendientes(conv.vista?.entries ?? [])
+        // `Conversacion.pendientes(vista.entries)`, kept by the link apart from the view: a token
+        // does not change it.
+        let lista = conv.resumen.pendientes
         if !lista.isEmpty {
             VStack(alignment: .leading, spacing: 2) {
                 Text(Textos.pendientesCabecera).meta()
@@ -659,7 +661,7 @@ private struct Composicion: View {
         .frame(maxWidth: .infinity)
         .animation(reduce ? nil : .easeOut(duration: Medida.base), value: lineaArriba?.texto)
         .animation(reduce ? nil : .easeOut(duration: Medida.base),
-                   value: Conversacion.pendientes(conv.vista?.entries ?? []).isEmpty)
+                   value: conv.resumen.pendientes.isEmpty)
         // The focus follows the box: to Send when the take opens, back to the field when it ends.
         .onChange(of: enToma) { _, t in
             if t { enviarEnfocado = true } else { cajaEnfocada.wrappedValue = true }
@@ -690,8 +692,8 @@ private struct Composicion: View {
     /// One line at most: the model's own feedback first, then the agent's notice, then the link.
     private var lineaArriba: Linea? {
         if let a = conv.aviso { return Linea(tono: .bad, texto: a) }
-        if conv.vivo, conv.vista?.read_only == true { return Linea(tono: .warn, texto: Textos.soloLectura) }
-        if conv.vivo, let n = conv.vista?.notice { return Linea(tono: .warn, texto: Textos.aviso(n)) }
+        if conv.vivo, conv.cabecera?.read_only == true { return Linea(tono: .warn, texto: Textos.soloLectura) }
+        if conv.vivo, let n = conv.cabecera?.notice { return Linea(tono: .warn, texto: Textos.aviso(n)) }
         if let e = Textos.enlace(conv.link.enlace, listo: listo) { return Linea(tono: .off, texto: e) }
         return nil
     }
@@ -766,7 +768,7 @@ private struct TomaVista: View {
 
     var body: some View {
         let grabando = conv.grabando
-        let parcial = grabando ? conv.vista?.live ?? "" : ""
+        let parcial = grabando ? conv.enDirecto : ""
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 10) {
                 if grabando {
