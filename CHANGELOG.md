@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.27.1](https://github.com/fogarhome/fogar-agent/compare/v1.27.0...v1.27.1) (2026-12-26)
+
+### Bug Fixes
+
+* **macos:** cada chat guarda su borrador y nada se envía a otro ([#144](https://github.com/fogarhome/fogar-agent/issues/144)) ([1ec2df2](https://github.com/fogarhome/fogar-agent/commit/1ec2df2d2dba904fc9c107e842758d531683eba6))
+
 ## [1.27.0](https://github.com/fogarhome/fogar-agent/compare/v1.26.0...v1.27.0) (2026-12-25)
 
 ### Features
