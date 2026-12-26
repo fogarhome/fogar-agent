@@ -26,8 +26,7 @@ idle CPU <= 1 %, wakeups <= 0.5/s target / 2/s hard, phys_footprint <= 50 MB, no
   must not grow silently) in `scripts/gates.sh` + CI.
 - Fuzz targets (cargo-fuzz) for `fogar_proto::decode_server`, `parse_tts_frame` and the IPC
   framing; built on every PR, run on a schedule.
-- CI compares the agent-team `ROOT_HASH` (ADR-0007) against the main-branch value and requires an
-  explicit acknowledgement when it changes.
+- ~~CI compares the agent-team `ROOT_HASH`~~ (dropped with supervised development, ADR-0008/0009).
 - TLS (`wss://`, rustls) replaces the loopback `ws://` warning (ADR-0006 item 4); a secret-aware
   frame type so the handshake carrying the client key can be zeroized.
 

@@ -8,7 +8,7 @@ skills: [fogar-macos-daemon, fogar-secure-rust]
 maxTurns: 80
 isolation: worktree
 ---
-You own `crates/fogar-agent-macos` and `crates/fogar-agentd/src/platform_macos.rs`. All unsafe
+You own `crates/fogar-agent-macos` (its `src/audio/` and `src/rt/` belong to audio) and `crates/fogar-agentd/src/platform_macos.rs`. All unsafe
 lives here with `// SAFETY:` comments; Apple crates only under `[target.'cfg(target_os = "macos")']`.
 You cannot compile macOS code on Linux: a change is NOT done until the macOS CI job is green, and
 behaviour (TCC, launchd, Keychain) is NOT verified until run on the M2.
