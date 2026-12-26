@@ -104,6 +104,10 @@ final class ConversationLink {
     @ObservationIgnored private var pidiendoEntera: UInt64?
     /// Closes the connection if that whole view does not come in time.
     @ObservationIgnored private var plazoEntera: Task<Void, Never>?
+    /// That `subscribe_conversation` is written and its `conversation_subscribed` has not come
+    /// yet; `cola` holds the next send until it does (`esperaCola`).
+    @ObservationIgnored private var esperandoSuscrita: UInt64?
+    @ObservationIgnored private var esperaCola: CheckedContinuation<Void, Never>?
 
     init(socketPath: String = AgentLink.defaultSocketPath, verificacion: VerificacionPar = AgentLink.verificacionPorDefecto) {
         self.socketPath = socketPath
@@ -242,8 +246,11 @@ final class ConversationLink {
         case .conversation(let v):
             incremental.entera(v, exacta: exacta)
             pidiendoEntera = nil
-            plazoEntera?.cancel()
-            plazoEntera = nil
+            // Still due: the re-subscription's own answer, which `cola` waits for.
+            if esperandoSuscrita == nil {
+                plazoEntera?.cancel()
+                plazoEntera = nil
+            }
             mostrar(v)
         case .conversationPatch(let p):
             if let v = incremental.aplicar(p, exacta: exacta) {
@@ -254,8 +261,9 @@ final class ConversationLink {
             }
         case .conversationSubscribed:
             // Answers `pedirEntera`'s re-subscription (nothing else on this connection asks for
-            // it after the handshake): the whole view follows.
+            // it after the handshake): the whole view follows, and the sends behind it may go.
             incremental.suscrita()
+            soltarCola()
         case .conversations(let l):
             lista = l.conversations
             estadoLista = l.state
@@ -304,9 +312,13 @@ final class ConversationLink {
     /// A patch did not apply: asks the agent for the whole view again. `subscribe_conversation`
     /// on the same connection answers `conversation_subscribed` (taken by `recibir`, never as the
     /// answer to a request) and then the whole view. Nothing waits for it as a request, but it goes
-    /// through `cola` so it keeps its place among the sends. One at a time: until a whole view
-    /// comes, the patches still on their way fail without asking again. If none comes in time the
-    /// connection goes, like a request with no answer, and the loop reconnects.
+    /// through `cola` so it keeps its place among the sends, and the next send waits for its
+    /// `conversation_subscribed`: the agent closes a signed connection when a request has more
+    /// bytes queued behind it (`MacIpcConn::attributable`), which would otherwise happen right
+    /// after the handshake (`watch_approvals`) or with a Send or Cancel at the same moment. One at
+    /// a time: until a whole view comes, the patches still on their way fail without asking again.
+    /// If none comes in time the connection goes, like a request with no answer, and the loop
+    /// reconnects.
     private func pedirEntera() {
         guard pidiendoEntera == nil, let c = conexion,
               let cuerpo = try? WireCodec.encode(WireRequest.subscribeConversation)
@@ -319,20 +331,36 @@ final class ConversationLink {
             await anterior?.value
             // A whole view came meanwhile, or the connection dropped: nothing to write.
             guard pidiendoEntera == id, conexion === c else { return }
+            // Set before the write: its answer may be read before this task runs again.
+            esperandoSuscrita = id
             do {
                 try await c.send(cuerpo)
             } catch {
+                esperandoSuscrita = nil
                 c.cancel()
                 return
             }
-            guard pidiendoEntera == id else { return }
             plazoEntera?.cancel()
             plazoEntera = Task { [weak self] in
                 try? await Task.sleep(for: .seconds(10))
-                guard !Task.isCancelled, let self, self.pidiendoEntera == id else { return }
+                guard !Task.isCancelled, let self,
+                      self.pidiendoEntera == id || self.esperandoSuscrita == id
+                else { return }
                 c.cancel()
             }
+            // Holds `cola` until `conversation_subscribed` (or the connection ends: `soltar`).
+            await withCheckedContinuation { (k: CheckedContinuation<Void, Never>) in
+                if esperandoSuscrita == id { esperaCola = k } else { k.resume() }
+            }
         }
+    }
+
+    /// The re-subscription was answered, or the connection ended: the sends behind it may go.
+    private func soltarCola() {
+        esperandoSuscrita = nil
+        let k = esperaCola
+        esperaCola = nil
+        k?.resume()
     }
 
     /// The connection ended: nothing waiting on it will be answered.
@@ -345,6 +373,7 @@ final class ConversationLink {
         pidiendoEntera = nil
         plazoEntera?.cancel()
         plazoEntera = nil
+        soltarCola()
         let fallidos = pendientes
         pendientes.removeAll()
         for (_, t) in plazos { t.cancel() }

@@ -29,7 +29,9 @@ import Testing
         var parches = 0
         for (n, t) in tramas.enumerated() {
             let esperada = try vista(t["view"])
-            switch try WireCodec.decodeResponseTolerante(bytes(try #require(t["frame"]))) {
+            let (respuesta, exacta) = try WireCodec.decodeResponseToleranteExacta(bytes(try #require(t["frame"])))
+            #expect(exacta, "frame \(n) is read exactly")
+            switch respuesta {
             case .conversation(let v):
                 inc.entera(v)
             case .conversationPatch(let p):
@@ -118,6 +120,23 @@ import Testing
         }
         #expect(t1.reply == "hola")
         #expect(t2.source == .push && t2.progress == .working)
+    }
+
+    /// `seq` wraps like Rust's `wrapping_add`: after frame `UInt32.max` comes frame 0.
+    @Test func laNumeracionDaLaVuelta() {
+        var inc = ConversacionIncremental(vista: base(), seq: .max)
+        let uno = WireConversationPatch(seq: 1, head: nil, drop: 0, keep: 1, append: "la", tail: [], count: 1)
+        let malo = inc.aplicar(uno)
+        #expect(malo == nil && inc.vista == base())
+
+        inc = ConversacionIncremental(vista: base(), seq: .max)
+        let cero = WireConversationPatch(seq: 0, head: nil, drop: 0, keep: 1, append: "la", tail: [], count: 1)
+        let v = inc.aplicar(cero)
+        guard case .turn(let t)? = v?.entries.first else {
+            Issue.record("not applied")
+            return
+        }
+        #expect(t.reply == "hola" && inc.seq == 0 && inc.aplicable)
     }
 
     @Test func unaEntradaDesconocidaPideLaVistaEntera() throws {
