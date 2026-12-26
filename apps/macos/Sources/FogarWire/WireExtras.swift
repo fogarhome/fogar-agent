@@ -18,8 +18,10 @@ import Foundation
 /// 18 = whether the open conversation's history came (`WireConversation.state`);
 /// 19 = why a take's text is incomplete (`WireNotice.incomplete`, `WireDictated.incomplete`);
 /// 20 = timers, reminders and their alerts (`watch_alerts`, `alert_shown`, `listen_alert`,
-/// `alert_seen`, `snooze_alert`, `cancel_automation`, `alerts`, `automations`, `alert_done`).
-public let ipcVersion: UInt32 = 20
+/// `alert_seen`, `snooze_alert`, `cancel_automation`, `alerts`, `automations`, `alert_done`);
+/// 21 = the conversation goes whole only when it must and otherwise as `conversation_patch`
+/// (`ConversacionIncremental` rebuilds it).
+public let ipcVersion: UInt32 = 21
 
 public enum WireCodec {
     public static func encode(_ value: some Encodable) throws -> Data {
@@ -67,19 +69,34 @@ extension WireCodec {
     /// (an unknown activity as `awaiting_reply`, an unknown outcome as `error`, an unknown progress
     /// as `working`, an unknown source as `push`, an unknown message state as `delivered`), an
     /// entry of an unknown kind is left out, and an undecodable answer to a request reads as
-    /// `refused`, so the answers' order is kept. A frame of an unknown type still throws.
+    /// `refused`, so the answers' order is kept. A `conversation_patch` (v21) is read the same way.
+    /// A frame of an unknown type still throws.
     public static func decodeResponseTolerante(_ body: Data) throws -> WireResponse {
+        try decodeResponseToleranteExacta(body).respuesta
+    }
+
+    /// Like `decodeResponseTolerante`, and says whether a conversation or a patch was read exactly:
+    /// `exacta` is false when an entry of a kind this app does not know was left out. Its indices
+    /// then no longer match the agent's, so no patch can be applied to (or as) it exactly
+    /// (`ConversacionIncremental` refuses it and the app asks for the whole view again).
+    public static func decodeResponseToleranteExacta(_ body: Data) throws -> (respuesta: WireResponse, exacta: Bool) {
         do {
-            return try decodeResponse(body)
+            let estricta = try decodeResponse(body)
+            return (estricta, true)
         } catch let e as DecodingError {
             struct Tipo: Decodable { let type: String }
             guard let t = try? JSONDecoder().decode(Tipo.self, from: body) else { throw e }
             switch t.type {
             case "conversation":
-                struct Sobre: Decodable { let data: ConversacionTolerante }
-                return .conversation(try JSONDecoder().decode(Sobre.self, from: body).data.wire)
+                struct SobreVista: Decodable { let data: ConversacionTolerante }
+                let c = try JSONDecoder().decode(SobreVista.self, from: body).data
+                return (.conversation(c.wire), c.exacta)
+            case "conversation_patch":
+                struct SobreParche: Decodable { let data: ParcheTolerante }
+                let p = try JSONDecoder().decode(SobreParche.self, from: body).data
+                return (.conversationPatch(p.wire), p.exacto)
             case "capture_refused", "text_refused", "mic_permission":
-                return .refused(WireRefused(reason: "unintelligible answer"))
+                return (.refused(WireRefused(reason: "unintelligible answer")), true)
             default:
                 throw e
             }
@@ -154,6 +171,8 @@ struct EntradaTolerante: Decodable {
 
 struct ConversacionTolerante: Decodable {
     let wire: WireConversation
+    /// No entry was left out.
+    let exacta: Bool
 
     enum K: String, CodingKey {
         case id, activity, live, draft, entries, mic, transcriber, notice, read_only
@@ -165,6 +184,9 @@ struct ConversacionTolerante: Decodable {
         let actividad = try c.decode(String.self, forKey: .activity)
         let mic = try c.decode(String.self, forKey: .mic)
         let transcriptor = try c.decode(String.self, forKey: .transcriber)
+        let entradas = try c.decode([EntradaTolerante].self, forKey: .entries)
+        let conocidas = entradas.compactMap(\.wire)
+        exacta = conocidas.count == entradas.count
         wire = WireConversation(
             id: try c.decodeIfPresent(String.self, forKey: .id),
             // An unknown activity is «Fogar is busy» (neutral), never `idle`: an `idle` guess could
@@ -172,7 +194,7 @@ struct ConversacionTolerante: Decodable {
             activity: WireActivity(rawValue: actividad) ?? WireActivity.awaitingReply,
             live: try c.decode(String.self, forKey: .live),
             draft: try c.decodeIfPresent(String.self, forKey: .draft),
-            entries: try c.decode([EntradaTolerante].self, forKey: .entries).compactMap(\.wire),
+            entries: conocidas,
             // v18: absent, or a state this app does not know, reads as before it: what is there.
             state: (try? c.decodeIfPresent(WireListState.self, forKey: .state)) ?? .ready,
             mic: WireMic(rawValue: mic) ?? WireMic.unknown,
@@ -191,5 +213,30 @@ struct ConversacionTolerante: Decodable {
             // v10: absent, or entries this app does not know, reads as nothing learned.
             learned: (try? c.decodeIfPresent(WireLearned.self, forKey: .learned)) ?? nil)
 
+    }
+}
+
+/// A `conversation_patch` (v21) read like the whole view: `head` as a tolerant view, `tail` with
+/// the entries of unknown kinds left out (`exacto` is false then: it cannot be applied exactly).
+struct ParcheTolerante: Decodable {
+    let wire: WireConversationPatch
+    let exacto: Bool
+
+    enum K: String, CodingKey { case seq, head, drop, keep, append, tail, count }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: K.self)
+        let cabeza = try c.decodeIfPresent(ConversacionTolerante.self, forKey: .head)
+        let cola = try c.decode([EntradaTolerante].self, forKey: .tail)
+        let conocidas = cola.compactMap(\.wire)
+        exacto = conocidas.count == cola.count && (cabeza?.exacta ?? true)
+        wire = WireConversationPatch(
+            seq: try c.decode(UInt32.self, forKey: .seq),
+            head: cabeza?.wire,
+            drop: try c.decode(UInt32.self, forKey: .drop),
+            keep: try c.decode(UInt32.self, forKey: .keep),
+            append: try c.decodeIfPresent(String.self, forKey: .append),
+            tail: conocidas,
+            count: try c.decode(UInt32.self, forKey: .count))
     }
 }

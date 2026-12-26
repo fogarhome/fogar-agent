@@ -34,6 +34,9 @@ final class TomaSistema {
     private var acabada = false
     private var tirada = false
     private var pidiendoMicro = false
+    /// The conversation's activity as the frames since the take began tell it; `nil` until one
+    /// says it (a whole view, or a patch with `head`: IPC v21 sends it only when it changed).
+    private var actividad: WireActivity?
     /// The agent's worst case after an end: connect 10 s, write 5, wait 15, close 1.
     private static let plazoTexto = Duration.seconds(35)
 
@@ -139,6 +142,14 @@ final class TomaSistema {
         }
     }
 
+    /// The agent ended it (a silence, a cut).
+    private func transcribiendoSiToca() {
+        guard abierta, !fin, actividad == .transcribing else { return }
+        fin = true
+        esperar(Self.plazoTexto)
+        avisar(.transcribiendo)
+    }
+
     private func recibir(_ r: WireResponse, _ c: FramedConnection) async throws {
         switch r {
         case .captureStarted:
@@ -148,11 +159,14 @@ final class TomaSistema {
             if fin { enviarFin() } else { esperar(.seconds(330)) }
         case .captureLevel(let n) where !fin:
             avisar(.nivel(n.level))
-        case .conversation(let v) where abierta && !fin && v.activity == .transcribing:
-            // The agent ended it (a silence, a cut).
-            fin = true
-            esperar(Self.plazoTexto)
-            avisar(.transcribiendo)
+        case .conversation(let v):
+            actividad = v.activity
+            transcribiendoSiToca()
+        case .conversationPatch(let p):
+            // Only the activity matters here, and it travels in `head`: no need to rebuild the
+            // entries (the frames before the take were thrown away unread, so there is no base).
+            if let h = p.head { actividad = h.activity }
+            transcribiendoSiToca()
         case .dictated(let d):
             acabar(.texto(d.text, parcial: d.partial, incompleto: d.incomplete))
         case .captureRefused(let m) where m.reason == .permissionNotDetermined:

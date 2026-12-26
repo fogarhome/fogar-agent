@@ -26,11 +26,12 @@ enum EnlaceConversacion: Equatable {
 /// wait on a gateway call in the agent.)
 ///
 /// No request ids on the wire: the agent answers a connection's requests in order, and the only
-/// frames it sends unasked here are `conversation`, `conversations`, `conversation_groups` and what
-/// each watch pushes (approvals, alerts, the home's state). So every other frame answers the oldest
-/// request still waiting. A request that gets no answer in time (counted from when its frame was
-/// written) closes the connection (the order could no longer be trusted) and every waiting request
-/// fails; the loop reconnects.
+/// frames it sends unasked here are `conversation` and `conversation_patch`, `conversations`,
+/// `conversation_groups` and what each watch pushes (approvals, alerts, the home's state); and
+/// `conversation_subscribed`, the answer to the re-subscription that asks for a whole view again
+/// (`pedirEntera`). So every other frame answers the oldest request still waiting. A request that
+/// gets no answer in time (counted from when its frame was written) closes the connection (the
+/// order could no longer be trusted) and every waiting request fails; the loop reconnects.
 ///
 /// Before a byte is sent, the server is authenticated (`VerificacionPar`, ADR-0002 mirrored).
 /// The app keeps the view in memory only: never on disk, never in logs.
@@ -95,6 +96,14 @@ final class ConversationLink {
     @ObservationIgnored private var olvidoAlertas = false
     @ObservationIgnored private var olvidoAutomatizaciones = false
     @ObservationIgnored private var aparteEsperan: [CheckedContinuation<Void, Never>] = []
+    /// The view as this connection's frames build it (IPC v21: whole views and patches); reset
+    /// when the connection ends, since the next one starts with a whole view.
+    @ObservationIgnored private var incremental = ConversacionIncremental()
+    /// The `subscribe_conversation` sent to get the whole view again after a patch did not apply
+    /// (`pedirEntera`), until a whole view comes; `nil` while none is on its way.
+    @ObservationIgnored private var pidiendoEntera: UInt64?
+    /// Closes the connection if that whole view does not come in time.
+    @ObservationIgnored private var plazoEntera: Task<Void, Never>?
 
     init(socketPath: String = AgentLink.defaultSocketPath, verificacion: VerificacionPar = AgentLink.verificacionPorDefecto) {
         self.socketPath = socketPath
@@ -132,6 +141,7 @@ final class ConversationLink {
     private func vaciar() {
         olvidoPendiente = false
         vista = nil
+        incremental = ConversacionIncremental()
         lista = []
         estadoLista = .loading
         grupos = nil
@@ -159,7 +169,7 @@ final class ConversationLink {
                 let v = verificacion
                 let c = try await FramedConnection.connect(path: socketPath, verificacion: v)
                 defer { c.cancel() }
-                let primera = try await withDeadline(.seconds(5)) { () -> WireConversation? in
+                let (primera, rota) = try await withDeadline(.seconds(5)) { () -> (ConversacionIncremental, Bool) in
                     try await Self.saludar(c, v)
                     try await c.send(WireCodec.encode(WireRequest.subscribeConversation))
                     // `conversation_subscribed`, then the first view.
@@ -169,22 +179,32 @@ final class ConversationLink {
                     default: throw CommandError.unexpected
                     }
                     // The list on the same connection: `list_subscribed`, then the first list (read
-                    // by the loop below). The latest view pushed meanwhile is kept.
+                    // by the loop below). The latest view pushed meanwhile is kept, built from
+                    // the whole one and the patches after it (v21); `rota`: a patch did not apply.
                     try await c.send(WireCodec.encode(WireRequest.listConversations))
-                    var ultima: WireConversation?
+                    var ultima = ConversacionIncremental()
+                    var rota = false
                     while true {
-                        switch try WireCodec.decodeResponseTolerante(await c.receive()) {
-                        case .listSubscribed: return ultima
-                        case .conversation(let vista): ultima = vista
+                        let (respuesta, exacta) = try WireCodec.decodeResponseToleranteExacta(await c.receive())
+                        switch respuesta {
+                        case .listSubscribed: return (ultima, rota)
+                        case .conversation(let vista):
+                            ultima.entera(vista, exacta: exacta)
+                            rota = false
+                        case .conversationPatch(let parche):
+                            if ultima.aplicar(parche, exacta: exacta) == nil { rota = true }
                         case .refused: throw CommandError.refused
                         default: throw CommandError.unexpected
                         }
                     }
                 }
-                if let primera { recibir(.conversation(primera)) }
+                incremental = primera
+                pidiendoEntera = nil
+                if let actual = primera.vista { mostrar(actual) }
                 conexion = c
                 enlace = .viva
                 estuvoViva = true
+                if rota { pedirEntera() }
                 // The approvals on this same connection (the agent caps connections): asked
                 // after the handshake, whose loop takes no other frame; `approvals_subscribed`
                 // answers it like any request, and the pushes follow.
@@ -199,8 +219,8 @@ final class ConversationLink {
                 backoff = .milliseconds(500)
                 defer { soltar(c) }
                 while !Task.isCancelled {
-                    let respuesta = try WireCodec.decodeResponseTolerante(await c.receive())
-                    recibir(respuesta)
+                    let (respuesta, exacta) = try WireCodec.decodeResponseToleranteExacta(await c.receive())
+                    recibir(respuesta, exacta: exacta)
                 }
             } catch CommandError.refused {
                 enlace = .soloAppFirmada; permanente = true
@@ -215,13 +235,27 @@ final class ConversationLink {
         }
     }
 
-    func recibir(_ r: WireResponse) {
+    /// `exacta`: false when a conversation or patch was read with entries left out
+    /// (`WireCodec.decodeResponseToleranteExacta`).
+    func recibir(_ r: WireResponse, exacta: Bool = true) {
         switch r {
         case .conversation(let v):
-            // Before `vista` moves on: the model compares the new view with the one it replaces.
-            alCambiar(v)
-            vista = v
-            olvidoPendiente = false
+            incremental.entera(v, exacta: exacta)
+            pidiendoEntera = nil
+            plazoEntera?.cancel()
+            plazoEntera = nil
+            mostrar(v)
+        case .conversationPatch(let p):
+            if let v = incremental.aplicar(p, exacta: exacta) {
+                mostrar(v)
+            } else {
+                // Never a wrongly joined text: what is on show stays until the whole view comes.
+                pedirEntera()
+            }
+        case .conversationSubscribed:
+            // Answers `pedirEntera`'s re-subscription (nothing else on this connection asks for
+            // it after the handshake): the whole view follows.
+            incremental.suscrita()
         case .conversations(let l):
             lista = l.conversations
             estadoLista = l.state
@@ -245,7 +279,7 @@ final class ConversationLink {
                 casaError = s.error ?? .unavailable
                 if casaError == .forbidden { casa = nil }
             }
-        case .event, .status, .subscribed, .conversationSubscribed, .listSubscribed:
+        case .event, .status, .subscribed, .listSubscribed:
             break // nothing asked for these on this connection
         case .captureLevel, .dictated:
             break // pushes of a take (v14), never the answer to a request; `TomaSistema` has its own connection
@@ -259,11 +293,58 @@ final class ConversationLink {
         }
     }
 
+    /// A new view, whole or rebuilt from a patch.
+    private func mostrar(_ v: WireConversation) {
+        // Before `vista` moves on: the model compares the new view with the one it replaces.
+        alCambiar(v)
+        vista = v
+        olvidoPendiente = false
+    }
+
+    /// A patch did not apply: asks the agent for the whole view again. `subscribe_conversation`
+    /// on the same connection answers `conversation_subscribed` (taken by `recibir`, never as the
+    /// answer to a request) and then the whole view. Nothing waits for it as a request, but it goes
+    /// through `cola` so it keeps its place among the sends. One at a time: until a whole view
+    /// comes, the patches still on their way fail without asking again. If none comes in time the
+    /// connection goes, like a request with no answer, and the loop reconnects.
+    private func pedirEntera() {
+        guard pidiendoEntera == nil, let c = conexion,
+              let cuerpo = try? WireCodec.encode(WireRequest.subscribeConversation)
+        else { return }
+        siguienteId += 1
+        let id = siguienteId
+        pidiendoEntera = id
+        let anterior = cola
+        cola = Task {
+            await anterior?.value
+            // A whole view came meanwhile, or the connection dropped: nothing to write.
+            guard pidiendoEntera == id, conexion === c else { return }
+            do {
+                try await c.send(cuerpo)
+            } catch {
+                c.cancel()
+                return
+            }
+            guard pidiendoEntera == id else { return }
+            plazoEntera?.cancel()
+            plazoEntera = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(10))
+                guard !Task.isCancelled, let self, self.pidiendoEntera == id else { return }
+                c.cancel()
+            }
+        }
+    }
+
     /// The connection ended: nothing waiting on it will be answered.
     private func soltar(_ c: FramedConnection) {
         c.cancel()
         if conexion === c { conexion = nil }
         permisos = nil
+        // The next connection starts with a whole view.
+        incremental = ConversacionIncremental()
+        pidiendoEntera = nil
+        plazoEntera?.cancel()
+        plazoEntera = nil
         let fallidos = pendientes
         pendientes.removeAll()
         for (_, t) in plazos { t.cancel() }
@@ -394,8 +475,8 @@ final class ConversationLink {
             return try await withDeadline(plazo) {
                 while true {
                     switch try WireCodec.decodeResponseTolerante(await c.receive()) {
-                    case .event, .status, .conversation, .conversations, .conversationGroups, .systemState, .approvals, .alerts, .automations,
-                         .captureLevel, .dictated: continue // never the answer
+                    case .event, .status, .conversation, .conversationPatch, .conversations, .conversationGroups, .systemState, .approvals,
+                         .alerts, .automations, .captureLevel, .dictated: continue // never the answer
                     case let answer: return answer
                     }
                 }
