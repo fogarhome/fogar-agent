@@ -483,8 +483,14 @@ private struct TurnoVista: View {
     let turno: WireTurn
     let escuchar: Bool
     let escucha: WireListenState?
+    /// This turn's reply read into pieces and blocks, kept from one drawing to the next: with steps
+    /// the reply is read once, not twice, and unchanged pieces are not read again (`LecturaTurno`).
+    /// Not observed: nothing redraws because it changed.
+    @State private var lectura = LecturaTurno()
 
     var body: some View {
+        // `Pasos.piezas` with `BloquesMarkdown.leer` on each text piece, the same pieces and blocks.
+        let piezas = lectura.leer(turno.reply, turno.steps)
         VStack(alignment: .leading, spacing: 12) {
             if turno.source == .push {
                 // No ember: the flame dot means «happening now», and a push is a message, not work.
@@ -492,15 +498,15 @@ private struct TurnoVista: View {
             }
             VStack(alignment: .leading, spacing: 10) {
                 // The reply cut where its steps fold in (v13); by position: pieces have no id.
-                ForEach(Array(Pasos.piezas(turno.reply, turno.steps).enumerated()), id: \.offset) { _, pieza in
+                ForEach(Array(piezas.enumerated()), id: \.offset) { _, pieza in
                     switch pieza {
                     case .pasos(let p): PasosTurno(idTurno: Pasos.turno(turno), acabado: turno.outcome != nil, pasos: p)
-                    case .texto(let reply):
+                    case .texto(_, let bloques):
                     // Markdown read, never trusted: plain text when it does not parse, web links only.
                     // GitHub badges once the reply is finished (mid-stream a URL may be cut): they
                     // fade in where the link was.
                     let terminado = turno.outcome != nil
-                    RespuestaBloques(bloques: BloquesMarkdown.leer(reply), tarjetas: terminado)
+                    RespuestaBloques(bloques: bloques, tarjetas: terminado)
                         .foregroundStyle(Color.hueso)
                         // Grows with the window up to ~105 characters a line: past that, the eye
                         // loses the next line (WCAG 1.4.8 AAA asks for 80; Sito prefers less margin).
