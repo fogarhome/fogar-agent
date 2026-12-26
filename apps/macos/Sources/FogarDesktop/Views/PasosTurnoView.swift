@@ -3,25 +3,71 @@ import SwiftUI
 
 /// A group of a turn's steps, folded where they happened in the reply: name, state, duration and
 /// detail on one quiet line each; unfolded, the input and output the agent keeps (asked then).
+///
+/// It carries only what its rows draw from, never the whole turn: the turn's reply grows on every
+/// token, and with it the rows' inputs would change; with these, a row whose step did not change
+/// keeps equal inputs and SwiftUI skips its body.
 struct PasosTurno: View {
-    let turno: WireTurn
+    /// The turn as `step_io` names it (`Pasos.turno`).
+    let idTurno: String
+    /// The turn has its outcome: a step still running never ended.
+    let acabado: Bool
     let pasos: [WireStep]
 
+    init(idTurno: String, acabado: Bool, pasos: [WireStep]) {
+        self.idTurno = idTurno
+        self.acabado = acabado
+        self.pasos = pasos
+    }
+
+    /// From the turn, as the thread passes it: only its id and whether it finished are kept.
+    init(turno: WireTurn, pasos: [WireStep]) {
+        self.init(idTurno: Pasos.turno(turno), acabado: turno.outcome != nil, pasos: pasos)
+    }
+
     var body: some View {
-        let id = Pasos.turno(turno)
         VStack(alignment: .leading, spacing: 2) {
             ForEach(pasos, id: \.step) { p in
                 // Named by turn and step: the thread's rows are by position, and a row's folded
                 // state and texts must never pass to another turn's step.
-                FilaPaso(turno: turno, paso: p).id("\(id)#\(p.step)")
+                FilaPaso(entradas: EntradasPaso(idTurno: idTurno, acabado: acabado, paso: p)).id("\(idTurno)#\(p.step)")
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
+/// What one step row draws from: its turn's id and whether that turn finished, and its own step.
+/// Equal while only the turn's reply grows, so the row is skipped then.
+struct EntradasPaso: Equatable {
+    let idTurno: String
+    let acabado: Bool
+    let paso: WireStep
+
+    init(idTurno: String, acabado: Bool, paso: WireStep) {
+        self.idTurno = idTurno
+        self.acabado = acabado
+        self.paso = paso
+    }
+
+    init(turno: WireTurn, paso: WireStep) {
+        self.init(idTurno: Pasos.turno(turno), acabado: turno.outcome != nil, paso: paso)
+    }
+
+    /// A turn that `Conversacion.entradaSalida` names exactly as it named the original: it reads
+    /// only `Pasos.turno(_:)`, the live run's id or else the history id, which is `idTurno`.
+    /// Nothing else of it is read.
+    var turnoParaPedir: WireTurn {
+        WireTurn(turn_id: idTurno, source: .mine, by_name: nil, by_self: true, reply: "", progress: nil, tool: nil,
+                 outcome: nil, error_code: nil, history_id: nil, steps: [])
+    }
+}
+
 private struct FilaPaso: View {
-    let turno: WireTurn
+    // `EntradasPaso`'s fields, stored flat: SwiftUI compares a view's stored values to skip its
+    // body, and these are all plain FogarWire or standard values.
+    let idTurno: String
+    let acabado: Bool
     let paso: WireStep
     @Environment(Conversacion.self) private var conv
     @Environment(\.accessibilityReduceMotion) private var reduce
@@ -30,8 +76,16 @@ private struct FilaPaso: View {
     /// `nil` while asking.
     @State private var textos: TextosPaso?
 
+    init(entradas: EntradasPaso) {
+        idTurno = entradas.idTurno
+        acabado = entradas.acabado
+        paso = entradas.paso
+    }
+
+    private var entradas: EntradasPaso { EntradasPaso(idTurno: idTurno, acabado: acabado, paso: paso) }
+
     var body: some View {
-        let estado = Pasos.estado(paso, turnoAcabado: turno.outcome != nil)
+        let estado = Pasos.estado(paso, turnoAcabado: acabado)
         let duracion = paso.ms.map(Pasos.duracion)
         let etiqueta = ["Paso", Pasos.nombre(paso), estado, duracion, paso.detail].compactMap { $0 }.joined(separator: ", ")
         VStack(alignment: .leading, spacing: 6) {
@@ -65,7 +119,7 @@ private struct FilaPaso: View {
                     .transition(.opacity)
                     // Asked again when the step moves on (a running step gets its output).
                     .task(id: "\(paso.state.rawValue)#\(paso.ms ?? 0)#\(paso.io)") {
-                        textos = await conv.entradaSalida(turno, paso: paso.step)
+                        textos = await conv.entradaSalida(entradas.turnoParaPedir, paso: paso.step)
                     }
             }
         }
@@ -101,7 +155,7 @@ private struct FilaPaso: View {
         case .done: EstadoIcono(tono: .ok, tam: 11)
         case .failed: EstadoIcono(tono: .bad, tam: 11)
         case .running:
-            if turno.outcome != nil { EstadoIcono(tono: .off, tam: 11) } else { Brasa(tam: 6).frame(width: 11) }
+            if acabado { EstadoIcono(tono: .off, tam: 11) } else { Brasa(tam: 6).frame(width: 11) }
         }
     }
 }
