@@ -320,6 +320,7 @@ dependencies = [
  "fogar-host",
  "fogar-ports",
  "fogar-proto",
+ "serde_json",
 ]
 
 [[package]]
