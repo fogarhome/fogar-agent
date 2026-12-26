@@ -262,7 +262,7 @@ extension Textos {
     static let pendientesCabecera = "En cola: van cuando Fogar termine"
 
     /// «Enviar ya» on a pending message, and another conversation opened meanwhile.
-    static let reenvioEnLaCaja = "Tu mensaje pendiente ha vuelto a la caja. Mira que no siga en la otra conversación antes de enviarlo."
+    static let reenvioEnLaCaja = "Tu mensaje pendiente ha vuelto a la caja de su conversación. Mira que no siga allí antes de enviarlo."
 
     /// «Enviar ya» on a pending message, and then a cancel, a dropped connection or the
     /// conversation read again: whether it went is not known.

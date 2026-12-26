@@ -87,11 +87,16 @@ final class Conversacion {
     let link: ConversationLink
     /// The state of the pull requests the replies link to (v17).
     let github: EstadosGithub
-    /// The text box.
+    /// The text box: the draft of `chatDeLaCaja` (`nil`: of a new conversation).
     var texto = ""
-    /// Bumped when the account changes: the box is a new field, or ⌘Z would bring back the text of
-    /// the person before.
+    @ObservationIgnored private var chatDeLaCaja: String?
+    /// What was left unsent in the others, by conversation. Memory only.
+    @ObservationIgnored private var borradores: [String?: String] = [:]
+    /// Bumped when the account changes.
     private(set) var cuenta = 0
+    /// Bumped when the box moves on to another draft (or account): it is a new field, or ⌘Z would
+    /// bring back the text of the one before.
+    private(set) var caja = 0
     private(set) var toma: Toma = .ninguna
     /// The take the agent works on is this chat's, not a dictation for another app.
     @ObservationIgnored private var tomaPropia = false
@@ -112,6 +117,10 @@ final class Conversacion {
     /// The conversation asked to open, until the agent shows it or says no: the list keeps it
     /// selected meanwhile (a later request replaces it, so fast arrows never jump back).
     private(set) var abriendo: String?
+    /// «Nueva» asked for, and the one before still on screen.
+    private var abriendoNueva = false
+    /// What is on screen is not the conversation the agent would send to.
+    private var cambiando: Bool { abriendo != nil || abriendoNueva }
     /// The open conversation's older entries this app already showed, oldest first: the pages of
     /// older history loaded and what the agent's bounded view left out since. Memory only.
     private(set) var anteriores: [WireEntry] = []
@@ -204,10 +213,11 @@ final class Conversacion {
         return v.transcriber == .up ? .listo : .sinTranscriptor
     }
 
-    /// Text that may be sent now (trimmed, within the agent's limit, no take open).
+    /// Text that may be sent now (trimmed, within the agent's limit, no take open), to the
+    /// conversation on screen: `send_text` names none.
     var puedeEnviar: Bool {
         let t = texto.trimmingCharacters(in: .whitespacesAndNewlines)
-        return !t.isEmpty && vivo && toma == .ninguna && !enviando
+        return !t.isEmpty && vivo && toma == .ninguna && !enviando && !cambiando
     }
 
     /// «Enviar ya»: text to send while Fogar answers in the open conversation (the answer is cut).
@@ -259,7 +269,9 @@ final class Conversacion {
 
     /// Called before `link.vista` moves on to `v` (so `vista` is still the previous view).
     private func actualizar(_ v: WireConversation) {
+        cambiarCaja(a: v.id)
         if v.id == abriendo { abriendo = nil }
+        if v.id == nil { abriendoNueva = false }
         var releida = false
         if let antes = vista, antes.id == v.id, v.id != nil, !Self.releida(v.entries, anteriores: anteriores),
            let caidas = Self.caidas(antes: antes.entries, ahora: v.entries) {
@@ -301,11 +313,32 @@ final class Conversacion {
         if releida || vista?.state != .ready { reenviosACaja(otra: vista?.id != v.id) } else if !reenvios.isEmpty { resolverReenvios(v) }
     }
 
+    /// The box goes on to conversation `id`: what it held stays with the one before.
+    private func cambiarCaja(a id: String?) {
+        guard id != chatDeLaCaja else { return }
+        let suyo = borradores.removeValue(forKey: id)
+        // Nobody opened another: the new conversation was just created, and what is typed goes on.
+        let creada = chatDeLaCaja == nil && !cambiando
+        let anterior = chatDeLaCaja
+        chatDeLaCaja = id
+        if creada {
+            if let suyo { aCaja(suyo, de: id) }
+            return
+        }
+        if !Self.limpio(texto).isEmpty { borradores[anterior] = texto }
+        texto = suyo ?? ""
+        caja += 1
+    }
+
+    private static func limpio(_ t: String) -> String { t.trimmingCharacters(in: .whitespacesAndNewlines) }
+
     /// The conversation connection dropped: the agent ended any take with it (`discard`). The
     /// views after it are read again, so an «Enviar ya» on its way goes back to the box.
     private func perdido() {
         toma = .ninguna
         tomaPropia = false
+        abriendo = nil
+        abriendoNueva = false
         reenviosACaja()
     }
 
@@ -313,8 +346,11 @@ final class Conversacion {
     /// a late view still carrying their draft must not copy it again.
     func olvidarCuenta() {
         cuenta += 1
+        caja += 1
         texto = ""
+        borradores = [:]
         abriendo = nil
+        abriendoNueva = false
         reenvios = [:]
         aviso = nil
         github.olvidar()
@@ -458,7 +494,7 @@ final class Conversacion {
         case enviar
         /// It had already started (`withdraw` changes nothing then): nothing to send.
         case nada
-        /// Another conversation is open now: the text goes to the box, never to the wrong one.
+        /// Another conversation is open now: the text goes to its own box, never to this one.
         case caja
     }
 
@@ -520,7 +556,7 @@ final class Conversacion {
                 lanzar { [weak self, cuenta] in await self?.reenviar(r, de: cuenta) }
             case .caja:
                 reenvios[id] = nil
-                aCaja(r.texto)
+                aCaja(r.texto, de: r.conversacion)
                 aviso = Textos.reenvioEnLaCaja
             }
         }
@@ -535,9 +571,8 @@ final class Conversacion {
     /// whether the withdraw took it away or it had already been delivered.
     private func reenviosACaja(otra: Bool = false) {
         guard !reenvios.isEmpty else { return }
-        for r in reenvios.values { aCaja(r.texto) }
+        for r in reenvios.values { aCaja(r.texto, de: r.conversacion) }
         reenvios = [:]
-        // Another conversation opened: the text is in the box and the one it came from is elsewhere.
         aviso = otra ? Textos.reenvioEnLaCaja : Textos.reenvioEnLaCajaSinSaber
     }
 
@@ -546,8 +581,9 @@ final class Conversacion {
     private func reenviar(_ r: Reenvio, de quien: Int) async {
         guard cuenta == quien else { return }
         let t = r.texto
-        guard Self.reenviable(r, vivo: vivo, abierta: vista?.id) else {
-            aCaja(t)
+        let suya = r.conversacion
+        guard !cambiando, Self.reenviable(r, vivo: vivo, abierta: vista?.id) else {
+            aCaja(t, de: suya)
             aviso = Textos.reenvioEnLaCaja
             return
         }
@@ -567,14 +603,21 @@ final class Conversacion {
             aviso = Textos.fallo(error)
         }
         // Withdrawn and not sent: never lost, it waits in the box.
-        aCaja(t)
+        aCaja(t, de: suya)
     }
 
-    /// Puts `t` in the box after what is there (the view focuses the field).
-    private func aCaja(_ t: String) {
-        let actual = texto.trimmingCharacters(in: .whitespacesAndNewlines)
-        texto = actual.isEmpty ? t : actual + "\n" + t
-        borradorNuevo += 1
+    /// Puts `t` in the box of conversation `id` after what is there (on screen, the view focuses
+    /// the field).
+    private func aCaja(_ t: String, de id: String?) {
+        let enPantalla = id == chatDeLaCaja
+        let actual = Self.limpio(enPantalla ? texto : borradores[id] ?? "")
+        let junto = actual.isEmpty ? t : actual + "\n" + t
+        if enPantalla {
+            texto = junto
+            borradorNuevo += 1
+        } else {
+            borradores[id] = junto
+        }
     }
 
     // MARK: Listen (v8)
@@ -705,15 +748,13 @@ final class Conversacion {
 
     /// Show conversation `id` (from the list); its history arrives in the next views.
     func abrir(_ id: String) async {
-        guard vivo, vista?.id != id else {
-            // Back on the open one (or offline): nothing pending to show.
-            abriendo = nil
-            return
-        }
+        // On the open one already, unless another was asked for: the agent would move to it.
+        guard vivo, cambiando || vista?.id != id else { return }
         aviso = nil
         abriendo = id
+        abriendoNueva = false
         let ok = await pedirSimple(.openConversation(WireOpen(id: id)))
-        if !ok, abriendo == id { abriendo = nil }
+        if abriendo == id, !ok || vista?.id == id { abriendo = nil }
     }
 
     /// «Nueva»: nothing open; the next text starts a conversation, with `agente` (one of
@@ -721,12 +762,13 @@ final class Conversacion {
     func nueva(agente: String? = nil) async {
         guard vivo else { return }
         aviso = nil
-        texto = ""
-        await pedirSimple(.newConversation(WireNewConversation(agent: agente)))
+        abriendo = nil
+        abriendoNueva = true
+        let ok = await pedirSimple(.newConversation(WireNewConversation(agent: agente)))
+        if !ok || vista?.id == nil { abriendoNueva = false }
     }
 
     /// A request answered `conversation_opened`; anything else is said in the line.
-    @discardableResult
     private func pedirSimple(_ r: WireRequest) async -> Bool {
         do {
             switch try await link.pedir(r) {
@@ -747,7 +789,8 @@ final class Conversacion {
     /// otherwise it waits its turn.
     func enviar(ya: Bool = false) async {
         guard ya ? puedeEnviarYa : puedeEnviar else { return }
-        let t = texto.trimmingCharacters(in: .whitespacesAndNewlines)
+        let t = Self.limpio(texto)
+        let suya = chatDeLaCaja
         guard t.utf8.count <= Self.textoMaxBytes else { aviso = Textos.rechazoTexto(.tooLong); return }
         envios += 1
         aviso = nil
@@ -755,8 +798,13 @@ final class Conversacion {
         do {
             switch try await link.pedir(.sendText(WireSendText(text: t, interrupt: ya))) {
             case .textAccepted:
-                // Only now: a refused text stays in the box to try again.
-                if texto.trimmingCharacters(in: .whitespacesAndNewlines) == t { texto = "" }
+                // Only now: a refused text stays in the box to try again. Another chat may have
+                // opened meanwhile (then it waits among the drafts), or the new one been created.
+                if suya != chatDeLaCaja, borradores[suya].map(Self.limpio) == t {
+                    borradores[suya] = nil
+                } else if suya == chatDeLaCaja || suya == nil, Self.limpio(texto) == t {
+                    texto = ""
+                }
             case .textRefused(let r): aviso = Textos.rechazoTexto(r.reason)
             case .refused(let r): aviso = Textos.rechazo(r.reason)
             default: aviso = Textos.fallo(CommandError.unexpected)

@@ -1623,3 +1623,150 @@ nonisolated func agenteConversacion(_ registro: Registro, inicial: WireConversat
         #expect(Set(todos.map(Textos.grupo)).count == todos.count)
     }
 }
+
+/// `send_text` names no conversation: what is written in one never goes to another.
+@Suite(.serialized) struct UnBorradorPorChat {
+    @Test func cadaChatGuardaElSuyo() async throws {
+        let registro = Registro()
+        let agent = try FakeAgent(agenteConversacion(registro))
+        let (link, conv) = try await conectar(agent)
+        defer { link.stop() }
+        #expect(await esperar { conv.vista?.id == "c1" })
+        conv.texto = "para uno"
+        await conv.abrir("c2")
+        #expect(await esperar { conv.vista?.id == "c2" })
+        #expect(conv.texto.isEmpty)
+        conv.texto = "para dos"
+        await conv.nueva()
+        #expect(await esperar { conv.vista?.id == nil })
+        #expect(conv.texto.isEmpty)
+        conv.texto = "para la nueva"
+        await conv.abrir("c1")
+        #expect(await esperar { conv.vista?.id == "c1" })
+        #expect(conv.texto == "para uno")
+        await conv.abrir("c2")
+        #expect(await esperar { conv.vista?.id == "c2" })
+        #expect(conv.texto == "para dos")
+        await conv.nueva()
+        #expect(await esperar { conv.vista?.id == nil })
+        #expect(conv.texto == "para la nueva")
+        #expect(!registro.pedidos.contains { if case .sendText = $0 { true } else { false } })
+    }
+
+    /// Until the other one shows, the box on screen is still the first one's.
+    @Test(arguments: ["c2", nil])
+    func noSeEnviaMientrasSeAbreOtro(destino: String?) async throws {
+        let registro = Registro()
+        let agent = try FakeAgent(pausa: { r in
+            switch r {
+            case .openConversation, .newConversation: .milliseconds(400)
+            default: nil
+            }
+        }, agenteConversacion(registro))
+        let (link, conv) = try await conectar(agent)
+        defer { link.stop() }
+        #expect(await esperar { conv.vista?.id == "c1" })
+        conv.texto = "para uno"
+        let cambio = Task { if let destino { await conv.abrir(destino) } else { await conv.nueva() } }
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(conv.vista?.id == "c1" && !conv.puedeEnviar)
+        await conv.enviar()
+        await cambio.value
+        #expect(await esperar { conv.vista?.id == destino })
+        #expect(!registro.pedidos.contains { if case .sendText = $0 { true } else { false } })
+        #expect(conv.texto.isEmpty)
+        conv.texto = "hola"
+        #expect(conv.puedeEnviar)
+    }
+
+    /// Going back to the one on screen before the other shows: the agent is told, or it would end
+    /// on the other one.
+    @Test func volverAntesDeQueSeAbra() async throws {
+        let registro = Registro()
+        let agent = try FakeAgent(pausa: { r in if case .openConversation = r { .milliseconds(200) } else { nil } },
+                                  agenteConversacion(registro))
+        let (link, conv) = try await conectar(agent)
+        defer { link.stop() }
+        #expect(await esperar { conv.vista?.id == "c1" })
+        conv.texto = "para uno"
+        let ida = Task { await conv.abrir("c2") }
+        try await Task.sleep(for: .milliseconds(50))
+        await conv.abrir("c1")
+        await ida.value
+        #expect(registro.pedidos.last == .openConversation(WireOpen(id: "c1")))
+        #expect(await esperar { conv.vista?.id == "c1" && conv.puedeEnviar })
+        #expect(conv.texto == "para uno")
+    }
+
+    /// The first message creates the conversation: what is typed meanwhile goes on in it.
+    @Test func loEscritoSigueEnLaRecienCreada() async throws {
+        let agent = try FakeAgent(agenteConversacion(Registro(), inicial: vista(id: nil)))
+        let (link, conv) = try await conectar(agent)
+        defer { link.stop() }
+        conv.texto = "y otra cosa"
+        link.alCambiar(vista(id: nil))
+        link.alCambiar(vista(id: "c9"))
+        #expect(conv.texto == "y otra cosa")
+    }
+
+    /// Sent, and another chat opened before the answer: it is not left behind to be sent twice,
+    /// and the other one's draft stays.
+    @Test func loEnviadoNoQuedaComoBorrador() async throws {
+        let agent = try FakeAgent(pausa: { r in if case .sendText = r { .milliseconds(300) } else { nil } },
+                                  agenteConversacion(Registro()))
+        let (link, conv) = try await conectar(agent)
+        defer { link.stop() }
+        #expect(await esperar { conv.vista?.id == "c1" })
+        conv.texto = "hola"
+        let envio = Task { await conv.enviar() }
+        #expect(await esperar { conv.enviando })
+        link.alCambiar(vista(id: "c2"))
+        conv.texto = "hola"
+        await envio.value
+        #expect(conv.texto == "hola")
+        link.alCambiar(vista(id: "c1"))
+        #expect(conv.texto.isEmpty)
+    }
+
+    /// An «Enviar ya» caught by a change of chat goes back to its own box.
+    @Test func elReenvioVuelveASuChat() async throws {
+        let mio = mensaje("luego", .pending)
+        let base = agenteConversacion(Registro(), inicial: vista([turno("t1")], entradas: [.message(mio)]))
+        let agent = try FakeAgent { req in if case .withdraw = req { [.withdrawn] } else { base(req) } }
+        let (link, conv) = try await conectar(agent)
+        defer { link.stop() }
+        #expect(await esperar { conv.puedeEnviarYa(pendiente: mio) })
+        await conv.enviarYa(pendiente: mio)
+        link.alCambiar(vista(id: "c2"))
+        #expect(conv.reenvios.isEmpty && conv.texto.isEmpty && conv.aviso == Textos.reenvioEnLaCaja)
+        link.alCambiar(vista(id: "c1"))
+        #expect(conv.texto == "luego")
+    }
+
+    @Test func losBorradoresNoSobrevivenALaCuenta() async throws {
+        let agent = try FakeAgent(agenteConversacion(Registro()))
+        let (link, conv) = try await conectar(agent)
+        defer { link.stop() }
+        #expect(await esperar { conv.vista?.id == "c1" })
+        conv.texto = "para uno"
+        link.alCambiar(vista(id: "c2"))
+        conv.olvidarCuenta()
+        link.alCambiar(vista(id: "c1"))
+        #expect(conv.texto.isEmpty)
+    }
+
+    /// The connection drops with another one opening: the box is not left without sending.
+    @Test func unaCaidaNoDejaLaCajaBloqueada() async throws {
+        let agent = try FakeAgent(cerrarTras: { if case .openConversation = $0 { true } else { false } }) { r in
+            if case .openConversation = r { return [.conversationOpened] }
+            return agenteConversacion(Registro())(r)
+        }
+        let (link, conv) = try await conectar(agent)
+        defer { link.stop() }
+        #expect(await esperar { conv.vista?.id == "c1" })
+        await conv.abrir("c2")
+        #expect(await esperar { conv.vivo && agent.accepted >= 2 })
+        conv.texto = "hola"
+        #expect(conv.puedeEnviar)
+    }
+}
