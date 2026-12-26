@@ -66,9 +66,7 @@ struct ConversacionView: View {
         .onChange(of: conv.aviso) { _, a in
             if let a { AccessibilityNotification.Announcement(a).post() }
         }
-        .onChange(of: ultimaRespuesta) { _, r in
-            if let r, !r.isEmpty { AccessibilityNotification.Announcement("Fogar: \(RespuestaMarkdown.plano(r))").post() }
-        }
+        // The finished reply is announced by `Hilo`, which reads the whole view anyway.
     }
 
     /// The open conversation and the box.
@@ -83,7 +81,8 @@ struct ConversacionView: View {
                 .animation(.easeInOut(duration: 1.2), value: conv.grabando && conv.enToma)
                 .ignoresSafeArea()
             VStack(spacing: 0) {
-                Hilo(vista: conv.vista)
+                // It reads the view itself: this body does not follow every token.
+                Hilo()
                 Composicion(listo: listo, cajaEnfocada: $cajaEnfocada)
                     .padding(.horizontal, 32)
                     .padding(.bottom, 24)
@@ -91,13 +90,6 @@ struct ConversacionView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-
-    /// The last finished reply (VoiceOver reads it once, when it is complete).
-    private var ultimaRespuesta: String? {
-        // While it loads, what is on screen is from before: not news.
-        guard conv.vista?.state == .ready, case .turn(let t)? = conv.vista?.entries.last, t.outcome == .done, !t.turn_id.isEmpty else { return nil }
-        return t.reply
     }
 }
 
@@ -123,8 +115,11 @@ private struct PermisosDeLaConversacion: View {
 /// only while the person is at the bottom: scrolled up to read, it stays put. Tokens scroll
 /// without animation. Above the agent's view, the older entries this app kept (`anteriores`);
 /// scrolled up to the top, the page before loads by itself while there are more.
+///
+/// The only view of the conversation section that reads the whole view (`conv.vista`, replaced on
+/// every streamed token), and it reads it itself: the section around it, the box and its parts
+/// read the snapshots that a token does not change (`cabecera`, `resumen`, `enDirecto`).
 struct Hilo: View {
-    let vista: WireConversation?
     @Environment(Conversacion.self) private var conv
     @Environment(\.accessibilityReduceMotion) private var reduce
     /// The bottom marker is on screen (a lazy stack reports it appearing and disappearing).
@@ -144,7 +139,15 @@ struct Hilo: View {
         return antes.id == ahora.id || (antes.id == nil && ahora.cargada)
     }
 
+    /// The last finished reply (VoiceOver reads it once, when it is complete).
+    static func ultimaRespuesta(_ vista: WireConversation?) -> String? {
+        // While it loads, what is on screen is from before: not news.
+        guard vista?.state == .ready, case .turn(let t)? = vista?.entries.last, t.outcome == .done, !t.turn_id.isEmpty else { return nil }
+        return t.reply
+    }
+
     var body: some View {
+        let vista = conv.vista
         let entradas = vista?.entries ?? []
         let anteriores = conv.anteriores
         // Pending messages wait over the box (`Pendientes`), not here; each row keeps its index in
@@ -154,6 +157,7 @@ struct Hilo: View {
         let estado = vista?.state ?? .ready
         let pantalla = Pantalla(id: vista?.id, cargada: estado == .ready)
         let anima = Self.anima(de: antes, a: pantalla)
+        let ultima = Self.ultimaRespuesta(vista)
         ScrollViewReader { proxy in
             ScrollView {
                 // Rhythm: a reply sits 14 under its question; the next question opens 36 below.
@@ -225,6 +229,9 @@ struct Hilo: View {
             // New text in the last turn: follow it only from the bottom, without animating per token.
             .onChange(of: firma(visibles.map(\.element))) {
                 if alFinal { proxy.scrollTo("fin", anchor: .bottom) }
+            }
+            .onChange(of: ultima) { _, r in
+                if let r, !r.isEmpty { AccessibilityNotification.Announcement("Fogar: \(RespuestaMarkdown.plano(r))").post() }
             }
         }
     }
