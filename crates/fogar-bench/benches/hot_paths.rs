@@ -47,7 +47,10 @@ fn main() {
     let (mut chat, mut tokens) = streaming_chat(2_200);
     let mut shown = fogar_ports::ipc::ConversationView::default();
     chat.render(&mut shown);
-    assert!(shown.entries.len() >= 30, "the history and the running turn are shown");
+    assert!(
+        shown.entries.len() >= 30,
+        "the history and the running turn are shown"
+    );
     bench("token+render(open conversation ~45 KiB)", 2_000, || {
         let (ev, bytes) = tokens.next().unwrap();
         chat.on_event_sized(None, ev, bytes);
