@@ -1831,7 +1831,9 @@ pub trait IpcConn: Send + 'static {
     /// Sends one response. Not a select branch; the core wraps it in a deadline. May be called
     /// without a preceding request (pushed `Event`s after `Subscribe`), and between a `recv`
     /// that was cancelled mid-frame and the next one: the partial request is kept and completed
-    /// by the next `recv` (contract clause `recv_is_cancel_safe_around_pushes`).
+    /// by the next `recv` (contract clause `recv_is_cancel_safe_around_pushes`). After an `Err`,
+    /// or a send dropped before it finished (the deadline), the connection must not be used
+    /// again: the peer may have missed a frame, and v21 conversation patches assume none is lost.
     fn send(&mut self, resp: IpcResponse) -> impl Future<Output = Result<(), IpcError>> + Send;
 }
 

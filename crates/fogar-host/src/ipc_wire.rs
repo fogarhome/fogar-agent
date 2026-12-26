@@ -2729,8 +2729,9 @@ enum PatchRef<'a> {
 /// conversation goes whole only when it must (the first one, after `conversation_subscribed`,
 /// another `id` or `state`, nothing left in common, a patch too large for a frame) and otherwise
 /// as a [`WireConversationPatch`] against what THIS connection was last sent (cut included), so a
-/// slow reader that skipped versions of the watch still gets an exact patch. Keeps one copy of the
-/// last view sent (at most one frame of it). The frames must reach the peer in order and none may
+/// slow reader that skipped versions of the watch still gets an exact patch: the reader always
+/// holds what `decode_response(encode_response(v))` would give, cut included. Keeps one copy of
+/// the last view sent (at most one frame of it). The frames must reach the peer in order and none may
 /// be lost: a failed or late write closes the connection (the core does), and a new one starts
 /// with a whole view.
 #[derive(Debug, Default)]
@@ -2738,6 +2739,8 @@ pub struct ResponseEncoder {
     sent: Option<WireConversation>,
     /// `sent` was cut to fit a frame: the next view is cut the same way before it is compared.
     cut: bool,
+    /// Upper bound of the length of `sent` as a whole frame (exact after a whole view).
+    sent_len: usize,
     seq: u32,
 }
 
@@ -2761,15 +2764,30 @@ impl ResponseEncoder {
         if self.cut {
             whole = Some(encode_conversation_cut(&mut new)?);
         }
-        if let Some(old) = self.sent.take()
-            && let Some(p) = conversation_patch(&old, &new, self.seq.wrapping_add(1))
-        {
-            let body = serde_json::to_vec(&PatchRef::ConversationPatch(&p))
-                .map_err(|_| IpcError::Malformed)?;
-            if body.len() <= MAX_FRAME_BYTES {
-                self.seq = p.seq;
+        if let Some(old) = self.sent.take() {
+            let mut patch = self.patch(&old, &new)?;
+            // `sent_len + patch` bounds the length of the whole view from above. Only when the
+            // bound passes a frame, measure it: if it no longer fits, the reader must get it cut,
+            // exactly as a whole view would show it.
+            if whole.is_none()
+                && patch
+                    .as_ref()
+                    .is_some_and(|(body, _)| self.sent_len + body.len() > MAX_FRAME_BYTES)
+            {
+                let w = encode_conversation_cut(&mut new)?;
+                if w.1 {
+                    patch = self.patch(&old, &new)?;
+                }
+                whole = Some(w);
+            }
+            if let Some((body, seq)) = patch {
+                self.seq = seq;
                 // Out of the extreme as soon as a view fits again.
-                self.cut = whole.is_some_and(|(_, cut)| cut);
+                self.cut = whole.as_ref().is_some_and(|(_, cut)| *cut);
+                self.sent_len = match &whole {
+                    Some((w, _)) => w.len(),
+                    None => self.sent_len + body.len(),
+                };
                 self.sent = Some(new);
                 return Ok(body);
             }
@@ -2780,8 +2798,23 @@ impl ResponseEncoder {
         };
         self.seq = 0;
         self.cut = cut;
+        self.sent_len = body.len();
         self.sent = Some(new);
         Ok(body)
+    }
+
+    /// The patch from `old` to `new` and its seq, if there is one and it fits a frame.
+    fn patch(
+        &self,
+        old: &WireConversation,
+        new: &WireConversation,
+    ) -> Result<Option<(Vec<u8>, u32)>, IpcError> {
+        let Some(p) = conversation_patch(old, new, self.seq.wrapping_add(1)) else {
+            return Ok(None);
+        };
+        let body = serde_json::to_vec(&PatchRef::ConversationPatch(&p))
+            .map_err(|_| IpcError::Malformed)?;
+        Ok((body.len() <= MAX_FRAME_BYTES).then_some((body, p.seq)))
     }
 }
 
@@ -5904,20 +5937,17 @@ mod patch_tests {
                 Some(sent),
                 "the rebuild is what was sent"
             );
+            // What a whole view would show at this moment, cut included (as v20 sent it).
+            let expected = encode_response(IpcResponse::Conversation(v.clone())).unwrap();
+            let WireResponse::Conversation(w) = serde_json::from_slice(&expected).unwrap() else {
+                panic!("not a conversation")
+            };
+            assert_eq!(*sent, w, "the rebuild is the whole view");
             if is_patch {
                 self.patches += 1;
-                // Exactly the core's view; cut like a whole one only while views do not fit.
-                let mut w = conversation_to_wire(v.clone());
-                if *sent != w {
-                    assert!(encode_conversation_cut(&mut w).unwrap().1);
-                    assert_eq!(*sent, w, "a patch loses nothing");
-                }
             } else {
                 self.wholes += 1;
-                assert_eq!(
-                    body,
-                    encode_response(IpcResponse::Conversation(v.clone())).unwrap()
-                );
+                assert_eq!(body, expected);
             }
         }
     }
@@ -5950,6 +5980,54 @@ mod patch_tests {
             );
             assert!(slow.patches > 0, "seed {seed}");
         }
+    }
+
+    /// F1: a view that grows past a frame through patches reaches the reader cut, exactly as a
+    /// whole view would show it, at every step on the way in and on the way out.
+    #[test]
+    fn a_view_crossing_the_frame_limit_is_cut_like_a_whole_one() {
+        let mut v = ConversationView::default();
+        v.id = Some("c-1".into());
+        v.state = ListState::Ready;
+        let mut n = 0;
+        let mut reader = Reader::new();
+        // Up to just under a frame, uncut.
+        while encode_response(IpcResponse::Conversation(v.clone()))
+            .unwrap()
+            .len()
+            < MAX_FRAME_BYTES - 3_000
+        {
+            new_turn(&mut v, n);
+            if let Some(t) = running(&mut v) {
+                t.progress = None;
+                t.reply = "Código con \"comillas\" y\nlíneas. ".repeat(40);
+                t.outcome = Some(TurnOutcome::Done);
+            }
+            n += 1;
+        }
+        new_turn(&mut v, n);
+        reader.push(&v);
+        let mut crossed = false;
+        for i in 0..600 {
+            if let Some(t) = running(&mut v) {
+                t.progress = None;
+                t.reply.push_str(TOKENS[i % TOKENS.len()]);
+            }
+            reader.push(&v);
+            crossed |= reader.enc.cut;
+        }
+        assert!(crossed, "the stream went past a frame");
+        assert!(reader.patches > 500, "{} patches", reader.patches);
+        // Back under a frame: the oldest go, and the reader leaves the cut view.
+        while reader.enc.cut {
+            v.entries.remove(0);
+            reader.push(&v);
+        }
+        if let Some(t) = running(&mut v) {
+            t.reply.push_str("fin");
+        }
+        reader.push(&v);
+        assert!(!reader.enc.cut);
     }
 
     fn long_open_conversation() -> ConversationView {
@@ -6153,14 +6231,21 @@ mod patch_tests {
             (1, "count"),
             (1, "keep_past_end"),
             (1, "append_on_message"),
+            (1, "overflow"),
+            (1, "keep_zero"),
+            (1, "head_with_entries"),
         ] {
             let mut p = good.clone();
             match change {
                 "count" => p.count += 1,
                 "keep_past_end" => p.keep += 1,
                 "append_on_message" => p.keep -= 1,
+                "overflow" => p.drop = u32::MAX,
+                "keep_zero" => p.keep = 0,
+                "head_with_entries" => p.head = Some(view.clone()),
                 _ => {}
             }
+            assert!(apply_conversation_patch(&mut view.clone(), seq, p.clone()).is_err());
             refused.push(serde_json::json!({
                 "case": change,
                 "view": serde_json::to_value(&view).unwrap(),
