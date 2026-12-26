@@ -106,6 +106,8 @@ fn stale_socket_is_replaced_but_live_one_is_not() {
 /// v21 through the real socket: two connections (one reads every view, one is sent only some and
 /// reads them late, as a watch skips versions), a re-subscription mid-stream, and a raw reader
 /// that sees the patches on the wire. Every rebuilt view equals what a whole view would show.
+/// Writes and reads in one task: keep the views small (far under a frame) or a full socket
+/// buffer would hang it instead of failing.
 #[test]
 fn conversation_patches_rebuild_the_view_over_the_socket() {
     use fogar_host::ipc_wire::{decode_response, encode_response};
