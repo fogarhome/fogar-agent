@@ -270,7 +270,8 @@ struct TrabajoRepintado {
                 }
             },
             // ConversacionView.swift:22, :54, :56, :59, :63, :66, :69 with :97-101, :76-79 and :86
-            // (`Hilo(vista: conv.vista)`): the conversation section's own body.
+            // (`Hilo(vista: conv.vista)`, before H5 batch D): the conversation section's own body.
+            // Baseline mirror of the pre-batch-D reads; RepintadoHiloTests counts the new ones.
             LectorRepintado("conversacion-view") {
                 _ = conv.cuenta
                 _ = conv.borradorNuevo

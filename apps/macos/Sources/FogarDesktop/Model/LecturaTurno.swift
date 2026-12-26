@@ -38,7 +38,8 @@ final class LecturaTurno {
     private var piezas: [PiezaLeida] = []
 
     func leer(_ reply: String, _ pasos: [WireStep]) -> [PiezaLeida] {
-        if reply == self.reply, pasos == self.pasos { return piezas }
+        // Bytes, not `==`: String equality is canonical, and the steps' `at` are UTF-16 offsets.
+        if let r = self.reply, reply.utf8.elementsEqual(r.utf8), pasos == self.pasos { return piezas }
         let nuevas = Self.piezas(reply, pasos, antes: piezas)
         self.reply = reply
         self.pasos = pasos
@@ -96,7 +97,7 @@ final class LecturaTurno {
     /// piece's when its text is the same, else read now.
     private static func bloques(_ t: String, antes: [PiezaLeida], todo: [Bloque]?) -> [Bloque] {
         if let todo { return todo }
-        for case .texto(let s, let b) in antes where s == t { return b }
+        for case .texto(let s, let b) in antes where s.utf8.elementsEqual(t.utf8) { return b }
         MedidasLectura.anotar(t)
         return BloquesMarkdown.leer(t)
     }
