@@ -23,6 +23,33 @@ import Testing
         }
     }
 
+    /// Where a text block sits in the view, and the Markdown it gets.
+    struct Lugar: Equatable {
+        let camino: String
+        let markdown: String
+    }
+
+    /// Each text block of `bloques` by where it sits in the view (`RespuestaBloques`' `ForEach` by
+    /// offset, the list's `ForEach`, a quote's own `RespuestaBloques`), in `prosas`' order.
+    static func caminos(_ bloques: [Bloque], en prefijo: String = "") -> [Lugar] {
+        var salida: [Lugar] = []
+        for (n, b) in bloques.enumerated() {
+            switch b {
+            case .parrafo(let t):
+                salida.append(Lugar(camino: "\(prefijo)\(n)p", markdown: t))
+            case .titulo(_, let t):
+                salida.append(Lugar(camino: "\(prefijo)\(n)t", markdown: t))
+            case .lista(let items):
+                for (i, e) in items.enumerated() { salida.append(Lugar(camino: "\(prefijo)\(n)l\(i)", markdown: e.texto)) }
+            case .cita(let dentro):
+                salida += Self.caminos(dentro, en: "\(prefijo)\(n)c/")
+            case .codigo, .tabla, .regla:
+                break
+            }
+        }
+        return salida
+    }
+
     /// What `prosa` did before batch A: the text built for the view, and built again for its label.
     static func viejo(_ t: String, tarjetas: Bool) -> (md: AttributedString, hablado: String) {
         let md = RespuestaMarkdown.texto(t, tarjetas: tarjetas)
@@ -116,6 +143,14 @@ import Testing
         #expect(comparados > 1000)
     }
 
+    /// `caminos` lists the same texts as `prosas`, in the same order.
+    @Test func losCaminosSonLasProsas() {
+        for t in Self.corpus + Self.prefijos(Self.muestra) {
+            let bloques = BloquesMarkdown.leer(t)
+            #expect(Self.caminos(bloques).map(\.markdown) == Self.prosas(bloques))
+        }
+    }
+
     /// The badges really are in the corpus, and VoiceOver says them as before («PR …»).
     @Test func lasInsigniasSeDicen() {
         let t = "Ve https://github.com/fogarhome/fogar-gateway/pull/527"
@@ -161,11 +196,24 @@ import Testing
         var bloques = 0
         var nuevas = 0
         var viejas = 0
+        // Modelled, not measured: `ProsaBloque` builds only when its `String` or `tarjetas` differ
+        // from the last render at the same place, so a block that did not change is skipped.
+        var cambiados = 0
+        var antes: [String: String] = [:]
+        var tarjetasAntes = false
         for (n, token) in tokens.enumerated() {
             hastaAhora += token
             // The last render is the finished reply, with its badges.
             let tarjetas = n == tokens.count - 1
-            for p in Self.prosas(BloquesMarkdown.leer(hastaAhora)) {
+            let bloquesAhora = BloquesMarkdown.leer(hastaAhora)
+            var ahora: [String: String] = [:]
+            for c in Self.caminos(bloquesAhora) {
+                ahora[c.camino] = c.markdown
+                if antes[c.camino] != c.markdown || tarjetas != tarjetasAntes { cambiados += 1 }
+            }
+            antes = ahora
+            tarjetasAntes = tarjetas
+            for p in Self.prosas(bloquesAhora) {
                 bloques += 1
                 let a = RespuestaMarkdown.construcciones
                 _ = RespuestaBloques.pintado(p, tarjetas: tarjetas)
@@ -177,9 +225,11 @@ import Testing
             }
         }
         print("REPINTADO work=prose-builds before=\(viejas) after=\(nuevas) blocks=\(bloques) tokens=\(tokens.count)")
+        print("REPINTADO work=prose-builds-changed-only modelled=\(cambiados) blocks=\(bloques) tokens=\(tokens.count)")
         #expect(hastaAhora == respuesta)
         #expect(nuevas == bloques)
         #expect(viejas == 2 * bloques)
+        #expect(cambiados < bloques, "unchanged blocks are skipped")
     }
     #endif
 }

@@ -69,11 +69,9 @@ struct RespuestaBloques: View {
     }
 
     private func prosa(_ t: String, _ fuente: Font = Tipo.texto(16)) -> some View {
-        let p = Self.pintado(t, tarjetas: tarjetas)
-        return RespuestaTexto(md: p.md)
+        ProsaBloque(markdown: t, tarjetas: tarjetas)
             .font(fuente).lineSpacing(6)
             .textSelection(.enabled)
-            .accessibilityLabel(p.hablado)
     }
 
     /// A text block as it is drawn and as VoiceOver reads it, from one build: the label is said
@@ -86,6 +84,21 @@ struct RespuestaBloques: View {
     /// The marks' width at each level: 14 pt fit «•» and «9.»; each digit more needs its own 9.
     private static func anchos(_ items: [Bloque.Elemento]) -> [CGFloat] {
         items.reduce(into: [14, 14, 14, 14]) { $0[$1.nivel] = max($0[$1.nivel], 14 + 9 * CGFloat($1.marca.count - 2)) }
+    }
+}
+
+/// A text block, built from its Markdown here and not in `RespuestaBloques.body`: while a reply
+/// grows, SwiftUI compares this view's `String` and skips the blocks that did not change, instead
+/// of comparing a freshly built `AttributedString` with the last one. The label goes on the same
+/// `Text` as before; the font, spacing and selection reach it through the environment.
+private struct ProsaBloque: View {
+    let markdown: String
+    let tarjetas: Bool
+
+    var body: some View {
+        let p = RespuestaBloques.pintado(markdown, tarjetas: tarjetas)
+        return RespuestaTexto(md: p.md)
+            .accessibilityLabel(p.hablado)
     }
 }
 
