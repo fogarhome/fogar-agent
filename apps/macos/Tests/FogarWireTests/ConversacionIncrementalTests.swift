@@ -48,7 +48,7 @@ import Testing
 
     @Test func losParchesQueNoEncajanNoTocanLaVista() throws {
         let casos = try #require(try vectores()["refused"] as? [[String: Any]])
-        #expect(casos.count == 4)
+        #expect(casos.count == 7)
         for caso in casos {
             let nombre = caso["case"] as? String ?? "?"
             let base = try #require(try vista(caso["view"]))
