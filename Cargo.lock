@@ -301,6 +301,7 @@ dependencies = [
  "fogar-proto",
  "fogar-testkit",
  "rustix",
+ "serde_json",
  "tokio",
  "zeroize",
 ]

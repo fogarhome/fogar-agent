@@ -102,3 +102,122 @@ fn stale_socket_is_replaced_but_live_one_is_not() {
         assert!(occupied.join("agent.sock").exists());
     });
 }
+
+/// v21 through the real socket: two connections (one reads every view, one is sent only some and
+/// reads them late, as a watch skips versions), a re-subscription mid-stream, and a raw reader
+/// that sees the patches on the wire. Every rebuilt view equals what a whole view would show.
+/// Writes and reads in one task: keep the views small (far under a frame) or a full socket
+/// buffer would hang it instead of failing.
+#[test]
+fn conversation_patches_rebuild_the_view_over_the_socket() {
+    use fogar_host::ipc_wire::{decode_response, encode_response};
+    use fogar_ports::ipc::{
+        ConversationView, IpcConn, IpcResponse, IpcServer, ListState, MessageView, TurnOutcome,
+        TurnView, ViewEntry,
+    };
+    use tokio::io::AsyncReadExt;
+
+    fn whole(v: &ConversationView) -> IpcResponse {
+        decode_response(&encode_response(IpcResponse::Conversation(v.clone())).unwrap()).unwrap()
+    }
+
+    fn step(v: &mut ConversationView, i: usize) {
+        let open = matches!(v.entries.last(), Some(ViewEntry::Turn(t)) if t.outcome.is_none());
+        if !open || i.is_multiple_of(40) {
+            if let Some(ViewEntry::Turn(t)) = v.entries.last_mut() {
+                t.outcome = Some(TurnOutcome::Done);
+            }
+            let mut m = MessageView::default();
+            m.text = format!("pregunta {i} 🙂");
+            m.mine = true;
+            v.entries.push(ViewEntry::Message(m));
+            let mut t = TurnView::default();
+            t.turn_id = format!("t-{i}");
+            t.by_self = true;
+            v.entries.push(ViewEntry::Turn(t));
+        }
+        if let Some(ViewEntry::Turn(t)) = v.entries.last_mut() {
+            t.reply
+                .push_str(["Vale, ", "ñ", "👨‍👩‍👧", "e\u{301} ", "\"q\"\n"][i % 5]);
+        }
+        while v.entries.len() > 2 * fogar_ports::ipc::CONVERSATION_MAX_TURNS {
+            v.entries.remove(0);
+        }
+    }
+
+    fogar_testkit::run_async(async {
+        let server = UdsIpcServer::bind(&scratch_dir("patch")).unwrap();
+        let path = server.path().to_path_buf();
+        let mut fast = UdsIpcClient::connect(&path).await.unwrap();
+        let (_, mut fast_conn) = server.accept().await.unwrap();
+        let mut slow = UdsIpcClient::connect(&path).await.unwrap();
+        let (_, mut slow_conn) = server.accept().await.unwrap();
+        let mut raw = tokio::net::UnixStream::connect(&path).await.unwrap();
+        let (_, mut raw_conn) = server.accept().await.unwrap();
+
+        for conn in [&mut fast_conn, &mut slow_conn, &mut raw_conn] {
+            conn.send(IpcResponse::ConversationSubscribed)
+                .await
+                .unwrap();
+        }
+        for c in [&mut fast, &mut slow] {
+            assert!(matches!(
+                c.next().await,
+                Some(IpcResponse::ConversationSubscribed)
+            ));
+        }
+        let mut v = ConversationView::default();
+        v.id = Some("c-1".into());
+        v.state = ListState::Ready;
+        let (mut patches, mut frames, mut pending) = (0, 0, Vec::new());
+        let mut len = [0u8; 4];
+        let mut body = Vec::new();
+        for i in 0..600 {
+            step(&mut v, i);
+            if i == 300 {
+                // Re-subscription mid-stream: the next view goes whole.
+                fast_conn
+                    .send(IpcResponse::ConversationSubscribed)
+                    .await
+                    .unwrap();
+                assert!(matches!(
+                    fast.next().await,
+                    Some(IpcResponse::ConversationSubscribed)
+                ));
+            }
+            fast_conn
+                .send(IpcResponse::Conversation(v.clone()))
+                .await
+                .unwrap();
+            assert_eq!(fast.next().await, Some(whole(&v)), "fast reader, view {i}");
+
+            raw_conn
+                .send(IpcResponse::Conversation(v.clone()))
+                .await
+                .unwrap();
+            raw.read_exact(&mut len).await.unwrap();
+            body.resize(u32::from_be_bytes(len) as usize, 0);
+            raw.read_exact(&mut body).await.unwrap();
+            frames += 1;
+            patches += usize::from(body.starts_with(br#"{"type":"conversation_patch""#));
+
+            if i.is_multiple_of(3) {
+                slow_conn
+                    .send(IpcResponse::Conversation(v.clone()))
+                    .await
+                    .unwrap();
+                pending.push(whole(&v));
+            }
+            if pending.len() == 4 {
+                // Reads late: four frames queued in the socket.
+                for (k, w) in pending.drain(..).enumerate() {
+                    assert_eq!(slow.next().await, Some(w), "slow reader, view {i}.{k}");
+                }
+            }
+        }
+        assert!(
+            patches * 10 > frames * 9,
+            "{patches} patches of {frames} frames"
+        );
+    });
+}

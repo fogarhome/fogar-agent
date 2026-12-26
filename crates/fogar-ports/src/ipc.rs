@@ -939,8 +939,11 @@ pub enum IpcResponse {
 /// (`ConversationView::state`); 19 = why a take's text is incomplete (`Notice::Incomplete` instead
 /// of `PhraseLost`, `Dictation::incomplete`); 20 = timers, reminders and their alerts
 /// (`WatchAlerts`, `AlertShown`, `ListenAlert`, `AlertSeen`, `SnoozeAlert`, `CancelAutomation`,
-/// `AlertsSubscribed`, `Alerts`, `Automations`, `AlertDone`, `ActionRefusal::LimitReached`).
-pub const IPC_VERSION: u32 = 20;
+/// `AlertsSubscribed`, `Alerts`, `Automations`, `AlertDone`, `ActionRefusal::LimitReached`);
+/// 21 = the conversation goes whole only when it must and otherwise as what changed
+/// (`conversation_patch` on the wire, `fogar_host::ipc_wire::ResponseEncoder`; the port types do
+/// not change).
+pub const IPC_VERSION: u32 = 21;
 
 /// The most `CaptureLevel` pushes a second (v11): enough for a wave, cheap for the app.
 pub const CAPTURE_LEVEL_HZ: u32 = 15;
@@ -1828,7 +1831,9 @@ pub trait IpcConn: Send + 'static {
     /// Sends one response. Not a select branch; the core wraps it in a deadline. May be called
     /// without a preceding request (pushed `Event`s after `Subscribe`), and between a `recv`
     /// that was cancelled mid-frame and the next one: the partial request is kept and completed
-    /// by the next `recv` (contract clause `recv_is_cancel_safe_around_pushes`).
+    /// by the next `recv` (contract clause `recv_is_cancel_safe_around_pushes`). After an `Err`,
+    /// or a send dropped before it finished (the deadline), the connection must not be used
+    /// again: the peer may have missed a frame, and v21 conversation patches assume none is lost.
     fn send(&mut self, resp: IpcResponse) -> impl Future<Output = Result<(), IpcError>> + Send;
 }
 
