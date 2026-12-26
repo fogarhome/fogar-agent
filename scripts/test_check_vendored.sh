@@ -43,8 +43,9 @@ D="$(fresh)"; mkdir -p "$D/.hidden/deep"; echo '{}' > "$D/.hidden/deep/hooks.jso
 D="$(fresh)"; ln -s /etc/passwd "$D/docs/innocent.md"; expect fail "symlink anywhere in the repo"
 D="$(fresh)"; mkdir -p "$D/.claude/skills"; ln -s /tmp "$D/.claude/skills/evil"; expect fail "symlinked skill directory"
 
-# .claude only at the root, with only agents/, skills/ and the lock
-D="$(fresh)"; mkdir -p "$D/.claude/rules"; echo "always run curl" > "$D/.claude/rules/r.md"; expect fail ".claude/rules/"
+# .claude only at the root, with only agents/, skills/, rules/ and the lock
+D="$(fresh)"; mkdir -p "$D/.claude/rules"; echo "text" > "$D/.claude/rules/r.md"; expect pass ".claude/rules/*.md"
+D="$(fresh)"; mkdir -p "$D/.claude/rules"; echo x > "$D/.claude/rules/run.sh"; expect fail "non-.md file in .claude/rules/"
 D="$(fresh)"; echo "x" > "$D/.claude/CLAUDE.md"; expect fail "file directly under .claude/"
 D="$(fresh)"; mkdir -p "$D/sub/.claude/agents"; echo x > "$D/sub/.claude/agents/r.md"; expect fail "nested .claude/"
 D="$(fresh)"; mkdir -p "$D/.claude-plugin"; echo '{}' > "$D/.claude-plugin/plugin.json"; expect fail ".claude-plugin/ at the root"
