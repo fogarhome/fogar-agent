@@ -34,8 +34,37 @@ fn main() {
     bench("decode_server(token)", 100_000, || {
         black_box(fogar_proto::decode_server(black_box(token)).unwrap());
     });
+    // One push of a long open conversation (what every token of a streamed reply sends).
+    let view = long_conversation();
+    bench("encode_response(Conversation ~45 KiB)", 2_000, || {
+        let r = fogar_ports::ipc::IpcResponse::Conversation(black_box(view.clone()));
+        black_box(fogar_host::ipc_wire::encode_response(r).unwrap());
+    });
+    bench("clone(ConversationView ~45 KiB)", 2_000, || {
+        black_box(black_box(&view).clone());
+    });
     let mut vad = fogar_core::vad::EnergyVad::new(fogar_core::vad::VadConfig::default());
     bench("EnergyVad::process (20 ms chunk)", 100_000, || {
         black_box(vad.process(black_box(&samples)));
     });
+}
+
+/// 20 exchanges, ~45 KiB of text: near the core's 48 KiB budget for the open conversation.
+fn long_conversation() -> fogar_ports::ipc::ConversationView {
+    use fogar_ports::ipc::{ConversationView, MessageView, TurnView, ViewEntry};
+    let reply = "Una respuesta larga con `código`, \"comillas\" y\nvarias líneas. ".repeat(30);
+    let mut v = ConversationView::default();
+    v.id = Some("c-1".into());
+    for i in 0..20 {
+        let mut m = MessageView::default();
+        m.id = format!("m-{i}");
+        m.text = format!("pregunta {i}");
+        m.mine = true;
+        v.entries.push(ViewEntry::Message(m));
+        let mut t = TurnView::default();
+        t.turn_id = format!("t-{i}");
+        t.reply = reply.clone();
+        v.entries.push(ViewEntry::Turn(t));
+    }
+    v
 }

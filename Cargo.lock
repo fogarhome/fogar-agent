@@ -317,6 +317,8 @@ name = "fogar-bench"
 version = "1.27.0"
 dependencies = [
  "fogar-core",
+ "fogar-host",
+ "fogar-ports",
  "fogar-proto",
 ]
 

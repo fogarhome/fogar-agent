@@ -11,6 +11,10 @@ description = "Benchmark harness PLACEHOLDER: std-only micro-benchmarks of hot p
 fogar-proto = { workspace = true, features = ["std"] }
 fogar-core = { workspace = true }
 
+[dev-dependencies]
+fogar-host = { workspace = true }
+fogar-ports = { workspace = true }
+
 [[bench]]
 name = "hot_paths"
 harness = false
