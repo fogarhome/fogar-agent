@@ -2597,12 +2597,20 @@ fn halve(s: &mut String) {
     s.truncate(cut);
 }
 
+/// Borrowing twin of `WireResponse::Conversation` (same tag attributes, same bytes): one push per
+/// streamed token must not clone a view of up to 64 KiB just to serialize it.
+#[derive(Serialize)]
+#[serde(tag = "type", content = "data", rename_all = "snake_case")]
+enum ConversationRef<'a> {
+    Conversation(&'a WireConversation),
+}
+
 /// Encodes a conversation so the frame ALWAYS fits `MAX_FRAME_BYTES`, whatever the content
 /// (JSON escaping can make text up to 6x larger): drops the oldest entries first, then halves the
 /// longest text field. Lossy only in that extreme; the core keeps its own budget well below.
 fn encode_conversation(mut c: WireConversation) -> Result<Vec<u8>, IpcError> {
     loop {
-        let body = serde_json::to_vec(&WireResponse::Conversation(c.clone()))
+        let body = serde_json::to_vec(&ConversationRef::Conversation(&c))
             .map_err(|_| IpcError::Malformed)?;
         if body.len() <= MAX_FRAME_BYTES {
             return Ok(body);
@@ -4348,6 +4356,49 @@ mod tests {
             panic!()
         };
         assert_eq!(back, small);
+    }
+
+    /// The borrowed encoding is byte for byte the owned `WireResponse::Conversation` one, for
+    /// views that fit and for one that must be cut.
+    #[test]
+    fn conversation_encodes_like_the_owned_response() {
+        let owned = |c: &WireConversation| {
+            serde_json::to_vec(&WireResponse::Conversation(c.clone())).unwrap()
+        };
+        let mut steps = conversation();
+        let mut t = TurnView::default();
+        t.reply = "r\"ñ\u{1}".into();
+        t.steps = (1..=3)
+            .map(|n| {
+                let mut s = StepView::default();
+                s.step = n;
+                s.name = Some(format!("step {n}"));
+                s.detail = Some("d".into());
+                s
+            })
+            .collect();
+        steps.entries.push(ViewEntry::Turn(t));
+        let mut big = conversation();
+        big.live = "\u{1}".repeat(70 * 1024);
+        for view in [ConversationView::default(), conversation(), steps, big] {
+            let w = conversation_to_wire(view);
+            let expected = owned(&w);
+            assert_eq!(
+                serde_json::to_vec(&ConversationRef::Conversation(&w)).unwrap(),
+                expected
+            );
+            let body = encode_conversation(w).unwrap();
+            if expected.len() <= MAX_FRAME_BYTES {
+                assert_eq!(body, expected);
+            } else {
+                // Cut: still exactly what the owned response of the cut view encodes to.
+                let WireResponse::Conversation(cut) = serde_json::from_slice(&body).unwrap() else {
+                    panic!("not a conversation")
+                };
+                assert!(body.len() <= MAX_FRAME_BYTES);
+                assert_eq!(body, owned(&cut));
+            }
+        }
     }
 
     /// A turn with all its steps (`TURN_STEPS_MAX`) at the core's bounds fits one frame as is;
