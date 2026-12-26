@@ -332,7 +332,11 @@ final class Conversacion {
         chatDeLaCaja = id
         creando = false
         if sigue {
-            if cerrada, !Self.limpio(texto).isEmpty { aviso = Textos.conversacionCerrada }
+            if cerrada {
+                for r in reenvios.values { aCaja(r.texto, de: id) }
+                reenvios = [:]
+                if !Self.limpio(texto).isEmpty { aviso = Textos.conversacionCerrada }
+            }
             if let suyo { aCaja(suyo, de: id) }
             return
         }
@@ -818,6 +822,7 @@ final class Conversacion {
         guard ya ? puedeEnviarYa : puedeEnviar else { return }
         let t = Self.limpio(texto)
         let suya = chatDeLaCaja
+        let mia = caja
         guard t.utf8.count <= Self.textoMaxBytes else { aviso = Textos.rechazoTexto(.tooLong); return }
         envios += 1
         aviso = nil
@@ -827,10 +832,10 @@ final class Conversacion {
             switch try await link.pedir(.sendText(WireSendText(text: t, interrupt: ya))) {
             case .textAccepted:
                 // Only now: a refused text stays in the box to try again. Another chat may have
-                // opened meanwhile (then it waits among the drafts), or the new one been created.
+                // opened meanwhile (then it waits among the drafts), or the box gone on with it.
                 if suya != chatDeLaCaja, borradores[suya].map(Self.limpio) == t {
                     borradores[suya] = nil
-                } else if suya == chatDeLaCaja || suya == nil, Self.limpio(texto) == t {
+                } else if suya == chatDeLaCaja || mia == caja, Self.limpio(texto) == t {
                     texto = ""
                 }
             case .textRefused(let r): aviso = Textos.rechazoTexto(r.reason)

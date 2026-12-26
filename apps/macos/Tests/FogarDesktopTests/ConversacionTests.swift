@@ -1701,20 +1701,21 @@ nonisolated func agenteConversacion(_ registro: Registro, inicial: WireConversat
 
     /// The first message creates the conversation: what is typed meanwhile goes on in it.
     @Test func loEscritoSigueEnLaRecienCreada() async throws {
-        let agent = try FakeAgent(agenteConversacion(Registro(), inicial: vista(id: nil)))
+        let agent = try FakeAgent(pausa: { r in if case .sendText = r { .milliseconds(1000) } else { nil } },
+                                  agenteConversacion(Registro(), inicial: vista(id: nil)))
         let (link, conv) = try await conectar(agent)
         defer { link.stop() }
         #expect(await esperar { conv.vista != nil })
         conv.texto = "hola"
         let envio = Task { await conv.enviar() }
-        #expect(await esperar { conv.enviando || conv.vista?.id == "c1" })
+        #expect(await esperar { conv.enviando })
         conv.texto = "y otra cosa"
         await envio.value
         #expect(await esperar { conv.vista?.id == "c1" })
         #expect(conv.texto == "y otra cosa")
     }
 
-    /// The connection drops while another opens: coming back on it, the draft of «Nueva» is not its.
+    /// The agent on another one that nobody created here: the draft of «Nueva» is not its.
     @Test func elDeNuevaNoCaeEnOtro() async throws {
         let agent = try FakeAgent(agenteConversacion(Registro(), inicial: vista(id: nil)))
         let (link, conv) = try await conectar(agent)
@@ -1738,6 +1739,24 @@ nonisolated func agenteConversacion(_ registro: Registro, inicial: WireConversat
         conv.texto = "a medias"
         link.alCambiar(vista(id: nil))
         #expect(conv.texto == "a medias" && conv.aviso == Textos.conversacionCerrada)
+    }
+
+    /// Closed with a text on its way: once taken, it does not stay to be sent twice.
+    @Test func loEnviadoAlCerrarseNoSeQueda() async throws {
+        let base = agenteConversacion(Registro())
+        let agent = try FakeAgent(pausa: { r in if case .sendText = r { .milliseconds(1000) } else { nil } }) { r in
+            if case .sendText = r { [.textAccepted] } else { base(r) }
+        }
+        let (link, conv) = try await conectar(agent)
+        defer { link.stop() }
+        #expect(await esperar { conv.vista?.id == "c1" })
+        conv.texto = "hola"
+        let envio = Task { await conv.enviar() }
+        #expect(await esperar { conv.enviando })
+        link.alCambiar(vista(id: nil))
+        #expect(conv.texto == "hola")
+        await envio.value
+        #expect(conv.texto.isEmpty)
     }
 
     /// The agent moved on before the one asked for could show: the box still sends.
