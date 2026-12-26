@@ -25,6 +25,10 @@ those merges are always deliberate.
   agent: no `hooks/`, `hooks.json`, `settings*.json` or `.mcp.json` anywhere, no symlinks or special
   files, and `.claude*` only at the root with `agents/`, `skills/` and `fogar-skills.lock.json`.
 
+Amended 2026-12-26: `.claude/rules/*.md` is allowed too (it is text, like `CLAUDE.md`; nothing in it runs).
+What each area needs lives there, and the per-role implementer agents are gone: the model that leads
+chooses its subagents. Only the two reviewers stay, because their tools do not let them edit.
+
 ## Consequences
 - What an agent may do is decided in review, not by a checker. Branch protection on `main`
   (pull request required, no force-push or deletion) is what keeps it that way.
