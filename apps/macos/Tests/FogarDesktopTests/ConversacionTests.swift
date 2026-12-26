@@ -286,7 +286,8 @@ nonisolated func agenteConversacion(_ registro: Registro, inicial: WireConversat
         let (link, _) = try await conectar(agent)
         defer { link.stop() }
         #expect(await esperar { link.vista?.entries.count == 1 })
-        #expect(link.lista == [resumen("c1", "La serie")])
+        // The list is its own push and may land after the view: wait for it like the view.
+        #expect(await esperar { link.lista == [resumen("c1", "La serie")] })
         #expect(try await link.pedir(.sendText(WireSendText(text: "hola", interrupt: false))) == .textAccepted)
         #expect(await esperar { link.vista?.activity == .awaitingReply })
         #expect(try await link.pedir(.cancelTurn) == .turnCancelSent)
