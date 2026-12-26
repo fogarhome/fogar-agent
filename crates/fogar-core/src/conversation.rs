@@ -131,9 +131,44 @@ fn truncate(s: &mut String, max: usize) {
     s.truncate(n);
 }
 
-fn set<T: PartialEq>(slot: &mut T, v: T) -> bool {
+pub(crate) fn set<T: PartialEq>(slot: &mut T, v: T) -> bool {
     let changed = *slot != v;
     *slot = v;
+    changed
+}
+
+/// [`set`] from a borrowed value: cloned into the slot's buffers only when it differs.
+pub(crate) fn set_clone<T: PartialEq + Clone>(slot: &mut T, v: &T) -> bool {
+    if slot == v {
+        return false;
+    }
+    slot.clone_from(v);
+    true
+}
+
+fn set_opt_str(slot: &mut Option<String>, v: Option<&str>) -> bool {
+    if slot.as_deref() == v {
+        return false;
+    }
+    *slot = v.map(str::to_owned);
+    true
+}
+
+/// `slot` made `src` item by item: `write` updates one in place (`true` = changed), `new`
+/// builds one. `true` = changed.
+fn write_list<T, S>(
+    slot: &mut Vec<T>,
+    src: &[S],
+    write: impl Fn(&S, &mut T) -> bool,
+    new: impl Fn(&S) -> T,
+) -> bool {
+    let mut changed = slot.len() != src.len();
+    slot.truncate(src.len());
+    for (t, s) in slot.iter_mut().zip(src) {
+        changed |= write(s, t);
+    }
+    let n = slot.len();
+    slot.extend(src[n..].iter().map(new));
     changed
 }
 
@@ -787,6 +822,8 @@ fn unsplit_empty(entries: &mut Vec<Entry>, id: Option<&str>) {
 
 /// Applies one live event of the open conversation. `true` = changed.
 fn apply(entries: &mut Vec<Entry>, ev: &Event) -> bool {
+    // A token that splits nothing moves no step and adds no step text.
+    let mut steps_same = false;
     let changed = match ev {
         Event::Message(m) => {
             let id = bounded(&m.id);
@@ -856,7 +893,7 @@ fn apply(entries: &mut Vec<Entry>, ev: &Event) -> bool {
             true
         }
         Event::Token(tok) => {
-            split_after_delivered(entries, &tok.turn_id);
+            steps_same = !split_after_delivered(entries, &tok.turn_id);
             if open_turn(entries, &tok.turn_id).is_none() {
                 if tok.turn_id.is_empty() {
                     return false;
@@ -917,7 +954,10 @@ fn apply(entries: &mut Vec<Entry>, ev: &Event) -> bool {
     if changed {
         trim(entries);
         // Every path that adds steps (a live turn_start's too) stays within the text budget.
-        shed_step_texts(entries);
+        // The texts were already within it when the steps did not change (trim only drops).
+        if !steps_same {
+            shed_step_texts(entries);
+        }
     }
     changed
 }
@@ -1505,8 +1545,29 @@ impl Chat {
 
     /// The open conversation as the UI draws it (IPC v6): one view entry per store entry, in
     /// order (the store already holds the view's bounds). With nothing open, a create that
-    /// failed shows its text.
+    /// failed shows its text. Compared while it is written: a token rewrites only its turn.
     pub fn render(&self, v: &mut ConversationView) -> bool {
+        let entries: &[Entry] = match &self.open {
+            Some(o) => &o.entries,
+            None => self.unsent.as_slice(),
+        };
+        let older = self.open.as_ref().is_some_and(|o| o.has_older);
+        let state = match &self.open {
+            Some(o) if o.failed => ListState::Failed,
+            Some(o) if !o.is_live() => ListState::Loading,
+            _ => ListState::Ready,
+        };
+        let from = self.open.as_ref().and_then(|o| older_from(&o.entries));
+        set_opt_str(&mut v.id, self.open.as_ref().map(|o| o.id.as_str()))
+            | write_list(&mut v.entries, entries, write_entry, view_entry)
+            | set(&mut v.state, state)
+            | set(&mut v.has_older, older)
+            | set_opt_str(&mut v.older_from, from)
+    }
+
+    /// Tests: [`Chat::render`] as it was, the view built whole and compared after.
+    #[cfg(test)]
+    fn render_rebuilt(&self, v: &mut ConversationView) -> bool {
         let entries: &[Entry] = match &self.open {
             Some(o) => &o.entries,
             None => self.unsent.as_slice(),
@@ -1565,45 +1626,58 @@ impl Chat {
 }
 
 fn view_entry(e: &Entry) -> ViewEntry {
-    match e {
-        Entry::Msg(m) => {
-            let mut v = MessageView::default();
-            v.id = m.id.clone();
-            v.text = m.text.clone();
-            v.mine = m.mine;
-            v.from_name = m.from_name.clone();
-            v.state = match m.status {
+    let mut v = match e {
+        Entry::Msg(_) => ViewEntry::Message(MessageView::default()),
+        Entry::Turn(_) => ViewEntry::Turn(TurnView::default()),
+    };
+    write_entry(e, &mut v);
+    v
+}
+
+/// Writes `e` into `slot`, touching only what differs. `true` = changed.
+fn write_entry(e: &Entry, slot: &mut ViewEntry) -> bool {
+    match (e, slot) {
+        (Entry::Msg(m), ViewEntry::Message(v)) => {
+            let state = match m.status {
                 MsgStatus::Pending => MessageState::Pending,
                 MsgStatus::Delivered => MessageState::Delivered,
                 MsgStatus::Past => MessageState::Past,
                 MsgStatus::Failed => MessageState::Failed,
             };
-            v.error_code = m.error_code.clone();
-            v.history_id = m.hist_id.clone();
-            ViewEntry::Message(v)
+            set_clone(&mut v.id, &m.id)
+                | set_clone(&mut v.text, &m.text)
+                | set(&mut v.mine, m.mine)
+                | set_clone(&mut v.from_name, &m.from_name)
+                | set(&mut v.state, state)
+                | set_clone(&mut v.error_code, &m.error_code)
+                | set_clone(&mut v.history_id, &m.hist_id)
         }
-        Entry::Turn(t) => {
-            let mut v = TurnView::default();
-            v.turn_id = t.turn_id.clone();
-            v.source = if t.push {
+        (Entry::Turn(t), ViewEntry::Turn(v)) => {
+            let source = if t.push {
                 TurnSource::Push
             } else {
                 TurnSource::Mine
             };
-            v.by_name = t.by_name.clone();
-            v.by_self = t.by_self;
-            v.reply = t.reply.clone();
-            v.progress = t.progress;
-            v.tool = t.tool.clone();
-            v.outcome = t.outcome;
-            v.error_code = t.error_code.clone();
-            v.history_id = t.hist_id.clone();
-            v.steps = steps::shown(&t.steps)
-                .0
-                .iter()
-                .map(StepEntry::view)
-                .collect();
-            ViewEntry::Turn(v)
+            set_clone(&mut v.turn_id, &t.turn_id)
+                | set(&mut v.source, source)
+                | set_clone(&mut v.by_name, &t.by_name)
+                | set(&mut v.by_self, t.by_self)
+                | set_clone(&mut v.reply, &t.reply)
+                | set(&mut v.progress, t.progress)
+                | set_clone(&mut v.tool, &t.tool)
+                | set(&mut v.outcome, t.outcome)
+                | set_clone(&mut v.error_code, &t.error_code)
+                | set_clone(&mut v.history_id, &t.hist_id)
+                | write_list(
+                    &mut v.steps,
+                    steps::shown(&t.steps).0,
+                    StepEntry::write_view,
+                    StepEntry::view,
+                )
+        }
+        (e, slot) => {
+            *slot = view_entry(e);
+            true
         }
     }
 }
@@ -2925,6 +2999,131 @@ mod tests {
                 ev(json!({"type":"turn_end","turn_id":t,"conversation":"c-1","message_id":mid})),
             );
             assert_eq!(turns(&c)[0].history_id.as_deref(), want, "{mid}");
+        }
+    }
+
+    /// One step of [`render_matches_the_rebuilt_view`]: `(kind, n)`.
+    fn churn(c: &mut Chat, ids: &mut (u32, u32), conv: &mut &'static str, kind: u8, n: u16) {
+        let cv = *conv;
+        let turn = format!("t-{}", ids.0);
+        let n = usize::from(n);
+        let step_ev = |turn: &str, k: usize, state: &str, big: bool| {
+            let io = big.then(|| "i".repeat(fogar_ports::ipc::STEP_IO_MAX_BYTES));
+            json!({"type":"turn_step","turn_id":turn,"conversation":cv,"step":k,
+                "name":"exec","state":state,"detail":"d".repeat(k * 37 % 200),
+                "input":io,"output":io})
+        };
+        match kind % 14 {
+            0..=3 => {
+                // Tokens, now and then big enough to push the text budget.
+                let len = if n % 7 == 0 { n * 8 } else { n % 64 + 1 };
+                c.on_event(None, token(cv, &turn, &"x".repeat(len)));
+            }
+            4 => {
+                ids.0 += 1;
+                c.on_event(None, start(cv, &format!("t-{}", ids.0)));
+            }
+            5 => {
+                ids.0 += 1;
+                c.on_event(None, push_start(cv, &format!("t-{}", ids.0)));
+            }
+            6 => {
+                // A turn arriving with many heavy steps: the step texts go over their budget.
+                ids.0 += 1;
+                let steps: Vec<_> = (1..=n % 200 + 1)
+                    .map(|k| step_ev("", k, "done", true))
+                    .collect();
+                c.on_event(
+                    None,
+                    ev(json!({"type":"turn_start","turn_id":format!("t-{}", ids.0),
+                        "conversation":cv,"origin":"user","by":null,"steps":steps})),
+                );
+            }
+            7 => {
+                let state = if n % 2 == 0 { "running" } else { "done" };
+                c.on_event(None, ev(step_ev(&turn, n % 8 + 1, state, n % 3 == 0)));
+            }
+            8 => {
+                ids.1 += 1;
+                let state = ["pending", "delivered"][n % 2];
+                let id = format!("r-{}", ids.1);
+                c.on_event(
+                    None,
+                    msg(cv, &id, &"m".repeat(n % 300 + 1), state, n % 3 == 0),
+                );
+            }
+            9 => {
+                // An earlier message delivered (a steer when a turn runs) or withdrawn.
+                let id = format!("r-{}", n as u32 % ids.1.max(1) + 1);
+                let state = ["delivered", "withdrawn"][n % 2];
+                c.on_event(None, msg(cv, &id, "m", state, true));
+            }
+            10 => {
+                let p = ev(
+                    json!({"type":"turn_progress","turn_id":turn,"conversation":cv,
+                    "phase":"tool","tool":"exec"}),
+                );
+                c.on_event(None, p);
+            }
+            11 if n % 2 == 0 => {
+                c.on_event(None, end_ev(cv, &turn));
+            }
+            11 => {
+                let e = ev(json!({"type":"error","code":"TURN_ERROR","message":"x",
+                    "turn_id":turn,"conversation":cv}));
+                c.on_event(None, e);
+            }
+            12 => {
+                c.send_failed(&"f".repeat(n % 100 + 1), "unknown");
+            }
+            _ => {
+                // Another conversation opens; its history comes, fails or is still on its way.
+                *conv = if cv == "c-1" { "c-2" } else { "c-1" };
+                c.open(conv);
+                match n % 3 {
+                    0 => {
+                        let turn = (n % 2 == 0).then_some(("t-x", "a medias"));
+                        c.on_state(conv, state(conv, 0, turn, &[("p-1", "espera")]));
+                        let text = "h".repeat(n % 4000 + 1);
+                        let msgs: Vec<(&str, &str)> = (0..n % 50)
+                            .map(|i| (["user", "assistant"][i % 2], text.as_str()))
+                            .collect();
+                        c.on_history(conv, history(conv, &msgs));
+                    }
+                    1 => {
+                        c.open_failed();
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig::with_cases(64))]
+        /// The view written in place equals the view built whole, with the same `changed`, after
+        /// any sequence of history, tokens, steps, messages, budget trims and switches; and a token
+        /// that skips shedding leaves nothing to shed.
+        #[test]
+        fn render_matches_the_rebuilt_view(
+            ops in proptest::collection::vec((0u8..14, 0u16..u16::MAX), 1..120)
+        ) {
+            let mut c = opened(0, &[("user", "hola"), ("assistant", "qué tal")]);
+            let (mut new, mut old) = (ConversationView::default(), ConversationView::default());
+            let (mut ids, mut conv) = ((0, 0), "c-1");
+            for (kind, n) in ops {
+                churn(&mut c, &mut ids, &mut conv, kind, n);
+                let changed = c.render(&mut new);
+                proptest::prop_assert_eq!(changed, c.render_rebuilt(&mut old));
+                proptest::prop_assert!(new == old);
+                if let Some(o) = &c.open {
+                    let mut shed = o.entries.clone();
+                    shed_step_texts(&mut shed);
+                    proptest::prop_assert!(shed == o.entries);
+                }
+                // Rendering again changes nothing.
+                proptest::prop_assert!(!c.render(&mut new));
+            }
         }
     }
 }
