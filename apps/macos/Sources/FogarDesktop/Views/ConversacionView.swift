@@ -227,7 +227,7 @@ struct Hilo: View {
                 if let a { proxy.scrollTo(a, anchor: .top) }
             }
             // New text in the last turn: follow it only from the bottom, without animating per token.
-            .onChange(of: firma(visibles.map(\.element))) {
+            .onChange(of: firma(visibles.last?.element)) {
                 if alFinal { proxy.scrollTo("fin", anchor: .bottom) }
             }
             .onChange(of: ultima) { _, r in
@@ -255,8 +255,8 @@ struct Hilo: View {
     }
 
     /// Changes whenever the last entry grows (a token, a progress step, its end, a state).
-    private func firma(_ e: [WireEntry]) -> String {
-        switch e.last {
+    private func firma(_ ultima: WireEntry?) -> String {
+        switch ultima {
         case .turn(let u)?: "\(u.turn_id).\(u.reply.utf8.count).\(u.steps.count).\(u.progress?.rawValue ?? "").\(u.outcome?.rawValue ?? "")"
         case .message(let m)?: "\(m.id).\(m.state.rawValue)"
         case nil: ""
