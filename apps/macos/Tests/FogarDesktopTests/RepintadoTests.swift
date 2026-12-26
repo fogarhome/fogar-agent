@@ -252,6 +252,9 @@ struct TrabajoRepintado {
             },
             // ListaConversacionesView.swift:20-27, :44, :69, :81, :95 and :153 (the open row's
             // `primerMensaje`): the whole sidebar body.
+            // Baseline mirror of the reads BEFORE H5 batch C: it keeps reading `conv.vista`, so it
+            // still reports 400 after batch C although the real list now reads the snapshots
+            // (RepintadoCabeceraTests counts the new reads).
             LectorRepintado("sidebar") {
                 let abierta = conv.vista?.id
                 let agentes = conv.agentes
