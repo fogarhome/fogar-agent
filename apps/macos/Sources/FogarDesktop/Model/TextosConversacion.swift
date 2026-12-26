@@ -261,6 +261,10 @@ extension Textos {
     /// Over the pending messages, above the box.
     static let pendientesCabecera = "En cola: van cuando Fogar termine"
 
+    /// The open conversation went away (deleted elsewhere, or the agent started again) with text in
+    /// the box.
+    static let conversacionCerrada = "La conversación se ha cerrado. Lo que escribías sigue en la caja: si lo envías, empezará una nueva."
+
     /// «Enviar ya» on a pending message, and another conversation opened meanwhile.
     static let reenvioEnLaCaja = "Tu mensaje pendiente ha vuelto a la caja de su conversación. Mira que no siga allí antes de enviarlo."
 

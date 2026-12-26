@@ -121,6 +121,12 @@ final class Conversacion {
     private var abriendoNueva = false
     /// What is on screen is not the conversation the agent would send to.
     private var cambiando: Bool { abriendo != nil || abriendoNueva }
+    /// The last of those requests, and whether the agent took it: any view after that is where it
+    /// is, even if it moved on and the one asked for never showed.
+    @ObservationIgnored private var peticion = 0
+    @ObservationIgnored private var confirmada = false
+    /// A text sent with nothing open is creating its conversation, and nobody asked for another.
+    @ObservationIgnored private var creando = false
     /// The open conversation's older entries this app already showed, oldest first: the pages of
     /// older history loaded and what the agent's bounded view left out since. Memory only.
     private(set) var anteriores: [WireEntry] = []
@@ -270,8 +276,9 @@ final class Conversacion {
     /// Called before `link.vista` moves on to `v` (so `vista` is still the previous view).
     private func actualizar(_ v: WireConversation) {
         cambiarCaja(a: v.id)
-        if v.id == abriendo { abriendo = nil }
-        if v.id == nil { abriendoNueva = false }
+        if confirmada || v.id == abriendo { abriendo = nil }
+        if confirmada || v.id == nil { abriendoNueva = false }
+        confirmada = false
         var releida = false
         if let antes = vista, antes.id == v.id, v.id != nil, !Self.releida(v.entries, anteriores: anteriores),
            let caidas = Self.caidas(antes: antes.entries, ahora: v.entries) {
@@ -317,11 +324,15 @@ final class Conversacion {
     private func cambiarCaja(a id: String?) {
         guard id != chatDeLaCaja else { return }
         let suyo = borradores.removeValue(forKey: id)
-        // Nobody opened another: the new conversation was just created, and what is typed goes on.
-        let creada = chatDeLaCaja == nil && !cambiando
         let anterior = chatDeLaCaja
+        // Nobody asked to change, so what is typed goes on: the first view, the conversation just
+        // created, or the one open gone (its draft would have no row to come back from).
+        let cerrada = id == nil && !cambiando
+        let sigue = vista == nil || cerrada || (anterior == nil && creando)
         chatDeLaCaja = id
-        if creada {
+        creando = false
+        if sigue {
+            if cerrada, !Self.limpio(texto).isEmpty { aviso = Textos.conversacionCerrada }
             if let suyo { aCaja(suyo, de: id) }
             return
         }
@@ -351,10 +362,12 @@ final class Conversacion {
         borradores = [:]
         abriendo = nil
         abriendoNueva = false
+        creando = false
         reenvios = [:]
         aviso = nil
         github.olvidar()
         link.olvidarCuenta()
+        if vista == nil { chatDeLaCaja = nil }
         empezarAnteriores()
     }
 
@@ -753,8 +766,7 @@ final class Conversacion {
         aviso = nil
         abriendo = id
         abriendoNueva = false
-        let ok = await pedirSimple(.openConversation(WireOpen(id: id)))
-        if abriendo == id, !ok || vista?.id == id { abriendo = nil }
+        await cambiar(.openConversation(WireOpen(id: id)), a: id)
     }
 
     /// «Nueva»: nothing open; the next text starts a conversation, with `agente` (one of
@@ -764,8 +776,23 @@ final class Conversacion {
         aviso = nil
         abriendo = nil
         abriendoNueva = true
-        let ok = await pedirSimple(.newConversation(WireNewConversation(agent: agente)))
-        if !ok || vista?.id == nil { abriendoNueva = false }
+        await cambiar(.newConversation(WireNewConversation(agent: agente)), a: nil)
+    }
+
+    /// Asks the agent to move to `id`; settled here when it says no or no new view is due.
+    private func cambiar(_ r: WireRequest, a id: String?) async {
+        peticion += 1
+        let esta = peticion
+        confirmada = false
+        creando = false
+        let ok = await pedirSimple(r)
+        guard esta == peticion else { return }
+        if !ok || vista?.id == id {
+            abriendo = nil
+            abriendoNueva = false
+        } else {
+            confirmada = true
+        }
     }
 
     /// A request answered `conversation_opened`; anything else is said in the line.
@@ -794,6 +821,7 @@ final class Conversacion {
         guard t.utf8.count <= Self.textoMaxBytes else { aviso = Textos.rechazoTexto(.tooLong); return }
         envios += 1
         aviso = nil
+        if suya == nil { creando = true }
         defer { envios -= 1 }
         do {
             switch try await link.pedir(.sendText(WireSendText(text: t, interrupt: ya))) {
@@ -936,6 +964,7 @@ final class Conversacion {
     }
 
     private func enviarFin(_ then: WireThen) {
+        if then == .send, chatDeLaCaja == nil { creando = true }
         lanzar { [weak self] in
             guard let self else { return }
             do {
