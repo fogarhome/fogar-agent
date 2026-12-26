@@ -69,10 +69,18 @@ struct RespuestaBloques: View {
     }
 
     private func prosa(_ t: String, _ fuente: Font = Tipo.texto(16)) -> some View {
-        RespuestaTexto(md: RespuestaMarkdown.texto(t, tarjetas: tarjetas))
+        let p = Self.pintado(t, tarjetas: tarjetas)
+        return RespuestaTexto(md: p.md)
             .font(fuente).lineSpacing(6)
             .textSelection(.enabled)
-            .accessibilityLabel(RespuestaMarkdown.hablado(RespuestaMarkdown.texto(t, tarjetas: tarjetas)))
+            .accessibilityLabel(p.hablado)
+    }
+
+    /// A text block as it is drawn and as VoiceOver reads it, from one build: the label is said
+    /// from the same `AttributedString` the view shows.
+    static func pintado(_ t: String, tarjetas: Bool) -> (md: AttributedString, hablado: String) {
+        let md = RespuestaMarkdown.texto(t, tarjetas: tarjetas)
+        return (md, RespuestaMarkdown.hablado(md))
     }
 
     /// The marks' width at each level: 14 pt fit «•» and «9.»; each digit more needs its own 9.
