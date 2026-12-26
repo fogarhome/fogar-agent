@@ -494,7 +494,7 @@ private struct TurnoVista: View {
                 // The reply cut where its steps fold in (v13); by position: pieces have no id.
                 ForEach(Array(Pasos.piezas(turno.reply, turno.steps).enumerated()), id: \.offset) { _, pieza in
                     switch pieza {
-                    case .pasos(let p): PasosTurno(turno: turno, pasos: p)
+                    case .pasos(let p): PasosTurno(idTurno: Pasos.turno(turno), acabado: turno.outcome != nil, pasos: p)
                     case .texto(let reply):
                     // Markdown read, never trusted: plain text when it does not parse, web links only.
                     // GitHub badges once the reply is finished (mid-stream a URL may be cut): they
