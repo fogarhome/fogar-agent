@@ -382,6 +382,42 @@ async fn perf_paths() {
         "us",
     );
 
+    // 4b. The same reply in a new, empty conversation: what a token costs without the history.
+    assert_eq!(
+        app.ask(IpcRequest::NewConversation { agent: None }).await,
+        IpcResponse::ConversationOpened
+    );
+    app.until("nothing open", |a| {
+        a.view.id.is_none() && a.view.entries.is_empty()
+    })
+    .await;
+    let (ns0, _) = thread_cpu(&a.tid);
+    let (p0, b0) = (app.pushes, app.bytes);
+    assert_eq!(
+        app.ask(IpcRequest::SendText {
+            text: UserText("hola".into()),
+            interrupt: false
+        })
+        .await,
+        IpcResponse::TextAccepted
+    );
+    app.until("the whole reply", |a| {
+        reply_len(&a.view).is_some_and(|(n, done)| n >= full && done)
+    })
+    .await;
+    let (ns1, _) = thread_cpu(&a.tid);
+    perf(
+        "new_stream_agent_cpu_per_token",
+        (ns1 - ns0) as f64 / 400.0 / 1e3,
+        "us",
+    );
+    perf("new_stream_pushes", (app.pushes - p0) as f64, "count");
+    perf(
+        "new_stream_wire_bytes",
+        (app.bytes - b0) as f64 / 1024.0,
+        "KiB",
+    );
+
     // 5. Idle, signed in, conversation open and subscribed: 30 s.
     tokio::time::sleep(Duration::from_secs(2)).await;
     let (ns0, vol0) = thread_cpu(&a.tid);
