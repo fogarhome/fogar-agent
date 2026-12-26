@@ -6,7 +6,7 @@
 //! Linux adapter only has the uid check (`peer_code_identity: Unsupported`).
 
 use fogar_host::ipc_wire::{
-    decode_request, decode_response, encode_request, encode_response, frame, take_frame,
+    ResponseDecoder, ResponseEncoder, decode_request, encode_request, frame, take_frame,
 };
 use fogar_ports::{
     Support,
@@ -117,6 +117,8 @@ pub struct UdsConn {
     stream: UnixStream,
     /// Wiped on drop: it holds login frames (the password).
     buf: Zeroizing<Vec<u8>>,
+    /// What this connection was last sent of the conversation (v21 patches).
+    enc: ResponseEncoder,
 }
 
 impl UdsConn {
@@ -127,6 +129,7 @@ impl UdsConn {
             // reallocating. A frame with a very long address, or one queued behind a big frame,
             // can still grow the buffer and free one unwiped partial copy.
             buf: Zeroizing::new(Vec::with_capacity(8 * 1024)),
+            enc: ResponseEncoder::default(),
         }
     }
 }
@@ -166,7 +169,8 @@ impl IpcConn for UdsConn {
     }
 
     async fn send(&mut self, resp: IpcResponse) -> Result<(), IpcError> {
-        write_frame(&mut self.stream, &encode_response(resp)?).await
+        let body = self.enc.encode(resp)?;
+        write_frame(&mut self.stream, &body).await
     }
 }
 
@@ -175,6 +179,8 @@ impl IpcConn for UdsConn {
 pub struct UdsIpcClient {
     stream: UnixStream,
     buf: Vec<u8>,
+    /// Rebuilds the conversation from its v21 patches.
+    dec: ResponseDecoder,
 }
 
 impl UdsIpcClient {
@@ -182,6 +188,7 @@ impl UdsIpcClient {
         Ok(Self {
             stream: UnixStream::connect(path).await?,
             buf: Vec::new(),
+            dec: ResponseDecoder::default(),
         })
     }
 
@@ -194,7 +201,7 @@ impl UdsIpcClient {
     /// Next message without sending (pushed events after `Subscribe`). `None` = closed.
     pub async fn next(&mut self) -> Option<IpcResponse> {
         let resp = read_frame(&mut self.stream, &mut self.buf).await.ok()??;
-        decode_response(&resp).ok()
+        self.dec.decode(&resp).ok()
     }
 
     /// Writes the first (`first = true`) or second half of `r`'s frame (cancel-safety clause).

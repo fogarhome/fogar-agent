@@ -134,9 +134,12 @@ impl Drop for AgentThread {
     }
 }
 
-/// The app: the latest view and list, plus pushes, wire bytes and the wire encode/decode time.
+/// The app: the latest view and list, plus pushes, wire bytes and the wire encode/decode time
+/// (with the per-connection codec the socket adapters use: v21 patches).
 struct App {
     c: FakeIpcClient,
+    enc: fogar_host::ipc_wire::ResponseEncoder,
+    dec: fogar_host::ipc_wire::ResponseDecoder,
     view: ConversationView,
     list_len: usize,
     pushes: usize,
@@ -148,6 +151,8 @@ impl App {
     async fn connect(a: &AgentThread) -> Self {
         let mut app = Self {
             c: a.ipc.client().await,
+            enc: Default::default(),
+            dec: Default::default(),
             view: ConversationView::default(),
             list_len: 0,
             pushes: 0,
@@ -164,8 +169,8 @@ impl App {
 
     fn take(&mut self, r: IpcResponse) -> Option<IpcResponse> {
         let t = Instant::now();
-        let body = fogar_host::ipc_wire::encode_response(r.clone()).unwrap();
-        let _ = fogar_host::ipc_wire::decode_response(&body).unwrap();
+        let body = self.enc.encode(r).unwrap();
+        let r = self.dec.decode(&body).unwrap();
         self.wire_ns += t.elapsed().as_nanos();
         self.bytes += body.len();
         match r {

@@ -939,8 +939,11 @@ pub enum IpcResponse {
 /// (`ConversationView::state`); 19 = why a take's text is incomplete (`Notice::Incomplete` instead
 /// of `PhraseLost`, `Dictation::incomplete`); 20 = timers, reminders and their alerts
 /// (`WatchAlerts`, `AlertShown`, `ListenAlert`, `AlertSeen`, `SnoozeAlert`, `CancelAutomation`,
-/// `AlertsSubscribed`, `Alerts`, `Automations`, `AlertDone`, `ActionRefusal::LimitReached`).
-pub const IPC_VERSION: u32 = 20;
+/// `AlertsSubscribed`, `Alerts`, `Automations`, `AlertDone`, `ActionRefusal::LimitReached`);
+/// 21 = the conversation goes whole only when it must and otherwise as what changed
+/// (`conversation_patch` on the wire, `fogar_host::ipc_wire::ResponseEncoder`; the port types do
+/// not change).
+pub const IPC_VERSION: u32 = 21;
 
 /// The most `CaptureLevel` pushes a second (v11): enough for a wave, cheap for the app.
 pub const CAPTURE_LEVEL_HZ: u32 = 15;

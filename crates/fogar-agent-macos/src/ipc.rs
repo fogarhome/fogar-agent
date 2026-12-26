@@ -36,7 +36,7 @@ use core_foundation::{
     string::{CFString, CFStringRef},
 };
 use fogar_host::ipc_wire::{
-    decode_request, decode_response, encode_request, encode_response, frame, take_frame,
+    ResponseDecoder, ResponseEncoder, decode_request, encode_request, frame, take_frame,
 };
 use fogar_ports::{
     Support,
@@ -490,6 +490,8 @@ pub struct MacIpcConn {
     buf: Zeroizing<Vec<u8>>,
     /// `Some` on a verified (`SameSigner`) connection: who may send privileged requests.
     verified: Option<Attribution>,
+    /// What this connection was last sent of the conversation (v21 patches).
+    enc: ResponseEncoder,
 }
 
 /// What a verified connection's privileged requests are checked against (module docs).
@@ -521,6 +523,7 @@ impl MacIpcConn {
             // can still grow the buffer and free one unwiped partial copy.
             buf: Zeroizing::new(Vec::with_capacity(8 * 1024)),
             verified,
+            enc: ResponseEncoder::default(),
         }
     }
 
@@ -584,7 +587,8 @@ impl IpcConn for MacIpcConn {
     }
 
     async fn send(&mut self, resp: IpcResponse) -> Result<(), IpcError> {
-        write_frame(&mut self.stream, &encode_response(resp)?).await
+        let body = self.enc.encode(resp)?;
+        write_frame(&mut self.stream, &body).await
     }
 }
 
@@ -594,6 +598,8 @@ impl IpcConn for MacIpcConn {
 pub struct MacIpcClient {
     stream: UnixStream,
     buf: Vec<u8>,
+    /// Rebuilds the conversation from its v21 patches.
+    dec: ResponseDecoder,
 }
 
 impl MacIpcClient {
@@ -601,6 +607,7 @@ impl MacIpcClient {
         Ok(Self {
             stream: UnixStream::connect(path).await?,
             buf: Vec::new(),
+            dec: ResponseDecoder::default(),
         })
     }
 
@@ -613,7 +620,7 @@ impl MacIpcClient {
     /// Next message without sending (pushed events after `Subscribe`). `None` = closed.
     pub async fn next(&mut self) -> Option<IpcResponse> {
         let resp = read_frame(&mut self.stream, &mut self.buf).await.ok()??;
-        decode_response(&resp).ok()
+        self.dec.decode(&resp).ok()
     }
 
     /// Writes the first (`first = true`) or second half of `r`'s frame (cancel-safety clause).
