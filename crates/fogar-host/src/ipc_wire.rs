@@ -6149,6 +6149,10 @@ mod patch_tests {
         for (i, (seq, spoil)) in bad.iter().enumerate() {
             let mut p = good.clone();
             spoil(&mut p);
+            if i != 1 {
+                // Each case fails its own check, not the count one.
+                p.count = p.keep.wrapping_add(u32::try_from(p.tail.len()).unwrap());
+            }
             let mut v = view.clone();
             assert!(
                 apply_conversation_patch(&mut v, *seq, p).is_err(),
@@ -6244,6 +6248,10 @@ mod patch_tests {
                 "keep_zero" => p.keep = 0,
                 "head_with_entries" => p.head = Some(view.clone()),
                 _ => {}
+            }
+            if change != "count" {
+                // Each case fails its own check, not the count one.
+                p.count = p.keep + u32::try_from(p.tail.len()).unwrap();
             }
             assert!(apply_conversation_patch(&mut view.clone(), seq, p.clone()).is_err());
             refused.push(serde_json::json!({
