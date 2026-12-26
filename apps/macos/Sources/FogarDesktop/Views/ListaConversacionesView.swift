@@ -22,9 +22,10 @@ struct ListaConversaciones: View {
     private var escribe: Bool { agente.state.status?.read_only != true }
 
     var body: some View {
-        let abierta = conv.vista?.id
+        // The view's header and entry summary, not the view: they do not change per token.
+        let abierta = conv.cabecera?.id
         let agentes = conv.agentes
-        let predeterminado = conv.vista?.default_agent
+        let predeterminado = conv.cabecera?.default_agent
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 6) {
                 // The title never wraps nor gives way: «Nueva» is an icon (named for VoiceOver and
@@ -41,7 +42,7 @@ struct ListaConversaciones: View {
                 .buttonStyle(Pildora(pequena: true))
                 // Already new: nothing open and nothing shown (a failed create still can be cleared).
                 // With agents but no default this device may use, one has to be chosen (the menu).
-                .disabled(!conv.vivo || abierta == nil && (conv.vista?.entries.isEmpty ?? true)
+                .disabled(!conv.vivo || abierta == nil && conv.resumen.vacia
                           || !agentes.isEmpty && predeterminado == nil)
                 .help("Empezar una conversación nueva")
                 if !agentes.isEmpty {
@@ -135,8 +136,8 @@ struct ListaConversaciones: View {
 
     /// The selection is what is open (or being opened); choosing a row asks the agent to open it.
     private var seleccion: Binding<String?> {
-        Binding(get: { conv.abriendo ?? conv.vista?.id }, set: { nueva in
-            guard let id = Self.aAbrir(nueva, abierta: conv.abriendo ?? conv.vista?.id, vivo: conv.vivo) else { return }
+        Binding(get: { conv.abriendo ?? conv.cabecera?.id }, set: { nueva in
+            guard let id = Self.aAbrir(nueva, abierta: conv.abriendo ?? conv.cabecera?.id, vivo: conv.vivo) else { return }
             conv.abrirAhora(id)
         })
     }
