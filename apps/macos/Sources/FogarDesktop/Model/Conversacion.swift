@@ -65,6 +65,15 @@ nonisolated enum Tecla: Equatable, Sendable {
     }
 }
 
+/// Counts of the history-id work in `Conversacion.releida`, read by the tests (per streamed token:
+/// one lookup, no set built). Main actor, like everything in this target.
+enum MedidasConversacion {
+    /// Sets of history ids built: by `releida(_:anteriores:)` and by `guardarAnteriores`.
+    static var conjuntosHistoria = 0
+    /// `releida(_:ya:)` calls: one per view of the same conversation.
+    static var consultasHistoria = 0
+}
+
 /// Where the older history goes on: the `before` of the next page (`nil`: no history id to ask
 /// from) and whether there is more.
 struct CursorAntiguos: Equatable {
@@ -136,8 +145,6 @@ final class Conversacion {
     /// The history ids of `anteriores`, rebuilt whenever it is written (`guardarAnteriores`,
     /// `empezarAnteriores`, its only writers): `releida` asks on every view, a token included.
     @ObservationIgnored private var idsAnteriores: Set<String> = []
-    /// How many times `idsAnteriores` was built (the tests check it is not per token).
-    @ObservationIgnored private(set) var conjuntosAnteriores = 0
     /// A page is on its way.
     private(set) var cargandoAntiguos = false
     /// After a page lands: the row (`Hilo`'s id) that was on top, to keep it in sight.
@@ -269,8 +276,8 @@ final class Conversacion {
     /// Changes whenever another page may be asked for (the history scrolled to the top asks again).
     var claveAntiguos: String { "\(cabecera?.id ?? "")|\(desde?.antes ?? "")|\(anteriores.count)|\(hayMasAntiguos)" }
 
-    /// Where the next page starts now.
-    private var desde: CursorAntiguos? { cursor ?? cabecera.map { CursorAntiguos($0) } }
+    /// Where the next page starts now (internal so the tests can compare it).
+    var desde: CursorAntiguos? { cursor ?? cabecera.map { CursorAntiguos($0) } }
 
     /// The open conversation's first message, when the app has its start (nothing older to
     /// load): a name for one the gateway has not titled (`Textos.tituloConversacion`).
@@ -427,12 +434,14 @@ final class Conversacion {
 
     /// The view holds history the app already kept: the agent read it again (a resync).
     static func releida(_ entradas: [WireEntry], anteriores: [WireEntry]) -> Bool {
-        releida(entradas, ya: Set(anteriores.compactMap(historia)))
+        MedidasConversacion.conjuntosHistoria += 1
+        return releida(entradas, ya: Set(anteriores.compactMap(historia)))
     }
 
     /// The same, with the history ids of what was kept already gathered (`idsAnteriores`).
     static func releida(_ entradas: [WireEntry], ya: Set<String>) -> Bool {
-        entradas.contains { historia($0).map(ya.contains) ?? false }
+        MedidasConversacion.consultasHistoria += 1
+        return entradas.contains { historia($0).map(ya.contains) ?? false }
     }
 
     /// Keeps at most `anterioresMax`, the oldest going first (no more pages after that: they
@@ -440,7 +449,7 @@ final class Conversacion {
     private func guardarAnteriores(_ e: [WireEntry]) {
         anteriores = Array(e.suffix(Self.anterioresMax))
         idsAnteriores = Set(anteriores.compactMap(Self.historia))
-        conjuntosAnteriores += 1
+        MedidasConversacion.conjuntosHistoria += 1
     }
 
     private func empezarAnteriores() {

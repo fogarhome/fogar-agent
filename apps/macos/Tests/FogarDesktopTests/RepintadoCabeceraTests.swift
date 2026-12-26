@@ -31,6 +31,8 @@ struct AyudasConversacion: Equatable {
     var primerMensaje: String?
     var hayMasAntiguos: Bool
     var claveAntiguos: String
+    /// Where the next older page starts (`Conversacion.desde`: the cursor, else the view's).
+    var desde: CursorAntiguos?
     var puedeEnviarYa: Bool
     /// ListaConversaciones: the open id, the default agent, «nothing shown».
     var abierta: String?
@@ -112,6 +114,7 @@ struct AyudasConversacion: Equatable {
             primerMensaje: primer,
             hayMasAntiguos: hayMas,
             claveAntiguos: clave,
+            desde: desde,
             puedeEnviarYa: puedeEnviarYa,
             abierta: vista?.id,
             predeterminado: vista?.default_agent,
@@ -164,6 +167,7 @@ struct AyudasConversacion: Equatable {
             primerMensaje: conv.primerMensaje,
             hayMasAntiguos: conv.hayMasAntiguos,
             claveAntiguos: conv.claveAntiguos,
+            desde: conv.desde,
             puedeEnviarYa: conv.puedeEnviarYa,
             abierta: conv.cabecera?.id,
             predeterminado: conv.cabecera?.default_agent,
@@ -188,8 +192,10 @@ struct AyudasConversacion: Equatable {
         let respuesta = Escena.respuesta()
         let tokens = Escena.trocear(respuesta, en: Escena.tokens)
         let historia = Escena.historia()
-        // Before the turn: the history and the last question, nothing running.
-        let antesDelTurno = vista(entradas: historia, activity: .idle)
+        // Before the turn: one older history entry, the history and the last question, nothing
+        // running. The turn's view leaves that first entry out, so it is kept in `anteriores` and
+        // every token's view is checked against its history ids (`Conversacion.releida`).
+        let antesDelTurno = vista(entradas: [pasado("previa")] + historia, activity: .idle)
         let base = Escena.conversacion(reply: "")
         let fin = vista(entradas: historia + [.turn(Escena.turnoDe("t19", reply: respuesta, acabado: true, pasos: [Escena.paso(1, at: 0)]))],
                         activity: .idle)
@@ -291,14 +297,17 @@ struct AyudasConversacion: Equatable {
             for i in lectores.indices { lectores[i].anotar() }
             return zip(lectores, antes).map { $0.invalidaciones - $1 }
         }
-        func indice(_ nombre: String) -> Int { lectores.firstIndex { $0.nombre == nombre } ?? 0 }
+        // Never a fallback: a misspelt name must not silently pick another reader.
+        func indice(_ nombre: String) -> Int { lectores.firstIndex { $0.nombre == nombre }! }
 
         // The turn starts (the patches are numbered from this whole view).
         #expect(!conv.cancelable)
         let inicio = paso(.conversation(base))
         #expect(conv.cancelable)
+        #expect(conv.anteriores.count == 1, "the entry the view left out is kept")
 
-        let conjuntos = conv.conjuntosAnteriores
+        let conjuntos = MedidasConversacion.conjuntosHistoria
+        let consultas = MedidasConversacion.consultasHistoria
         var filaCreciente = Escena.fila(conv, en: Escena.creciente)
         var filaAntigua = Escena.fila(conv, en: Escena.antigua)
         var cambiosCreciente = 0
@@ -314,7 +323,8 @@ struct AyudasConversacion: Equatable {
             if antigua != filaAntigua { cambiosAntigua += 1 }
             filaAntigua = antigua
         }
-        let conjuntosPorToken = conv.conjuntosAnteriores - conjuntos
+        let conjuntosPorToken = MedidasConversacion.conjuntosHistoria - conjuntos
+        let consultasPorToken = MedidasConversacion.consultasHistoria - consultas
 
         // The turn ends, then the gateway learns a word.
         let alTerminar = paso(.conversation(fin))
@@ -328,7 +338,8 @@ struct AyudasConversacion: Equatable {
         }
         print("REPINTADO batch=c reader=row-growing invalidations=\(cambiosCreciente) tokens=\(tokens.count)")
         print("REPINTADO batch=c reader=row-older invalidations=\(cambiosAntigua) tokens=\(tokens.count)")
-        print("REPINTADO batch=c work=history-id-sets count=\(conjuntosPorToken) tokens=\(tokens.count)")
+        print("REPINTADO batch=c work=history-id-sets count=\(conjuntosPorToken) lookups=\(consultasPorToken) "
+            + "kept=\(conv.anteriores.count) tokens=\(tokens.count)")
 
         // The budget: what moved to the snapshots no longer follows the tokens.
         for (i, l) in lectores.enumerated() where l.nombre != "hilo" {
@@ -338,6 +349,7 @@ struct AyudasConversacion: Equatable {
         #expect(porToken[indice("hilo")] == tokens.count)
         #expect(cambiosCreciente == tokens.count)
         #expect(cambiosAntigua == 0)
+        #expect(consultasPorToken == tokens.count, "every token's view is checked against the kept history")
         #expect(conjuntosPorToken == 0, "the history ids are not gathered again per token")
         // A real change still reaches its readers, once.
         #expect(inicio[indice("cancelable")] == 1)
@@ -371,7 +383,14 @@ struct AyudasConversacion: Equatable {
         let historia: [WireEntry] = [.message(mensaje("Hola")), .turn(turno("t1", outcome: .done, reply: "Hecho."))]
         // "Mal nombre" is not a safe name: `agentes` leaves it out.
         let inicial = vista(entradas: historia, agentes: ["Cocina", "Salon", "Mal nombre"], porDefecto: "Cocina", avisos: false)
-        let agent = try FakeAgent(agenteConversacion(Registro(), inicial: inicial))
+        let base = agenteConversacion(Registro(), inicial: inicial)
+        // One older page, for the paging steps below (it goes on a connection of its own).
+        let agent = try FakeAgent { req in
+            if case .loadOlder(let l) = req, l.before == "h1" {
+                return [.olderPage(WireOlderPage(conversation: "p1", entries: [pasado("h0")], has_more: false, next: nil))]
+            }
+            return base(req)
+        }
         let (link, conv) = try await conectar(agent)
         defer { link.stop() }
         #expect(await esperar { link.vista == inicial })
@@ -461,6 +480,35 @@ struct AyudasConversacion: Equatable {
         link.recibir(.conversation(vista(entradas: [.message(mensaje("Primera"))], id: "c5", mic: .denied, transcriber: .degraded)))
         a = Self.comparar("start-known", conv, voc, vivo: true)
         #expect(a.primerMensaje == "Primera" && a.microListo == .denegado)
+        // Paging in one conversation: its view drops its first entries (kept in `anteriores`, the
+        // cursor taken from the view before), an older page lands, the same view comes again, and
+        // a resync carries kept history again (what was kept goes).
+        let pagina: [WireEntry] = [pasado("h1"), pasado("h2"), .message(mensaje("m3")), .turn(turno("t3", outcome: .done, reply: "Vale."))]
+        link.recibir(.conversation(vista(entradas: pagina, id: "p1", masAntiguos: true, desde: "h1")))
+        a = Self.comparar("paged-view", conv, voc, vivo: true)
+        #expect(conv.anteriores.isEmpty && conv.cursor == nil)
+        #expect(a.desde == CursorAntiguos(antes: "h1", mas: true))
+        let recortada = vista(entradas: Array(pagina.dropFirst(2)) + [.message(mensaje("m4"))], id: "p1", masAntiguos: true)
+        link.recibir(.conversation(recortada))
+        a = Self.comparar("front-dropped", conv, voc, vivo: true)
+        #expect(conv.anteriores.count == 2)
+        #expect(conv.cursor == CursorAntiguos(antes: "h1", mas: true))
+        #expect(a.hayMasAntiguos)
+        #expect(a.primerMensaje == nil)
+        #expect(a.claveAntiguos == "p1|h1|2|true")
+        await conv.verMasAntiguos()
+        a = Self.comparar("older-page", conv, voc, vivo: true)
+        #expect(conv.anteriores.count == 3)
+        #expect(a.desde == CursorAntiguos(antes: nil, mas: false))
+        #expect(!a.hayMasAntiguos)
+        #expect(a.primerMensaje == "h0", "the start is known: the first message of the older page")
+        #expect(a.claveAntiguos == "p1||3|false")
+        link.recibir(.conversation(recortada))
+        a = Self.comparar("same-view-again", conv, voc, vivo: true)
+        #expect(conv.anteriores.count == 3)
+        link.recibir(.conversation(vista(entradas: [pasado("h2")] + recortada.entries, id: "p1")))
+        a = Self.comparar("resync", conv, voc, vivo: true)
+        #expect(conv.anteriores.isEmpty && conv.cursor == nil)
         link.recibir(.conversation(vista(id: nil, agentes: ["Cocina"])))
         a = Self.comparar("new", conv, voc, vivo: true)
         #expect(a.abierta == nil)
