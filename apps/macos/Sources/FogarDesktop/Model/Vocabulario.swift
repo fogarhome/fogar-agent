@@ -127,18 +127,19 @@ final class Vocabulario {
     }
 
     /// The agent's `learned`, while connected (a stale view cannot be undone); the notice being
-    /// undone (or just undone) while the view no longer holds it.
+    /// undone (or just undone) while the view no longer holds it. Read from the view's header,
+    /// which a streamed token does not change (`ConversationLink.cabecera`).
     var aprendido: Aprendido? {
         guard vivo else { return nil }
-        return Self.noticia(link.vista?.learned, descartada: descartada) ?? retenida
+        return Self.noticia(link.cabecera?.learned, descartada: descartada) ?? retenida
     }
 
     /// Changes with every learned event (Ajustes reads the list again); `nil`: the view holds none.
-    var seqAprendido: Int? { link.vista?.learned?.seq }
+    var seqAprendido: Int? { link.cabecera?.learned?.seq }
 
     /// The notice is done with: it does not come back.
     func cerrar(_ seq: Int) {
-        if link.vista?.learned?.seq == seq { descartada = seq }
+        if link.cabecera?.learned?.seq == seq { descartada = seq }
         if retenida?.seq == seq { retenida = nil }
         if deshechaSeq == seq { deshechaSeq = nil }
     }

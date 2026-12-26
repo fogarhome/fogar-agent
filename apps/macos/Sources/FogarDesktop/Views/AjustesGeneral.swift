@@ -122,7 +122,7 @@ private struct FilaAvisos: View {
     @Environment(Avisos.self) private var avisos
 
     var body: some View {
-        let estado = conv.vivo ? conv.vista?.notify_device : nil
+        let estado = conv.vivo ? conv.cabecera?.notify_device : nil
         FilaInterruptor(titulo: Textos.avisosEnEsteMac,
                         detalle: estado == nil ? Textos.avisosSinSaber : Textos.avisosDetalle(suenan: avisos.disponible),
                         fallo: conv.errorAvisos,

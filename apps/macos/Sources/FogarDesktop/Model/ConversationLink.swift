@@ -17,6 +17,78 @@ enum EnlaceConversacion: Equatable {
     case viva
 }
 
+/// Every field of a view but its entries and its live text (`ConversationLink.cabecera`), with the
+/// wire's names: what the helpers (`grabando`, `sonando`, `agentes`, `estadoMicro`, the learned
+/// notice...) and the list read. A streamed token changes none of these.
+struct CabeceraConversacion: Equatable {
+    var id: String?
+    var activity: WireActivity
+    var state: WireListState
+    var mic: WireMic
+    var transcriber: WireService
+    var notice: WireNotice?
+    var read_only: Bool
+    var agents: [String]
+    var default_agent: String?
+    var notify_device: Bool?
+    var has_older: Bool
+    var older_from: String?
+    var listen: WireListenView?
+    var learned: WireLearned?
+
+    init(_ v: WireConversation) {
+        id = v.id
+        activity = v.activity
+        state = v.state
+        mic = v.mic
+        transcriber = v.transcriber
+        notice = v.notice
+        read_only = v.read_only
+        agents = v.agents
+        default_agent = v.default_agent
+        notify_device = v.notify_device
+        has_older = v.has_older
+        older_from = v.older_from
+        listen = v.listen
+        learned = v.learned
+    }
+}
+
+/// What the helpers ask of a view's entries (`ConversationLink.resumen`), never their text: it
+/// changes when a turn starts or ends or a message comes or goes, not with a streamed token.
+struct ResumenEntradas: Equatable {
+    /// No entries (also with no view at all).
+    var vacia = true
+    /// A turn runs (it has a run id and no outcome) or a message waits: what `cancelable` reads
+    /// besides the activity.
+    var enMarcha = false
+    /// Some entry is history (`Conversacion.esHistoria`).
+    var conHistoria = false
+    /// The text of the first message (`Conversacion.primerMensaje` over the entries).
+    var primerMensaje: String?
+    /// The messages waiting, in order (`Conversacion.pendientes`).
+    var pendientes: [WireMessage] = []
+
+    init() {}
+
+    init(_ entradas: [WireEntry]) {
+        vacia = entradas.isEmpty
+        for e in entradas {
+            switch e {
+            case .turn(let t):
+                if t.outcome == nil && !t.turn_id.isEmpty { enMarcha = true }
+            case .message(let m):
+                if primerMensaje == nil { primerMensaje = m.text }
+                if m.state == .pending {
+                    enMarcha = true
+                    pendientes.append(m)
+                }
+            }
+            if !conHistoria && Conversacion.esHistoria(e) { conHistoria = true }
+        }
+    }
+}
+
 /// The app's conversation with the agent (IPC v7): ONE long connection that is subscribed to the
 /// open conversation and to the list, and also carries the conversation's requests. It has to be
 /// one: the agent only lets the subscribed connection start a take, and a take ends with
@@ -41,6 +113,14 @@ final class ConversationLink {
     /// The latest view the agent pushed. Kept after the connection drops (shown as stale) and
     /// replaced by the next subscription's first push.
     private(set) var vista: WireConversation?
+    /// Small parts of `vista`, each written only when its value changes (`proyectar`). `vista` is
+    /// replaced on every token, and observation tracks the whole property, so a view that reads
+    /// `vista?.activity` runs again on every token; one that reads `cabecera?.activity` does not.
+    /// `cabecera`: `nil` exactly when `vista` is. `resumen`: empty with no view. `enDirecto`: the
+    /// live transcript, "" with no view.
+    private(set) var cabecera: CabeceraConversacion?
+    private(set) var resumen = ResumenEntradas()
+    private(set) var enDirecto = ""
     /// The conversations, newest first, as the agent last pushed them (kept like `vista`).
     private(set) var lista: [WireSummary] = []
     /// Whether `lista` is what the gateway has: one that did not come is not an empty one.
@@ -145,6 +225,7 @@ final class ConversationLink {
     private func vaciar() {
         olvidoPendiente = false
         vista = nil
+        proyectar(nil)
         incremental = ConversacionIncremental()
         lista = []
         estadoLista = .loading
@@ -306,7 +387,20 @@ final class ConversationLink {
         // Before `vista` moves on: the model compares the new view with the one it replaces.
         alCambiar(v)
         vista = v
+        proyectar(v)
         olvidoPendiente = false
+    }
+
+    /// Keeps `cabecera`, `resumen` and `enDirecto` in step with `vista`, right after it is written.
+    /// Each is compared first and written only when it differs: observation would otherwise
+    /// invalidate its readers on every write, equal or not.
+    private func proyectar(_ v: WireConversation?) {
+        let c = v.map { CabeceraConversacion($0) }
+        if c != cabecera { cabecera = c }
+        let r = v.map { ResumenEntradas($0.entries) } ?? ResumenEntradas()
+        if r != resumen { resumen = r }
+        let d = v?.live ?? ""
+        if d != enDirecto { enDirecto = d }
     }
 
     /// A patch did not apply: asks the agent for the whole view again. `subscribe_conversation`
