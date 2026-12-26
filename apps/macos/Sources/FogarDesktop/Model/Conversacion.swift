@@ -133,6 +133,11 @@ final class Conversacion {
     /// The open conversation's older entries this app already showed, oldest first: the pages of
     /// older history loaded and what the agent's bounded view left out since. Memory only.
     private(set) var anteriores: [WireEntry] = []
+    /// The history ids of `anteriores`, rebuilt whenever it is written (`guardarAnteriores`,
+    /// `empezarAnteriores`, its only writers): `releida` asks on every view, a token included.
+    @ObservationIgnored private var idsAnteriores: Set<String> = []
+    /// How many times `idsAnteriores` was built (the tests check it is not per token).
+    @ObservationIgnored private(set) var conjuntosAnteriores = 0
     /// A page is on its way.
     private(set) var cargandoAntiguos = false
     /// After a page lands: the row (`Hilo`'s id) that was on top, to keep it in sight.
@@ -295,7 +300,7 @@ final class Conversacion {
         if confirmada || v.id == nil { abriendoNueva = false }
         confirmada = false
         var releida = false
-        if let antes = vista, antes.id == v.id, v.id != nil, !Self.releida(v.entries, anteriores: anteriores),
+        if let antes = vista, antes.id == v.id, v.id != nil, !Self.releida(v.entries, ya: idsAnteriores),
            let caidas = Self.caidas(antes: antes.entries, ahora: v.entries) {
             if !caidas.isEmpty {
                 // Before any page, the next one starts where the view did then (not at the newer
@@ -422,18 +427,27 @@ final class Conversacion {
 
     /// The view holds history the app already kept: the agent read it again (a resync).
     static func releida(_ entradas: [WireEntry], anteriores: [WireEntry]) -> Bool {
-        let ya = Set(anteriores.compactMap(historia))
-        return entradas.contains { historia($0).map(ya.contains) ?? false }
+        releida(entradas, ya: Set(anteriores.compactMap(historia)))
+    }
+
+    /// The same, with the history ids of what was kept already gathered (`idsAnteriores`).
+    static func releida(_ entradas: [WireEntry], ya: Set<String>) -> Bool {
+        entradas.contains { historia($0).map(ya.contains) ?? false }
     }
 
     /// Keeps at most `anterioresMax`, the oldest going first (no more pages after that: they
     /// would leave a gap).
     private func guardarAnteriores(_ e: [WireEntry]) {
         anteriores = Array(e.suffix(Self.anterioresMax))
+        idsAnteriores = Set(anteriores.compactMap(Self.historia))
+        conjuntosAnteriores += 1
     }
 
     private func empezarAnteriores() {
-        if !anteriores.isEmpty { anteriores = [] }
+        if !anteriores.isEmpty {
+            anteriores = []
+            idsAnteriores = []
+        }
         if cursor != nil { cursor = nil }
         if anclaPagina != nil { anclaPagina = nil }
     }
