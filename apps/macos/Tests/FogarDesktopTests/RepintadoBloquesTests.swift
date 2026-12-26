@@ -160,6 +160,58 @@ import Testing
         #expect(RespuestaBloques.pintado(t, tarjetas: false).hablado == t)
     }
 
+    /// The badges' task is not needed mid-reply: built without badges, no text of the corpus at any
+    /// prefix has a GitHub ref, so `pedir` would ask nothing. Finished, it is keyed on the text.
+    @Test func sinInsigniasNoHayNadaQuePedir() {
+        var conRefs = 0
+        for t in Self.textos() {
+            let md = RespuestaMarkdown.texto(t, tarjetas: false)
+            #expect(RespuestaTexto.refs(md).isEmpty, "\(t.debugDescription)")
+            #expect(RespuestaTexto.peticion(md, tarjetas: false) == nil)
+            let terminado = RespuestaMarkdown.texto(t, tarjetas: true)
+            #expect(RespuestaTexto.peticion(terminado, tarjetas: true) == terminado)
+            if !RespuestaTexto.refs(terminado).isEmpty { conRefs += 1 }
+        }
+        #expect(conRefs > 0, "the corpus has badges once finished")
+    }
+
+    /// How many times the badges' task is restarted on the blocks already shown while the long
+    /// reply of `RepintadoTests.swift` streams, and once it finishes: before keyed on `md`, after
+    /// on `peticion`. Modelled from the keys; SwiftUI restarts a `task(id:)` when its key changes.
+    @Test func reiniciosDeLaTareaDeInsignias() {
+        let respuesta = RepintadoPorToken.respuesta()
+        let tokens = RepintadoPorToken.trocear(respuesta, en: RepintadoPorToken.tokens)
+        var hastaAhora = ""
+        var antes: [String: AttributedString] = [:]
+        var antesPeticion: [String: AttributedString?] = [:]
+        var viejos = 0
+        var nuevos = 0
+        var alTerminar = 0
+        for (n, token) in tokens.enumerated() {
+            hastaAhora += token
+            let tarjetas = n == tokens.count - 1
+            var ahora: [String: AttributedString] = [:]
+            var ahoraPeticion: [String: AttributedString?] = [:]
+            for l in Self.caminos(BloquesMarkdown.leer(hastaAhora)) {
+                let md = RespuestaBloques.pintado(l.markdown, tarjetas: tarjetas).md
+                let peticion = RespuestaTexto.peticion(md, tarjetas: tarjetas)
+                ahora[l.camino] = md
+                // `updateValue`: a plain subscript assignment of `nil` would remove the key.
+                ahoraPeticion.updateValue(peticion, forKey: l.camino)
+                if let previo = antes[l.camino], previo != md { viejos += 1 }
+                if let previa = antesPeticion[l.camino], previa != peticion {
+                    nuevos += 1
+                    if tarjetas { alTerminar += 1 }
+                }
+            }
+            antes = ahora
+            antesPeticion = ahoraPeticion
+        }
+        print("REPINTADO work=github-task-restarts before=\(viejos) after=\(nuevos) at_finish=\(alTerminar) tokens=\(tokens.count)")
+        #expect(nuevos == alTerminar, "no restart while the reply is written")
+        #expect(nuevos < viejos)
+    }
+
     #if DEBUG
     /// One build per text block and render; the earlier code built two.
     @Test func unaConstruccionPorBloque() {
