@@ -336,10 +336,14 @@ final class ConversationLink {
             do {
                 try await c.send(cuerpo)
             } catch {
-                esperandoSuscrita = nil
+                // Only this connection's hold: a late failure must not release a newer one.
+                if esperandoSuscrita == id { esperandoSuscrita = nil }
                 c.cancel()
                 return
             }
+            // The connection ended during the write (`soltar` released the hold): leave a newer
+            // connection's deadline alone.
+            guard conexion === c else { return }
             plazoEntera?.cancel()
             plazoEntera = Task { [weak self] in
                 try? await Task.sleep(for: .seconds(10))
