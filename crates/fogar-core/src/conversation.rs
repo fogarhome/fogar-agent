@@ -1341,10 +1341,10 @@ impl Chat {
         self.known_at_create = Vec::new();
     }
 
-    /// The `201` of our create: the new conversation goes to the top and opens. With its early
-    /// events intact it opens live at once (nothing to fetch); else `reopen` asks for a normal
-    /// open.
-    pub fn created(&mut self, c: &Conversation) -> Effect {
+    /// The `201` of our create: the new conversation goes to the top and, if `opens`, opens. With
+    /// its early events intact it opens live at once (nothing to fetch); else `reopen` asks for a
+    /// normal open.
+    pub fn created(&mut self, c: &Conversation, opens: bool) -> Effect {
         let buf = self.creating.take().unwrap_or_default();
         self.known_at_create = Vec::new();
         let id = bounded(&c.id).to_owned();
@@ -1359,6 +1359,12 @@ impl Chat {
         list.extend(self.list.drain(..).filter(|x| x.id != id));
         list.truncate(LIST_MAX);
         self.list = list;
+        if !opens {
+            return Effect {
+                list: true,
+                ..Effect::default()
+            };
+        }
         // A fresh start: nothing of whatever was open before.
         self.open = None;
         self.open(&id);
@@ -2341,7 +2347,7 @@ mod tests {
         c.begin_create();
         c.on_event(Some(5), msg("c-new", "r-1", "hola", "delivered", true));
         c.on_event(Some(6), token("c-1", "t-x", "otro"));
-        let fx = c.created(&conv("c-new"));
+        let fx = c.created(&conv("c-new"), true);
         assert!(fx.view && fx.list && !fx.reopen);
         assert_eq!(c.list[0].id, "c-new");
         assert_eq!(c.open_id(), Some("c-new"));
@@ -2354,7 +2360,7 @@ mod tests {
         for i in 0..(BUFFER_EVENTS as u64 + 1) {
             c.on_event(Some(i), token("c-new", "t", "x"));
         }
-        let fx = c.created(&conv("c-new"));
+        let fx = c.created(&conv("c-new"), true);
         assert!(fx.reopen);
         assert!(!c.open.as_ref().unwrap().is_live());
     }
@@ -2722,7 +2728,7 @@ mod tests {
         c.on_event(Some(5), msg("c-new", "r-1", "hola", "delivered", true));
         c.set_list(&[conv("c-new"), conv("c-1")]); // the debounced refresh lands first
         c.on_event(Some(6), start("c-new", "t-1"));
-        c.created(&conv("c-new"));
+        c.created(&conv("c-new"), true);
         c.on_event(Some(7), token("c-new", "t-1", "buenas"));
         assert_eq!(order(&c), ["hola", "buenas"]);
         let Entry::Turn(t) = &c.open.as_ref().unwrap().entries[1] else {
@@ -2781,7 +2787,7 @@ mod tests {
         c.set_list(std::slice::from_ref(&item));
         assert_eq!(c.list[0].title.as_deref(), Some("Cocinafalsa"));
         c.begin_create();
-        c.created(&item);
+        c.created(&item, true);
         assert_eq!(c.list[0].title.as_deref(), Some("Cocinafalsa"));
         c.on_event(
             Some(1),
