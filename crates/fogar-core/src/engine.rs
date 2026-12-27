@@ -3065,7 +3065,6 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink, A: AppOpener> Engine<C, H, L, A> 
                 // Missed `turn_end`s would leave marks for good: each one is asked.
                 st.check_seq += 1;
                 st.checks = self.chat.borrow().running();
-                st.checking = false;
                 self.next_check(st);
                 // A scope granted meanwhile shows on `/auth/me` (once per resync, only then); an
                 // administrator asks too: a role taken away cuts `/events` and must stop the
@@ -3514,8 +3513,11 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink, A: AppOpener> Engine<C, H, L, A> 
                 }
                 self.next_check(st);
             }
-            // A newer resync asks again.
-            Job::Running { .. } => {}
+            // Of an older resync: the newest one's round goes on.
+            Job::Running { .. } => {
+                st.checking = false;
+                self.next_check(st);
+            }
             // A newer open replaced it.
             Job::State { .. } | Job::History { .. } => {}
             Job::Send {

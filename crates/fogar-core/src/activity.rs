@@ -94,16 +94,17 @@ impl Live {
     /// The steps of a state of this same turn. A step only goes from running to finished, so
     /// whichever says finished is the later one. `true` = changed.
     pub(crate) fn merge(&mut self, snapshot: &[TurnStepEv]) -> bool {
-        let mut changed = false;
+        let (mut changed, mut ended) = (false, false);
         for s in snapshot {
             let old = self.steps.iter().find(|x| Some(x.step) == s.step);
             let newer = old.is_none_or(|x| {
                 x.state == StepState::Running && s.state != fogar_proto::events::StepState::Running
             });
+            ended |= newer && old.is_some();
             changed |= newer && self.step(s);
         }
-        if changed {
-            // Events were missed: what it was doing then may be over.
+        if ended {
+            // The end of a step was missed: what it was doing then is over.
             self.set_progress(None, None);
         }
         changed

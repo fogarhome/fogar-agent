@@ -2900,7 +2900,21 @@ mod tests {
         let t1 = json!({"type":"turn_start","turn_id":"t-1","steps":[
             {"type":"turn_step","turn_id":"t-1","step":1,"name":"exec","state":"done","ms":9},
             {"type":"turn_step","turn_id":"t-1","step":2,"name":"exec","state":"running"}]});
+        // Steps from before the agent looked say nothing of what it does now; a missed end does.
+        let tool = |c: &Chat| c.activity()[0].tool.clone();
+        c.on_event(
+            Some(3),
+            ev(
+                json!({"type":"turn_progress","turn_id":"t-1","conversation":"c-1",
+                "phase":"tool","tool":"exec"}),
+            ),
+        );
+        let earlier = json!({"type":"turn_start","turn_id":"t-1","steps":[
+            {"type":"turn_step","turn_id":"t-1","step":2,"name":"exec","state":"running"}]});
+        c.on_check("c-1", &state_of(4, earlier));
+        assert_eq!(tool(&c).as_deref(), Some("exec"));
         c.on_check("c-1", &state_of(50, t1));
+        assert_eq!(tool(&c), None);
         c.on_check("c-2", &state_of(50, json!(null)));
         c.on_event(Some(60), end_ev("c-3", "t-3"));
         c.on_check(
@@ -2921,7 +2935,7 @@ mod tests {
             fogar_ports::ipc::StepState::Done
         );
         c.check_refused("c-4", 1); // an event came since
-        c.check_refused("c-1", 2);
+        c.check_refused("c-1", 3);
         assert_eq!(activity(&c).len(), 1);
     }
 

@@ -2417,6 +2417,44 @@ async fn rotation_still_invisible_with_notify() {
     r.stop().await;
 }
 
+/// A flood of `resync` asks for one state at a time (`queues`), and the newest round is done.
+#[tokio::test(start_paused = true)]
+async fn a_resync_flood_checks_one_running_turn_at_a_time() {
+    let routes = HttpRoutes::fogar();
+    let hub = EventsHub::new();
+    hub.install(&routes);
+    hub.seed_conversation("c-1", "Serie"); // its state has no turn
+    let state =
+        r#"{"id":"c-1","agent":"main","created_at":"x","turn":null,"pending":[],"as_of":1}"#;
+    let path = "/conversations/c-1";
+    routes.set_delayed("GET", path, 503, state, Duration::from_secs(2));
+    let asked = || routes.seen().iter().filter(|r| r.path == path).count();
+    let a = alone(&routes);
+    a.in_tx.send(fresh_up()).await.unwrap();
+    a.in_tx.send(running_turn()).await.unwrap();
+    for _ in 0..100 {
+        a.in_tx.send(Inbound::Resync).await.unwrap();
+    }
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(asked(), 1, "one in flight");
+    routes.set("GET", path, 200, state);
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(asked(), 2, "the newest round");
+    assert!(a.activity.borrow().is_empty());
+    a.stop().await;
+}
+
+/// A turn of `c-1` starts.
+fn running_turn() -> Inbound {
+    let json = r#"{"type":"turn_start","turn_id":"t-1","conversation":"c-1","origin":"user"}"#;
+    Inbound::Event {
+        ev: decode_event(json),
+        id: Some(1),
+        bytes: json.len(),
+        charge: ByteBudget::new(1 << 20).try_charge(json.len()).unwrap(),
+    }
+}
+
 /// Another account, even with no `SignedOut` in between, never sees what A had running; and it
 /// does not wait for the pace of the pushes. The link down alone keeps it.
 #[tokio::test(start_paused = true)]
@@ -2425,19 +2463,7 @@ async fn another_account_empties_the_activity_at_once() {
     EventsHub::new().install(&routes);
     let a = alone(&routes);
     a.in_tx.send(fresh_up()).await.unwrap();
-    let ev = decode_event(
-        r#"{"type":"turn_start","turn_id":"t-1","conversation":"c-1","origin":"user"}"#,
-    );
-    let charge = ByteBudget::new(1 << 20).try_charge(90).unwrap();
-    a.in_tx
-        .send(Inbound::Event {
-            ev,
-            id: Some(1),
-            bytes: 90,
-            charge,
-        })
-        .await
-        .unwrap();
+    a.in_tx.send(running_turn()).await.unwrap();
     let soon = Duration::from_millis(20);
     tokio::time::sleep(soon).await;
     assert_eq!(a.activity.borrow().len(), 1);
