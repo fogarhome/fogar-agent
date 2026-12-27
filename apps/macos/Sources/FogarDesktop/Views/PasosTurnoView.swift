@@ -1,22 +1,125 @@
 import FogarWire
 import SwiftUI
 
-/// A group of a turn's steps, folded where they happened in the reply: name, state, duration and
-/// detail on one quiet line each; unfolded, the input and output the agent keeps (asked then).
+/// A group of a turn's steps, where they happened in the reply, hanging from Fogar's line: name,
+/// state, duration and detail on one quiet row each; unfolded, the input and output the agent keeps
+/// (asked then). Many done in a row are one row until they are asked for.
 struct PasosTurno: View {
     let turno: WireTurn
     let pasos: [WireStep]
+    /// Folded runs the person opened, by their first step.
+    @State private var abiertos: Set<UInt32> = []
 
     var body: some View {
         let id = Pasos.turno(turno)
-        VStack(alignment: .leading, spacing: 2) {
-            ForEach(pasos, id: \.step) { p in
-                // Named by turn and step: the thread's rows are by position, and a row's folded
-                // state and texts must never pass to another turn's step.
-                FilaPaso(turno: turno, paso: p).id("\(id)#\(p.step)")
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(Pasos.filas(pasos), id: \.first?.step) { tramo in
+                if tramo.count > 1, let n = tramo.first?.step, !abiertos.contains(n) {
+                    PasosHechos(pasos: tramo) { abiertos.insert(n) }.id("\(id)#\(n)+")
+                } else {
+                    ForEach(tramo, id: \.step) { p in
+                        // Named by turn and step: the thread's rows are by position, and a row's folded
+                        // state and texts must never pass to another turn's step.
+                        FilaPaso(turno: turno, paso: p).id("\(id)#\(p.step)")
+                    }
+                }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// «7 pasos hechos»: a run of them in one row; a click shows each.
+private struct PasosHechos: View {
+    let pasos: [WireStep]
+    let abrir: () -> Void
+    @State private var hover = false
+
+    var body: some View {
+        let ms = pasos.compactMap(\.ms)
+        // A total only when every step has its own.
+        let total = ms.count == pasos.count ? Pasos.duracion(ms.reduce(0) { $0 &+ $1 }) : nil
+        Button(action: abrir) {
+            HStack(spacing: 8) {
+                HiloPaso(signo: .hechos).frame(width: 30)
+                Text("\(pasos.count) pasos hechos").font(Tipo.texto(13, peso: 550)).foregroundStyle(Color.huesoSuave)
+                Spacer(minLength: 8)
+                if let total { Text(total).meta().monospacedDigit() }
+                Galon(abierto: false)
+            }
+            .padding(.trailing, 6)
+            .frame(height: 28)
+            .background(RoundedRectangle(cornerRadius: 6).fill(hover ? Color.velo : .clear))
+            .contentShape(Rectangle())
+            .onHover { hover = $0 }
+        }
+        .buttonStyle(.plain)
+        .help("Ver cada paso")
+        .accessibilityLabel(["\(pasos.count) pasos hechos", total].compactMap { $0 }.joined(separator: ", "))
+        .accessibilityHint("Muestra cada paso")
+    }
+}
+
+/// On the right, in a slot every row keeps, so the durations line up.
+private struct Galon: View {
+    let abierto: Bool
+    var body: some View {
+        Image(systemName: "chevron.right")
+            .font(.system(size: 11, weight: .semibold))
+            .foregroundStyle(Color.huesoSuave)
+            .rotationEffect(.degrees(abierto ? 90 : 0))
+            .frame(width: 12)
+            .accessibilityHidden(true)
+    }
+}
+
+/// The line beside a step (the prototype's): a loop tied for one done, two small ones for many, a
+/// cut in pink for one that failed, dashes for one left halfway, the ember for the one running.
+private struct HiloPaso: View {
+    enum Signo { case hecho, hechos, fallo, cortado, marcha }
+    let signo: Signo
+
+    /// The line's place in the row.
+    static let x: CGFloat = 18
+
+    var body: some View {
+        Canvas { ctx, size in
+            let x = Self.x, y = CGFloat(14), f = size.height
+            func p(_ dx: CGFloat, _ dy: CGFloat) -> CGPoint { .init(x: x + dx, y: y + dy) }
+            func traza(_ c: Color, _ ancho: CGFloat = 1.6, dash: [CGFloat] = [], _ dibujo: (inout Path) -> Void) {
+                var q = Path()
+                dibujo(&q)
+                ctx.stroke(q, with: .color(c), style: .init(lineWidth: ancho, lineCap: .round, lineJoin: .round, dash: dash))
+            }
+            func nudo(_ q: inout Path, _ dy: CGFloat, _ k: CGFloat) {
+                q.addLine(to: p(0, dy - 10 * k))
+                q.addCurve(to: p(11 * k, dy), control1: p(0, dy + 3 * k), control2: p(11 * k, dy + 8 * k))
+                q.addCurve(to: p(0, dy + 10 * k), control1: p(11 * k, dy - 8 * k), control2: p(0, dy - 3 * k))
+            }
+            switch signo {
+            case .hecho:
+                traza(.hueso) { $0.move(to: p(0, -14)); nudo(&$0, 0, 1); $0.addLine(to: .init(x: x, y: f)) }
+            case .hechos:
+                traza(.hueso) {
+                    $0.move(to: p(0, -14)); nudo(&$0, -6, 0.6); nudo(&$0, 6, 0.6); $0.addLine(to: .init(x: x, y: f))
+                }
+            case .fallo:
+                traza(.hueso) { $0.move(to: p(0, -14)); $0.addLine(to: p(0, -7)) }
+                traza(.error, 2) {
+                    $0.move(to: p(-5, -1)); $0.addLine(to: p(5, -6))
+                    $0.move(to: p(-5, 5)); $0.addLine(to: p(5, 0))
+                }
+                traza(.hueso) { $0.move(to: p(0, 9)); $0.addLine(to: .init(x: x, y: f)) }
+            case .cortado:
+                traza(.huesoTenue, dash: [4, 5]) { $0.move(to: p(0, -14)); $0.addLine(to: p(0, -1)) }
+                traza(.huesoTenue) { $0.move(to: p(-5, 1)); $0.addLine(to: p(5, 1)) }
+            case .marcha:
+                traza(.llama, 2.4) { $0.move(to: p(0, -14)); $0.addLine(to: .init(x: x, y: f)) }
+                ctx.fill(Path(ellipseIn: .init(x: x - 8, y: y - 8, width: 16, height: 16)), with: .color(.noche))
+                ctx.fill(Path(ellipseIn: .init(x: x - 5, y: y - 5, width: 10, height: 10)), with: .color(.llama))
+            }
+        }
+        .accessibilityHidden(true)
     }
 }
 
@@ -31,10 +134,10 @@ private struct FilaPaso: View {
     @State private var textos: TextosPaso?
 
     var body: some View {
-        let estado = Pasos.estado(paso, turnoAcabado: turno.outcome != nil)
+        let estado = Pasos.estado(paso, fin: turno.outcome)
         let duracion = paso.ms.map(Pasos.duracion)
         let etiqueta = ["Paso", Pasos.nombre(paso), estado, duracion, paso.detail].compactMap { $0 }.joined(separator: ", ")
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 0) {
             // A button only when there is something to unfold (or to fold back: an open row
             // whose texts the agent shed still folds).
             if paso.io || abierto {
@@ -45,7 +148,6 @@ private struct FilaPaso: View {
                         .background(RoundedRectangle(cornerRadius: 6).fill(hover ? Color.velo : .clear))
                         .contentShape(Rectangle())
                         .onHover { hover = $0 }
-                        .padding(.horizontal, -6)
                 }
                 .buttonStyle(.plain)
                 .help(abierto ? "Ocultar la entrada y la salida" : "Ver la entrada y la salida")
@@ -54,14 +156,22 @@ private struct FilaPaso: View {
                 .accessibilityValue(abierto ? "desplegado" : "plegado")
             } else {
                 linea(estado: estado, duracion: duracion)
-                    .padding(.horizontal, -6)
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel(Text(verbatim: etiqueta))
             }
             if abierto {
-                // Under the name: the mark's slot plus its gap.
+                // Under the name; the line goes on beside it.
                 Detalle(textos: textos, cabecera: paso.detail)
-                    .padding(.leading, 19)
+                    .padding(.leading, 38)
+                    .padding(.top, 2)
+                    .padding(.bottom, 10)
+                    .background(alignment: .leading) {
+                        if signo != .cortado {
+                            Rectangle().fill(signo == .marcha ? Color.llama : Color.hueso)
+                                .frame(width: signo == .marcha ? 2.4 : 1.6)
+                                .padding(.leading, HiloPaso.x - (signo == .marcha ? 1.2 : 0.8))
+                        }
+                    }
                     .transition(.opacity)
                     // Asked again when the step moves on (a running step gets its output).
                     .task(id: "\(paso.state.rawValue)#\(paso.ms ?? 0)#\(paso.io)") {
@@ -71,38 +181,36 @@ private struct FilaPaso: View {
         }
     }
 
+    private var signo: HiloPaso.Signo {
+        switch paso.state {
+        case .done: .hecho
+        case .failed: .fallo
+        case .running: turno.outcome == nil ? .marcha : .cortado
+        }
+    }
+
     private func linea(estado: String, duracion: String?) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            icono
-            Text(Pasos.nombre(paso)).font(Tipo.texto(13, peso: 550)).foregroundStyle(Color.huesoSuave)
+        let fallo = paso.state == .failed, marcha = signo == .marcha
+        return HStack(spacing: 8) {
+            HiloPaso(signo: signo).frame(width: 30)
+            Text(Pasos.nombre(paso)).font(Tipo.texto(13, peso: marcha ? 650 : 550))
+                .foregroundStyle(fallo ? Color.error : marcha ? Color.hueso : Color.huesoSuave)
+                .lineLimit(1)
             if let d = paso.detail, !d.isEmpty {
                 Text(verbatim: d).meta().lineLimit(1).truncationMode(.tail)
             }
             Spacer(minLength: 8)
-            if paso.state != .done { Text(estado).meta() }
-            if let duracion { Text(duracion).meta().monospacedDigit() }
-            // On the right, in a slot every row keeps, so the durations line up; only rows that
-            // unfold draw it.
-            Image(systemName: "chevron.right")
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(Color.huesoSuave)
-                .rotationEffect(.degrees(abierto ? 90 : 0))
-                .frame(width: 12)
-                .opacity(paso.io || abierto ? 1 : 0)
-                .accessibilityHidden(true)
+            if paso.state != .done {
+                Text(estado).font(Tipo.texto(13, peso: fallo || marcha ? 550 : 400))
+                    .foregroundStyle(fallo ? Color.error : marcha ? Color.hueso : Color.huesoTenue)
+                    .fixedSize()
+            }
+            if let duracion { Text(duracion).meta().monospacedDigit().fixedSize() }
+            // Only rows that unfold draw it.
+            Galon(abierto: abierto).opacity(paso.io || abierto ? 1 : 0)
         }
-        // A 24 pt target, with an inset for the hover fill that the callers pull back.
-        .frame(minHeight: 24)
-        .padding(.horizontal, 6)
-    }
-
-    @ViewBuilder private var icono: some View {
-        switch paso.state {
-        case .done: EstadoIcono(tono: .ok, tam: 11)
-        case .failed: EstadoIcono(tono: .bad, tam: 11)
-        case .running:
-            if turno.outcome != nil { EstadoIcono(tono: .off, tam: 11) } else { Brasa(tam: 6).frame(width: 11) }
-        }
+        .padding(.trailing, 6)
+        .frame(height: 28)
     }
 }
 

@@ -79,13 +79,31 @@ enum Pasos {
         p.name.flatMap(Textos.nombreSeguro) ?? "Herramienta"
     }
 
-    /// Its state in words. A step still running in a finished turn never ended.
-    static func estado(_ p: WireStep, turnoAcabado: Bool) -> String {
+    /// Its state in words. A step still running in a finished turn (`fin`) never ended.
+    static func estado(_ p: WireStep, fin: WireOutcome?) -> String {
         switch p.state {
-        case .running: turnoAcabado ? "sin terminar" : "en curso"
+        case .running:
+            switch fin {
+            case nil: "en marcha"
+            case .done?: "sin terminar"
+            case .cancelled?, .replaced?: "cancelado"
+            default: "cortado"
+            }
         case .done: "hecho"
-        case .failed: "falló"
+        case .failed: "ha fallado"
         }
+    }
+
+    /// Steps as rows: more than five done in a row fold into one («7 pasos hechos»); one that
+    /// failed or still runs is always in sight.
+    static func filas(_ pasos: [WireStep]) -> [[WireStep]] {
+        var salida: [[WireStep]] = []
+        for tramo in pasos.reduce(into: [[WireStep]](), { r, p in
+            if p.state == .done, r.last?.last?.state == .done { r[r.count - 1].append(p) } else { r.append([p]) }
+        }) {
+            if tramo.count > 5 { salida.append(tramo) } else { salida += tramo.map { [$0] } }
+        }
+        return salida
     }
 
     /// «120 ms», «1,4 s», «2 min 5 s».
