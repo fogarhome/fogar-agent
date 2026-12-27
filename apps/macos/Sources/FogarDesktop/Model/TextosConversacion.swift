@@ -132,20 +132,21 @@ extension Textos {
             : "No se ha podido cargar esta conversación. Fogar lo vuelve a intentar."
     }
 
-    static func avisoLista(_ a: AvisoLista) -> String {
+    /// `casa`: the home's name, when known.
+    static func avisoLista(_ a: AvisoLista, casa: String?) -> String {
         switch a {
         case .ninguna: "Aún no hay conversaciones. Escribe y empieza una."
         case .cargando: "Cargando tus conversaciones…"
         case .fallida: "No se han podido cargar tus conversaciones."
-        case .sinAgente: "Sin conexión con el agente."
-        case .sinGateway: "Sin conexión con el gateway."
+        case .sinAgente: "El agente de Fogar no contesta"
+        case .sinGateway: "Sin conexión con \(casa ?? "tu casa")"
         }
     }
 
     /// The line under the box when the conversation itself is not available.
     static func enlace(_ e: EnlaceConversacion, listo: Bool) -> String? {
         switch e {
-        case .viva: listo ? nil : "Fogar no está conectado al gateway. Lo que escribas se queda en la caja hasta que vuelva."
+        case .viva: listo ? nil : "Sin conexión. Puedes leer lo que ya está aquí. Lo que escribas se queda en la caja hasta que vuelva."
         case .buscando: "Conectando con el agente…"
         case .sinAgente: "El agente no está en marcha. Arráncalo y la conversación vuelve sola."
         case .soloAppFirmada: "El agente solo abre la conversación a la app de Fogar firmada como él. Instala la app que va con el agente."
@@ -260,7 +261,9 @@ extension Textos {
     }()
 
     /// Over the pending messages, above the box.
-    static let pendientesCabecera = "En cola: van cuando Fogar termine"
+    static func pendientesCabecera(_ n: Int) -> String {
+        "En cola: \(n == 1 ? "va" : "van") cuando Fogar termine"
+    }
 
     /// The open conversation went away (deleted elsewhere, or the agent started again) with text in
     /// the box.

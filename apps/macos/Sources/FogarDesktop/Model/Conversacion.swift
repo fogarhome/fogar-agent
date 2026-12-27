@@ -98,6 +98,8 @@ final class Conversacion {
     /// bring back the text of the one before.
     private(set) var caja = 0
     private(set) var toma: Toma = .ninguna
+    /// The agent chosen for the next new conversation; `nil`: the default one. Empty: not known.
+    private(set) var agenteNuevo: String?
     /// The take the agent works on is this chat's, not a dictation for another app.
     @ObservationIgnored private var tomaPropia = false
     /// The chat this app's last take was dictated in (`.some(nil)`: a new one): its draft goes to
@@ -186,16 +188,32 @@ final class Conversacion {
         }
     }
 
+    /// Nothing written yet: a new chat, or one with no messages (never one still loading).
+    var sinEmpezar: Bool {
+        guard let v = vista else { return true }
+        return v.state == .ready && v.entries.isEmpty && anteriores.isEmpty && !hayMasAntiguos
+            && !Self.cancelable(v) && abriendo == nil
+    }
+
+    /// Fogar is on this chat now. Stopped at a permission of it, it is the person's turn.
+    func trabajando(permisos: [WireApproval]) -> Bool {
+        guard let v = vista, Self.cancelable(v) else { return false }
+        return !permisos.contains { $0.conversation == v.id }
+    }
+
     func avisoLista(listo: Bool) -> AvisoLista? {
-        Self.avisoLista(vivo: vivo, listo: listo, estado: link.estadoLista, vacia: lista.isEmpty)
+        // Connecting (the app's first moment, a short drop): not offline yet, as the box says.
+        if link.enlace == .buscando { return lista.isEmpty ? .cargando : nil }
+        return Self.avisoLista(vivo: vivo, listo: listo, estado: link.estadoLista, vacia: lista.isEmpty)
     }
 
     /// `listo`: the agent's status says the link to the gateway is ready (without it the list
     /// cannot come, and «loading» would never end).
     static func avisoLista(vivo: Bool, listo: Bool, estado: WireListState, vacia: Bool) -> AvisoLista? {
-        guard vivo else { return vacia ? .sinAgente : nil }
+        // Offline is said also over the chats from before: they may be out of date.
+        guard vivo else { return .sinAgente }
+        guard listo else { return .sinGateway }
         if estado == .ready { return vacia ? .ninguna : nil }
-        guard listo else { return vacia ? .sinGateway : nil }
         return estado == .failed ? .fallida : .cargando
     }
 
@@ -279,6 +297,7 @@ final class Conversacion {
     /// Called before `link.vista` moves on to `v` (so `vista` is still the previous view).
     private func actualizar(_ v: WireConversation) {
         cambiarCaja(a: v.id)
+        if v.id != nil, agenteNuevo != nil { agenteNuevo = nil }
         if confirmada || v.id == abriendo { abriendo = nil }
         if confirmada || v.id == nil { abriendoNueva = false }
         confirmada = false
@@ -364,6 +383,7 @@ final class Conversacion {
         tomaPropia = false
         abriendo = nil
         abriendoNueva = false
+        if agenteNuevo != nil { agenteNuevo = "" }
         reenviosACaja()
     }
 
@@ -377,6 +397,7 @@ final class Conversacion {
         tomaDe = nil
         abriendo = nil
         abriendoNueva = false
+        agenteNuevo = nil
         creando = false
         reenvios = [:]
         aviso = nil
@@ -791,17 +812,18 @@ final class Conversacion {
         aviso = nil
         abriendo = nil
         abriendoNueva = true
-        await cambiar(.newConversation(WireNewConversation(agent: agente)), a: nil)
+        await cambiar(.newConversation(WireNewConversation(agent: agente)), a: nil, agente: agente)
     }
 
     /// Asks the agent to move to `id`; settled here when it says no or no new view is due.
-    private func cambiar(_ r: WireRequest, a id: String?) async {
+    private func cambiar(_ r: WireRequest, a id: String?, agente: String? = nil) async {
         peticion += 1
         let esta = peticion
         confirmada = false
         creando = false
         let ok = await pedirSimple(r)
         guard esta == peticion else { return }
+        if ok { agenteNuevo = agente }
         if !ok || vista?.id == id {
             abriendo = nil
             abriendoNueva = false

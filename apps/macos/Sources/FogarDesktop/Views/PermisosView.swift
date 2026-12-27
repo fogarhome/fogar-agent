@@ -44,6 +44,8 @@ struct TarjetaPermiso: View {
     let permiso: WireApproval
     var enfocar = false
     var atajo = false
+    /// Said instead of the request's own title, without its glyph (in a chat, beside its door).
+    var titulo: String?
     @Environment(Bandeja.self) private var bandeja
     @FocusState private var enDenegar: Bool
     @State private var abierto = false
@@ -57,9 +59,9 @@ struct TarjetaPermiso: View {
         let permite = bandeja.permite(a)
         let ocupada = bandeja.ocupadas.contains(a.id)
         return HStack(alignment: .top, spacing: 10) {
-            GlifoPermiso(kind: a.kind).frame(width: 14, height: 14).padding(.top, 3)
+            if titulo == nil { GlifoPermiso(kind: a.kind).frame(width: 14, height: 14).padding(.top, 3) }
             VStack(alignment: .leading, spacing: 8) {
-                Text(a.title)
+                Text(titulo ?? a.title)
                     .font(Tipo.texto(15, peso: 600)).foregroundStyle(Color.hueso)
                     .lineLimit(3)
                     .fixedSize(horizontal: false, vertical: true)
