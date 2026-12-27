@@ -202,8 +202,8 @@ final class Conversacion {
     }
 
     func avisoLista(listo: Bool) -> AvisoLista? {
-        // The first moment of the app: still connecting, not offline.
-        if link.enlace == .buscando, vista == nil, lista.isEmpty { return .cargando }
+        // Connecting (the app's first moment, a short drop): not offline yet, as the box says.
+        if link.enlace == .buscando { return lista.isEmpty ? .cargando : nil }
         return Self.avisoLista(vivo: vivo, listo: listo, estado: link.estadoLista, vacia: lista.isEmpty)
     }
 
@@ -297,6 +297,7 @@ final class Conversacion {
     /// Called before `link.vista` moves on to `v` (so `vista` is still the previous view).
     private func actualizar(_ v: WireConversation) {
         cambiarCaja(a: v.id)
+        if v.id != nil, agenteNuevo != nil { agenteNuevo = nil }
         if confirmada || v.id == abriendo { abriendo = nil }
         if confirmada || v.id == nil { abriendoNueva = false }
         confirmada = false
@@ -396,6 +397,7 @@ final class Conversacion {
         tomaDe = nil
         abriendo = nil
         abriendoNueva = false
+        agenteNuevo = nil
         creando = false
         reenvios = [:]
         aviso = nil

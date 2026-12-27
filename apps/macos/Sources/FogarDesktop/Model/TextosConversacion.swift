@@ -132,13 +132,14 @@ extension Textos {
             : "No se ha podido cargar esta conversación. Fogar lo vuelve a intentar."
     }
 
-    static func avisoLista(_ a: AvisoLista) -> String {
+    /// `casa`: the home's name, when known.
+    static func avisoLista(_ a: AvisoLista, casa: String?) -> String {
         switch a {
         case .ninguna: "Aún no hay conversaciones. Escribe y empieza una."
         case .cargando: "Cargando tus conversaciones…"
         case .fallida: "No se han podido cargar tus conversaciones."
-        case .sinAgente: "Sin conexión con Fogar."
-        case .sinGateway: "Sin conexión con OpenClaw."
+        case .sinAgente: "El agente de Fogar no contesta"
+        case .sinGateway: "Sin conexión con \(casa ?? "tu casa")"
         }
     }
 

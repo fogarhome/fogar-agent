@@ -1,6 +1,11 @@
 import FogarWire
 import SwiftUI
 
+extension EnvironmentValues {
+    /// This chat waits for a permission: Fogar is stopped, so nothing in it burns.
+    @Entry var esperaPermiso = false
+}
+
 /// A group of a turn's steps, where they happened in the reply, hanging from Fogar's line: name,
 /// state, duration and detail on one quiet row each; unfolded, the input and output the agent keeps
 /// (asked then). Many done in a row are one row until they are asked for.
@@ -76,7 +81,7 @@ private struct Galon: View {
 /// The line beside a step (the prototype's): a loop tied for one done, two small ones for many, a
 /// cut in pink for one that failed, dashes for one left halfway, the ember for the one running.
 private struct HiloPaso: View {
-    enum Signo { case hecho, hechos, fallo, cortado, marcha }
+    enum Signo { case hecho, hechos, fallo, cortado, marcha, espera }
     let signo: Signo
 
     /// The line's place in the row.
@@ -113,10 +118,11 @@ private struct HiloPaso: View {
             case .cortado:
                 traza(.huesoTenue, dash: [4, 5]) { $0.move(to: p(0, -14)); $0.addLine(to: p(0, -1)) }
                 traza(.huesoTenue) { $0.move(to: p(-5, 1)); $0.addLine(to: p(5, 1)) }
-            case .marcha:
-                traza(.llama, 2.4) { $0.move(to: p(0, -14)); $0.addLine(to: .init(x: x, y: f)) }
+            case .marcha, .espera:
+                let c = signo == .marcha ? Color.llama : .hueso
+                traza(c, 2.4) { $0.move(to: p(0, -14)); $0.addLine(to: .init(x: x, y: f)) }
                 ctx.fill(Path(ellipseIn: .init(x: x - 8, y: y - 8, width: 16, height: 16)), with: .color(.noche))
-                ctx.fill(Path(ellipseIn: .init(x: x - 5, y: y - 5, width: 10, height: 10)), with: .color(.llama))
+                ctx.fill(Path(ellipseIn: .init(x: x - 5, y: y - 5, width: 10, height: 10)), with: .color(c))
             }
         }
         .accessibilityHidden(true)
@@ -128,13 +134,14 @@ private struct FilaPaso: View {
     let paso: WireStep
     @Environment(Conversacion.self) private var conv
     @Environment(\.accessibilityReduceMotion) private var reduce
+    @Environment(\.esperaPermiso) private var espera
     @State private var abierto = false
     @State private var hover = false
     /// `nil` while asking.
     @State private var textos: TextosPaso?
 
     var body: some View {
-        let estado = Pasos.estado(paso, fin: turno.outcome)
+        let estado = signo == .espera ? "en espera" : Pasos.estado(paso, fin: turno.outcome)
         let duracion = paso.ms.map(Pasos.duracion)
         let etiqueta = ["Paso", Pasos.nombre(paso), estado, duracion, paso.detail].compactMap { $0 }.joined(separator: ", ")
         VStack(alignment: .leading, spacing: 0) {
@@ -168,8 +175,8 @@ private struct FilaPaso: View {
                     .background(alignment: .leading) {
                         if signo != .cortado {
                             Rectangle().fill(signo == .marcha ? Color.llama : Color.hueso)
-                                .frame(width: signo == .marcha ? 2.4 : 1.6)
-                                .padding(.leading, HiloPaso.x - (signo == .marcha ? 1.2 : 0.8))
+                                .frame(width: 1.6)
+                                .padding(.leading, HiloPaso.x - 0.8)
                         }
                     }
                     .transition(.opacity)
@@ -185,12 +192,12 @@ private struct FilaPaso: View {
         switch paso.state {
         case .done: .hecho
         case .failed: .fallo
-        case .running: turno.outcome == nil ? .marcha : .cortado
+        case .running: turno.outcome != nil ? .cortado : espera ? .espera : .marcha
         }
     }
 
     private func linea(estado: String, duracion: String?) -> some View {
-        let fallo = paso.state == .failed, marcha = signo == .marcha
+        let fallo = paso.state == .failed, marcha = signo == .marcha || signo == .espera
         return HStack(spacing: 8) {
             HiloPaso(signo: signo).frame(width: 30)
             Text(Pasos.nombre(paso)).font(Tipo.texto(13, peso: marcha ? 650 : 550))

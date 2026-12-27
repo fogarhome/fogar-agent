@@ -26,7 +26,8 @@ import Testing
             }
             let registro = Registro()
             let base = agenteConversacion(registro, inicial: vista(id: "otra"))
-            agente = try FakeAgent { req in
+            // A page takes a moment, so a test can look at the thread before it lands.
+            agente = try FakeAgent(pausa: { if case .loadOlder = $0 { .milliseconds(400) } else { nil } }) { req in
                 registro.anotar(req)
                 let abierta = registro.pedidos.reversed().lazy.compactMap { if case .openConversation(let o) = $0 { o.id } else { nil } }.first ?? ""
                 switch req {
@@ -117,12 +118,17 @@ import Testing
     @Test func leerArribaConservaElSitio() async throws {
         let e = try await Escena(total: 90, enVista: 30)
         defer { e.cerrar() }
-        let previas = e.conv.anteriores.count
-        await e.subir(a: 0)
-        #expect(await esperar { e.conv.anteriores.count > previas })
-        await e.reposo()
-        // The row that was first is still the first one on screen: not the new top, not the end.
-        #expect(e.scroll.contentView.bounds.minY > 400 && e.falta > 400)
+        // Twice: each climb to the top brings one page, and the row being read stays where it was.
+        for paginas in 1...2 {
+            await e.subir(a: 0)
+            let falta = e.falta
+            #expect(await esperar { e.conv.anteriores.count >= 20 * paginas })
+            await e.reposo()
+            #expect(e.conv.anteriores.count == 20 * paginas)
+            // It moves up by the spinner's room and what the heights not measured yet were off by; a
+            // page is ~950 pt.
+            #expect(abs(e.falta - falta) < 120, "before \(falta), after \(e.falta)")
+        }
         await e.subir(a: e.scroll.documentView!.frame.height / 2)
         await e.reposo()
         let y = e.scroll.contentView.bounds.minY

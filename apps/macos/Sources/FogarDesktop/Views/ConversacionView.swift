@@ -97,12 +97,14 @@ struct ConversacionView: View {
                     .padding(.bottom, 14)
             } else {
                 Hilo(vista: conv.vista)
+                    .environment(\.esperaPermiso, conv.vista?.id != nil && bandeja.pendientes.contains { $0.conversation == conv.vista?.id })
             }
             Composicion(listo: listo, trabaja: trabaja, nueva: nueva, cajaEnfocada: $cajaEnfocada)
                 .frame(maxWidth: nueva ? Self.anchoNueva : .infinity)
                 .padding(.horizontal, 28)
                 .padding(.bottom, 18)
                 .padding(.top, 8)
+                .layoutPriority(1) // short of room, the thread gives way, not the text being written
             if nueva {
                 ElegirAgente()
                     .frame(maxWidth: Self.anchoNueva, alignment: .leading)
@@ -112,15 +114,15 @@ struct ConversacionView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        // The embers under the box while Fogar works or listens. Still: only its opacity moves.
+        // The embers under the box while Fogar works. Still: only its opacity moves.
         .background(alignment: .bottom) {
             // Embers are dark: on paper they would be a stain, so there it is only the flame's light.
             EllipticalGradient(colors: esquema == .dark ? [.ascua.opacity(0.34), .rescoldo.opacity(0.22), .clear]
                                    : [.llama.opacity(0.2), .llama.opacity(0.08), .clear],
                                center: .bottom, endRadiusFraction: 1)
                 .frame(height: 260)
-                .opacity(trabaja || conv.grabando && conv.enToma ? 1 : 0)
-                .animation(.easeInOut(duration: 0.8), value: trabaja || conv.grabando && conv.enToma)
+                .opacity(trabaja ? 1 : 0)
+                .animation(.easeInOut(duration: 0.8), value: trabaja)
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
         }
@@ -199,6 +201,11 @@ struct Hilo: View {
     /// What was on screen before this update (`nil`: nothing yet).
     @State private var antes: Pantalla?
 
+    private struct Subida: Equatable {
+        let clave: String
+        let arriba: Bool
+    }
+
     struct Pantalla: Equatable {
         let id: String?
         let cargada: Bool
@@ -245,14 +252,23 @@ struct Hilo: View {
                             }
                         }
                         .frame(maxWidth: .infinity, minHeight: 16)
-                        .task(id: conv.claveAntiguos) { conv.verMasAntiguosAhora() }
+                        // One page a climb: the row stays built while a page lands, so it asks again only
+                        // if the top is still in sight once the thread has settled around it.
+                        .task(id: Subida(clave: conv.claveAntiguos, arriba: sitio.arriba)) {
+                            guard sitio.arriba, (try? await Task.sleep(for: .milliseconds(150))) != nil,
+                                  sitio.arriba else { return }
+                            conv.verMasAntiguosAhora()
+                        }
                     }
                     // By position: history entries have no id of their own. The kept ones count
                     // back from the view's first (…, -2, -1), so a page added on top or an entry
                     // added below never renames a row.
                     // Older pages: the agent only plays replies of its own view (no «Escuchar»).
-                    ForEach(Array(anteriores.enumerated()), id: \.offset) { i, e in
-                        Entrada(entrada: e).id(i - anteriores.count)
+                    // The loop's ids are the rows' own: counted from 0 they would be the view's rows too,
+                    // and the thread went to the wrong one.
+                    ForEach(Array(zip(-anteriores.count..<0, anteriores)), id: \.0) { n, e in
+                        let i = n + anteriores.count
+                        Entrada(entrada: e).id(n)
                             .padding(.top, i > 0 && Self.abre(e, tras: anteriores[i - 1]) ? 22 : 0)
                     }
                     ForEach(Array(visibles.enumerated()), id: \.element.offset) { k, par in
@@ -298,7 +314,9 @@ struct Hilo: View {
             .animation(.easeOut(duration: Medida.rapido), value: sitio.alFinal)
             // `SitioHilo` keeps the end in sight as the thread grows. What I have just written (queued
             // or not) is shown also from further up; anyone else's leaves a reader where they are.
-            .onChange(of: Self.ultimoMio(entradas)) { sitio.irAlFinal() }
+            .onChange(of: Self.mios(entradas)) { antes, ahora in
+                if let ultimo = ahora.last, !antes.contains(ultimo) { sitio.irAlFinal() }
+            }
             .onChange(of: pantalla, initial: true) { _, p in antes = p }
             // Another conversation opened: straight to its end.
             .onChange(of: vista?.id) { sitio.irAlFinal() }
@@ -309,8 +327,8 @@ struct Hilo: View {
         }
     }
 
-    static func ultimoMio(_ e: [WireEntry]) -> String? {
-        e.reversed().lazy.compactMap { if case .message(let m) = $0, m.mine { m.id } else { nil } }.first
+    private static func mios(_ e: [WireEntry]) -> [String] {
+        e.compactMap { if case .message(let m) = $0, m.mine { m.id } else { nil } }
     }
 
     /// A person's message after a reply, or Fogar writing on its own, opens a new exchange: more
@@ -434,6 +452,7 @@ private struct TurnoVista: View {
     let turno: WireTurn
     let escuchar: Bool
     let escucha: WireListenState?
+    @Environment(\.esperaPermiso) private var espera
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -473,7 +492,7 @@ private struct TurnoVista: View {
                 // A running step already says what it is on.
                 if turno.outcome == nil, let p = turno.progress, !turno.steps.contains(where: { $0.state == .running }) {
                     HStack(spacing: 10) {
-                        Brasa(tam: 8, fija: true) // the light on the line is what moves
+                        if !espera { Brasa(tam: 8, fija: true) } // the light on the line is what moves
                         Text(Textos.progreso(p, herramienta: turno.tool)).meta()
                             .contentTransition(.opacity)
                     }

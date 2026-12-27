@@ -123,7 +123,9 @@ struct ListaConversaciones: View {
                 EstadoIcono(tono: .bad, tam: 12)
             }
             VStack(alignment: .leading, spacing: 4) {
-                Text(Textos.avisoLista(aviso))
+                let s = agente.state.status
+                let casa = [s?.account?.home, s?.gateway?.name].compactMap { $0 }.first { !$0.isEmpty }
+                Text(Textos.avisoLista(aviso, casa: casa))
                     .font(Tipo.texto(13, peso: caida ? 600 : 400))
                     .foregroundStyle(caida ? Color.hueso : Color.huesoTenue)
                     .lineLimit(nil) // a sidebar list cuts its rows at one line

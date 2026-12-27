@@ -8,6 +8,8 @@ import SwiftUI
 @Observable
 final class SitioHilo {
     private(set) var alFinal = true
+    /// The top of what is loaded is in sight: time for the page before.
+    private(set) var arriba = true
     @ObservationIgnored fileprivate weak var scroll: NSScrollView?
     @ObservationIgnored private var alto: CGFloat = 0
     @ObservationIgnored private var hueco: CGFloat = 0
@@ -39,8 +41,15 @@ final class SitioHilo {
         scroll.reflectScrolledClipView(clip)
     }
 
+    fileprivate func mirarArriba() {
+        guard let scroll else { return }
+        let a = scroll.contentView.bounds.minY < 40
+        if a != arriba { arriba = a }
+    }
+
     /// The thread or the window changed height.
     fileprivate func medir() {
+        defer { mirarArriba() }
         guard let scroll else { return }
         let h = scroll.documentView?.frame.height ?? 0, c = scroll.contentView.bounds.height
         guard h != alto || c != hueco else { return }
@@ -88,8 +97,11 @@ final class SitioHilo {
             @objc private func altura() { sitio.medir() }
             @objc private func persona() { sitio.movido() }
 
-            /// Scrolls that are not «live»: selecting past the edge, VoiceOver going row by row.
+            /// Scrolls that are not «live»: selecting past the edge, VoiceOver going row by row. (Not
+            /// the drag that resizes the window.)
             @objc private func desplazado() {
+                sitio.mirarArriba()
+                guard !inLiveResize else { return }
                 if NSWorkspace.shared.isVoiceOverEnabled || NSApp.currentEvent?.type == .leftMouseDragged { sitio.movido() }
             }
         }

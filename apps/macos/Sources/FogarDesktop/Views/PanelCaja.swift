@@ -14,7 +14,7 @@ struct PanelCaja: View {
         let cola = Conversacion.pendientes(conv.vista?.entries ?? [])
         if !permisos.isEmpty || !cola.isEmpty {
             VStack(alignment: .leading, spacing: 0) {
-                if !cola.isEmpty { Pendientes(lista: cola, trabaja: trabaja) }
+                if !cola.isEmpty { Pendientes(lista: cola, trabaja: trabaja, alto: permisos.isEmpty ? 124 : 90) }
                 if !permisos.isEmpty { PermisoEnChat(permisos: permisos) }
             }
             .background(Self.forma.fill(Color.noche.opacity(0.58)))
@@ -77,6 +77,8 @@ private struct PermisoEnChat: View {
 private struct Pendientes: View {
     let lista: [WireMessage]
     let trabaja: Bool
+    /// Of a long queue: less with a permission under it.
+    let alto: CGFloat
     @Environment(\.accessibilityReduceMotion) private var reduce
 
     var body: some View {
@@ -85,8 +87,8 @@ private struct Pendientes: View {
                 .padding(.leading, 38)
                 .accessibilityAddTraits(.isHeader)
             // A long queue scrolls in a bounded strip: the box and the thread keep their room.
-            if lista.count > 3 {
-                ScrollView { filas }.frame(height: 124)
+            if CGFloat(lista.count) * 34 > alto {
+                ScrollView { filas }.frame(height: alto)
             } else {
                 filas
             }

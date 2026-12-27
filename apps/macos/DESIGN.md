@@ -70,7 +70,8 @@ Rules:
 - **The list** (`Model/SeccionesChats.swift`): «Te espera», «En marcha», then the groups. A chat is
   in one place only; an empty section is not there; offline there are only groups.
 - **An open chat stands at its last message** (`Views/SitioHilo.swift`). Only the person's own
-  scrolling takes it off the end; then neither older pages nor new messages move it.
+  scrolling takes it off the end; then neither older pages nor new messages move it. A page of older
+  messages is asked for once a climb, not one after another.
 
 ## State marks (`Theme/Components.swift`, the dashboard's status-marks)
 
