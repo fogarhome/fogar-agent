@@ -293,6 +293,35 @@ nonisolated private func encargo(_ id: String = "e", _ resultado: WireOrderOutco
         r.vencer()
     }
 
+    /// One that stays in silence for hours does not leave unheard another that stays and has a voice.
+    @Test func elFijoConVozSaleDelanteDelFijoCallado() async {
+        let r = Reloj(), m = modelo(r)
+        let callado = encargo(hace: 60, fijo: true), conVoz = encargo("v", ring: true, fijo: true)
+        recibeAvisos(m, true)
+        llegan(m, [callado])
+        m.enVista(true)
+        m.puntero(encima: true)
+        llegan(m, [callado, conVoz])
+        #expect(await esperar { r.plazos == [.zero] })
+        r.vencer()
+        #expect(await esperar { m.flotante?.id == "v" })
+        m.puntero(encima: false)
+        m.enVista(true)
+        #expect(m.plazo == nil, "both said: no coming and going")
+        llegan(m, [callado, conVoz, encargo("f")])
+        #expect(m.plazo == .seconds(8), "time for its voice to start")
+        m.descartar()
+        m.enVista(true)
+        m.descartar()
+        #expect(m.flotante?.id == "e")
+        // Both at once.
+        let n = modelo(r)
+        recibeAvisos(n, true)
+        llegan(n, [callado, conVoz])
+        #expect(n.flotante?.id == "v")
+        r.vencer()
+    }
+
     @Test func dejarDeRecibirlosLosRetira() {
         let r = Reloj(), m = modelo(r)
         recibeAvisos(m, true)

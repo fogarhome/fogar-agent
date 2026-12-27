@@ -105,6 +105,9 @@ final class Avisos {
         a.ring && (a.ring_until_ms.map { Date(ms: $0) > ahora() } ?? true)
     }
 
+    /// It rings and was never on the panel: its voice waits for that.
+    private func porSonar(_ a: WireAlert) -> Bool { suena(a) && !anunciados.contains(a.id) }
+
     private var porMostrar: [WireAlert] {
         alertas.filter { !mostrados.contains($0.id) && llama($0) }
     }
@@ -150,7 +153,7 @@ final class Avisos {
     /// If none is on the panel: first what rings, then the silent ones, the ones that stay last; of
     /// each, the one due first.
     private func siguiente() {
-        func turno(_ a: WireAlert) -> (Int, Int, String) { (a.sticky ? 2 : suena(a) ? 0 : 1, a.due_ms, a.id) }
+        func turno(_ a: WireAlert) -> (Int, Int, String) { (porSonar(a) ? 0 : a.sticky ? 2 : 1, a.due_ms, a.id) }
         guard !abierto, let a = porMostrar.min(by: { turno($0) < turno($1) }) else { return }
         dibujado = a
         abierto = true
@@ -254,13 +257,16 @@ final class Avisos {
 
     /// How long the alert stays from now; `nil` while something holds it. Eight seconds once heard;
     /// in silence, as long as its text takes to read if that is longer. One that stays only leaves to
-    /// give way to one that does not. A pointer left there does not hold what is silent, or stays, when
+    /// give way to one that does not, or that has yet to ring. A pointer left there does not hold what is silent, or stays, when
     /// another rings: that one would go unheard.
     var plazo: Duration? {
         guard let a = flotante, visible, !conTeclado, !hablando(a), !ocupados.contains(a.id) else { return nil }
-        let otraSuena = (a.sticky || !suena(a)) && porMostrar.contains { !$0.sticky && suena($0) }
+        let otraSuena = (a.sticky || !suena(a)) && porMostrar.contains { $0.id != a.id && porSonar($0) }
         guard otraSuena || (!encima && !leyendo) else { return nil }
-        if a.sticky { return porMostrar.contains { !$0.sticky } ? .zero : nil }
+        if a.sticky {
+            guard otraSuena || porMostrar.contains(where: { !$0.sticky }) else { return nil }
+            return suena(a) && !sonado ? Self.espera : .zero // Its voice may be about to start.
+        }
         let letras = (a.text?.count ?? 0) + (Textos.estado(a)?.count ?? 0)
         return sonado ? Self.espera : max(Self.espera, .seconds(Double(letras) / 18))
     }

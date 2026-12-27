@@ -775,5 +775,5 @@ ws:// LAN + wss:// rustls, macOS UDS IPC with peer check, SwiftUI menu-bar app i
 ## 2026-12-27 · The orders' alerts on the Mac (IPC v22)
 - 1.27.2 skipped them: the gateway's rows of kind `order` were unknown, and nothing broke.
 - The same card and list as the timers', with how it ended, its chat, and «Continuar» if it waits.
-- v21 is the speed change's (PR #143): whichever merges second keeps both and the higher number.
+- v21 is the speed change's (PR #143): if this merges first, that one becomes 23; if second, 22 stands.
 - Verified / NOT verified: see features.json alerts-orders.
