@@ -989,7 +989,12 @@ func serve(_ c: FramedConnection, _ agent: StandIn) async {
             if case .gatewayCall(let g) = request {
                 if g.op == .houseStream, await agent.puedePasar {
                     // Like the gateway: the whole house, its changes, and the end after 25 s.
-                    try await enviar(c, .gatewayPart(WireGatewayPart(status: 200, text: await agent.aperturaCasa(), last: false)))
+                    // In parts: a frame holds 64 KiB and a big house does not fit.
+                    var queda = Substring(await agent.aperturaCasa())
+                    while !queda.isEmpty {
+                        try await enviar(c, .gatewayPart(WireGatewayPart(status: 200, text: String(queda.prefix(6000)), last: false)))
+                        queda = queda.dropFirst(6000)
+                    }
                     for _ in 0..<25 {
                         try await Task.sleep(for: .seconds(1))
                         if let t = await agent.latidoCasa() { try await enviar(c, .gatewayPart(WireGatewayPart(status: 200, text: t, last: false))) }
