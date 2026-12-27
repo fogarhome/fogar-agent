@@ -2,7 +2,7 @@ import FogarWire
 import SwiftUI
 
 /// The main strip, always in sight: the app's places on top, Ajustes and the account at the foot.
-/// Only what works today; Casa, Actividad and Calendario join when the app has their data.
+/// Calendario joins when the app has its data.
 struct TiraPrincipal: View {
     static let ancho: CGFloat = 76
 
@@ -13,24 +13,24 @@ struct TiraPrincipal: View {
     var body: some View {
         let estado = EstadoAgente(state: link.state)
         VStack(spacing: 4) {
-            ForEach(Seccion.barra) { s in
+            ForEach(Seccion.barra.filter { Self.visible($0, link) }) { s in
                 Button { nav.seccion = s } label: {
                     BotonTira(icono: s.icono, titulo: s.titulo, activo: nav.seccion == s,
-                              cuenta: s == .conversacion ? bandeja.pendientes.count : 0,
-                              fallo: s == .estado && estado.tono == .bad)
+                              cuenta: s == .conversacion ? bandeja.pendientes.count : 0)
                 }
                 .buttonStyle(.plain)
-                .help((s == .estado ? estado.texto : s.titulo) + (s.atajo.map { " (⌘\($0.character))" } ?? ""))
+                .help(s.titulo + (s.atajo.map { " (⌘\($0.character))" } ?? ""))
                 .accessibilityLabel(Self.leido(s, permisos: bandeja.pendientes.count, estado: estado))
                 .accessibilityAddTraits(nav.seccion == s ? .isSelected : [])
             }
             Spacer(minLength: 0)
             Button { nav.seccion = .ajustes } label: {
-                BotonTira(icono: Seccion.ajustes.icono, titulo: Seccion.ajustes.titulo, activo: nav.seccion == .ajustes)
+                BotonTira(icono: Seccion.ajustes.icono, titulo: Seccion.ajustes.titulo, activo: nav.seccion == .ajustes,
+                          fallo: estado.tono == .bad)
             }
             .buttonStyle(.plain)
-            .help("Ajustes (⌘,)")
-            .accessibilityLabel(Seccion.ajustes.titulo)
+            .help(estado.tono == .bad ? estado.texto : "Ajustes (⌘,)")
+            .accessibilityLabel(Self.leido(.ajustes, permisos: 0, estado: estado))
             .accessibilityAddTraits(nav.seccion == .ajustes ? .isSelected : [])
             cuenta(estado)
         }
@@ -44,10 +44,17 @@ struct TiraPrincipal: View {
         .accessibilityLabel("Secciones")
     }
 
+    /// Until the account says what it may do, everything but what needs its data.
+    static func visible(_ s: Seccion, _ link: AgentLink) -> Bool {
+        guard let permiso = s.permiso, let cuenta = link.state.status?.account else { return s != .casa }
+        // shortcut: an agent that sends no permissions shows the chat, as always; drop with IPC v23.
+        return cuenta.permissions.isEmpty ? s != .casa : link.puede(permiso)
+    }
+
     static func leido(_ s: Seccion, permisos: Int, estado: EstadoAgente) -> String {
         switch s {
         case .conversacion where permisos > 0: "\(s.titulo), \(permisos == 1 ? "1 permiso pendiente" : "\(permisos) permisos pendientes")"
-        case .estado: "\(s.titulo). \(estado.texto)"
+        case .ajustes where estado.tono == .bad: "\(s.titulo). \(estado.texto)"
         default: s.titulo
         }
     }
@@ -60,7 +67,7 @@ struct TiraPrincipal: View {
                 Section("\(Textos.nombreCuenta(s)) · \(Textos.detalleCuenta(s))") {
                     Button("Cerrar sesión…") {
                         nav.pedirCierre = true
-                        nav.seccion = .ajustes
+                        nav.abrirAjustes(.cuenta)
                     }
                 }
             } label: {
@@ -130,7 +137,7 @@ private struct BotonTira: View {
     }
 }
 
-/// What the app knows of the agent, for the strip's Estado.
+/// What the app knows of the agent, for the strip.
 struct EstadoAgente {
     let state: AgentState
 
@@ -155,7 +162,7 @@ struct EstadoAgente {
     }
 }
 
-/// Shows or hides the chat list (⌃⌘S). In the list's header, and in the chat's when it is hidden.
+/// Shows or hides the section's list (⌃⌘S). In the list's header, and in the page's when it is hidden.
 struct BotonColumna: View {
     @Environment(Navegacion.self) private var nav
 
@@ -165,7 +172,7 @@ struct BotonColumna: View {
             .help("\(Self.titulo(nav.columna)) (⌃⌘S)")
     }
 
-    static func titulo(_ visible: Bool) -> String { visible ? "Esconder la lista de chats" : "Mostrar la lista de chats" }
+    static func titulo(_ visible: Bool) -> String { visible ? "Esconder la lista" : "Mostrar la lista" }
 }
 
 /// What waits in the whole window (a voice sounding, permissions, alerts): top right of any section.

@@ -67,8 +67,8 @@ import Testing
                    transcriber: transcriber, tts: tts, read_only: false, account: account, orchestrator: orchestrator)
     }
 
-    static let admin = WireAccount(display_name: "Sito", username: "sito", role: "owner", home: "Casa de Sito", admin: true)
-    static let miembro = WireAccount(display_name: "Ana", username: "ana", role: "member", home: "Casa de Sito", admin: false)
+    static let admin = WireAccount(display_name: "Sito", username: "sito", role: "owner", home: "Casa de Sito", admin: true, permissions: [])
+    static let miembro = WireAccount(display_name: "Ana", username: "ana", role: "member", home: "Casa de Sito", admin: false, permissions: [])
 
     @Test func allUpIsJustConnected() {
         let t = Textos.titular(.live(Self.status()))

@@ -87,7 +87,7 @@ func answers(version: UInt32 = ipcVersion, login: WireResponse = .loggedIn(ready
              .watchApprovals, .answerApproval,
              .listVocabulary, .addVocabularyTerm, .addVocabularyRule, .deleteVocabulary, .stepIo,
              .createGroup, .moveToGroup, .renameGroup, .deleteGroup, .askGithubState,
-             .watchAlerts, .alertShown, .listenAlert, .alertSeen, .snoozeAlert, .cancelAutomation, .continueOrder:
+             .watchAlerts, .alertShown, .listenAlert, .alertSeen, .snoozeAlert, .cancelAutomation, .continueOrder, .gatewayCall:
             [.refused(WireRefused(reason: "not in these tests"))]
 
         }
@@ -351,18 +351,18 @@ nonisolated let porRevocar = WireStatus(link: "parked_repair", phase: .parked, g
     /// Ajustes stays there (its notice stays on screen).
     @Test func revocationJumpsToSignInFromAnywhere() {
         #expect(Navegacion.irAIniciarSesion(antes: .ready, despues: .notPaired, en: .ajustes, retirado: true))
-        #expect(Navegacion.irAIniciarSesion(antes: .ready, despues: .notPaired, en: .estado, retirado: false))
+        #expect(Navegacion.irAIniciarSesion(antes: .ready, despues: .notPaired, en: .conversacion, retirado: false))
         #expect(!Navegacion.irAIniciarSesion(antes: .ready, despues: .notPaired, en: .ajustes, retirado: false))
-        #expect(!Navegacion.irAIniciarSesion(antes: nil, despues: .notPaired, en: .estado, retirado: true))
-        #expect(!Navegacion.irAIniciarSesion(antes: .notPaired, despues: .notPaired, en: .estado, retirado: true))
-        #expect(!Navegacion.irAIniciarSesion(antes: .notPaired, despues: .ready, en: .estado, retirado: false))
+        #expect(!Navegacion.irAIniciarSesion(antes: nil, despues: .notPaired, en: .conversacion, retirado: true))
+        #expect(!Navegacion.irAIniciarSesion(antes: .notPaired, despues: .notPaired, en: .conversacion, retirado: true))
+        #expect(!Navegacion.irAIniciarSesion(antes: .notPaired, despues: .ready, en: .conversacion, retirado: false))
     }
 
     /// The sign-in screen with a session already there (restored, just opened) goes to Estado;
     /// without a session, or without the agent's status, it stays.
     @Test func signInScreenLeavesWhenThereIsASession() {
-        #expect(Navegacion.salidaDeIniciarSesion(en: .iniciarSesion, fase: .ready) == .estado)
-        #expect(Navegacion.salidaDeIniciarSesion(en: .iniciarSesion, fase: .connecting) == .estado)
+        #expect(Navegacion.salidaDeIniciarSesion(en: .iniciarSesion, fase: .ready) == .conversacion)
+        #expect(Navegacion.salidaDeIniciarSesion(en: .iniciarSesion, fase: .connecting) == .conversacion)
         #expect(Navegacion.salidaDeIniciarSesion(en: .iniciarSesion, fase: .notPaired) == nil)
         #expect(Navegacion.salidaDeIniciarSesion(en: .iniciarSesion, fase: nil) == nil)
         #expect(Navegacion.salidaDeIniciarSesion(en: .ajustes, fase: .ready) == nil)

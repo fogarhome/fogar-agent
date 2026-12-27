@@ -158,6 +158,7 @@ actor StandIn {
     private var vigias: [Int: FramedConnection] = [:]
     private var latido: Task<Void, Never>?
     private let arranque = Date()
+    private var pasarela = PasarelaSimulada()
     /// The approvals tray (IPC v10, synthetic) and the connections that watch it.
     private var permisos: PermisosSimulados
     private var vigiasPermisos: [Int: FramedConnection] = [:]
@@ -214,7 +215,10 @@ actor StandIn {
     private var cuenta: WireAccount? {
         guard gateway != nil else { return nil }
         return WireAccount(display_name: "Sito", username: "sito", role: admin ? "owner" : "member",
-                           home: "Casa de Sito", admin: admin)
+                           home: "Casa de Sito", admin: admin,
+                           permissions: admin ? ["house.view", "house.control", "house.open", "house.announce", "chat", "chat.approve", "chat.groups",
+                                                 "people", "roles", "devices", "status", "audit", "settings"]
+                               : ["house.view", "house.control", "chat"])
     }
 
     // MARK: The home's state (IPC v9)
@@ -349,6 +353,20 @@ actor StandIn {
         await difundir()
     }
 
+    // MARK: The gateway's settings and house (`gateway_call`)
+
+    var puedePasar: Bool { options.peer == .sameSigner && !options.old && link == "ready" && pasarela.fallo == nil }
+
+    func pasar(_ g: WireGatewayCall) async -> [WireResponse] {
+        guard options.peer == .sameSigner, !options.old else { return [soloAppFirmada] }
+        guard link == "ready" else { return [.gatewayFailed(WireGatewayFailed(reason: .offline))] }
+        if pasarela.fallo == "lento" { try? await Task.sleep(for: .seconds(3)) }
+        return pasarela.contestar(g)
+    }
+
+    func aperturaCasa() -> String { pasarela.apertura() }
+    func latidoCasa() -> String? { pasarela.latido() }
+
     func subscribe(_ c: FramedConnection) { subscribers[ObjectIdentifier(c)] = c }
     func drop(_ c: FramedConnection) { subscribers[ObjectIdentifier(c)] = nil }
 
@@ -430,7 +448,8 @@ actor StandIn {
              .watchApprovals, .answerApproval,
              .listVocabulary, .addVocabularyTerm, .addVocabularyRule, .deleteVocabulary, .stepIo,
              .createGroup, .moveToGroup, .renameGroup, .deleteGroup, .askGithubState,
-             .watchAlerts, .alertShown, .listenAlert, .alertSeen, .snoozeAlert, .cancelAutomation, .continueOrder:
+             .watchAlerts, .alertShown, .listenAlert, .alertSeen, .snoozeAlert, .cancelAutomation, .continueOrder,
+             .gatewayCall:
             // Like the core: the conversation is strictly for the signed app (no dev opt-in);
             // `serve` sends these to `conversar` before they get here. The approvals (v10) are
             // served by `serve` before this too (signed app only).
@@ -892,6 +911,8 @@ actor StandIn {
                 let hay = !sim.live.isEmpty
                 await cambiar { $0.cortarToma(.incomplete(WireIncomplete(reason: motivo, has_text: hay))) }
             }
+        // `gateway 403|409|offline|timeout|busy|lento`: every settings and house call; `gateway ok`, back.
+        case ("gateway", let e?): pasarela.fallo = e == "ok" ? nil : String(e)
         case ("aprende", let primera?):
             // `aprende main` learns a word; `aprende mina main` a rule (heard → written).
             let resto = palabras.dropFirst(2).joined(separator: " ")
@@ -965,7 +986,20 @@ func serve(_ c: FramedConnection, _ agent: StandIn) async {
             if case .hello = request { saludado = true } else if !saludado { return }
             let response: WireResponse
             var conversacion = false
-            if case .watchSystemState(let w) = request {
+            if case .gatewayCall(let g) = request {
+                if g.op == .houseStream, await agent.puedePasar {
+                    // Like the gateway: the whole house, its changes, and the end after 25 s.
+                    try await enviar(c, .gatewayPart(WireGatewayPart(status: 200, text: await agent.aperturaCasa(), last: false)))
+                    for _ in 0..<25 {
+                        try await Task.sleep(for: .seconds(1))
+                        if let t = await agent.latidoCasa() { try await enviar(c, .gatewayPart(WireGatewayPart(status: 200, text: t, last: false))) }
+                    }
+                    try await enviar(c, .gatewayPart(WireGatewayPart(status: 200, text: "", last: true)))
+                } else {
+                    for p in await agent.pasar(g) { try await enviar(c, p) }
+                }
+                continue
+            } else if case .watchSystemState(let w) = request {
                 response = await agent.vigilar(w.on, conexion: id, c)
             } else if case .watchApprovals = request {
                 response = await agent.vigilarPermisos(conexion: id, c)

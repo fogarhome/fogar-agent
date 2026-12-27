@@ -1,55 +1,8 @@
 import AppKit
 import SwiftUI
 
-/// Voz: dictation from any app, a shortcut for each way to do it, and the way into «Mi vocabulario»
-/// (which also serves the chat's dictation, so it is there with this one off).
-struct AjustesVoz: View {
-    @Environment(Vocabulario.self) private var voc
-    @Binding var enVocabulario: Bool
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 24) {
-            if enVocabulario {
-                // Another account: new fields, without what was half typed in them (⌘Z included).
-                PaginaVocabulario().id(voc.cuenta)
-            } else {
-                DictadoBloque()
-                Grupo {
-                    FilaPagina(titulo: Textos.vocabularioTitulo, detalle: Textos.vocabularioIntro,
-                               resumen: voc.estado == .listo ? Textos.vocabularioResumen(palabras: voc.palabras.count, correcciones: voc.reglas.count) : nil) {
-                        enVocabulario = true
-                    }
-                }
-            }
-        }
-    }
-}
-
-/// A row that opens a page.
-private struct FilaPagina: View {
-    let titulo: String
-    let detalle: String
-    let resumen: String?
-    let abrir: () -> Void
-    @State private var hover = false
-
-    var body: some View {
-        Button(action: abrir) {
-            FilaAjuste(titulo: titulo, detalle: detalle) {
-                if let resumen { Text(resumen).meta().fixedSize() }
-                Image(systemName: "chevron.right").font(.system(size: 12, weight: .semibold)).foregroundStyle(Color.huesoTenue)
-            }
-            .background(RoundedRectangle(cornerRadius: Medida.radioBloque).fill(hover ? Color.velo : .clear))
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .onHover { hover = $0 }
-        .accessibilityLabel([titulo, resumen].compactMap { $0 }.joined(separator: ", "))
-        .accessibilityHint(detalle)
-    }
-}
-
-private struct DictadoBloque: View {
+/// Dictado: dictation from any app and a shortcut for each way to do it.
+struct AjustesDictado: View {
     @Environment(DictadoSistema.self) private var dictado
 
     var body: some View {

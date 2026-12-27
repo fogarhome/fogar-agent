@@ -15,13 +15,14 @@ struct RootView: View {
             Rectangle().fill(Color.velo).frame(width: 1)
             Group {
                 switch nav.seccion {
-                // It has its own header: the chat's title shares the row with the pills.
+                // Each has its own header: its title shares the row with the pills.
                 case .conversacion: ConversacionView()
-                case .estado: conPildoras(EstadoView())
+                case .casa: CasaView()
+                case .actividad: ActividadView()
                 case .iniciarSesion:
                     // Its picture fills the window: the pills float on it.
                     IniciarSesionView().clipped().overlay(alignment: .top) { pildoras }
-                case .ajustes: conPildoras(AjustesView())
+                case .ajustes: AjustesView()
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -52,14 +53,6 @@ struct RootView: View {
         // Announce a new headline, not every counter tick.
         .onChange(of: Textos.titular(link.state, retirado: link.accesoRetirado).titulo) { _, titulo in
             AccessibilityNotification.Announcement(titulo).post()
-        }
-    }
-
-    private func conPildoras(_ seccion: some View) -> some View {
-        // A row of their own, not an inset: scrolled text never passes under them.
-        VStack(spacing: 0) {
-            pildoras
-            seccion.frame(maxHeight: .infinity).clipped()
         }
     }
 

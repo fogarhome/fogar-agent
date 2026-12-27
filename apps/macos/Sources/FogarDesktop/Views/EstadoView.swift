@@ -118,9 +118,8 @@ private struct Cabecera: View {
             Button("Iniciar sesión") { nav.seccion = .iniciarSesion }
                 .buttonStyle(Pildora(variante: .principal))
         case .live(let s) where s.link == "parked_repair":
-            Button("Ir a Ajustes") {
-                    nav.verCuenta = true
-                    nav.seccion = .ajustes
+            Button("Ir a Cuenta") {
+                    nav.abrirAjustes(.cuenta)
                 }
                 .buttonStyle(Pildora(variante: .principal))
         case .live(let s) where s.link == "parked_missing_scope" || s.link == "parked_agent_refused" || s.link == "parked_upgrade_client":

@@ -93,6 +93,12 @@ final class AgentLink {
         #endif
     }
 
+    /// The gateway's settings and house, on connections of their own.
+    @ObservationIgnored private(set) lazy var pasarela = Pasarela(socketPath: socketPath, verificacion: verificacion)
+
+    /// What the account's role allows from this Mac (the gateway's `permissions`), never its role's name.
+    func puede(_ permiso: String) -> Bool { state.status?.account?.permissions.contains(permiso) == true }
+
     // MARK: Subscription
 
     func start() {
@@ -122,7 +128,7 @@ final class AgentLink {
                 defer { c.cancel() }
                 // Every outside await has a deadline; only the event stream itself is open-ended.
                 try await withDeadline(.seconds(5)) {
-                    try await self.handshake(c, v)
+                    try await Self.handshake(c, v)
                     try await c.send(WireCodec.encode(WireRequest.subscribe))
                 }
                 while !Task.isCancelled {
@@ -253,7 +259,7 @@ final class AgentLink {
             return try await withDeadline(timeout) {
                 let c = try await FramedConnection.connect(path: path, verificacion: v)
                 defer { c.cancel() }
-                try await self.handshake(c, v)
+                try await Self.handshake(c, v)
                 try await c.send(WireCodec.encode(request))
                 while true {
                     switch try WireCodec.decodeResponse(await c.receive()) {
@@ -278,7 +284,7 @@ final class AgentLink {
 
     /// `hello`: the agent answers with its own version (mismatch included) or `refused`. The
     /// process that wrote the answer is checked again before anything else is sent.
-    nonisolated private func handshake(_ c: FramedConnection, _ v: VerificacionPar) async throws {
+    nonisolated static func handshake(_ c: FramedConnection, _ v: VerificacionPar) async throws {
         try await c.send(WireCodec.encode(WireRequest.hello(WireHello(version: ipcVersion))))
         let respuesta = try WireCodec.decodeResponse(await c.receive())
         try await c.reverificar(v)

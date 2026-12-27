@@ -11,12 +11,12 @@ struct AvisoCierre {
 struct AjustesCuenta: View {
     @Environment(AgentLink.self) private var link
     @Environment(Navegacion.self) private var nav
-    @Binding var trabajando: Bool
-    @Binding var cierre: AvisoCierre?
+    @State private var trabajando = false
+    @State private var cierre: AvisoCierre?
     @State private var confirmar = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 24) {
+        Pagina(titulo: "Cuenta") {
             switch link.state {
             case .live(let s) where s.phase != .notPaired: sesion(s)
             case .live:

@@ -215,7 +215,7 @@ private struct Formulario: View {
             do {
                 switch try await link.login(address: dir, username: u, password: c) {
                 case .loggedIn:
-                    nav.seccion = .estado
+                    nav.seccion = .conversacion
                 case .failed(let f):
                     switch f {
                     case .badAddress, .unreachable, .notAGateway, .needsSecureAddress, .insecureTransport:
@@ -283,11 +283,10 @@ private struct YaConSesion: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             HStack(spacing: 12) {
-                Button("Ver el estado") { nav.seccion = .estado }
+                Button("Ver la conexión") { nav.abrirAjustes(.conexion) }
                     .buttonStyle(Pildora(variante: .principal))
                 Button("Ir a Ajustes") {
-                    nav.verCuenta = true
-                    nav.seccion = .ajustes
+                    nav.abrirAjustes(.cuenta)
                 }
                     .buttonStyle(Pildora())
             }

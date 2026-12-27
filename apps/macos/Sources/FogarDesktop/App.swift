@@ -122,7 +122,7 @@ struct FogarDesktopApp: App {
 /// `iniciarSesion` and `ajustes` are screens at the foot of the main strip, not places of the
 /// app; Ajustes is also ⌘,, the macOS convention. The strip and the ⌘ shortcuts list `barra`.
 enum Seccion: String, CaseIterable, Identifiable {
-    case conversacion, estado, iniciarSesion, ajustes
+    case conversacion, casa, actividad, iniciarSesion, ajustes
     var id: Self { self }
 
     /// The strip's sections with their ⌘ key, in order (the sign-in screen has none: «Entrar»
@@ -135,14 +135,16 @@ enum Seccion: String, CaseIterable, Identifiable {
 
     static let atajos: [Atajo] = [
         Atajo(seccion: .conversacion, tecla: "1"),
-        Atajo(seccion: .estado, tecla: "2"),
+        Atajo(seccion: .casa, tecla: "2"),
+        Atajo(seccion: .actividad, tecla: "3"),
     ]
     static let barra: [Seccion] = atajos.map(\.seccion)
 
     var titulo: String {
         switch self {
         case .conversacion: "Chats"
-        case .estado: "Estado"
+        case .casa: "Casa"
+        case .actividad: "Actividad"
         case .iniciarSesion: "Iniciar sesión"
         case .ajustes: "Ajustes"
         }
@@ -151,9 +153,19 @@ enum Seccion: String, CaseIterable, Identifiable {
     var icono: String {
         switch self {
         case .conversacion: "bubble.left.and.bubble.right"
-        case .estado: "point.3.connected.trianglepath.dotted"
+        case .casa: "house"
+        case .actividad: "waveform.path.ecg"
         case .iniciarSesion: "person.crop.circle"
         case .ajustes: "gearshape"
+        }
+    }
+
+    /// What the account needs to see it (`WireAccount.permissions`); `nil`, nothing.
+    var permiso: String? {
+        switch self {
+        case .casa: "house.view"
+        case .conversacion, .actividad: "chat"
+        case .iniciarSesion, .ajustes: nil
         }
     }
 
@@ -167,7 +179,7 @@ final class Navegacion {
         didSet { UserDefaults.standard.set(seccion.rawValue, forKey: "seccion") }
     }
 
-    /// The chat list beside the chat; the main strip is never hidden. Restored at launch.
+    /// The list beside a section (chats, the pages of Ajustes…); the main strip is never hidden. Restored at launch.
     var columna: Bool {
         didSet { UserDefaults.standard.set(columna, forKey: "columnaChats") }
     }
@@ -176,19 +188,19 @@ final class Navegacion {
     /// its notice of how it went), then clears this. Not restored at launch.
     var pedirCierre = false
 
-    /// The learned notice's link: Ajustes opens «Mi vocabulario», then clears this. Not restored
-    /// at launch.
-    var verVocabulario = false
+    /// The page of Ajustes. Restored at launch.
+    var apartado: ApartadoAjustes {
+        didSet { UserDefaults.standard.set(apartado.rawValue, forKey: "apartadoAjustes") }
+    }
 
-    /// «Ir a Ajustes» from a sentence about the account: Ajustes opens Cuenta (without asking to
-    /// sign out), then clears this.
-    var verCuenta = false
-
-    /// The menu bar's «Activar el dictado…»: Ajustes opens Voz, then clears this.
-    var verVoz = false
+    func abrirAjustes(_ a: ApartadoAjustes) {
+        apartado = a
+        seccion = .ajustes
+    }
 
     init() {
-        seccion = UserDefaults.standard.string(forKey: "seccion").flatMap(Seccion.init(rawValue:)) ?? .estado
+        seccion = UserDefaults.standard.string(forKey: "seccion").flatMap(Seccion.init(rawValue:)) ?? .conversacion
+        apartado = UserDefaults.standard.string(forKey: "apartadoAjustes").flatMap(ApartadoAjustes.init(rawValue:)) ?? .general
         columna = UserDefaults.standard.object(forKey: "columnaChats") as? Bool ?? true
     }
 
@@ -201,10 +213,10 @@ final class Navegacion {
     }
 
     /// The sign-in screen is not a place of the strip: with a session already there (restored at
-    /// launch, or just opened) the person goes to Estado, so the strip always marks one.
+    /// launch, or just opened) the person goes to Chats, so the strip always marks one.
     static func salidaDeIniciarSesion(en seccion: Seccion, fase: WirePhase?) -> Seccion? {
         guard seccion == .iniciarSesion, let fase, fase != .notPaired else { return nil }
-        return .estado
+        return .conversacion
     }
 }
 
@@ -254,15 +266,16 @@ struct FogarCommands: Commands {
                     openWindow(id: "main")
                 }
                 .keyboardShortcut(a.tecla, modifiers: .command)
+                .disabled(!TiraPrincipal.visible(a.seccion, link))
             }
             Divider()
             Button(BotonColumna.titulo(nav.columna)) { nav.columna.toggle() }
                 .keyboardShortcut("s", modifiers: [.command, .control])
-                .disabled(nav.seccion != .conversacion)
+                .disabled(nav.seccion == .iniciarSesion)
             Button("Volver a llamar al agente") { link.retryNow() }
                 .keyboardShortcut("r", modifiers: .command)
             Button("Permisos pendientes") {
-                nav.seccion = nav.seccion == .iniciarSesion ? .estado : nav.seccion
+                nav.seccion = nav.seccion == .iniciarSesion ? .conversacion : nav.seccion
                 openWindow(id: "main")
                 bandeja.mostrar = true
             }
@@ -270,7 +283,7 @@ struct FogarCommands: Commands {
             .disabled(bandeja.items.isEmpty)
             if avisos.disponible {
                 Button("Avisos y temporizadores") {
-                    nav.seccion = nav.seccion == .iniciarSesion ? .estado : nav.seccion
+                    nav.seccion = nav.seccion == .iniciarSesion ? .conversacion : nav.seccion
                     openWindow(id: "main")
                     avisos.mostrar = true
                 }

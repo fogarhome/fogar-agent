@@ -51,6 +51,22 @@ import Testing
     @Test func laTiraDiceLoQueEspera() {
         #expect(TiraPrincipal.leido(.conversacion, permisos: 0, estado: .init(state: .looking)) == "Chats")
         #expect(TiraPrincipal.leido(.conversacion, permisos: 2, estado: .init(state: .looking)) == "Chats, 2 permisos pendientes")
-        #expect(TiraPrincipal.leido(.estado, permisos: 2, estado: .init(state: .notRunning)) == "Estado. Agente parado")
+        #expect(TiraPrincipal.leido(.ajustes, permisos: 2, estado: .init(state: .notRunning)) == "Ajustes. Agente parado")
+        #expect(TiraPrincipal.leido(.ajustes, permisos: 0, estado: .init(state: .looking)) == "Ajustes")
+    }
+
+    @Test func ajustesEnseñaLoQueLaCuentaPuede() {
+        let deCasa = ApartadoAjustes.visibles { ["house.view", "chat"].contains($0) }
+        #expect(!deCasa.contains { $0.grupo == .fogar })
+        #expect(deCasa.count == 7)
+        #expect(ApartadoAjustes.visibles { $0 == "people" }.filter { $0.grupo == .fogar } == [.personas])
+        #expect(ApartadoAjustes.visibles { _ in true } == ApartadoAjustes.allCases)
+    }
+
+    @Test func elGatewayDiceQueFallo() {
+        #expect(Pasarela.codigo(Data(#"{"detail":"last_owner"}"#.utf8)) == "last_owner")
+        #expect(Pasarela.codigo(Data(#"{"detail":{"code":"ha_unavailable"}}"#.utf8)) == "ha_unavailable")
+        #expect(Pasarela.codigo(Data(#"{"detail":[{"loc":["body"]}]}"#.utf8)) == nil)
+        #expect(Pasarela.codigo(Data()) == nil)
     }
 }

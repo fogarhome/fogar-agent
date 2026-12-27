@@ -20,8 +20,9 @@ import Foundation
 /// 20 = timers, reminders and their alerts (`watch_alerts`, `alert_shown`, `listen_alert`,
 /// `alert_seen`, `snooze_alert`, `cancel_automation`, `alerts`, `automations`, `alert_done`);
 /// 22 = the alerts of scheduled orders (`order`, `WireAlert.outcome` and `sticky`, `continue_order`,
-/// `not_waiting`). 21 is taken by another change under way.
-public let ipcVersion: UInt32 = 22
+/// `not_waiting`); 24 = the gateway's settings and house (`gateway_call`, `gateway_part`, `gateway_failed`) and
+/// what the account may do (`WireAccount.permissions`). 21 and 23 are taken by other changes.
+public let ipcVersion: UInt32 = 24
 
 public enum WireCodec {
     public static func encode(_ value: some Encodable) throws -> Data {
@@ -41,6 +42,17 @@ public enum WireCodec {
 /// `dump` and `Mirror` still do: never use them on a request.
 extension WireLogin: CustomStringConvertible, CustomDebugStringConvertible {
     public var description: String { "WireLogin(address: \(address), username: \(username), password: <redacted>)" }
+    public var debugDescription: String { description }
+}
+
+/// Passwords go up in a call, and device keys and pairing codes come down in its answer.
+extension WireGatewayCall: CustomStringConvertible, CustomDebugStringConvertible {
+    public var description: String { "WireGatewayCall(\(op), \(body?.utf8.count ?? 0) B)" }
+    public var debugDescription: String { description }
+}
+
+extension WireGatewayPart: CustomStringConvertible, CustomDebugStringConvertible {
+    public var description: String { "WireGatewayPart(\(status), \(text.utf8.count) B, last: \(last))" }
     public var debugDescription: String { description }
 }
 

@@ -18,8 +18,10 @@ public struct WireAccount: Codable, Sendable, Equatable, Hashable {
 	public let home: String
 	/// May watch `/system/state`.
 	public let admin: Bool
+	public let permissions: [String]
 
-	public init(display_name: String, username: String, role: String, home: String, admin: Bool) {
+	public init(display_name: String, username: String, role: String, home: String, admin: Bool, permissions: [String]) {
+		self.permissions = permissions
 		self.display_name = display_name
 		self.username = username
 		self.role = role
@@ -1291,6 +1293,7 @@ public enum WireRequest: Codable, Sendable, Equatable, Hashable {
 	case snoozeAlert(WireAlertId)
 	case cancelAutomation(WireAlertId)
 	case continueOrder(WireAlertId)
+	case gatewayCall(WireGatewayCall)
 
 	enum CodingKeys: String, CodingKey, Codable {
 		case hello,
@@ -1334,7 +1337,8 @@ public enum WireRequest: Codable, Sendable, Equatable, Hashable {
 			alertSeen = "alert_seen",
 			snoozeAlert = "snooze_alert",
 			cancelAutomation = "cancel_automation",
-			continueOrder = "continue_order"
+			continueOrder = "continue_order",
+			gatewayCall = "gateway_call"
 	}
 
 	private enum ContainerCodingKeys: String, CodingKey {
@@ -1526,6 +1530,11 @@ public enum WireRequest: Codable, Sendable, Equatable, Hashable {
 					self = .cancelAutomation(content)
 					return
 				}
+			case .gatewayCall:
+				if let content = try? container.decode(WireGatewayCall.self, forKey: .data) {
+					self = .gatewayCall(content)
+					return
+				}
 			case .continueOrder:
 				if let content = try? container.decode(WireAlertId.self, forKey: .data) {
 					self = .continueOrder(content)
@@ -1650,6 +1659,9 @@ public enum WireRequest: Codable, Sendable, Equatable, Hashable {
 		case .cancelAutomation(let content):
 			try container.encode(CodingKeys.cancelAutomation, forKey: .type)
 			try container.encode(content, forKey: .data)
+		case .gatewayCall(let content):
+			try container.encode(CodingKeys.gatewayCall, forKey: .type)
+			try container.encode(content, forKey: .data)
 		case .continueOrder(let content):
 			try container.encode(CodingKeys.continueOrder, forKey: .type)
 			try container.encode(content, forKey: .data)
@@ -1708,6 +1720,8 @@ public enum WireResponse: Codable, Sendable, Equatable, Hashable {
 	case alerts(WireAlerts)
 	case automations(WireAutomations)
 	case alertDone
+	case gatewayPart(WireGatewayPart)
+	case gatewayFailed(WireGatewayFailed)
 
 	enum CodingKeys: String, CodingKey, Codable {
 		case hello,
@@ -1759,7 +1773,9 @@ public enum WireResponse: Codable, Sendable, Equatable, Hashable {
 			alertsSubscribed = "alerts_subscribed",
 			alerts,
 			automations,
-			alertDone = "alert_done"
+			alertDone = "alert_done",
+			gatewayPart = "gateway_part",
+			gatewayFailed = "gateway_failed"
 	}
 
 	private enum ContainerCodingKeys: String, CodingKey {
@@ -1977,6 +1993,16 @@ public enum WireResponse: Codable, Sendable, Equatable, Hashable {
 					self = .automations(content)
 					return
 				}
+			case .gatewayPart:
+				if let content = try? container.decode(WireGatewayPart.self, forKey: .data) {
+					self = .gatewayPart(content)
+					return
+				}
+			case .gatewayFailed:
+				if let content = try? container.decode(WireGatewayFailed.self, forKey: .data) {
+					self = .gatewayFailed(content)
+					return
+				}
 			case .alertDone:
 				self = .alertDone
 				return
@@ -2116,8 +2142,88 @@ public enum WireResponse: Codable, Sendable, Equatable, Hashable {
 		case .automations(let content):
 			try container.encode(CodingKeys.automations, forKey: .type)
 			try container.encode(content, forKey: .data)
+		case .gatewayPart(let content):
+			try container.encode(CodingKeys.gatewayPart, forKey: .type)
+			try container.encode(content, forKey: .data)
+		case .gatewayFailed(let content):
+			try container.encode(CodingKeys.gatewayFailed, forKey: .type)
+			try container.encode(content, forKey: .data)
 		case .alertDone:
 			try container.encode(CodingKeys.alertDone, forKey: .type)
 		}
 	}
+}
+
+public enum WireGatewayOp: String, Codable, Sendable, Equatable, Hashable {
+	case me = "me"
+	case myDevices = "my_devices"
+	case myDeviceDelete = "my_device_delete"
+	case users = "users"
+	case userCreate = "user_create"
+	case userUpdate = "user_update"
+	case userDelete = "user_delete"
+	case userPassword = "user_password"
+	case userAgentRetry = "user_agent_retry"
+	case agentModels = "agent_models"
+	case roles = "roles"
+	case roleCreate = "role_create"
+	case roleUpdate = "role_update"
+	case roleDelete = "role_delete"
+	case devices = "devices"
+	case device = "device"
+	case deviceCreate = "device_create"
+	case deviceUpdate = "device_update"
+	case deviceDelete = "device_delete"
+	case deviceRotateKey = "device_rotate_key"
+	case deviceProfiles = "device_profiles"
+	case toolFamilies = "tool_families"
+	case pairings = "pairings"
+	case pairingOpen = "pairing_open"
+	case pairing = "pairing"
+	case pairingCancel = "pairing_cancel"
+	case home = "home"
+	case homeUpdate = "home_update"
+	case voice = "voice"
+	case voiceUpdate = "voice_update"
+	case voiceVerify = "voice_verify"
+	case systemRestart = "system_restart"
+	case speech = "speech"
+	case orchestrator = "orchestrator"
+	case orchestratorReconnect = "orchestrator_reconnect"
+	case orchestratorAgents = "orchestrator_agents"
+	case isolation = "isolation"
+	case isolationSet = "isolation_set"
+	case plugin = "plugin"
+	case pluginCheck = "plugin_check"
+	case pluginInstall = "plugin_install"
+	case access = "access"
+	case conversationAgents = "conversation_agents"
+	case house = "house"
+	case houseStream = "house_stream"
+	case houseControls = "house_controls"
+	case houseAction = "house_action"
+	case housePolicies = "house_policies"
+}
+public enum WireGatewayFailure: String, Codable, Sendable, Equatable, Hashable {
+	case offline
+	case timeout
+	case tooLarge = "too_large"
+	case invalid
+	case busy
+}
+public struct WireGatewayCall: Codable, Sendable, Equatable, Hashable {
+	public let op: WireGatewayOp
+	public let id: String?
+	public let body: String?
+	public init(op: WireGatewayOp, id: String?, body: String?) { self.op = op; self.id = id; self.body = body }
+}
+public struct WireGatewayPart: Codable, Sendable, Equatable, Hashable {
+	public let status: UInt16
+	public let text: String
+	public let last: Bool
+	public init(status: UInt16, text: String, last: Bool) { self.status = status; self.text = text; self.last = last }
+}
+public struct WireGatewayFailed: Codable, Sendable, Equatable, Hashable {
+	public let reason: WireGatewayFailure
+	public init(reason: WireGatewayFailure) { self.reason = reason }
 }
