@@ -45,11 +45,16 @@ struct RootView: View {
         .onDisappear { NSApp.setActivationPolicy(.accessory) }
         .onChange(of: link.state.status?.phase) { old, new in
             if Navegacion.irAIniciarSesion(antes: old, despues: new, en: nav.seccion, retirado: link.accesoRetirado) {
-                nav.seccion = .iniciarSesion
+                nav.saltar(.init(seccion: .iniciarSesion, apartado: nil, luego: {}))
             }
         }
         .onChange(of: link.state.status?.phase, initial: true) { saleDeIniciarSesion() }
         .onChange(of: nav.seccion) { saleDeIniciarSesion() }
+        .confirmationDialog("Hay cambios sin guardar", isPresented: Binding(get: { nav.salto != nil }, set: { if !$0 { nav.quedarse() } }),
+                            presenting: nav.salto) { s in
+            Button("Salir sin guardar", role: .destructive) { nav.saltar(s) }
+            Button("Seguir aquí", role: .cancel) {}
+        } message: { _ in Text("Si sales ahora sin guardarlos, se pierden.") }
         // Announce a new headline, not every counter tick.
         .onChange(of: Textos.titular(link.state, retirado: link.accesoRetirado).titulo) { _, titulo in
             AccessibilityNotification.Announcement(titulo).post()
@@ -64,7 +69,7 @@ struct RootView: View {
     }
 
     private func saleDeIniciarSesion() {
-        if let s = Navegacion.salidaDeIniciarSesion(en: nav.seccion, fase: link.state.status?.phase) { nav.seccion = s }
+        if let s = Navegacion.salidaDeIniciarSesion(en: nav.seccion, fase: link.state.status?.phase) { nav.ir(s) }
     }
 }
 

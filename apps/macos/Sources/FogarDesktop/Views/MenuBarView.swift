@@ -64,7 +64,7 @@ struct MenuBarView: View {
     /// One quiet line when all is well; what is wrong, with its way out. It opens Conexión.
     @ViewBuilder private var estado: some View {
         let t = Textos.titular(link.state, retirado: link.accesoRetirado)
-        Button { nav.apartado = .conexion; abrir(.ajustes) } label: {
+        Button { abrir(.ajustes, .conexion) } label: {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 if t.tono == .bad { EstadoIcono(tono: .bad, tam: 12) }
                 VStack(alignment: .leading, spacing: 4) {
@@ -94,8 +94,7 @@ struct MenuBarView: View {
         switch FilaDictado(dictado, conversacion) {
         case .apagado:
             FilaMenu("Activar el dictado…") {
-                nav.apartado = .dictado
-                abrir(.ajustes)
+                abrir(.ajustes, .dictado)
             }
         case .listo:
             FilaMenu("Dictar", teclas: dictado.atajos[.manosLibres]?.nombre) {
@@ -143,8 +142,8 @@ struct MenuBarView: View {
         }
     }
 
-    private func abrir(_ s: Seccion) {
-        nav.seccion = s
+    private func abrir(_ s: Seccion, _ a: ApartadoAjustes? = nil) {
+        nav.ir(s, a)
         openWindow(id: "main")
         NSApp.activate()
     }

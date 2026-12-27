@@ -17,6 +17,12 @@ struct DispositivosSimulados: AreaSimulada {
     private nonisolated(unsafe) var aparatos: [[String: Any]]
     private var codigos: [Codigo] = []
     private var siguiente = 100
+    private var apagadas: Set<String> = []
+    private var tele: String? = "d-2"
+    /// The person of each profile of the screen; the second one is no longer on it.
+    private var perfiles: [(id: String, nombre: String, presente: Bool, de: String?)] = [
+        ("tv:leo", "Leo", true, "u-3"), ("tv:invitados", "Invitados", false, nil),
+    ]
 
     init(muchos: Bool = ProcessInfo.processInfo.environment["FOGAR_STANDIN_MUCHOS"] == "1") {
         let yo = PersonasSimuladas.yo
@@ -51,6 +57,13 @@ struct DispositivosSimulados: AreaSimulada {
          "push_enabled": avisos, "tool_calls_enabled": false]
     }
 
+    private static func llamada(_ n: Int) -> [String: Any] {
+        let donde: Any = n % 11 == 0 ? NSNull() : ["id": "d-2", "name": "Pantalla del salón"]
+        let quien: Any = n % 4 == 0 ? NSNull() : ["id": "u-2", "name": "Marta"]
+        return ["id": n, "at": fecha(hace: Double(71 - n) * 4000), "conversation_id": NSNull(), "masked": false, "tool": n % 3 == 0 ? "tv.pause" : "tv.play",
+                "outcome": n % 9 == 0 ? "device_offline" : "ok", "ms": 90 + n * 7, "device": donde, "user": quien]
+    }
+
     private static func huella() -> String { String(format: "%08x", UInt32.random(in: .min ... .max)) }
     /// Obviously not a real key.
     private static func clave() -> String { "clave-de-mentira-" + huella() + huella() }
@@ -69,7 +82,9 @@ struct DispositivosSimulados: AreaSimulada {
         case .device, .deviceUpdate, .deviceDelete, .deviceRotateKey, .deviceProfiles, .myDeviceDelete:
             guard let i = aparatos.firstIndex(where: { $0["id"] as? String == id }) else { return .error(404, "not_found") }
             return uno(i, op, cuerpo)
-        case .toolFamilies: return RespuestaSimulada(200, [["family": "tv", "device_id": "d-2", "assigned": true]])
+        case .toolFamilies: return RespuestaSimulada(200, [["family": "tv", "device_id": tele ?? NSNull(), "assigned": tele != nil] as [String: Any]])
+        case .toolCalls:
+            return RespuestaSimulada(200, (1..<(id.flatMap(Int.init) ?? 71)).reversed().prefix(30).map(Self.llamada))
         case .pairings: return RespuestaSimulada(200, codigos.map { objeto($0) })
         case .pairingOpen:
             if codigos.count(where: { $0.estado == "open" }) >= 5 { return .error(409, "too_many_pairings") }
@@ -95,6 +110,35 @@ struct DispositivosSimulados: AreaSimulada {
         }
     }
 
+    mutating func responder(_ op: WireGatewayOp, id: String?, sub: String?, cuerpo c: [String: Any]) -> RespuestaSimulada? {
+        switch op {
+        case .toolFamilySet:
+            guard id == "tv" else { return RespuestaSimulada(404, ["detail": ["code": "family_not_found"]]) }
+            if let d = c["device_id"] as? String {
+                guard let a = aparatos.first(where: { $0["id"] as? String == d }) else { return .error(404, "Client not found") }
+                if a["user_id"] is String { return RespuestaSimulada(422, ["detail": ["code": "family_not_allowed"]]) }
+                guard a["is_active"] as? Bool == true, (a["scopes"] as? [String])?.contains("tools:provide") == true else {
+                    return RespuestaSimulada(422, ["detail": ["code": "device_cannot_provide"]])
+                }
+            }
+            tele = c["device_id"] as? String
+            return RespuestaSimulada(200, ["family": "tv", "device_id": tele ?? NSNull(), "assigned": tele != nil] as [String: Any])
+        case .deviceToolSet, .deviceProfileSet, .deviceProfileDelete:
+            guard let id, let sub, aparatos.contains(where: { $0["id"] as? String == id }) else { return .error(404, "Client not found") }
+            if op == .deviceToolSet {
+                if c["enabled"] as? Bool == false { apagadas.insert("\(id) \(sub)") } else { apagadas.remove("\(id) \(sub)") }
+                return RespuestaSimulada(204)
+            }
+            guard let i = perfiles.firstIndex(where: { $0.id == sub }) else { return RespuestaSimulada(404, ["detail": ["code": "profile_not_found"]]) }
+            if op == .deviceProfileDelete { perfiles.remove(at: i); return RespuestaSimulada(204) }
+            let quien = c["user_id"] as? String
+            if let quien, perfiles.contains(where: { $0.id != sub && $0.de == quien }) { return RespuestaSimulada(409, ["detail": ["code": "profile_conflict"]]) }
+            perfiles[i].de = quien
+            return RespuestaSimulada(204)
+        default: return responder(op, id: id, cuerpo: c)
+        }
+    }
+
     private func objeto(_ c: Codigo) -> [String: Any] {
         ["id": c.id, "state": c.estado, "burned": false, "expires_at": Date(timeIntervalSinceNow: 600).ISO8601Format(),
          "client_id": c.aparato ?? NSNull(), "client_name": c.aparato == nil ? NSNull() : "Altavoz del pasillo" as Any,
@@ -106,12 +150,14 @@ struct DispositivosSimulados: AreaSimulada {
         case .device:
             guard (aparatos[i]["scopes"] as? [String])?.contains("tools:provide") == true else { return RespuestaSimulada(200, aparatos[i]) }
             let tools: [String: Any] = ["family": "tv", "online": true, "tools": [
-                ["name": "tv.play", "confirm": false, "enabled": true], ["name": "tv.pause", "confirm": false, "enabled": true],
-            ]]
+                ["name": "tv.play", "confirm": false], ["name": "tv.pause", "confirm": false], ["name": "tv.power_off", "confirm": true],
+            ].map { t in t.merging(["enabled": !apagadas.contains("\(aparatos[i]["id"] as? String ?? "") \(t["name"] as? String ?? "")")]) { $1 } }]
             return RespuestaSimulada(200, aparatos[i].merging(["tools": tools]) { $1 })
         case .deviceProfiles:
             return RespuestaSimulada(200, aparatos[i]["client_type"] as? String == "screen"
-                ? [["id": "perfil-1", "label": "Leo", "present": true, "user": ["id": "u-3", "name": "Leo"]] as [String: Any]] : [])
+                ? perfiles.map { p -> [String: Any] in
+                    ["id": p.id, "label": p.nombre, "present": p.presente, "user": p.de.map { ["id": $0, "name": $0 == "u-3" ? "Leo" : "Otra persona"] } ?? NSNull() as Any]
+                } : [])
         case .deviceUpdate:
             aparatos[i].merge(c) { $1 }
         case .deviceRotateKey:

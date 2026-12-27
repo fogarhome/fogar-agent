@@ -245,6 +245,7 @@ private struct PersonaNueva: View {
         .safeAreaInset(edge: .bottom, spacing: 0) {
             BarraCambios(texto: "", boton: "Añadir", fallo: fallo, guardando: guardando, descartar: { if vacia { ir(.lista) } else { saliendo = true } }, guardar: anadir)
         }
+        .declaraSinGuardar(!vacia)
         .confirmationDialog("¿Dejarlo sin añadir a nadie?", isPresented: $saliendo) {
             Button("Dejarlo", role: .destructive) { ir(.lista) }
             Button("Seguir aquí", role: .cancel) {}
@@ -356,6 +357,7 @@ private struct FichaPersona: View {
             let nueva = BorradorPersona(p)
             (b, base) = (b.sobre(nueva, desde: base), nueva)
         }
+        .declaraSinGuardar(!cambios.isEmpty)
         .preguntaSinGuardar($saliendo, puede: puedeGuardar, guardar: { saleAlGuardar = true; guardar() }) { ir(.lista) }
         .confirmationDialog("¿Pasar a \(persona.display_name) a «\(modelo.roles[b.rol]?.name ?? "")»?", isPresented: $cambiaRol) {
             Button("Cambiar el rol", action: enviar)
@@ -580,6 +582,7 @@ private struct FichaRol: View {
             let nuevo = BorradorRol(nombre: r.name, permisos: r.permissions)
             (b, base) = (b.sobre(nuevo, desde: base, modelo.roles), nuevo)
         }
+        .declaraSinGuardar(!cambios.isEmpty)
         .preguntaSinGuardar($saliendo, puede: errorNombre == nil, guardar: { saleAlGuardar = true; guardar() }) { ir(.lista) }
         .confirmationDialog("¿Cambiar lo que puede hacer «\(rol?.name ?? "")»?", isPresented: $confirma) {
             Button("Guardar", action: enviar)

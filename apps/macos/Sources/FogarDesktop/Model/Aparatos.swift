@@ -34,6 +34,8 @@ nonisolated struct AparatoHogar: Decodable, Equatable, Identifiable, Sendable {
         struct Una: Decodable, Equatable, Identifiable, Sendable {
             let name: String
             let enabled: Bool?
+            /// It asks first, and then Fogar never offers it to an agent.
+            let confirm: Bool?
             var id: String { name }
         }
 
@@ -75,12 +77,46 @@ nonisolated struct MiAparato: Decodable, Equatable, Identifiable, Sendable {
 nonisolated struct FamiliaHogar: Decodable, Equatable, Sendable {
     let family: String
     let device_id: String?
+    var nombre: String { family == "tv" ? "La tele" : family.capitalized }
+}
+
+/// One call of an agent to a tool: never its arguments nor its result.
+nonisolated struct LlamadaHerramienta: Decodable, Equatable, Identifiable, Sendable {
+    struct Quien: Decodable, Equatable, Sendable { let name: String? }
+    let id: Int
+    let at: String?
+    let tool: String
+    let outcome: String
+    let ms: Int?
+    /// nil: it is gone.
+    let device: Quien?
+    let user: Quien?
+
+    /// «Tele del salón, para Marta».
+    var donde: String { (device?.name ?? "Un aparato que ya no está") + (user?.name.map { ", para \($0)" } ?? "") }
+
+    var resultado: String {
+        switch outcome {
+        case "ok": "Hecho"
+        case "not_allowed": "No permitido"
+        case "device_offline": "Aparato sin conexión"
+        case "timeout": "Sin respuesta a tiempo"
+        case "invalid_args": "Petición no válida"
+        case "device_error": "Error del aparato"
+        case "device_busy": "Aparato ocupado"
+        case "fogar_unavailable": "Fogar no disponible"
+        case "orchestrator_disconnected": "OpenClaw se cayó"
+        default: "No salió bien"
+        }
+    }
 }
 
 nonisolated struct PerfilAparato: Decodable, Equatable, Identifiable, Sendable {
-    struct Quien: Decodable, Equatable, Sendable { let name: String? }
+    struct Quien: Decodable, Equatable, Sendable { let id: String?; let name: String? }
     let id: String
     let label: String?
+    /// false: the device no longer has it, and it is kept.
+    let present: Bool?
     let user: Quien?
 }
 

@@ -48,6 +48,55 @@ import Testing
         #expect(!Navegacion().columna)
     }
 
+    @Test func unSaltoNoPierdeLoSinGuardar() {
+        let claves = ["seccion", "apartadoAjustes"], antes = claves.map { UserDefaults.standard.object(forKey: $0) }
+        defer { for (k, v) in zip(claves, antes) { UserDefaults.standard.set(v, forKey: k) } }
+        let nav = Navegacion(), pagina = UUID(), otra = UUID()
+        var abierto = 0
+        nav.ir(.ajustes, .voz)
+        #expect(nav.seccion == .ajustes && nav.apartado == .voz && nav.salto == nil)
+
+        nav.declarar(pagina, sinGuardar: true)
+        nav.ir(.ajustes) // where it already is
+        #expect(nav.salto == nil)
+        nav.ir(.conversacion) { abierto += 1 }
+        #expect(nav.seccion == .ajustes && nav.salto != nil && abierto == 0)
+        nav.quedarse()
+        #expect(nav.seccion == .ajustes && nav.salto == nil && abierto == 0)
+        nav.abrirAjustes(.hora)
+        #expect(nav.apartado == .voz && nav.salto?.apartado == .hora)
+
+        // The last one asked is the one that waits; confirmed, it goes with what came after it.
+        nav.ir(.conversacion) { abierto += 1 }
+        if let s = nav.salto { nav.saltar(s) }
+        #expect(nav.seccion == .conversacion && nav.apartado == .voz && nav.salto == nil && abierto == 1)
+        nav.declarar(pagina, sinGuardar: false) // the page that goes
+        #expect(abierto == 1)
+
+        // A new page appears before the old one goes; saved meanwhile, the jump goes by itself.
+        nav.ir(.ajustes, .personas)
+        nav.declarar(pagina, sinGuardar: true)
+        nav.declarar(otra, sinGuardar: true)
+        nav.declarar(pagina, sinGuardar: false)
+        nav.ir(.casa)
+        #expect(nav.seccion == .ajustes)
+        nav.declarar(otra, sinGuardar: false)
+        #expect(nav.seccion == .casa)
+    }
+
+    @Test func laSesionRetiradaNoPregunta() {
+        let antes = UserDefaults.standard.object(forKey: "seccion")
+        defer { UserDefaults.standard.set(antes, forKey: "seccion") }
+        let nav = Navegacion()
+        nav.ir(.ajustes)
+        nav.declarar(UUID(), sinGuardar: true)
+        nav.ir(.casa)
+        nav.saltar(.init(seccion: .iniciarSesion, apartado: nil, luego: {}))
+        #expect(nav.seccion == .iniciarSesion && nav.salto == nil)
+        nav.ir(.conversacion)
+        #expect(nav.seccion == .conversacion)
+    }
+
     @Test func laTiraDiceLoQueEspera() {
         #expect(TiraPrincipal.leido(.conversacion, permisos: 0, estado: .init(state: .looking)) == "Chats")
         #expect(TiraPrincipal.leido(.conversacion, permisos: 2, estado: .init(state: .looking)) == "Chats, 2 permisos pendientes")

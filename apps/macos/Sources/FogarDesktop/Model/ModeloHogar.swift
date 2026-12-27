@@ -71,9 +71,9 @@ import Foundation
     }
 
     /// A write and, whatever it answered, what there is now. Never repeated by itself.
-    func escribir(_ op: WireGatewayOp, id: String? = nil, cuerpo: sending [String: Any]? = nil, releer datos: [Dato]) async -> FalloPasarela? {
+    func escribir(_ op: WireGatewayOp, id: String? = nil, sub: String? = nil, cuerpo: sending [String: Any]? = nil, releer datos: [Dato]) async -> FalloPasarela? {
         var fallo: FalloPasarela?
-        do throws(FalloPasarela) { try await pasarela.pedir(op, id: id, cuerpo: cuerpo) } catch { fallo = error }
+        do throws(FalloPasarela) { try await pasarela.pedir(op, id: id, sub: sub, cuerpo: cuerpo) } catch { fallo = error }
         await releer(datos)
         return fallo
     }
@@ -141,6 +141,31 @@ import Foundation
             }
             return .failure(AvisoGente(Textos.motivoGente(error)))
         }
+    }
+}
+
+/// «Actividad de herramientas»: what the agents used of the devices, the last first, a page at a time.
+@Observable final class ActividadHerramientas {
+    static let pagina = 30
+    private(set) var filas: [LlamadaHerramienta]?
+    private(set) var hayMas = false
+    private(set) var leyendo = false
+    private(set) var fallo: String?
+    @ObservationIgnored private let pasarela: Pasarela
+
+    init(_ p: Pasarela) { pasarela = p }
+
+    /// The next page: the calls before the last one there is.
+    func leer() async {
+        guard !leyendo else { return }
+        (leyendo, fallo) = (true, nil)
+        defer { leyendo = false }
+        let ultima = filas?.last?.id
+        do throws(FalloPasarela) {
+            let mas = try await pasarela.leer([LlamadaHerramienta].self, .toolCalls, id: ultima.map(String.init))
+            filas = (filas ?? []) + mas.filter { f in ultima.map { f.id < $0 } ?? true }
+            hayMas = mas.count >= Self.pagina
+        } catch { fallo = Textos.motivoGente(error) }
     }
 }
 

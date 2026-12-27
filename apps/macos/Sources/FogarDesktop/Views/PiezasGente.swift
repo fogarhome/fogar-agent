@@ -37,6 +37,9 @@ extension View {
         task(id: link.state.status?.phase) { await modelo.cargar() }
     }
 
+    /// The page has something that leaving it would lose: a jump elsewhere asks first (`Navegacion.ir`).
+    func declaraSinGuardar(_ hay: Bool) -> some View { modifier(DeclaraSinGuardar(hay: hay)) }
+
     /// «Volver» with something unsaved.
     func preguntaSinGuardar(_ visible: Binding<Bool>, puede: Bool, guardar: @escaping () -> Void, descartar: @escaping () -> Void) -> some View {
         confirmationDialog("Hay cambios sin guardar", isPresented: visible) {
@@ -44,6 +47,18 @@ extension View {
             Button("Descartar", role: .destructive, action: descartar)
             Button("Seguir aquí", role: .cancel) {}
         } message: { Text("Si sales ahora sin guardarlos, se pierden.") }
+    }
+}
+
+private struct DeclaraSinGuardar: ViewModifier {
+    let hay: Bool
+    @Environment(Navegacion.self) private var nav
+    @State private var pagina = UUID()
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: hay, initial: true) { nav.declarar(pagina, sinGuardar: hay) }
+            .onDisappear { nav.declarar(pagina, sinGuardar: false) }
     }
 }
 

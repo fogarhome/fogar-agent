@@ -215,7 +215,7 @@ private struct Formulario: View {
             do {
                 switch try await link.login(address: dir, username: u, password: c) {
                 case .loggedIn:
-                    nav.seccion = .conversacion
+                    nav.ir(.conversacion)
                 case .failed(let f):
                     switch f {
                     case .badAddress, .unreachable, .notAGateway, .needsSecureAddress, .insecureTransport:

@@ -4,9 +4,9 @@ import Testing
 @testable import FogarStandinKit
 
 @Suite struct GenteSimuladaTests {
-    private func pedir(_ p: inout PasarelaSimulada, _ op: WireGatewayOp, _ id: String? = nil, _ cuerpo: String? = nil) -> (UInt16, Any?) {
+    private func pedir(_ p: inout PasarelaSimulada, _ op: WireGatewayOp, _ id: String? = nil, _ cuerpo: String? = nil, sub: String? = nil) -> (UInt16, Any?) {
         var texto = "", estado: UInt16 = 0
-        for case .gatewayPart(let t) in p.contestar(WireGatewayCall(op: op, id: id, sub: nil, body: cuerpo)) { (texto, estado) = (texto + t.text, t.status) }
+        for case .gatewayPart(let t) in p.contestar(WireGatewayCall(op: op, id: id, sub: sub, body: cuerpo)) { (texto, estado) = (texto + t.text, t.status) }
         return (estado, try? JSONSerialization.jsonObject(with: Data(texto.utf8), options: .fragmentsAllowed))
     }
 
@@ -21,6 +21,20 @@ import Testing
         _ = pedir(&p, .homeUpdate, nil, #"{"timezone":"Atlantic/Canary"}"#)
         _ = pedir(&p, .homeUpdate, nil, #"{"notify_client_id":null}"#)
         #expect((pedir(&p, .home).1 as? [String: Any])?["timezone"] as? String == "Atlantic/Canary")
+    }
+
+    @Test func herramientasFamiliasYPerfiles() {
+        var p = PasarelaSimulada()
+        func tools(_ p: inout PasarelaSimulada) -> [[String: Any]] { ((pedir(&p, .device, "d-2").1 as? [String: Any])?["tools"] as? [String: Any])?["tools"] as? [[String: Any]] ?? [] }
+        #expect(pedir(&p, .deviceToolSet, "d-2", #"{"enabled":false}"#, sub: "tv.play").0 == 204)
+        #expect(tools(&p).first { $0["name"] as? String == "tv.play" }?["enabled"] as? Bool == false)
+        #expect(pedir(&p, .toolFamilySet, "tv", #"{"device_id":"d-4"}"#).0 == 422)
+        #expect(pedir(&p, .toolFamilySet, "tv", #"{"device_id":null}"#).0 == 200)
+        #expect((pedir(&p, .toolFamilies).1 as? [[String: Any]])?.first?["device_id"] is NSNull)
+        #expect(pedir(&p, .deviceProfileSet, "d-2", #"{"user_id":"u-3"}"#, sub: "tv:invitados").0 == 409)
+        #expect(pedir(&p, .deviceProfileDelete, "d-2", sub: "tv:invitados").0 == 204)
+        #expect(pedir(&p, .meUpdate, nil, #"{"notify_client_id":null}"#).0 == 200)
+        #expect((pedir(&p, .me).1 as? [String: Any])?["notify_client_id"] is NSNull)
     }
 
     @Test func unCodigoSeUsaUnaVez() {

@@ -100,6 +100,22 @@ private nonisolated final class Codigos: @unchecked Sendable {
         #expect(yo.device?.id == "d")
     }
 
+    @Test func laActividadVaPorPaginas() async throws {
+        let a = try FakeAgent { req in
+            if case .hello = req { return [.hello(WireHello(version: ipcVersion))] }
+            guard case .gatewayCall(let g) = req, g.op == .toolCalls else { return [.refused(WireRefused(reason: "not here"))] }
+            let filas = (1..<(g.id.flatMap(Int.init) ?? 41)).reversed().prefix(30)
+                .map { #"{"id":\#($0),"at":"2026-12-27T10:00:00Z","tool":"tv.play","outcome":"ok","ms":9,"device":null,"user":{"name":"Leo"}}"# }
+            return [.gatewayPart(WireGatewayPart(status: 200, text: "[\(filas.joined(separator: ","))]", last: true))]
+        }
+        let r = ActividadHerramientas(await pasarela(a))
+        await r.leer()
+        #expect(r.filas?.map(\.id) == Array((11...40).reversed()) && r.hayMas)
+        #expect(r.filas?.first?.donde == "Un aparato que ya no está, para Leo")
+        await r.leer()
+        #expect(r.filas?.map(\.id) == Array((1...40).reversed()) && !r.hayMas)
+    }
+
     /// The key changed but its answer was lost: said, and never rotated again by itself.
     @Test func rotarSinRespuestaSeRelee() async throws {
         let a = try FakeAgent(Codigos().responder())
