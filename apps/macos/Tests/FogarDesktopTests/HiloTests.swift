@@ -4,7 +4,7 @@ import SwiftUI
 import Testing
 @testable import FogarDesktop
 
-/// Where the open chat stands, in a real window: at its last message whatever history it has,
+/// Where the open chat stands, in a real window that is never shown (tests run while someone uses the Mac): at its last message whatever history it has,
 /// and still while the person reads further up.
 @Suite(.serialized) struct HiloEnSuSitio {
     /// History «1»…«n» of which the view has the last `enVista`; the rest comes in pages of 20.
@@ -47,11 +47,10 @@ import Testing
                 }
             }
             (link, conv) = try await conectar(agente)
-            ventana = NSWindow(contentRect: .init(x: 60, y: 60, width: 760, height: 560), styleMask: [.titled],
+            ventana = NSWindow(contentRect: .init(x: 60, y: 60, width: 760, height: 560), styleMask: [.borderless],
                                backing: .buffered, defer: false)
             ventana.isReleasedWhenClosed = false
             ventana.contentView = NSHostingView(rootView: Raiz(conv: conv).environment(conv))
-            ventana.orderFrontRegardless()
             await conv.abrir("c1")
             #expect(await esperar { conv.vista?.id == "c1" })
             await reposo()
@@ -62,7 +61,7 @@ import Testing
             var body: some View { Hilo(vista: conv.vista).frame(width: 760, height: 560) }
         }
 
-        func cerrar() { ventana.orderOut(nil); link.stop() }
+        func cerrar() { link.stop() }
 
         /// Pages asked for and laid out.
         func reposo() async {
