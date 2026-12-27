@@ -848,6 +848,8 @@ struct Alone {
     status: watch::Receiver<EngineStatus>,
     /// The home's state reads (IPC v9).
     system: watch::Receiver<SystemStateFeed>,
+    /// The running turns (IPC v24).
+    activity: watch::Receiver<Vec<fogar_ports::ipc::RunningTurn>>,
     /// The approvals tray (IPC v10).
     approvals: watch::Receiver<ApprovalsView>,
     mic: FakeMic,
@@ -868,6 +870,7 @@ fn alone(routes: &HttpRoutes) -> Alone {
     let (audio_tx, audio) = watch::channel(None);
     let (status_tx, status) = watch::channel(EngineStatus::default());
     let (system_tx, system) = watch::channel((0, None));
+    let (activity_tx, activity) = watch::channel(Vec::new());
     let (approvals_tx, approvals) = watch::channel(ApprovalsView::default());
     let engine = Engine {
         clock: Arc::new(TestClock::new()),
@@ -893,7 +896,7 @@ fn alone(routes: &HttpRoutes) -> Alone {
         audio: audio_tx,
         status: status_tx,
         system: system_tx,
-        activity: watch::channel(Vec::new()).0,
+        activity: activity_tx,
         approvals: approvals_tx,
         alerts: watch::channel(None).0,
         automations: watch::channel(None).0,
@@ -914,6 +917,7 @@ fn alone(routes: &HttpRoutes) -> Alone {
         audio,
         status,
         system,
+        activity,
         approvals,
         mic,
         speaker,
@@ -2411,6 +2415,43 @@ async fn rotation_still_invisible_with_notify() {
     assert_eq!(snap.stats.stream_audio_switches, 1);
     assert!(matches!(snap.link, LinkState::Ready { .. }));
     r.stop().await;
+}
+
+/// Another account, even with no `SignedOut` in between, never sees what A had running; and it
+/// does not wait for the pace of the pushes. The link down alone keeps it.
+#[tokio::test(start_paused = true)]
+async fn another_account_empties_the_activity_at_once() {
+    let routes = HttpRoutes::fogar();
+    EventsHub::new().install(&routes);
+    let a = alone(&routes);
+    a.in_tx.send(fresh_up()).await.unwrap();
+    let ev = decode_event(
+        r#"{"type":"turn_start","turn_id":"t-1","conversation":"c-1","origin":"user"}"#,
+    );
+    let charge = ByteBudget::new(1 << 20).try_charge(90).unwrap();
+    a.in_tx
+        .send(Inbound::Event {
+            ev,
+            id: Some(1),
+            bytes: 90,
+            charge,
+        })
+        .await
+        .unwrap();
+    let soon = Duration::from_millis(20);
+    tokio::time::sleep(soon).await;
+    assert_eq!(a.activity.borrow().len(), 1);
+    a.in_tx.send(Inbound::Down).await.unwrap();
+    tokio::time::sleep(soon).await;
+    assert_eq!(a.activity.borrow().len(), 1, "offline: the last known");
+    let mut other = fresh_up();
+    if let Inbound::Up { api, .. } = &mut other {
+        api.token = "t-b".to_owned().into();
+    }
+    a.in_tx.send(other).await.unwrap();
+    tokio::time::sleep(soon).await;
+    assert!(a.activity.borrow().is_empty(), "well before 250 ms");
+    a.stop().await;
 }
 
 /// Review (S4 PR 6, low): a fresh link of ANOTHER account stops the reply being listened to,

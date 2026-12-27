@@ -9,8 +9,9 @@
 //!   through a `select!` branch and are dropped when stale (account epoch, open sequence).
 //!   Nothing is called before the first `ready` (`Inbound::Up`).
 //! - A fresh link (`Up` not resumed: first connect or account change) fetches `/auth/me` (the
-//!   write scope), the list and the open conversation; `resync` fetches the list and the open
-//!   conversation. A resumed link and the 25 s rotation fetch nothing (the gateway replays).
+//!   write scope), the list and the open conversation; `resync` fetches the list, the open
+//!   conversation and, one by one, the state of each that had a turn running (IPC v24). A resumed
+//!   link and the 25 s rotation fetch nothing (the gateway replays).
 //! - `SendText`: with a conversation open `POST …/messages`; with none `POST /conversations
 //!   {message}` and the new one opens. Answered once the call is admitted (`TextAccepted` =
 //!   "accepted by the agent"); my text then appears from its `message` event (no local echo); a
@@ -118,13 +119,17 @@ use fogar_proto::{
     events::Event,
 };
 use secrecy::zeroize::Zeroizing;
-use std::{borrow::Cow, convert::Infallible, sync::Arc, time::Duration};
+use std::{borrow::Cow, collections::VecDeque, convert::Infallible, sync::Arc, time::Duration};
 use tokio::{
     sync::{mpsc, oneshot, watch},
     task::{AbortHandle, JoinSet},
 };
 use tokio_util::sync::CancellationToken;
 
+/// The app is told of a change of the running turns at most this often (IPC v24).
+const ACTIVITY_EVERY: Duration = Duration::from_millis(250);
+/// A running turn whose state got no answer after a resync is asked again this much later.
+const CHECK_RETRY_AFTER: Duration = Duration::from_secs(15);
 /// An unknown conversation in an event: the list is fetched once this much later (several
 /// events of a new conversation make one call).
 const LIST_DEBOUNCE: Duration = Duration::from_secs(1);
@@ -413,7 +418,6 @@ pub(crate) struct Engine<C, H, L, A> {
     /// Each `/system/state` read, for the connections that watch it (IPC v9).
     pub(crate) system: watch::Sender<SystemStateFeed>,
     /// The turns running in every conversation (IPC v24).
-    #[expect(dead_code, reason = "filled by the next commit")]
     pub(crate) activity: watch::Sender<Vec<RunningTurn>>,
     /// The approvals tray as the app draws it (IPC v10).
     pub(crate) approvals: watch::Sender<ApprovalsView>,
@@ -428,6 +432,12 @@ enum Job {
     List,
     Me,
     Agents,
+    /// Whether the turn of `conv` still runs after a resync (`last`: its latest event then).
+    Running {
+        conv: String,
+        last: u64,
+        seq: u64,
+    },
     /// An older page of `conv`; the waiting replies are in `State`.
     Older {
         conv: String,
@@ -688,6 +698,16 @@ struct State {
     /// One `/system/state` read at a time; the next is due at `sys_at`.
     sys_in_flight: bool,
     sys_at: Option<Mono>,
+    /// The conversations still to ask whether their turn runs, after a resync; bumped with each
+    /// one, so the replies of an older round are dropped.
+    checks: VecDeque<(String, u64)>,
+    check_seq: u64,
+    checking: bool,
+    /// When the ones that got no answer are asked again.
+    check_at: Option<Mono>,
+    /// The `Chat::activity_rev` the app was told, and when it may be told again.
+    activity_rev: u64,
+    activity_at: Option<Mono>,
     /// Every pending approval the account sees, and the just-closed ones (`approvals.rs`).
     tray: Tray,
     /// One `GET /approvals` at a time; one asked meanwhile runs after it.
@@ -832,6 +852,12 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink, A: AppOpener> Engine<C, H, L, A> 
             sys_watchers: Vec::new(),
             sys_in_flight: false,
             sys_at: None,
+            checks: VecDeque::new(),
+            check_seq: 0,
+            checking: false,
+            check_at: None,
+            activity_rev: 0,
+            activity_at: None,
             tray: Tray::default(),
             appr_in_flight: false,
             appr_again: false,
@@ -871,7 +897,10 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink, A: AppOpener> Engine<C, H, L, A> 
                         self.listen_poll(&st),
                     ),
                     min_opt(
-                        st.tray.next_at(),
+                        min_opt(
+                            st.tray.next_at(),
+                            min_opt(st.check_at, self.activity_due(&st)),
+                        ),
                         min_opt(self.alerts_wake(&st), self.open_app_at(&st)),
                     ),
                 ),
@@ -924,6 +953,7 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink, A: AppOpener> Engine<C, H, L, A> 
                 }
             }
             self.listen_tick(&mut st);
+            self.push_activity(&mut st);
             self.check_ringing(&mut st);
             self.open_app(&mut st);
         }
@@ -1081,6 +1111,16 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink, A: AppOpener> Engine<C, H, L, A> 
         self.status.send_if_modified(|s| s.account.take().is_some());
     }
 
+    /// The store starts empty, and the app hears at once that nothing it was told runs.
+    fn forget_chat(&self, st: &mut State) {
+        self.store(|c| ((), c.clear()));
+        st.check_seq += 1;
+        st.checks.clear();
+        st.checking = false;
+        st.check_at = None;
+        st.activity_at = None;
+    }
+
     fn push_system(&self, u: SystemStateUpdate) {
         self.system.send_modify(|(n, v)| {
             *n = n.wrapping_add(1);
@@ -1194,6 +1234,51 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink, A: AppOpener> Engine<C, H, L, A> 
             }
         }
         st.sys_at = Some(self.clock.now().saturating_add(SYSTEM_STATE_EVERY));
+    }
+
+    /// When a change of the running turns that waits its turn goes out.
+    fn activity_due(&self, st: &State) -> Option<Mono> {
+        st.activity_at
+            .filter(|_| self.chat.borrow().activity_rev() != st.activity_rev)
+    }
+
+    /// The running turns, when they changed: at once, then at most every [`ACTIVITY_EVERY`].
+    fn push_activity(&self, st: &mut State) {
+        let chat = self.chat.borrow();
+        let now = self.clock.now();
+        if chat.activity_rev() == st.activity_rev || st.activity_at.is_some_and(|t| t.0 > now.0) {
+            return;
+        }
+        st.activity_rev = chat.activity_rev();
+        let turns = chat.activity();
+        let changed = self.activity.send_if_modified(|v| {
+            let changed = *v != turns;
+            *v = turns;
+            changed
+        });
+        st.activity_at = changed.then(|| now.saturating_add(ACTIVITY_EVERY));
+    }
+
+    /// Asks the next conversation that had a turn running whether it still does, one at a time.
+    /// Offline they wait for the next `Up`: what was last known stays.
+    fn next_check(&self, st: &mut State) {
+        st.check_at = None;
+        while !st.checking && st.online {
+            let Some((conv, last)) = st.checks.pop_front() else {
+                return;
+            };
+            let Some(id) = PathId::new(&conv) else {
+                self.store(|c| ((), c.check_refused(&conv, last)));
+                continue;
+            };
+            let job = Job::Running {
+                conv,
+                last,
+                seq: st.check_seq,
+            };
+            let messages = None;
+            st.checking = self.call(st, job, HttpCall::GetConversation { id, messages }, None);
+        }
     }
 
     /// The tray as the app draws it; `can_approve_high` follows `/auth/me` (interface only:
@@ -1971,6 +2056,9 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink, A: AppOpener> Engine<C, H, L, A> 
         }
         if st.sys_at.is_some_and(|t| t.0 <= now.0) {
             self.read_system_state(st);
+        }
+        if st.check_at.is_some_and(|t| t.0 <= now.0) {
+            self.next_check(st);
         }
         if st.appr_retry.due(now) {
             self.read_approvals(st);
@@ -2870,7 +2958,7 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink, A: AppOpener> Engine<C, H, L, A> 
                     // Nothing shown may come from before (another account, a lost place): the
                     // store starts empty and the open conversation is fetched again.
                     let open = self.chat.borrow().open_id().map(str::to_owned);
-                    self.store(|c| ((), c.clear()));
+                    self.forget_chat(st);
                     self.publish_read_only(st);
                     self.refresh_me(st);
                     self.refresh_agents(st);
@@ -2886,6 +2974,7 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink, A: AppOpener> Engine<C, H, L, A> 
                     // change (§14): both lists are read again on every reconnect.
                     st.list_missing = false;
                     self.refresh_list(st);
+                    self.next_check(st);
                     // The stream does not repeat an event it delivered: a read it asked for and
                     // that never came is still owed.
                     if st.alerts.notices.owed() {
@@ -2970,15 +3059,14 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink, A: AppOpener> Engine<C, H, L, A> 
                 self.set_audio(None);
                 self.conv
                     .send_if_modified(|v| conversation::set_agents(v, None));
-                self.store(|c| ((), c.clear()));
+                self.forget_chat(st);
             }
             Inbound::Resync => {
-                // Missed `turn_end`s would leave marks for good; the open one's state marks it
-                // again.
-                self.store(|c| {
-                    let changed = c.forget_running();
-                    ((), changed)
-                });
+                // Missed `turn_end`s would leave marks for good: each one is asked.
+                st.check_seq += 1;
+                st.checks = self.chat.borrow().running();
+                st.checking = false;
+                self.next_check(st);
                 // A scope granted meanwhile shows on `/auth/me` (once per resync, only then); an
                 // administrator asks too: a role taken away cuts `/events` and must stop the
                 // home's state (`on_me`).
@@ -3047,7 +3135,7 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink, A: AppOpener> Engine<C, H, L, A> 
                     _ => {}
                 }
                 let fx = self.store(|c| {
-                    let fx = c.on_event_sized(id, ev, bytes);
+                    let fx = c.on_event_sized(id, ev, bytes, self.clock.unix_ms());
                     (fx, fx.view || fx.list)
                 });
                 // The store copied what it keeps: the queued bytes are released.
@@ -3405,6 +3493,29 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink, A: AppOpener> Engine<C, H, L, A> 
                     None => self.open_failed(st, class),
                 }
             }
+            Job::Running { conv, last, seq } if seq == st.check_seq => {
+                st.checking = false;
+                match reply.as_ref().and_then(decode::<ConversationState>) {
+                    Some(state) => self.store(|c| ((), c.on_check(&conv, &state))),
+                    // Only a running turn (its text and steps) makes a state that long.
+                    None if too_large => {}
+                    // No answer: what was last known stays, and it is asked again.
+                    None if class == HttpClass::Retry => {
+                        if self.chat.borrow().unsure(&conv, last) {
+                            st.checks.push_back((conv, last));
+                            if st.online {
+                                st.check_at =
+                                    Some(self.clock.now().saturating_add(CHECK_RETRY_AFTER));
+                                return;
+                            }
+                        }
+                    }
+                    None => self.store(|c| ((), c.check_refused(&conv, last))),
+                }
+                self.next_check(st);
+            }
+            // A newer resync asks again.
+            Job::Running { .. } => {}
             // A newer open replaced it.
             Job::State { .. } | Job::History { .. } => {}
             Job::Send {

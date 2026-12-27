@@ -797,3 +797,9 @@ ws:// LAN + wss:// rustls, macOS UDS IPC with peer check, SwiftUI menu-bar app i
 - The same card and list as the timers', with how it ended, its chat, and «Continuar» if it waits.
 - v21 is the speed change's (PR #143): if this merges first, that one becomes 23; if second, 22 stands.
 - Verified / NOT verified: see features.json alerts-orders.
+
+## 2026-12-27 · «Actividad» follows every conversation (IPC v24)
+- `Chat` keeps one light turn per running conversation; the list's running mark is that same set.
+- `GET /conversations` has no running flag, but `GET /conversations/{id}` says the turn without
+  asking OpenClaw: after a resync the ones that ran are asked, one at a time.
+- Verified / NOT verified: see features.json activity-all-turns.

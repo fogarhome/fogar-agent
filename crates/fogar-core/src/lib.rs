@@ -19,6 +19,7 @@ pub mod queues;
 pub mod stats;
 pub mod vad;
 
+mod activity;
 mod alerts;
 mod approvals;
 mod capture;
