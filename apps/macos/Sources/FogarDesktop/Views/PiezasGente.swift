@@ -47,9 +47,28 @@ extension View {
     }
 }
 
-extension AgentLink {
-    /// Whose Ajustes these are: a page's state never passes from one account to the next.
-    var cuentaActual: String { state.status.map { "\($0.gateway?.address ?? "") \($0.account?.username ?? $0.gateway?.user ?? "")" } ?? "" }
+/// A page whose state never passes from one account to the next. While the agent is away (it
+/// restarts) it is still the last one's, with what was being typed.
+struct PorCuenta<Contenido: View>: View {
+    @ViewBuilder let contenido: Contenido
+    @Environment(AgentLink.self) private var link
+    @State private var ultima: String?
+
+    var body: some View {
+        let actual = link.state.status.map { "\($0.gateway?.address ?? "") \($0.gateway?.user ?? "")" }
+        contenido.id(actual ?? ultima)
+            .onChange(of: actual, initial: true) { _, a in if let a { ultima = a } }
+    }
+}
+
+/// The page's own buttons go beside its title, or, where they would leave no room for it (a narrow
+/// window, with the pills of what waits), at the top of its content.
+struct SitioAcciones: ViewModifier {
+    let caben: CGFloat
+    @Binding var arriba: Bool
+    func body(content: Content) -> some View {
+        content.onGeometryChange(for: Bool.self) { $0.size.width >= caben } action: { arriba = $0 }
+    }
 }
 
 /// A row that opens a page.

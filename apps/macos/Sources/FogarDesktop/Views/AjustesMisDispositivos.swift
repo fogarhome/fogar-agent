@@ -3,7 +3,7 @@ import SwiftUI
 /// Dispositivos: where this account is signed in, and leaving one of them.
 struct AjustesMisDispositivos: View {
     @Environment(AgentLink.self) private var link
-    var body: some View { PaginaMios(link.pasarela).id(link.cuentaActual) }
+    var body: some View { PorCuenta { PaginaMios(link.pasarela) } }
 }
 
 private struct PaginaMios: View {

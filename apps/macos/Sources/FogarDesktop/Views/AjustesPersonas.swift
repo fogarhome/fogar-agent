@@ -4,7 +4,7 @@ import SwiftUI
 /// Personas: who is in the home, by role, and what each role may do.
 struct AjustesPersonas: View {
     @Environment(AgentLink.self) private var link
-    var body: some View { PaginaPersonas(link.pasarela).id(link.cuentaActual) }
+    var body: some View { PorCuenta { PaginaPersonas(link.pasarela) } }
 }
 
 private struct PaginaPersonas: View {
@@ -18,6 +18,7 @@ private struct PaginaPersonas: View {
     @Environment(\.ventanaVisible) private var visible
     @State private var modelo: ModeloHogar
     @State private var sitio = Sitio.lista
+    @State private var arriba = true
 
     init(_ p: Pasarela) {
         _modelo = State(initialValue: ModeloHogar(p, esencial: [.yo, .personas, .roles], extra: [.agentes, .aparatos, .hogar]))
@@ -37,6 +38,7 @@ private struct PaginaPersonas: View {
             }
         }
         .id(sitio)
+        .modifier(SitioAcciones(caben: 720, arriba: $arriba))
         .carga(modelo, link)
         // An agent being made goes on by itself: looked at only while it is on screen.
         .task(id: visible && modelo.personas.contains { $0.own_agent?.enMarcha == true }) {
@@ -55,12 +57,10 @@ private struct PaginaPersonas: View {
 
     private var lista: some View {
         Pagina(titulo: "Personas") {
-            if modelo.carga == .lista, let a = modelo.alcance {
-                if a.tiene("roles") { Button("Crear un rol") { ir(.rolNuevo(copiaDe: nil)) }.buttonStyle(Pildora(pequena: true)) }
-                if a.tiene("people") { Button("Añadir una persona") { ir(.nueva) }.buttonStyle(Pildora(variante: .principal, pequena: true)) }
-            }
+            if arriba { acciones }
         } contenido: {
             SegunCarga(modelo: modelo) {
+                if !arriba { HStack(spacing: 8) { acciones } }
                 ForEach(modelo.roles.roles) { r in
                     let suyas = modelo.personas.filter { $0.rol == r.id }
                     VStack(alignment: .leading, spacing: 8) {
@@ -80,6 +80,13 @@ private struct PaginaPersonas: View {
                 }
                 if modelo.hogar != nil { AvisosHogar(modelo: modelo) }
             }
+        }
+    }
+
+    @ViewBuilder private var acciones: some View {
+        if modelo.carga == .lista, let a = modelo.alcance {
+            if a.tiene("roles") { Button("Crear un rol") { ir(.rolNuevo(copiaDe: nil)) }.buttonStyle(Pildora(pequena: true)) }
+            if a.tiene("people") { Button("Añadir una persona") { ir(.nueva) }.buttonStyle(Pildora(variante: .principal, pequena: true)) }
         }
     }
 
@@ -456,13 +463,15 @@ private struct FichaPersona: View {
 
     private func enviar() {
         (guardando, fallo) = (true, nil)
-        let cuerpo = b.cambios(desde: base, modelo.roles)
+        let enviado = b, cuerpo = b.cambios(desde: base, modelo.roles)
         Task {
             let f = await modelo.escribir(.userUpdate, id: persona.id, cuerpo: cuerpo, releer: [.personas, .roles])
             guardando = false
             // The re-read moved `base`: with nothing left to send, it was saved even without an answer.
             if f == nil {
-                (b, base) = (BorradorPersona(modelo.persona(persona.id) ?? persona), BorradorPersona(modelo.persona(persona.id) ?? persona))
+                let nueva = BorradorPersona(modelo.persona(persona.id) ?? persona)
+                // What was typed while it was being saved stays, unsaved.
+                (b, base) = (b == enviado ? nueva : b.sobre(nueva, desde: enviado), nueva)
                 AccessibilityNotification.Announcement("Guardado").post()
                 if saleAlGuardar { ir(.lista) }
             } else { fallo = f.map(Textos.motivoGente) }
@@ -536,8 +545,9 @@ private struct FichaRol: View {
         let mio = modelo.persona(alcance.yo)?.rol
         let edita = rol.map { alcance.edita($0, mio: mio) } ?? alcance.tiene("roles")
         Pagina(titulo: rol?.name ?? "Crear un rol", volver: ("Personas", { if cambios.isEmpty { ir(.lista) } else { saliendo = true } })) {
-            Text(nota(mio, edita)).meta().fixedSize(horizontal: false, vertical: true).padding(.horizontal, 16).padding(.bottom, -14)
-            if rol?.builtin != true, edita {
+            let conNombre = rol?.builtin != true && edita
+            Text(nota(mio, edita)).meta().fixedSize(horizontal: false, vertical: true).padding(.horizontal, 16).padding(.bottom, conNombre ? -14 : 0)
+            if conNombre {
                 Grupo { CampoForma(titulo: "Nombre del rol", texto: $b.nombre, error: cambios.isEmpty ? nil : errorNombre).padding(.vertical, 6) }
             }
             if let rol { quien(rol) }
@@ -645,7 +655,7 @@ private struct FichaRol: View {
 
     private func enviar() {
         (guardando, fallo) = (true, nil)
-        let nombre = b.nombreLimpio
+        let enviado = b, nombre = b.nombreLimpio
         var cuerpo = b.cambios(desde: base)
         if rol == nil { cuerpo["permissions"] = b.permisos }
         Task { [cuerpo] in
@@ -657,7 +667,7 @@ private struct FichaRol: View {
                 }
             } else if f == nil {
                 let r = rol.flatMap { modelo.roles[$0.id] }.map { BorradorRol(nombre: $0.name, permisos: $0.permissions) } ?? b
-                (b, base) = (r, r)
+                (b, base) = (b == enviado ? r : b.sobre(r, desde: enviado, modelo.roles), r)
                 AccessibilityNotification.Announcement("Guardado").post()
                 if saleAlGuardar { ir(.lista) }
             } else { fallo = f.map(Textos.motivoGente) }

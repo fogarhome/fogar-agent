@@ -4,7 +4,7 @@ import SwiftUI
 /// Dispositivos de todos: every device of the home, how a new one gets in, and what each may do.
 struct AjustesDispositivosTodos: View {
     @Environment(AgentLink.self) private var link
-    var body: some View { PaginaAparatos(link.pasarela).id(link.cuentaActual) }
+    var body: some View { PorCuenta { PaginaAparatos(link.pasarela) } }
 }
 
 private struct PaginaAparatos: View {
@@ -12,6 +12,7 @@ private struct PaginaAparatos: View {
     @State private var modelo: ModeloHogar
     @State private var abierto: String?
     @State private var desactivados = false
+    @State private var arriba = true
     @State private var busca = ""
     @State private var empareja = false
     @State private var crea = false
@@ -31,6 +32,7 @@ private struct PaginaAparatos: View {
                 }
             } else { lista }
         }
+        .modifier(SitioAcciones(caben: 900, arriba: $arriba))
         .carga(modelo, link)
         // Here, so that no change of page takes the key away before it is copied.
         .sheet(item: $clave) { HojaClave(clave: $0) }
@@ -43,15 +45,19 @@ private struct PaginaAparatos: View {
         .sheet(isPresented: $crea) { HojaCrear(modelo: modelo) { c in Task { try? await Task.sleep(for: .milliseconds(400)); clave = c } } }
     }
 
+    @ViewBuilder private var acciones: some View {
+        Button("Crear a mano") { crea = true }.buttonStyle(Pildora(pequena: true))
+        Button("Emparejar un aparato") { empareja = true }.buttonStyle(Pildora(variante: .principal, pequena: true))
+    }
+
     private var lista: some View {
         Pagina(titulo: "Dispositivos de todos") {
-            if modelo.carga == .lista {
-                Button("Crear a mano") { crea = true }.buttonStyle(Pildora(pequena: true))
-                Button("Emparejar un aparato") { empareja = true }.buttonStyle(Pildora(variante: .principal, pequena: true))
-            }
+            if arriba, modelo.carga == .lista { acciones }
         } contenido: {
             SegunCarga(modelo: modelo) {
+                if !arriba { HStack(spacing: 8) { acciones } }
                 let activos = modelo.aparatos.filter(\.is_active), quietos = modelo.aparatos.filter { !$0.is_active }
+                let dentro = activos.count { $0.connected == true }
                 let vistos = (desactivados ? quietos : activos).filter { a in
                     busca.isEmpty || [a.name, a.tipo, modelo.duena(a) ?? ""].contains { $0.localizedStandardContains(busca) }
                 }
@@ -64,7 +70,7 @@ private struct PaginaAparatos: View {
                 }
                 HStack(spacing: 12) {
                     Segmentado(titulo: "Qué aparatos", opciones: [
-                        (false, "Activos \(activos.count) · \(activos.count { $0.connected == true }) conectados"), (true, "Desactivados \(quietos.count)"),
+                        (false, "Activos \(activos.count) · \(dentro) \(dentro == 1 ? "conectado" : "conectados")"), (true, "Desactivados \(quietos.count)"),
                     ], elegida: desactivados) { desactivados = $0 }
                     Spacer(minLength: 0)
                     Caja(titulo: "Buscar aparatos", texto: $busca, ejemplo: "Buscar").frame(maxWidth: 210)
@@ -255,12 +261,13 @@ private struct FichaAparato: View {
     private func guardar() {
         guard !guardando, b.errores(desde: base).isEmpty else { return }
         (guardando, fallo) = (true, nil)
-        let cuerpo = b.cambios(desde: base)
+        let enviado = b, cuerpo = b.cambios(desde: base)
         Task {
             let f = await modelo.escribir(.deviceUpdate, id: aparato.id, cuerpo: cuerpo, releer: [.aparatos])
             guardando = false
             if f == nil {
-                if let a = modelo.aparato(aparato.id) { (b, base) = (BorradorAparato(a), BorradorAparato(a)) }
+                let nuevo = BorradorAparato(modelo.aparato(aparato.id) ?? aparato)
+                (b, base) = (b == enviado ? nuevo : b.sobre(nuevo, desde: enviado), nuevo)
                 AccessibilityNotification.Announcement("Guardado").post()
                 if saleAlGuardar { volver() }
             } else { fallo = f.map(Textos.motivoGente) }
@@ -389,8 +396,8 @@ private struct HojaEmparejar: View {
                 Button("Otro código") { Task { await m.abrir() } }.buttonStyle(Pildora(variante: .principal, pequena: true))
             }
         }
-        .vigilaVisibilidad()
         .modifier(MiraCodigo(m: m))
+        .vigilaVisibilidad() // The sheet is a window of its own.
         .onAppear { Task { await m.abrir() } }
         // Not in a `.task`: it has to end even though the sheet is gone.
         .onDisappear { Task { await m.cerrar() } }

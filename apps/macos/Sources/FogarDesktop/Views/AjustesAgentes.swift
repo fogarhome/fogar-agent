@@ -3,7 +3,7 @@ import SwiftUI
 /// Agentes: the ones this account may talk to, and the one that answers when none is chosen.
 struct AjustesAgentes: View {
     @Environment(AgentLink.self) private var link
-    var body: some View { PaginaAgentes(link.pasarela).id(link.cuentaActual) }
+    var body: some View { PorCuenta { PaginaAgentes(link.pasarela) } }
 }
 
 private struct PaginaAgentes: View {
