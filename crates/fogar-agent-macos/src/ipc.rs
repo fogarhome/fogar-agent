@@ -710,10 +710,19 @@ mod tests {
             let path = server.path().to_path_buf();
             let _c1 = MacIpcClient::connect(&path).await.expect("connect");
             // Cancel accept repeatedly while the check may still be running.
+            // On a fast machine one of these gets the connection: keep it, it is the only one.
+            let mut first = None;
             for _ in 0..5 {
-                let _ = tokio::time::timeout(Duration::ZERO, server.accept()).await;
+                if let Ok(r) = tokio::time::timeout(Duration::ZERO, server.accept()).await {
+                    first = Some(r);
+                    break;
+                }
             }
-            let (peer, _conn) = server.accept().await.expect("accept");
+            let (peer, _conn) = match first {
+                Some(r) => r,
+                None => server.accept().await,
+            }
+            .expect("accept");
             // "always" passes the requirement, but this binary lacks the hardened runtime.
             assert_eq!(peer.check(), fogar_ports::ipc::PeerCheck::UidOnly);
             assert!(server.in_flight.lock().await.pending.is_none());
