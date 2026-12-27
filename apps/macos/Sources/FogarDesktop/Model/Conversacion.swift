@@ -187,15 +187,18 @@ final class Conversacion {
     }
 
     func avisoLista(listo: Bool) -> AvisoLista? {
-        Self.avisoLista(vivo: vivo, listo: listo, estado: link.estadoLista, vacia: lista.isEmpty)
+        // The first moment of the app: still connecting, not offline.
+        if link.enlace == .buscando, vista == nil, lista.isEmpty { return .cargando }
+        return Self.avisoLista(vivo: vivo, listo: listo, estado: link.estadoLista, vacia: lista.isEmpty)
     }
 
     /// `listo`: the agent's status says the link to the gateway is ready (without it the list
     /// cannot come, and «loading» would never end).
     static func avisoLista(vivo: Bool, listo: Bool, estado: WireListState, vacia: Bool) -> AvisoLista? {
-        guard vivo else { return vacia ? .sinAgente : nil }
+        // Offline is said also over the chats from before: they may be out of date.
+        guard vivo else { return .sinAgente }
+        guard listo else { return .sinGateway }
         if estado == .ready { return vacia ? .ninguna : nil }
-        guard listo else { return vacia ? .sinGateway : nil }
         return estado == .failed ? .fallida : .cargando
     }
 

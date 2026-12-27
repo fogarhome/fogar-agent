@@ -137,15 +137,15 @@ extension Textos {
         case .ninguna: "Aún no hay conversaciones. Escribe y empieza una."
         case .cargando: "Cargando tus conversaciones…"
         case .fallida: "No se han podido cargar tus conversaciones."
-        case .sinAgente: "Sin conexión con el agente."
-        case .sinGateway: "Sin conexión con el gateway."
+        case .sinAgente: "Sin conexión con Fogar."
+        case .sinGateway: "Sin conexión con OpenClaw."
         }
     }
 
     /// The line under the box when the conversation itself is not available.
     static func enlace(_ e: EnlaceConversacion, listo: Bool) -> String? {
         switch e {
-        case .viva: listo ? nil : "Fogar no está conectado al gateway. Lo que escribas se queda en la caja hasta que vuelva."
+        case .viva: listo ? nil : "Sin conexión. Puedes leer lo que ya está aquí. Lo que escribas se queda en la caja hasta que vuelva."
         case .buscando: "Conectando con el agente…"
         case .sinAgente: "El agente no está en marcha. Arráncalo y la conversación vuelve sola."
         case .soloAppFirmada: "El agente solo abre la conversación a la app de Fogar firmada como él. Instala la app que va con el agente."
