@@ -11,8 +11,9 @@ struct DetalleAparato: View {
                 FichaLuz(a: a, grande: true, ampliada: true).frame(height: 226).clipShape(RoundedRectangle(cornerRadius: 8))
                 VStack(alignment: .leading, spacing: 10) { barras }.padding(.top, 10)
             } else {
-                Text(sala).font(Tipo.texto(13)).foregroundStyle(Color.huesoTenue).padding(.leading, 4)
-                FichaAparato(a: a, forma: .ampliada).padding(.horizontal, -14)
+                FichaAparato(a: a, forma: .ampliada)
+                    .overlay(alignment: .topLeading) { Text(sala).font(Tipo.texto(13)).foregroundStyle(Color.huesoTenue).padding(14) }
+                    .padding([.horizontal, .top], -14)
                 VStack(alignment: .leading, spacing: 0) { filas }
             }
             pie.padding(.top, 8)

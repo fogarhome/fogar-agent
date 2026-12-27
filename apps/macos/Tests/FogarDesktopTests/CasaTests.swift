@@ -162,6 +162,17 @@ private nonisolated final class PuertaFalsa: PuertaCasa, @unchecked Sendable {
         #expect(a.e.brilloPct == 80)
     }
 
+    @Test func alArrastrarSeVeYSoloSaleLoSoltado() async {
+        let p = PuertaFalsa(controles: Self.permite)
+        let c = await casa([Self.luz], p), a = c.aparato("light.a")!
+        for dx in [10.0, 40, 100] { a.tantea(.brillo(FichaLuz.arrastre(20, dx, 228))) }
+        #expect(a.e.brilloPct == 70 && p.ordenes.isEmpty, "se ve al momento y aún no se manda")
+        c.mandar(a, .brillo(a.e.brilloPct ?? 1))
+        await hasta { !p.ordenes.isEmpty }
+        #expect(p.ordenes.map(\.1) == [#"{"action":"turn_on","params":{"brightness_pct":70}}"#])
+        #expect(FichaLuz.arrastre(20, -900, 228) == 1 && FichaLuz.arrastre(20, 900, 228) == 100)
+    }
+
     @Test func enFilaSoloQuedaLaUltima() async {
         let p = PuertaFalsa(controles: Self.permite)
         p.tarda = .milliseconds(40)
@@ -323,6 +334,23 @@ private extension Casa {
         #expect(Reparto.aparatos([Double](), tope: 6.25) { $0 }.isEmpty)
         let b = Reparto.bordes([1.5, 1.3, 2.08], ancho: 501, escala: 2)
         #expect(b.first == 0 && b.last == 501 && b.allSatisfy { ($0 * 2).rounded() == $0 * 2 })
+    }
+
+    @Test func buscaPorNombreEstanciaYFamilia() {
+        let c = Casa()
+        c.recibir(.foto(FotoCasa(areas: [Area(area_id: "s", name: "Salón", floor_id: nil), Area(area_id: "b", name: "Baño", floor_id: nil)], entidades: [
+            Entidad(id: "light.t", nombre: "Lámpara", area: "s", estado: "on"), Entidad(id: "cover.p", nombre: "Persiana", area: "s", estado: "open"),
+            Entidad(id: "cover.v", nombre: "Velux", area: "b", estado: "open"),
+        ])))
+        func sale(_ q: String) -> [String] {
+            let p = TodosCasa.piezas(c, q: Dibujo.plano(q), ancho: 700)
+            return ["light.t", "cover.p", "cover.v"].filter { i in p.contains { $0.tiene(i) } }
+        }
+        #expect(sale("") == ["light.t", "cover.p", "cover.v"])
+        #expect(sale("LAMPARA") == ["light.t"])
+        #expect(sale("salon") == ["light.t", "cover.p"])
+        #expect(sale("clima y pers") == ["cover.p", "cover.v"])
+        #expect(TodosCasa.piezas(c, q: "zzz", ancho: 700).isEmpty)
     }
 
     /// The line of one card goes on in the next: on the pixels, at every joint and at both ends.

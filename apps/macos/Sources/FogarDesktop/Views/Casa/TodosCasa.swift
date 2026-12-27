@@ -8,11 +8,12 @@ struct TodosCasa: View {
     @FocusState private var enBusca: Bool
 
     var body: some View {
-        Pagina(titulo: "Todos los aparatos", maximo: .infinity, acciones: { campo }) {
+        Pagina(titulo: "Todos los aparatos", maximo: .infinity) {
             ConAncho { ancho in
                 let q = Dibujo.plano(busca.trimmingCharacters(in: .whitespaces))
                 let piezas = Self.piezas(casa, q: q, ancho: ancho)
                 VStack(alignment: .leading, spacing: 14) {
+                    campo
                     AvisoCasa()
                     if q.isEmpty { Escenas(ancho: ancho) }
                     ListaPiezas(piezas: piezas, ancho: ancho).opacity(casa.vieja ? 0.5 : 1).saturation(casa.vieja ? 0.35 : 1)
@@ -49,7 +50,7 @@ struct TodosCasa: View {
                 Button { busca = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(Color.huesoTenue) }.buttonStyle(.plain).accessibilityLabel("Borrar la búsqueda")
             }
         }
-        .padding(.horizontal, 11).frame(width: 210, height: 32)
+        .padding(.horizontal, 11).frame(maxWidth: 320).frame(height: 34)
         .background(RoundedRectangle(cornerRadius: Medida.radioChip).fill(Color.noche))
         .overlay { RoundedRectangle(cornerRadius: Medida.radioChip).strokeBorder(enBusca ? Color.hueso : .bordeControl, lineWidth: enBusca ? 2 : 1) }
         .background { Button("Buscar aparato") { enBusca = true }.keyboardShortcut("f", modifiers: .command).opacity(0).accessibilityHidden(true) }

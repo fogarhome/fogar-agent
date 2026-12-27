@@ -120,7 +120,7 @@ struct FichaLuz: View {
                     // Out by the top or the bottom changes one's mind; by the sides it is only the end of the wire.
                     guard (0...t.height).contains(d.location.y) else { cancelado = true; a.suelta(); return }
                     if desde == nil { desde = a.e.encendida ? a.e.brilloPct ?? 0 : 0 }
-                    a.tantea(.brillo((desde! + dx / max(140, t.width - 28) * 100).rounded().acotado(1, 100)))
+                    a.tantea(.brillo(Self.arrastre(desde!, dx, t.width)))
                 }
                 .onEnded { d in
                     defer { desde = nil; cancelado = false }
@@ -141,6 +141,11 @@ struct FichaLuz: View {
             .accessibilityAction { alterna() }
             .accessibilityAdjustableAction { if regula { _ = poco($0 == .increment ? 5 : -5) } }
             .onDisappear { espera?.cancel(); if desde != nil { a.suelta() } }
+    }
+
+    /// The brightness after dragging `dx` along a wire of a card this wide: never 0, that is turning it off.
+    static func arrastre(_ desde: Double, _ dx: CGFloat, _ ancho: CGFloat) -> Double {
+        (desde + dx / max(140, ancho - 28) * 100).rounded().acotado(1, 100)
     }
 
     private func alterna() { casa.mandar(a, Orden(accion: a.e.encendida ? "turn_off" : "turn_on")) }
