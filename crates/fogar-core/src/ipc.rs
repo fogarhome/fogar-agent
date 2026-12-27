@@ -1174,9 +1174,9 @@ async fn serve_requests<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers>(
             IpcRequest::StepIo { turn, step } => {
                 IpcResponse::StepIo(c.health.chat.borrow().step_io(&turn, step))
             }
-            IpcRequest::GatewayCall { op, id, body } => {
+            IpcRequest::GatewayCall { op, id, sub, body } => {
                 match c
-                    .gateway_call(op, id.as_deref(), body, &mut pipelined)
+                    .gateway_call(op, (id.as_deref(), sub.as_deref()), body, &mut pipelined)
                     .await
                 {
                     Some(last) => last,

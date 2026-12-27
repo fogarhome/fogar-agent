@@ -29,6 +29,7 @@ fn call(op: Op, id: Option<&str>, body: Option<&str>) -> IpcRequest {
     IpcRequest::GatewayCall {
         op,
         id: id.map(Into::into),
+        sub: None,
         body: body.map(|b| GatewayText::new(b.into())),
     }
 }
@@ -592,7 +593,7 @@ async fn a_secret_needs_tailscale_to_list_the_gateway() {
             if ok {
                 assert!(got.is_ok(), "{req:?} {got:?}");
             } else {
-                assert_eq!(got, Err(F::Offline), "{req:?}");
+                assert_eq!(got, Err(F::Insecure), "{req:?}");
                 assert_eq!(rig.routes.seen().len(), before, "{req:?} left");
             }
         }

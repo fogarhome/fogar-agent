@@ -127,8 +127,7 @@ impl std::fmt::Debug for GatewayText {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum GatewayFailure {
-    /// No account, no gateway, or the connection (or the account) went away midway. Also a call
-    /// with a secret to a tailnet address in clear that Tailscale does not list now: not sent.
+    /// No account, no gateway, or the connection (or the account) went away midway.
     Offline,
     /// Over its deadline (a stream: too long without a byte).
     Timeout,
@@ -139,6 +138,9 @@ pub enum GatewayFailure {
     Invalid,
     /// Not sent: too many calls in flight.
     Busy,
+    /// Not sent, for sure: the call carries a secret, the address is in clear and Tailscale does
+    /// not say now that it is one of the person's own machines.
+    Insecure,
 }
 
 /// What the person typed to sign in. `password` is `None` when it is empty or over
@@ -402,8 +404,11 @@ pub enum IpcRequest {
     GatewayCall {
         op: GatewayOp,
         /// Only for the operations that take one; for `VoiceUpdate`, the `etag` of the last
-        /// `Voice`.
+        /// `Voice`; for `ToolCalls`, optional, the last row it has (the next page).
         id: Option<String>,
+        /// The second id, only for `DeviceToolSet` (the tool), `DeviceProfileSet` and
+        /// `DeviceProfileDelete` (the profile).
+        sub: Option<String>,
         /// JSON, sent as is.
         body: Option<GatewayText>,
     },

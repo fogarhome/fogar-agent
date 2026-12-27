@@ -1785,8 +1785,9 @@ pub mod ipc_server {
         K: IpcTestClient,
     {
         let call = || IpcRequest::GatewayCall {
-            op: GatewayOp::UserPassword,
-            id: Some("u-1".into()),
+            op: GatewayOp::DeviceToolSet,
+            id: Some("d-1".into()),
+            sub: Some("tv.on".into()),
             body: Some(GatewayText::new(format!(
                 "\"{}\"",
                 "ñ".repeat(GATEWAY_BODY_MAX_BYTES / 2 - 1)
@@ -1843,6 +1844,7 @@ pub mod ipc_server {
             let call = IpcRequest::GatewayCall {
                 op: GatewayOp::HouseStream,
                 id: None,
+                sub: None,
                 body: None,
             };
             assert!(matches!(
