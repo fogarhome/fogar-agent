@@ -96,9 +96,10 @@ final class Avisos {
     }
 
     /// It is brought forward: it rings on this Mac, and still does, or it is an order's and this is
-    /// the Mac that gets the person's notices («Recibir avisos en este Mac»).
+    /// the Mac that gets the person's notices («Recibir avisos en este Mac»). From `cabecera`, not
+    /// `vista`: the panel's queue (`enCola`) must not follow every token of a reply.
     private func llama(_ a: WireAlert) -> Bool {
-        suena(a) || a.kind == .order && link.vista?.notify_device == true
+        suena(a) || a.kind == .order && link.cabecera?.notify_device == true
     }
 
     private func suena(_ a: WireAlert) -> Bool {
@@ -121,7 +122,7 @@ final class Avisos {
         if let a = flotante {
             // `notify_device` not known yet does not take it away; turned off here, it does.
             if let nuevo = alertas.first(where: { $0.id == a.id }),
-               nuevo.kind != .order || link.vista?.notify_device != false || llama(nuevo) {
+               nuevo.kind != .order || link.cabecera?.notify_device != false || llama(nuevo) {
                 dibujado = nuevo
                 if nuevo.voice == .playing { sonado = true; porOir = false }
                 // Only a voice that starts or ends moves the wait; any other push leaves it running.
