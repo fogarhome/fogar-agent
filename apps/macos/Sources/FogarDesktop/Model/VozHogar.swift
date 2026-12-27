@@ -155,6 +155,8 @@ final class VozHogar {
     @ObservationIgnored private let pausaReinicio: Duration
     @ObservationIgnored private var cerrada = false
 
+    static let vuelto = "Fogar ha vuelto y ya usa lo guardado."
+
     init(_ pasarela: Pasarela, pausaReinicio: Duration = .seconds(1)) {
         self.pasarela = pasarela
         self.pausaReinicio = pausaReinicio
@@ -260,7 +262,7 @@ final class VozHogar {
             try? await Task.sleep(for: pausaReinicio)
             guard (try? await leer()) != nil else { cayo = true; continue }
             if cayo || guardada?.pending_restart != true {
-                aviso = "Fogar ha vuelto y ya usa lo guardado."
+                aviso = Self.vuelto
                 return
             }
         }

@@ -74,6 +74,7 @@ struct AjustesVozHogar: View {
                 }
             }
         }
+        if voz.aviso == VozHogar.vuelto { Text(VozHogar.vuelto).meta() } // where the restart was pressed
         if let e = voz.error, !voz.hayCambios { FraseFallo(texto: e) }
         Group {
             Grupo(titulo: "Transcripción") {
@@ -126,7 +127,7 @@ struct AjustesVozHogar: View {
                 Button(voz.tarea == .comprobar ? "Comprobando…" : "Comprobar") { Task { await voz.comprobar() } }
                     .buttonStyle(Pildora(pequena: true, ocupado: voz.tarea == .comprobar))
                     .disabled(voz.tarea != nil || !mal.isEmpty)
-                if let a = voz.aviso { Text(a).font(Tipo.texto(14)).foregroundStyle(Color.huesoSuave) }
+                if let a = voz.aviso, a != VozHogar.vuelto { Text(a).font(Tipo.texto(14)).foregroundStyle(Color.huesoSuave) }
             }
             if voz.error == nil { resultados(voz) }
         }
