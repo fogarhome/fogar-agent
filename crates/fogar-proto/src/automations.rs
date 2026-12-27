@@ -1,9 +1,8 @@
 //! Timers, reminders and the notices they leave when their time comes (the gateway's
 //! `/automations` and `/notices`, and their three `/events` events).
 //!
-//! Source: the contract agreed between the gateway and its clients (vault, spec «Automatizaciones:
-//! temporizadores, recordatorios y avisos», 2026-12-25); no gateway has shipped it yet. A gateway
-//! without it answers `404` to `GET /automations`, or `200` with its panel's HTML.
+//! Source: `docs/client-protocol.md` §21 of the gateway (5.26; orders, 5.32). An older gateway
+//! answers `404` to `GET /automations`, or `200` with its panel's HTML.
 //!
 //! The texts are the person's: `Debug` shows sizes, never text. The readers are tolerant and
 //! bounded like `vocabulary`: a row we cannot use (no id, unknown kind, no date) is dropped, at
