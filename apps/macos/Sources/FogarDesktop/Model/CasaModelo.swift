@@ -497,7 +497,8 @@ final class Casa {
         switch f {
         case .rechazado(409, "confirmation_required") where !confirmada:
             a.pregunta = o // marked as delicate since the last look
-        case .rechazado(504, _), .sinRespuesta, .sinConexion: a.pon(\.aviso, .duda)
+        case .rechazado(504, _): a.pon(\.aviso, .duda)
+        case _ where f.incierta: a.pon(\.aviso, .duda)
         default: a.pon(\.aviso, .fallo(Self.texto(f)))
         }
     }
