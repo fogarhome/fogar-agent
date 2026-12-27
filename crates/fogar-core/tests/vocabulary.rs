@@ -89,6 +89,16 @@ async fn app_with_c1(rig: &Rig) -> FakeIpcClient {
 
 /// A take of one second ended with `then`; returns once the take is over (idle again).
 async fn take(rig: &Rig, c: &mut FakeIpcClient, then: CaptureThen) {
+    take_moving(rig, c, then, None).await;
+}
+
+/// The same, asking for another conversation (`moving`) before it ends.
+async fn take_moving(
+    rig: &Rig,
+    c: &mut FakeIpcClient,
+    then: CaptureThen,
+    moving: Option<IpcRequest>,
+) {
     tx(
         c,
         &IpcRequest::CaptureStart {
@@ -108,6 +118,9 @@ async fn take(rig: &Rig, c: &mut FakeIpcClient, then: CaptureThen) {
     for _ in 0..50 {
         rig.mic.push_all(tone_chunks(1, 0.3));
         tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    if let Some(req) = moving {
+        assert_eq!(ask(c, req).await, IpcResponse::ConversationOpened);
     }
     assert_eq!(
         ask(c, IpcRequest::CaptureEnd { then }).await,
@@ -194,6 +207,98 @@ async fn a_take_sent_as_it_was_carries_its_dictation_id() {
     // And only that one.
     assert_eq!(ask(&mut app, send("otra")).await, IpcResponse::TextAccepted);
     assert_eq!(posted_ids(&rig, 2).await, [some(ID), None]);
+    assert!(rig.agent.shutdown(Duration::from_secs(5)).await.clean);
+}
+
+/// Where the messages went: the path and text of each `POST` that says something.
+fn posts(rig: &Rig) -> Vec<(String, String)> {
+    rest(&rig.routes)
+        .iter()
+        .filter(|r| r.method == "POST" && r.path.starts_with("/conversations"))
+        .map(|r| {
+            let v: serde_json::Value = serde_json::from_slice(&r.body).unwrap();
+            let text = v.get("text").or_else(|| v.get("message")).unwrap();
+            (r.path.clone(), text.as_str().unwrap().to_owned())
+        })
+        .collect()
+}
+
+fn open(id: &str) -> IpcRequest {
+    IpcRequest::OpenConversation { id: id.into() }
+}
+
+/// What is dictated in a conversation is sent to it, even with another open (or «Nueva») by the
+/// time its words come; the next message there is another thing.
+#[tokio::test(start_paused = true)]
+async fn a_take_is_sent_to_the_conversation_it_was_dictated_in() {
+    for moving in [open("c2"), IpcRequest::NewConversation { agent: None }] {
+        let b = rig_with(with_id());
+        b.hub.seed_conversation("c2", "Otra");
+        let mut rig = b.start();
+        wait_ready(&mut rig.health).await;
+        let mut app = app_with_c1(&rig).await;
+        take_moving(&rig, &mut app, CaptureThen::Send, Some(moving)).await;
+        assert_eq!(posted_ids(&rig, 1).await, [some(ID)]);
+        let c1 = "/conversations/c1/messages".to_owned();
+        assert_eq!(posts(&rig), [(c1, TEXT.to_owned())]);
+        assert_ne!(rig.health.conversation().id.as_deref(), Some("c1"));
+        assert_eq!(rig.health.conversation().draft, None);
+        assert!(rig.agent.shutdown(Duration::from_secs(5)).await.clean);
+    }
+}
+
+/// The same, and that message fails: shown nowhere, its words come back as the draft.
+#[tokio::test(start_paused = true)]
+async fn a_take_that_fails_out_of_sight_comes_back_as_the_draft() {
+    let b = rig_with(with_id());
+    b.hub.seed_conversation("c2", "Otra");
+    let mut rig = b.start();
+    wait_ready(&mut rig.health).await;
+    let mut app = app_with_c1(&rig).await;
+    rig.routes
+        .set("POST", "/conversations/c1/messages", 404, "{}");
+    take_moving(&rig, &mut app, CaptureThen::Send, Some(open("c2"))).await;
+    until(&mut app, |v| v.draft.as_deref() == Some(TEXT)).await;
+    assert_eq!(rig.health.conversation().id.as_deref(), Some("c2"));
+    assert!(rig.agent.shutdown(Duration::from_secs(5)).await.clean);
+}
+
+/// Dictated for a new conversation and another opened meanwhile: neither sent there nor lost, it
+/// waits as a draft. And its id does not go with what is written in the other.
+#[tokio::test(start_paused = true)]
+async fn a_take_for_a_new_conversation_never_goes_to_another() {
+    let mut rig = rig_with(with_id()).start();
+    wait_ready(&mut rig.health).await;
+    let mut app = app_with_c1(&rig).await;
+    let new = IpcRequest::NewConversation { agent: None };
+    assert_eq!(ask(&mut app, new).await, IpcResponse::ConversationOpened);
+    take_moving(&rig, &mut app, CaptureThen::Send, Some(open("c1"))).await;
+    assert_eq!(rig.health.conversation().draft.as_deref(), Some(TEXT));
+    assert_eq!(posts(&rig), []);
+    assert_eq!(ask(&mut app, send("hola")).await, IpcResponse::TextAccepted);
+    assert_eq!(posted_ids(&rig, 1).await, [None]);
+    assert!(rig.agent.shutdown(Duration::from_secs(5)).await.clean);
+}
+
+/// The first message creates the conversation while the next one is dictated: it goes on in it.
+#[tokio::test(start_paused = true)]
+async fn a_take_goes_on_in_the_conversation_just_created() {
+    let mut rig = rig_with(with_id()).start();
+    wait_ready(&mut rig.health).await;
+    let mut app = app_with_c1(&rig).await;
+    let new = IpcRequest::NewConversation { agent: None };
+    assert_eq!(ask(&mut app, new).await, IpcResponse::ConversationOpened);
+    rig.routes.set_delayed(
+        "POST",
+        "/conversations",
+        201,
+        r#"{"id":"c-new","agent":"main","created_at":"x","title":null}"#,
+        Duration::from_millis(500),
+    );
+    assert_eq!(ask(&mut app, send("hola")).await, IpcResponse::TextAccepted);
+    take(&rig, &mut app, CaptureThen::Send).await;
+    eventually(Duration::from_secs(5), || posts(&rig).len() == 2).await;
+    assert_eq!(posts(&rig)[1].0, "/conversations/c-new/messages");
     assert!(rig.agent.shutdown(Duration::from_secs(5)).await.clean);
 }
 

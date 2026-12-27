@@ -1813,6 +1813,70 @@ nonisolated func agenteConversacion(_ registro: Registro, inicial: WireConversat
         #expect(conv.texto == "luego")
     }
 
+    /// Dictated in one, and another opened before its words came: they go to the first one's box.
+    @Test func loDictadoVuelveASuChat() async throws {
+        let agent = try FakeAgent(agenteConversacion(Registro()))
+        let (link, conv) = try await conectar(agent)
+        defer { link.stop() }
+        #expect(await esperar { conv.vista?.id == "c1" })
+        conv.grabar()
+        #expect(await esperar { conv.toma == .abierta })
+        link.alCambiar(vista(id: "c2"))
+        conv.texto = "para dos"
+        link.alCambiar(vista(id: "c2", draft: "enciende la luz"))
+        #expect(conv.texto == "para dos" && conv.aviso == Textos.dictadoEnSuChat)
+        link.alCambiar(vista(id: "c1", draft: "enciende la luz"))
+        #expect(conv.texto == "enciende la luz")
+    }
+
+    /// The microphone pressed in the other one while the words of the first still come: refused,
+    /// and they still go to the first one's box.
+    @Test func unaTomaRechazadaNoSeQuedaLoDictado() async throws {
+        let base = agenteConversacion(Registro())
+        let tomas = Registro()
+        let agent = try FakeAgent { r in
+            if case .captureEnd = r { return [.captureEnded, .conversation(vista(id: "c2", activity: .transcribing))] }
+            guard case .captureStart = r else { return base(r) }
+            tomas.anotar(r)
+            return tomas.pedidos.count == 1 ? base(r) : [.captureRefused(WireCaptureRefused(reason: .busy))]
+        }
+        let (link, conv) = try await conectar(agent)
+        defer { link.stop() }
+        #expect(await esperar { conv.vista?.id == "c1" })
+        conv.grabar()
+        #expect(await esperar { conv.toma == .abierta })
+        conv.parar()
+        #expect(await esperar { conv.transcribiendo && conv.toma == .ninguna })
+        conv.grabar()
+        #expect(await esperar { conv.toma == .ninguna && tomas.pedidos.count == 2 })
+        link.alCambiar(vista(id: "c2", draft: "enciende la luz"))
+        #expect(conv.texto.isEmpty)
+        link.alCambiar(vista(id: "c1", draft: "enciende la luz"))
+        #expect(conv.texto == "enciende la luz")
+    }
+
+    /// Dictated while the first message creates the conversation: the draft goes on in it.
+    @Test func loDictadoSigueEnLaRecienCreada() async throws {
+        let base = agenteConversacion(Registro(), inicial: vista(id: nil))
+        let agent = try FakeAgent { r in
+            switch r {
+            case .sendText: [.textAccepted]
+            case .captureStart: [.captureStarted, .conversation(vista(id: nil, activity: .recording))]
+            default: base(r)
+            }
+        }
+        let (link, conv) = try await conectar(agent)
+        defer { link.stop() }
+        #expect(await esperar { conv.vista != nil })
+        conv.texto = "hola"
+        await conv.enviar()
+        conv.grabar()
+        #expect(await esperar { conv.toma == .abierta })
+        link.alCambiar(vista(id: "c9"))
+        link.alCambiar(vista(id: "c9", draft: "enciende la luz"))
+        #expect(conv.texto == "enciende la luz")
+    }
+
     @Test func losBorradoresNoSobrevivenALaCuenta() async throws {
         let agent = try FakeAgent(agenteConversacion(Registro()))
         let (link, conv) = try await conectar(agent)

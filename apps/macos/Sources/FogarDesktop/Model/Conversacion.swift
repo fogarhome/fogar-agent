@@ -100,6 +100,9 @@ final class Conversacion {
     private(set) var toma: Toma = .ninguna
     /// The take the agent works on is this chat's, not a dictation for another app.
     @ObservationIgnored private var tomaPropia = false
+    /// The chat this app's last take was dictated in (`.some(nil)`: a new one): its draft goes to
+    /// that box, even with another chat open by then. `nil`: no take yet.
+    @ObservationIgnored private var tomaDe: String??
     /// One sentence about the last thing that went wrong (cleared by the next action).
     private(set) var aviso: String?
     /// A text is on its way (from the box or an «Enviar ya» sent again): one at a time.
@@ -297,9 +300,15 @@ final class Conversacion {
         // The draft (a reviewed take or an automatic cut) goes to the box, never sent on its own.
         if let d = v.draft, d != ultimoBorrador {
             ultimoBorrador = d
-            let actual = texto.trimmingCharacters(in: .whitespacesAndNewlines)
-            texto = actual.isEmpty ? d : actual + " " + d
-            borradorNuevo += 1
+            let suyo = tomaDe ?? chatDeLaCaja
+            if suyo == chatDeLaCaja {
+                let actual = Self.limpio(texto)
+                texto = actual.isEmpty ? d : actual + " " + d
+                borradorNuevo += 1
+            } else {
+                aCaja(d, de: suyo)
+                aviso = Textos.dictadoEnSuChat
+            }
         } else if v.draft == nil {
             ultimoBorrador = nil
         }
@@ -332,6 +341,7 @@ final class Conversacion {
         chatDeLaCaja = id
         creando = false
         if sigue {
+            if tomaDe == .some(anterior) { tomaDe = .some(id) }
             if cerrada {
                 for r in reenvios.values { aCaja(r.texto, de: id) }
                 reenvios = [:]
@@ -364,6 +374,7 @@ final class Conversacion {
         caja += 1
         texto = ""
         borradores = [:]
+        tomaDe = nil
         abriendo = nil
         abriendoNueva = false
         creando = false
@@ -872,10 +883,18 @@ final class Conversacion {
         guard !enToma else { return }
         aviso = nil
         toma = .abriendo(fin: nil)
+        let pedida = cambiando
+        let chat = pedida ? abriendo : chatDeLaCaja
+        let mia = caja
         lanzar { [weak self] in
             guard let self else { return }
             do {
                 let r = try await self.link.pedir(.captureStart(WireCaptureStart(gesture: .toggle, mode: .hold, then: .review)))
+                // Only once it starts: refused, the words of the one before may still be coming.
+                // Its chat may have just been created (`caja` is then the same).
+                if case .captureStarted = r {
+                    self.tomaDe = .some(!pedida && mia == self.caja ? self.chatDeLaCaja : chat)
+                }
                 self.alAbrir(r)
             } catch {
                 self.toma = .ninguna
