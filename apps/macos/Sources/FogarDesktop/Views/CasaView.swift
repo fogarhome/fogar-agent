@@ -32,7 +32,8 @@ struct CasaView: View {
         .environment(casa)
         .task(id: Sesion(cuenta: cuenta, ver: link.puede("house.view"), visible: visible)) {
             casa.enganchar(link)
-            guard visible, let cuenta else { return }
+            guard let cuenta else { return casa.sinAgente() }
+            guard visible else { return }
             await casa.seguir(link.pasarela, cuenta: cuenta)
         }
         .onChange(of: link.puede("house.control"), initial: true) { casa.enganchar(link) }

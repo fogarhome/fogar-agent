@@ -188,7 +188,8 @@ final class Casa {
     func seguir(_ puerta: any PuertaCasa, cuenta nueva: String) async {
         if cuenta != nueva { vaciar(); cuenta = nueva }
         pasarela = puerta
-        if conexion != .viva || !hayFoto { poner(\.conexion, .conectando) }
+        // What is on screen from before stays old until the gateway says otherwise.
+        if !hayFoto { poner(\.conexion, .conectando) }
         var fallos = 0
         while !Task.isCancelled {
             let inicio = ContinuousClock.now
@@ -222,6 +223,9 @@ final class Casa {
     }
 
     static func espera(_ fallos: Int, base: Double = 1) -> Double { min(30, base * pow(2, Double(min(fallos, 10) - 1))) }
+
+    /// The agent went away: what is on screen is the last that was known.
+    func sinAgente() { if hayFoto { poner(\.conexion, .caida) } }
 
     func vaciar() {
         for a in aparatos.values {

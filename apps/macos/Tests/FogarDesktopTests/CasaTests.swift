@@ -207,6 +207,22 @@ private nonisolated final class PuertaFalsa: PuertaCasa, @unchecked Sendable {
         #expect(p.ordenes.isEmpty)
     }
 
+    @Test func sinAgenteLaCasaEsViejaHastaQueElGatewayContesta() async {
+        let p = PuertaFalsa(controles: Self.permite)
+        let c = await casa([Self.luz], p)
+        #expect(!c.vieja)
+        c.sinAgente()
+        #expect(c.vieja && c.hayFoto && !c.puede(c.aparato("light.a")!, "turn_off"))
+        let sigue = Task { await c.seguir(PuertaFalsa(flujos: []), cuenta: c.cuenta ?? "") }
+        try? await Task.sleep(for: .milliseconds(30))
+        #expect(c.vieja, "volver a intentarlo no la da por buena")
+        sigue.cancel()
+        await c.seguirUnaVez(p)
+        let vacia = Casa()
+        vacia.sinAgente()
+        #expect(vacia.conexion == .conectando, "sin nada en pantalla no hay nada viejo")
+    }
+
     @Test func un409SeTrataComoPregunta() async {
         let p = PuertaFalsa(controles: Self.permite)
         let c = await casa([Self.luz], p), a = c.aparato("light.a")!
