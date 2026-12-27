@@ -69,9 +69,8 @@ struct Mando: View {
     let orden: (Double) -> Orden
 
     @Environment(Casa.self) private var casa
-    @State private var ultimo: Double?
+    @State private var tanteo = Tanteo()
     @State private var fuera = false
-    @State private var espera: Task<Void, Never>?
     @FocusState private var foco: Bool
 
     var body: some View {
@@ -79,11 +78,11 @@ struct Mando: View {
             Color.clear.contentShape(Rectangle())
                 .gesture(DragGesture(minimumDistance: 0)
                     .onChanged { d in
-                        if ultimo == nil, !fuera, de(d.startLocation, g.size) == nil { fuera = true }
+                        if tanteo.valor == nil, !fuera, de(d.startLocation, g.size) == nil { fuera = true }
                         guard !fuera, let v = de(d.location, g.size) else { return }
-                        tantea(v)
+                        tantea(v.acotado(rango.lowerBound, rango.upperBound))
                     }
-                    .onEnded { _ in fuera = false; manda() })
+                    .onEnded { _ in fuera = false; tanteo.suelta() })
         }
         .focusable(interactions: .activate)
         .focused($foco)
@@ -95,29 +94,19 @@ struct Mando: View {
         .accessibilityLabel(nombre)
         .accessibilityValue(texto)
         .accessibilityAdjustableAction { _ = poco($0 == .increment ? 1 : -1) }
-        .onDisappear { espera?.cancel(); if ultimo != nil { a.suelta() } }
+        .onDisappear { tanteo.suelta(); a.suelta() }
     }
 
     private func tantea(_ v: Double) {
-        let v = v.acotado(rango.lowerBound, rango.upperBound)
-        guard v != ultimo else { return }
-        ultimo = v
+        guard v != tanteo.valor else { return }
         a.tantea(orden(v))
-    }
-
-    private func manda() {
-        guard let v = ultimo else { return }
-        ultimo = nil
-        casa.mandar(a, orden(v))
+        tanteo.mueve(v) { casa.mandar(a, orden($0)) }
     }
 
     private func poco(_ s: Double) -> KeyPress.Result {
-        tantea((ultimo ?? valor) + s * paso)
-        espera?.cancel()
-        espera = Task {
-            try? await Task.sleep(for: .milliseconds(350))
-            if !Task.isCancelled { manda() }
-        }
+        let v = ((tanteo.valor ?? valor) + s * paso).acotado(rango.lowerBound, rango.upperBound)
+        a.tantea(orden(v))
+        tanteo.tecla(v) { casa.mandar(a, orden($0)) }
         return .handled
     }
 }
@@ -185,6 +174,7 @@ struct EstadoFicha: View {
         switch a.pregunta?.accion {
         case "unlock", "open", "open_cover", "open_valve", "set_cover_position", "set_valve_position": "Abrir"
         case "alarm_disarm": "Desarmar"
+        case "turn_on" where a.real.dominio == "siren": "Hacer sonar"
         case "turn_off": "Apagar"
         default: "Sí"
         }

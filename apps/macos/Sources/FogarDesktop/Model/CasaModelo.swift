@@ -15,7 +15,12 @@ final class Aparato: Identifiable {
     }
 
     nonisolated let id: String
+    nonisolated let esLuz: Bool
     fileprivate(set) var real: Entidad
+    /// Apart from `real`: what lays out a page reads these, and is not laid out again at every reading.
+    private(set) var nombre: String
+    /// A setting, a diagnostic or a hidden one.
+    private(set) var menor: Bool
     /// While a finger drags or an order is on its way: never moved by the stream.
     fileprivate(set) var pedido: Entidad?
     fileprivate(set) var aviso: Aviso?
@@ -29,6 +34,8 @@ final class Aparato: Identifiable {
     fileprivate(set) var consumo: Aparato?
 
     @ObservationIgnored fileprivate var arrastra = false
+    /// What was asked before the drag, to go back to if it is cancelled.
+    @ObservationIgnored fileprivate var previo: Entidad?
     @ObservationIgnored fileprivate var enviando = false
     @ObservationIgnored fileprivate var cola: [(orden: Orden, confirmada: Bool, fin: (Bool) -> Void)] = []
     @ObservationIgnored fileprivate var ultima: Orden?
@@ -36,7 +43,10 @@ final class Aparato: Identifiable {
 
     init(_ e: Entidad) {
         id = e.id
+        esLuz = e.esLuz
         real = e
+        nombre = e.nombre
+        menor = e.categoria != nil || e.oculta
         dibujo = Dibujo.de(e)
     }
 
@@ -54,34 +64,46 @@ final class Aparato: Identifiable {
 
     /// The person is moving a control: shown at once, sent by `Casa.mandar` when they let go.
     func tantea(_ o: Orden) {
+        if !arrastra { previo = pedido }
         arrastra = true
-        pon(&pedido, o.aplicada(a: pedido ?? real))
+        pon(\.pedido, o.aplicada(a: pedido ?? real))
     }
 
-    /// The drag was cancelled.
+    /// The drag was cancelled: back to what was on its way before it. Without a drag, nothing.
     func suelta() {
+        guard arrastra else { return }
         arrastra = false
-        if !enviando { pon(&pedido, nil) }
+        if enviando || espera != nil, let previo, !real.cumple(previo) { pon(\.pedido, previo) } else { asienta() }
+        previo = nil
     }
+
+    /// What is on its way, under the finger if there is one.
+    fileprivate func fija(_ e: Entidad?) { if arrastra { previo = e } else { pon(\.pedido, e) } }
 
     fileprivate func llega(_ nuevo: Entidad) {
         guard nuevo != real else { return }
         if nuevo.nombre != real.nombre || nuevo.clase != real.clase || nuevo.atr.icono != real.atr.icono { dibujo = Dibujo.de(nuevo) }
         real = nuevo
-        if aviso != .tarda { pon(&aviso, nil) }
+        pon(\.nombre, nuevo.nombre)
+        pon(\.menor, nuevo.categoria != nil || nuevo.oculta)
+        if aviso != .tarda { pon(\.aviso, nil) }
         if !arrastra, !enviando, let p = pedido, nuevo.cumple(p) { asienta() }
     }
 
     fileprivate func asienta() {
         espera?.cancel()
         espera = nil
-        pon(&pedido, nil)
+        pon(\.pedido, nil)
     }
 
-    fileprivate func pon<T: Equatable>(_ donde: inout T, _ v: T) { if donde != v { donde = v } }
+    /// By key path: an `inout` would tell those who look even when nothing changes.
+    fileprivate func pon<T: Equatable>(_ k: ReferenceWritableKeyPath<Aparato, T>, _ v: T) { if self[keyPath: k] != v { self[keyPath: k] = v } }
 
     fileprivate func ponConsumo(_ a: Aparato?) { if consumo !== a { consumo = a } }
-    fileprivate func ponControles(_ c: [ControlCasa]?) { pon(&controles, c) }
+    fileprivate func ponControles(_ c: [ControlCasa]) {
+        // A siren is heard by the neighbours too: it asks even where the gateway would not.
+        pon(\.controles, real.dominio != "siren" ? c : c.map { $0.action == "turn_on" && $0.decision == .allow ? ControlCasa($0.action, .confirm) : $0 })
+    }
 }
 
 struct Estancia: Equatable, Identifiable {
@@ -141,20 +163,37 @@ final class Casa {
     /// Every scene of the house, by name.
     private(set) var escenas: [String] = []
     private(set) var resumen = ResumenCasa()
-    /// What a group of orders did, at the foot of the page.
-    var aviso: Aviso?
+    /// What a group of orders did, at the foot of the page. It expires here, not in the view: a way
+    /// back seen hours later would undo something else.
+    var aviso: Aviso? {
+        didSet {
+            caduca?.cancel()
+            guard aviso != nil else { return }
+            caduca = Task {
+                try? await Task.sleep(for: avisoDura)
+                if !Task.isCancelled { aviso = nil }
+            }
+        }
+    }
 
     @ObservationIgnored private(set) var aparatos: [String: Aparato] = [:]
     @ObservationIgnored private var foto = FotoCasa()
     @ObservationIgnored private var pasarela: (any PuertaCasa)?
     @ObservationIgnored private var vueltaControles = 0
+    @ObservationIgnored private var caduca: Task<Void, Never>?
+    @ObservationIgnored private var ultimoSuceso = ContinuousClock.now
     @ObservationIgnored var esperaBase = 1.0
+    @ObservationIgnored var avisoDura = Duration.seconds(8)
+    /// A little over what the gateway takes to send the next photo.
+    @ObservationIgnored var caducaFoto = Duration.seconds(30)
 
     /// Shown, but no longer true for sure: nothing is offered meanwhile.
-    var vieja: Bool { hayFoto && (conexion == .caida || (ha != nil && ha != "ready" && ha != "syncing")) }
+    var vieja: Bool { hayFoto && (conexion != .viva || sinHA) }
+    var sinHA: Bool { Self.falta(ha) }
+    private static func falta(_ ha: String?) -> Bool { ha != nil && ha != "ready" && ha != "syncing" }
 
     /// The account may handle the house (`house.control`).
-    var manda = false
+    var manda = false { didSet { if manda != oldValue, hayFoto { Task { await leerControles() } } } }
     /// A card just jumped to, marked for a moment.
     private(set) var mirada: String?
     @ObservationIgnored private var enganchada = false
@@ -189,7 +228,9 @@ final class Casa {
         if cuenta != nueva { vaciar(); cuenta = nueva }
         pasarela = puerta
         // What is on screen from before stays old until the gateway says otherwise.
-        if !hayFoto { poner(\.conexion, .conectando) }
+        if !hayFoto || (conexion == .viva && ContinuousClock.now - ultimoSuceso > caducaFoto) { poner(\.conexion, .conectando) }
+        // Without a photo, the first one asks for them.
+        if hayFoto { Task { await leerControles() } }
         var fallos = 0
         while !Task.isCancelled {
             let inicio = ContinuousClock.now
@@ -199,8 +240,9 @@ final class Casa {
                     if Task.isCancelled { return }
                     llego = true
                     fallos = 0
-                    poner(\.conexion, .viva)
+                    ultimoSuceso = .now
                     recibir(s)
+                    if poneAlDia(s) { poner(\.conexion, .viva) }
                 }
                 if Task.isCancelled { return }
                 guard llego else { throw FalloPasarela.ilegible }
@@ -219,6 +261,15 @@ final class Casa {
                 if fallos > 1 || !hayFoto { poner(\.conexion, .caida) }
                 try? await Task.sleep(for: .seconds(Self.espera(fallos, base: esperaBase)))
             }
+        }
+    }
+
+    /// An old photo is not good again until the next one, or until the gateway says there is none to send.
+    private func poneAlDia(_ s: SucesoCasa) -> Bool {
+        switch s {
+        case .foto: true
+        case .estado(let e): !hayFoto || Self.falta(e)
+        default: !hayFoto
         }
     }
 
@@ -370,20 +421,23 @@ final class Casa {
     /// One order at a time for each entity; a newer one of the same kind takes the place of the one
     /// that waits. `fin`: whether the house took it.
     func mandar(_ a: Aparato, _ o: Orden, confirmada: Bool = false, fin: @escaping (Bool) -> Void = { _ in }) {
-        a.arrastra = false
+        guard aparatos[a.id] === a else { return fin(false) } // of another account, or gone from the house
         a.pregunta = nil
         let decision = a.control(o.accion)?.decision
         guard manda, !vieja, a.real.responde, decision == .allow || (decision == .confirm && confirmada) else {
             if decision == .confirm, manda, !vieja, a.real.responde { a.pregunta = o }
-            if !a.enviando { a.asienta() }
+            if a.arrastra { a.suelta() } else if !a.enviando { a.asienta() }
             return fin(false)
         }
+        a.arrastra = false
+        a.previo = nil
         a.espera?.cancel()
-        a.pon(&a.aviso, nil)
+        a.espera = nil
+        a.pon(\.aviso, nil)
         a.ultima = o
-        a.pon(&a.pedido, o.aplicada(a: a.e))
-        for vieja in a.cola where vieja.orden.accion == o.accion { vieja.fin(false) }
-        a.cola.removeAll { $0.orden.accion == o.accion }
+        a.pon(\.pedido, o.aplicada(a: a.e))
+        for vieja in a.cola where vieja.orden.mismaClase(o) { vieja.fin(false) }
+        a.cola.removeAll { $0.orden.mismaClase(o) }
         a.cola.append((o, confirmada, fin))
         resumir()
         guard !a.enviando else { return }
@@ -399,27 +453,25 @@ final class Casa {
             let (o, confirmada, fin) = a.cola.removeFirst()
             let lento = Task {
                 try? await Task.sleep(for: .seconds(3))
-                if !Task.isCancelled { a.pon(&a.aviso, .tarda) }
+                if !Task.isCancelled { a.pon(\.aviso, .tarda) }
             }
             var fallo: FalloPasarela?
             do throws(FalloPasarela) { try await pasarela.ordenCasa(a.id, o.cuerpo(confirmado: confirmada)) } catch { fallo = error }
             lento.cancel()
             guard aparatos[a.id] === a else { return fin(false) } // another account, or gone from the house
-            a.pon(&a.aviso, nil)
+            a.pon(\.aviso, nil)
             if let fallo {
-                let sigue = a.cola
-                a.cola.removeAll()
-                if !a.arrastra { a.asienta() }
-                falla(a, o, fallo, confirmada)
+                // The newer ones still go, and only the last one is worth a word.
+                a.fija(a.cola.isEmpty ? nil : a.cola.reduce(a.real) { $1.orden.aplicada(a: $0) })
+                falla(a, o, fallo, confirmada, ultima: a.cola.isEmpty)
                 resumir()
                 fin(false)
-                sigue.forEach { $0.fin(false) }
-                return
+                continue
             }
             fin(true)
         }
-        guard !a.arrastra, let p = a.pedido else { return }
-        if a.real.cumple(p) { a.asienta(); resumir() } else { esperar(a) }
+        guard let p = a.arrastra ? a.previo : a.pedido else { return }
+        if a.real.cumple(p) { a.fija(nil); resumir() } else { esperar(a) }
     }
 
     /// Home Assistant took it: what was asked stays in sight until the house says so, or a few
@@ -432,21 +484,21 @@ final class Casa {
                 if Task.isCancelled { return }
                 if a.real.estado != "opening", a.real.estado != "closing" { break }
             }
-            guard !a.arrastra, !a.enviando else { return }
-            a.pon(&a.pedido, nil)
+            guard !a.enviando else { return }
+            a.espera = nil
+            a.fija(nil)
             resumir()
         }
     }
 
-    private func falla(_ a: Aparato, _ o: Orden, _ f: FalloPasarela, _ confirmada: Bool) {
+    private func falla(_ a: Aparato, _ o: Orden, _ f: FalloPasarela, _ confirmada: Bool, ultima: Bool) {
+        if case .rechazado(let n, _) = f, [403, 404, 409, 422].contains(n) { Task { await leerControles() } }
+        guard ultima else { return }
         switch f {
         case .rechazado(409, "confirmation_required") where !confirmada:
             a.pregunta = o // marked as delicate since the last look
-            Task { await leerControles() }
-        case .rechazado(504, _), .sinRespuesta, .sinConexion: a.pon(&a.aviso, .duda)
-        default:
-            a.pon(&a.aviso, .fallo(Self.texto(f)))
-            if case .rechazado(let n, _) = f, [403, 404, 409, 422].contains(n) { Task { await leerControles() } }
+        case .rechazado(504, _), .sinRespuesta, .sinConexion: a.pon(\.aviso, .duda)
+        default: a.pon(\.aviso, .fallo(Self.texto(f)))
         }
     }
 
@@ -464,7 +516,7 @@ final class Casa {
 
     // MARK: Many at once
 
-    func luces(_ ids: [String]) -> [Aparato] { ids.compactMap { aparatos[$0] }.filter(\.real.esLuz) }
+    func luces(_ ids: [String]) -> [Aparato] { ids.compactMap { aparatos[$0] }.filter(\.esLuz) }
 
     /// The lights that are on and go off without asking.
     func apagar(_ ids: [String], todaLaCasa: Bool = false) {
@@ -480,6 +532,7 @@ final class Casa {
     }
 
     private func tanda(_ ordenes: [(Aparato, Orden)], _ dice: @escaping (Int, Int) -> String) {
+        let ordenes = ordenes.filter { aparatos[$0.0.id] === $0.0 }, de = cuenta
         guard !ordenes.isEmpty else { return }
         let antes = ordenes.map { ($0.0, $0.0.real) }
         var quedan = ordenes.count
@@ -488,7 +541,7 @@ final class Casa {
             mandar(a, o) { [weak self] si in
                 if si { bien.insert(a.id) }
                 quedan -= 1
-                guard quedan == 0, let self else { return }
+                guard quedan == 0, let self, cuenta == de else { return }
                 let mal = ordenes.map(\.0).filter { !bien.contains($0.id) }.map(\.real.nombre)
                 let vuelven = antes.filter { bien.contains($0.0.id) }
                 aviso = Aviso(texto: dice(bien.count, ordenes.count),
@@ -500,19 +553,18 @@ final class Casa {
         }
     }
 
-    func lanzar(_ escena: Aparato) {
-        let o = Orden(accion: "turn_on")
-        func va(_ confirmada: Bool) {
-            mandar(escena, o, confirmada: confirmada) { [weak self] si in
-                guard let self, escena.pregunta == nil else { return }
+    func lanzar(_ escena: Aparato, confirmada: Bool = false) {
+        let de = cuenta
+        mandar(escena, Orden(accion: "turn_on"), confirmada: confirmada) { [weak self] si in
+            guard let self, cuenta == de else { return }
+            // Known beforehand or said by the gateway (409): its cell has no room to ask.
+            if escena.pregunta != nil {
+                escena.pregunta = nil
+                aviso = Aviso(texto: "¿Poner «\(escena.real.nombre)»?", boton: "Sí, ponerla") { [weak self] in self?.lanzar(escena, confirmada: true) }
+            } else {
                 aviso = si ? Aviso(texto: "«\(escena.real.nombre)», en marcha.")
                     : Aviso(texto: "«\(escena.real.nombre)»:", fallo: escena.aviso == .duda ? "no sabemos si se ha puesto." : "no se ha puesto.")
             }
-        }
-        va(false)
-        if escena.pregunta != nil {
-            escena.pregunta = nil
-            aviso = Aviso(texto: "¿Poner «\(escena.real.nombre)»?", boton: "Sí, ponerla") { va(true) }
         }
     }
 }
@@ -528,4 +580,36 @@ nonisolated extension Pasarela: PuertaCasa {
     func flujoCasa() -> AsyncThrowingStream<String, Error> { flujo(.houseStream) }
     func controlesCasa() async throws(FalloPasarela) -> ControlesCasa { try await leer(ControlesCasa.self, .houseControls) }
     func ordenCasa(_ id: String, _ cuerpo: sending [String: Any]) async throws(FalloPasarela) { try await pedir(.houseAction, id: id, cuerpo: cuerpo) }
+}
+
+/// A value being chosen by hand or with the arrows: sent once, when the hand lets go, the arrows stop
+/// or the control goes away.
+@Observable
+final class Tanteo {
+    private(set) var valor: Double?
+    @ObservationIgnored private var manda: ((Double) -> Void)?
+    @ObservationIgnored private var espera: Task<Void, Never>?
+
+    func mueve(_ v: Double, manda: @escaping (Double) -> Void) {
+        espera?.cancel()
+        if valor != v { valor = v }
+        self.manda = manda
+    }
+    func tecla(_ v: Double, manda: @escaping (Double) -> Void) {
+        mueve(v, manda: manda)
+        espera = Task {
+            try? await Task.sleep(for: .milliseconds(350))
+            if !Task.isCancelled { suelta() }
+        }
+    }
+    func suelta() {
+        let v = valor, m = manda
+        olvida()
+        if let v { m?(v) }
+    }
+    func olvida() {
+        espera?.cancel()
+        if valor != nil { valor = nil }
+        manda = nil
+    }
 }

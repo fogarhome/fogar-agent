@@ -86,13 +86,13 @@ struct AvisoCasa: View {
     @Environment(Navegacion.self) private var nav
 
     var body: some View {
-        if casa.vieja {
+        if casa.conexion == .caida || casa.sinHA {
             HStack(spacing: 8) {
                 Estado(tono: .bad, texto: casa.conexion == .caida ? "Sin conexión con Casa." : "Sin Home Assistant.")
                 Text("Esto es lo último que se supo.").suave()
                 if casa.conexion == .caida { Button("Ver conexión") { nav.abrirAjustes(.conexion) }.buttonStyle(EnlaceBoton()) }
             }
-            .help(casa.conexion == .caida ? "" : TextosCasa.sinCasa(casa.ha))
+            if casa.conexion != .caida { Text(TextosCasa.sinCasa(casa.ha)).suave().fixedSize(horizontal: false, vertical: true) }
         } else if !casa.manda {
             Text("Puedes ver la casa, pero no manejarla. Lo decide quien la administra.").suave()
         } else if casa.estancias.isEmpty {
@@ -129,12 +129,12 @@ enum PiezaCasa: Identifiable, Equatable {
 
     /// A room's cards. A wide page takes more to a row; a narrow one, fewer.
     static func de(_ ids: [String], casa: Casa, ancho: CGFloat) -> [PiezaCasa] {
-        let l = ids.compactMap(casa.aparato), luces = l.filter(\.real.esLuz).map(\.id)
+        let l = ids.compactMap(casa.aparato), luces = l.filter(\.esLuz).map(\.id)
         // Its main lamp large, as the prototype's living room: only with company enough to fill beside it.
         let grande = luces.count >= 4 && casa.aparato(luces[0]).map { $0.dibujo == .luz(.colgante) || $0.dibujo == .luz(.plafon) } == true
         // In panels of 20: a wall of lights is drawn whole, and only what is near the screen should be.
         let paredes = stride(from: 0, to: luces.count, by: 20).map { i in PiezaCasa.luces(Array(luces[i..<min(i + 20, luces.count)]), grande: grande && i == 0) }
-        return paredes + Reparto.aparatos(l.filter { !$0.real.esLuz }, tope: 6.25 * (ancho / 728).acotado(0.8, 1.35)) { Reparto.peso($0.dibujo) }.map { .fila($0.map(\.id)) }
+        return paredes + Reparto.aparatos(l.filter { !$0.esLuz }, tope: 6.25 * (ancho / 728).acotado(0.8, 1.35)) { Reparto.peso($0.dibujo) }.map { .fila($0.map(\.id)) }
     }
 }
 
@@ -176,7 +176,10 @@ struct ConAncho<C: View>: View {
 private struct CabeceraSala: View {
     let sala: String
     @Environment(Casa.self) private var casa
-    @State private var tira: Double?
+    @State private var tanteo = Tanteo()
+    /// The lamps it started with: one that drops out half way is let go of too.
+    @State private var movidas: [Aparato] = []
+    @FocusState private var foco: Bool
 
     var body: some View {
         if let s = casa.estancias.first(where: { $0.id == sala }) {
@@ -198,7 +201,7 @@ private struct CabeceraSala: View {
         let on = l.filter(\.e.encendida)
         let media = on.isEmpty ? 0 : (on.reduce(0) { $0 + ($1.e.brilloPct ?? 0) } / Double(on.count)).rounded()
         return GeometryReader { g in
-            let x = (tira ?? media) / 100 * (g.size.width - 22)
+            let x = (tanteo.valor ?? media) / 100 * (g.size.width - 22)
             ZStack(alignment: .topLeading) {
                 Rectangle().fill(Color.hueso.opacity(0.2)).frame(height: 2).offset(y: 13)
                 Rectangle().fill(Color.huesoSuave).frame(width: max(0, x), height: 2).offset(y: 13)
@@ -208,23 +211,38 @@ private struct CabeceraSala: View {
             .contentShape(Rectangle())
             .gesture(DragGesture(minimumDistance: 2)
                 .onChanged { d in pon(((d.location.x - 11) / (g.size.width - 22) * 100).rounded().acotado(1, 100), l) }
-                .onEnded { _ in suelta(l) })
+                .onEnded { _ in tanteo.suelta() })
         }
         .help("Todas las luces de \(nombre) al mismo brillo")
+        .focusable(interactions: .activate)
+        .focused($foco)
+        .focusEffectDisabled()
+        .overlay { if foco { RoundedRectangle(cornerRadius: 10).strokeBorder(Color.hueso, lineWidth: 2) } }
+        .onKeyPress(keys: [.upArrow, .rightArrow]) { _ in poco(5, media, l) }
+        .onKeyPress(keys: [.downArrow, .leftArrow]) { _ in poco(-5, media, l) }
         .accessibilityElement()
         .accessibilityLabel("Brillo de las luces de \(nombre)")
         .accessibilityValue(on.isEmpty ? "Apagadas" : "\(Int(media)) % de media")
-        .accessibilityAdjustableAction { pon((media + ($0 == .increment ? 10 : -10)).acotado(1, 100), l); suelta(l) }
+        .accessibilityAdjustableAction { _ = poco($0 == .increment ? 10 : -10, media, l) }
+        .onDisappear { tanteo.suelta(); movidas.forEach { $0.suelta() } }
     }
 
-    private func pon(_ v: Double, _ l: [Aparato]) {
-        guard v != tira else { return }
-        tira = v
-        l.forEach { $0.tantea(.brillo(v)) }
+    private func tantea(_ v: Double, _ l: [Aparato]) -> [Aparato] {
+        if tanteo.valor == nil { movidas = l }
+        let suyas = tanteo.valor == nil ? l : movidas
+        suyas.forEach { $0.tantea(.brillo(v)) }
+        return suyas
     }
-    private func suelta(_ l: [Aparato]) {
-        if let v = tira { casa.brillo(l, v) }
-        tira = nil
+    private func pon(_ v: Double, _ l: [Aparato]) {
+        guard v != tanteo.valor else { return }
+        let suyas = tantea(v, l)
+        tanteo.mueve(v) { casa.brillo(suyas, $0) }
+    }
+    private func poco(_ d: Double, _ media: Double, _ l: [Aparato]) -> KeyPress.Result {
+        guard d > 0 || (tanteo.valor ?? media) > 0 else { return .handled } // all off: down does not light them
+        let v = ((tanteo.valor ?? media) + d).acotado(1, 100), suyas = tantea(v, l)
+        tanteo.tecla(v) { casa.brillo(suyas, $0) }
+        return .handled
     }
 }
 

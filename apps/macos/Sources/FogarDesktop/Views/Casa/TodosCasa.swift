@@ -15,9 +15,9 @@ struct TodosCasa: View {
                 VStack(alignment: .leading, spacing: 14) {
                     campo
                     AvisoCasa()
-                    if q.isEmpty { Escenas(ancho: ancho) }
+                    Escenas(q: q, ancho: ancho)
                     ListaPiezas(piezas: piezas, ancho: ancho).opacity(casa.vieja ? 0.5 : 1).saturation(casa.vieja ? 0.35 : 1)
-                    if piezas.isEmpty, !q.isEmpty {
+                    if piezas.isEmpty, !q.isEmpty, Escenas.lista(casa, q).isEmpty {
                         Text("Nada con «\(busca.trimmingCharacters(in: .whitespaces))» en los nombres ni en las habitaciones.").suave()
                     }
                 }
@@ -31,11 +31,11 @@ struct TodosCasa: View {
         casa.estancias.flatMap { s -> [PiezaCasa] in
             let sala = Dibujo.plano(s.nombre).contains(q)
             let l = s.todos.compactMap(casa.aparato).filter {
-                q.isEmpty || sala || Dibujo.plano($0.real.nombre).contains(q) || Dibujo.plano($0.dibujo.familia.titulo).contains(q)
+                q.isEmpty || sala || Dibujo.plano($0.nombre).contains(q) || Dibujo.plano($0.dibujo.familia.titulo).contains(q)
             }
             guard !l.isEmpty else { return [] }
-            let menores = l.filter { $0.real.categoria != nil || $0.real.oculta }
-            let fichas = l.filter { $0.real.categoria == nil && !$0.real.oculta }
+            let menores = l.filter(\.menor)
+            let fichas = l.filter { !$0.menor }
             return [.cabecera(sala: s.id)] + PiezaCasa.de(fichas.map(\.id), casa: casa, ancho: ancho)
                 + (menores.isEmpty ? [] : [.familia(sala: s.id, "Ajustes y diagnóstico")] + menores.map { .linea($0.id) })
         }

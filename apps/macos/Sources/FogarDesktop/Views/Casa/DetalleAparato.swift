@@ -33,7 +33,7 @@ struct DetalleAparato: View {
         let (h, s) = e.atr.rgb.map(ColorLuz.tonoViveza) ?? (30, 0.9)
         if e.conBlanco {
             let r = e.rangoKelvin, k = e.atr.kelvin
-            Barra(a: a, titulo: "Blanco", texto: !on ? "Enciéndela para elegir" : color ? "Sin usar" : k.map { "\(TextosCasa.n($0, decimales: 0)) K, \(ColorLuz.nombre(kelvin: $0))" } ?? "Sin dato",
+            Barra(a: a, titulo: "Blanco", texto: !on ? (casa.puede(a, "turn_on") ? "Enciéndela para elegir" : "") : color ? "Sin usar" : k.map { "\(TextosCasa.n($0, decimales: 0)) K, \(ColorLuz.nombre(kelvin: $0))" } ?? "Sin dato",
                   valor: k ?? 3000, rango: r, paso: 100, usada: on && !color && k != nil, activa: puede,
                   colores: (0...12).map { ColorLuz.color(ColorLuz.kelvin(r.lowerBound + (r.upperBound - r.lowerBound) * Double($0) / 12)) }) { .blanco($0, a.real) }
         }
