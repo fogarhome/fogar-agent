@@ -14,7 +14,7 @@
 //! How Windows/Linux would do this: Linux UDS in `$XDG_RUNTIME_DIR` + `SO_PEERCRED`;
 //! Windows named pipe with a user-SID DACL, `reject_remote_clients(true)`. Same port.
 
-use crate::Support;
+use crate::{Support, gateway_http::GatewayOp};
 use std::future::Future;
 
 /// Largest IPC frame an adapter accepts or sends.
@@ -96,6 +96,50 @@ impl std::fmt::Debug for Password {
     }
 }
 
+/// Largest JSON body the app may send with a `GatewayCall`.
+pub const GATEWAY_BODY_MAX_BYTES: usize = 16 * 1024;
+/// Largest text of one `IpcResponse::GatewayPart`. In JSON a quote or a line break takes two
+/// bytes, so half the frame would do; this leaves room for more.
+pub const GATEWAY_PART_MAX_BYTES: usize = 24 * 1024;
+
+/// A body on its way between the app and the gateway: passwords go up, device keys and pairing
+/// codes come down. Wiped on drop; `Debug` shows its size.
+#[derive(Clone, PartialEq, Eq)]
+pub struct GatewayText(secrecy::zeroize::Zeroizing<String>);
+
+impl GatewayText {
+    pub fn new(text: String) -> Self {
+        Self(secrecy::zeroize::Zeroizing::new(text))
+    }
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for GatewayText {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "GatewayText({} B)", self.0.len())
+    }
+}
+
+/// Why a `GatewayCall` got no answer from the gateway (v24). A write that ends in `Offline` or
+/// `Timeout` may have happened: nobody repeats it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum GatewayFailure {
+    /// No account, no gateway, or the connection (or the account) went away midway.
+    Offline,
+    /// Over its deadline (a stream: too long without a byte).
+    Timeout,
+    /// The answer is over the operation's cap.
+    TooLarge,
+    /// Not sent: the id is missing, wrong or not wanted, or the body is not JSON, is over
+    /// `GATEWAY_BODY_MAX_BYTES` or goes with a read.
+    Invalid,
+    /// Not sent: too many calls in flight.
+    Busy,
+}
+
 /// What the person typed to sign in. `password` is `None` when it is empty or over
 /// `PASSWORD_MAX_BYTES`: the core answers `BadCredentialsInput` without calling the gateway.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -106,7 +150,8 @@ pub struct LoginForm {
 }
 
 /// Requests a UI may send. Closed set (no generic "exec"). The address in `Login` is the person's
-/// raw input; the core validates it (`GatewayAddr::parse`).
+/// raw input; the core validates it (`GatewayAddr::parse`). `GatewayCall` names one of a closed
+/// list of operations, never a route.
 ///
 /// Authorization (IPC-4): `Login` and `Logout` change where the agent sends the user's voice and
 /// under whose account, and `Reconnect` makes the agent spend the stored key to take the conversation back from another
@@ -348,6 +393,18 @@ pub enum IpcRequest {
     /// authorized here. Answered with `AlertDone` (the alert goes) or `ActionRefused`
     /// (`NotWaiting`: it had ended, or somebody else went on with it).
     ContinueOrder { id: String },
+    /// One operation of the gateway for the app's own screens (v24), as the signed-in person.
+    /// Same authorization as `Login` (it reads and changes the home). Answered with one or more
+    /// `GatewayPart` in order, or `GatewayFailed`; `HouseStream` keeps answering until the
+    /// gateway ends it. Closing the connection cuts the call at once.
+    GatewayCall {
+        op: GatewayOp,
+        /// Only for the operations that take one; for `VoiceUpdate`, the `etag` of the last
+        /// `Voice`.
+        id: Option<String>,
+        /// JSON, sent as is.
+        body: Option<GatewayText>,
+    },
 }
 
 /// Where a GitHub pull request or issue is (v17), as the gateway says it.
@@ -594,6 +651,10 @@ pub struct AccountInfo {
     pub home: String,
     /// `role` is `owner` or `admin` AND this device's effective scopes hold `home:admin`.
     pub admin: bool,
+    /// What the person may see and do, as the gateway says it (`house.view`, `people`…; may
+    /// grow). Empty with a gateway that does not send them. Only to show or hide: the gateway
+    /// checks each call.
+    pub permissions: Vec<String>,
 }
 
 impl AccountInfo {
@@ -604,10 +665,15 @@ impl AccountInfo {
             role,
             home,
             admin: false,
+            permissions: Vec::new(),
         }
     }
     pub fn with_admin(mut self, admin: bool) -> Self {
         self.admin = admin;
+        self
+    }
+    pub fn with_permissions(mut self, permissions: Vec<String>) -> Self {
+        self.permissions = permissions;
         self
     }
 }
@@ -918,6 +984,16 @@ pub enum IpcResponse {
     Automations(Option<Vec<AutomationView>>),
     /// `AlertShown`, `AlertSeen`, `SnoozeAlert`, `CancelAutomation` or `ContinueOrder` done.
     AlertDone,
+    /// A piece of the gateway's answer to `GatewayCall` (v24): its status (the same in every
+    /// part, also when it is an error) and up to `GATEWAY_PART_MAX_BYTES` of its body, never a
+    /// split character. The answer is whole after `last`.
+    GatewayPart {
+        status: u16,
+        text: GatewayText,
+        last: bool,
+    },
+    /// `GatewayCall` got no answer. After some parts: they are not one, throw them away.
+    GatewayFailed(GatewayFailure),
 }
 
 /// IPC protocol version spoken by this build. 2 = S1 (subscribe, discover, pair, unpair);
@@ -947,7 +1023,10 @@ pub enum IpcResponse {
 /// `AlertsSubscribed`, `Alerts`, `Automations`, `AlertDone`, `ActionRefusal::LimitReached`);
 /// 22 = the alerts of scheduled orders (`AlertKind::Order`, `AlertView::outcome` and `sticky`,
 /// `ContinueOrder`, `ActionRefusal::NotWaiting`). 21 is taken by another change under way.
-pub const IPC_VERSION: u32 = 22;
+/// 24 = the gateway's operations for the app's own screens (`GatewayCall`, `GatewayPart`,
+/// `GatewayFailed`) and the person's permissions (`AccountInfo::permissions`). 23 is taken by
+/// another change under way.
+pub const IPC_VERSION: u32 = 24;
 
 /// The most `CaptureLevel` pushes a second (v11): enough for a wave, cheap for the app.
 pub const CAPTURE_LEVEL_HZ: u32 = 15;

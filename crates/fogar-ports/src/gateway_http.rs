@@ -1,6 +1,6 @@
 //! GatewayHttp port: the gateway's closed REST call set (client-protocol §0 and JGW Spec 5.0):
-//! discovery (`/.well-known/*`), login/session and the conversation
-//! calls. [`HttpCall`] is the whole set: fixed method and path per variant, so the port cannot
+//! discovery (`/.well-known/*`), login/session, the conversation calls, and what the app's own
+//! screens ask through the relay ([`GatewayOp`]). [`HttpCall`] is the whole set: fixed method and path per variant, so the port cannot
 //! be used as a generic HTTP client.
 //!
 //! TRANSPORT ONLY, like `GatewayLink`: status code + body bytes. Request bodies and response
@@ -33,7 +33,8 @@
 //! - One request per connection (`Connection: close`), no pooling: a cancelled call can never
 //!   hand a half-read connection to the next one.
 //! - Per-call body cap (`HttpCall::max_body`: `MAX_BODY_BYTES`, `MAX_LIST_BODY_BYTES` for
-//!   list replies and a conversation's state, `SYSTEM_STATE_MAX_BODY_BYTES` for `/system/state`) enforced WHILE reading: a larger or endless body (lying `Content-Length`,
+//!   list replies and a conversation's state, `SYSTEM_STATE_MAX_BODY_BYTES` for `/system/state`,
+//!   `MAX_HOUSE_BODY_BYTES` for the house's controls and the OpenClaw plugin) enforced WHILE reading: a larger or endless body (lying `Content-Length`,
 //!   `chunked`) is `TooLarge` as soon as the limit is crossed, never buffered first. `chunked`
 //!   replies are decoded; the cap counts decoded bytes. It never follows redirects (a redirect
 //!   could move the key exchange to another host).
@@ -46,7 +47,7 @@
 
 use crate::gateway::GatewayAddr;
 use secrecy::{ExposeSecret, SecretString, zeroize::Zeroizing};
-use std::{fmt, future::Future};
+use std::{fmt, future::Future, time::Duration};
 
 /// Default response body cap (`HttpCall::max_body`): replies are small JSON objects.
 pub const MAX_BODY_BYTES: usize = 16 * 1024;
@@ -68,6 +69,10 @@ pub const MAX_LIST_BODY_BYTES: usize = 256 * 1024;
 /// shortcut: `GET /notices` has no cap of its own; over this the list stops updating. Page it if
 /// unseen notices ever pile up that far.
 pub const MAX_AUTOMATIONS_BODY_BYTES: usize = 768 * 1024;
+
+/// Largest body of the house's controls and of the OpenClaw plugin's state (its tool list and
+/// logs): both grow with the home, not with the person.
+pub const MAX_HOUSE_BODY_BYTES: usize = 1024 * 1024;
 
 /// Room kept in an IPC frame for the JSON envelope around a `/system/state` text.
 const SYSTEM_STATE_ENVELOPE_BYTES: usize = 1024;
@@ -275,6 +280,102 @@ pub enum HttpCall {
     SnoozeNotice { id: PathId },
     /// `POST /notices/{id}/speech` (stream): its voice, like `Speech`.
     NoticeSpeech { id: PathId },
+    // What the app's own screens ask (`GatewayOp`). CERTAIN (gateway 5.33: `home_routes.py`,
+    // `role_routes.py`, `pairing_routes.py`, `config_routes.py`, `system_routes.py`,
+    // `ha_home_routes.py`, `ha_control_routes.py`, `auth_routes.py`).
+    /// `GET /auth/devices`.
+    ListMyDevices,
+    /// `DELETE /auth/devices/{id}`. Optional body `{"current_password"}`.
+    DeleteMyDevice { id: PathId },
+    /// `GET /home/users`.
+    ListUsers,
+    /// `POST /home/users`.
+    CreateUser,
+    /// `PATCH /home/users/{id}`.
+    UpdateUser { id: PathId },
+    /// `DELETE /home/users/{id}`.
+    DeleteUser { id: PathId },
+    /// `PUT /home/users/{id}/password`.
+    SetUserPassword { id: PathId },
+    /// `POST /home/users/{id}/agent/retry`.
+    RetryUserAgent { id: PathId },
+    /// `GET /home/users/agent-models`.
+    ListAgentModels,
+    /// `GET /home/roles`.
+    ListRoles,
+    /// `POST /home/roles`.
+    CreateRole,
+    /// `PATCH /home/roles/{id}`.
+    UpdateRole { id: PathId },
+    /// `DELETE /home/roles/{id}`.
+    DeleteRole { id: PathId },
+    /// `GET /home/devices`.
+    ListDevices,
+    /// `GET /home/devices/{id}`.
+    GetDevice { id: PathId },
+    /// `POST /home/devices`.
+    CreateDevice,
+    /// `PATCH /home/devices/{id}`.
+    UpdateDevice { id: PathId },
+    /// `DELETE /home/devices/{id}`.
+    DeleteDevice { id: PathId },
+    /// `POST /home/devices/{id}/rotate-key`.
+    RotateDeviceKey { id: PathId },
+    /// `GET /home/devices/{id}/profiles`.
+    DeviceProfiles { id: PathId },
+    /// `GET /home/tools/families`.
+    ToolFamilies,
+    /// `GET /home/pairing`.
+    ListPairings,
+    /// `POST /home/pairing`.
+    OpenPairing,
+    /// `GET /home/pairing/{id}`.
+    GetPairing { id: PathId },
+    /// `DELETE /home/pairing/{id}`.
+    CancelPairing { id: PathId },
+    /// `GET /home`.
+    GetHome,
+    /// `PATCH /home`.
+    UpdateHome,
+    /// `GET /system/config/voice`.
+    GetVoice,
+    /// `PUT /system/config/voice`. `etag` is the one its last `GET` carried and goes out as
+    /// `If-Match` (`428` without it, `412` when somebody else saved in between).
+    UpdateVoice { etag: PathId },
+    /// `POST /system/config/voice/verify`.
+    VerifyVoice,
+    /// `POST /system/restart`.
+    RestartSystem,
+    /// `GET /system/speech`.
+    SpeechServices,
+    /// `GET /system/services/orchestrator`.
+    Orchestrator,
+    /// `POST /system/services/orchestrator/reconnect`.
+    ReconnectOrchestrator,
+    /// `GET /system/orchestrator/agents`.
+    OrchestratorAgents,
+    /// `GET /system/orchestrator/isolation`.
+    Isolation,
+    /// `POST /system/orchestrator/isolation`.
+    SetIsolation,
+    /// `GET /system/orchestrator/plugin`.
+    Plugin,
+    /// `POST /system/orchestrator/plugin/check`.
+    CheckPlugin,
+    /// `POST /system/orchestrator/plugin/install`.
+    InstallPlugin,
+    /// `GET /system/access`.
+    SystemAccess,
+    /// `GET /home/ha`.
+    House,
+    /// `GET /home/ha/stream` (stream): the whole house, then its changes, for ~25 s.
+    HouseStream,
+    /// `GET /home/ha/controls`.
+    HouseControls,
+    /// `POST /home/ha/entities/{id}/actions`.
+    HouseAction { id: PathId },
+    /// `GET /home/ha/policies`.
+    HousePolicies,
 }
 
 impl HttpCall {
@@ -297,14 +398,46 @@ impl HttpCall {
             | ListGroups
             | ListAutomations
             | ListNotices
-            | LinkPreview { .. } => "GET",
-            UpdateMe | RenameGroup { .. } => "PATCH",
-            SetGroup { .. } => "PUT",
+            | LinkPreview { .. }
+            | ListMyDevices
+            | ListUsers
+            | ListAgentModels
+            | ListRoles
+            | ListDevices
+            | GetDevice { .. }
+            | DeviceProfiles { .. }
+            | ToolFamilies
+            | ListPairings
+            | GetPairing { .. }
+            | GetHome
+            | GetVoice
+            | SpeechServices
+            | Orchestrator
+            | OrchestratorAgents
+            | Isolation
+            | Plugin
+            | SystemAccess
+            | House
+            | HouseStream
+            | HouseControls
+            | HousePolicies => "GET",
+            UpdateMe
+            | RenameGroup { .. }
+            | UpdateUser { .. }
+            | UpdateRole { .. }
+            | UpdateDevice { .. }
+            | UpdateHome => "PATCH",
+            SetGroup { .. } | SetUserPassword { .. } | UpdateVoice { .. } => "PUT",
             Withdraw { .. }
             | DeleteTerm { .. }
             | DeleteRule { .. }
             | DeleteGroup { .. }
-            | DeleteAutomation { .. } => "DELETE",
+            | DeleteAutomation { .. }
+            | DeleteMyDevice { .. }
+            | DeleteUser { .. }
+            | DeleteRole { .. }
+            | DeleteDevice { .. }
+            | CancelPairing { .. } => "DELETE",
             Login
             | Logout
             | CreateConversation
@@ -318,7 +451,20 @@ impl HttpCall {
             | SnoozeNotice { .. }
             | NoticeSeen { .. }
             | NoticeSpeech { .. }
-            | CreateGroup => "POST",
+            | CreateGroup
+            | CreateUser
+            | RetryUserAgent { .. }
+            | CreateRole
+            | CreateDevice
+            | RotateDeviceKey { .. }
+            | OpenPairing
+            | VerifyVoice
+            | RestartSystem
+            | ReconnectOrchestrator
+            | SetIsolation
+            | CheckPlugin
+            | InstallPlugin
+            | HouseAction { .. } => "POST",
         }
     }
 
@@ -387,6 +533,42 @@ impl HttpCall {
             NoticeSeen { id } => format!("/notices/{}/seen", id.as_str()),
             SnoozeNotice { id } => format!("/notices/{}/snooze", id.as_str()),
             NoticeSpeech { id } => format!("/notices/{}/speech", id.as_str()),
+            ListMyDevices => "/auth/devices".into(),
+            DeleteMyDevice { id } => format!("/auth/devices/{}", id.as_str()),
+            ListUsers | CreateUser => "/home/users".into(),
+            UpdateUser { id } | DeleteUser { id } => format!("/home/users/{}", id.as_str()),
+            SetUserPassword { id } => format!("/home/users/{}/password", id.as_str()),
+            RetryUserAgent { id } => format!("/home/users/{}/agent/retry", id.as_str()),
+            ListAgentModels => "/home/users/agent-models".into(),
+            ListRoles | CreateRole => "/home/roles".into(),
+            UpdateRole { id } | DeleteRole { id } => format!("/home/roles/{}", id.as_str()),
+            ListDevices | CreateDevice => "/home/devices".into(),
+            GetDevice { id } | UpdateDevice { id } | DeleteDevice { id } => {
+                format!("/home/devices/{}", id.as_str())
+            }
+            RotateDeviceKey { id } => format!("/home/devices/{}/rotate-key", id.as_str()),
+            DeviceProfiles { id } => format!("/home/devices/{}/profiles", id.as_str()),
+            ToolFamilies => "/home/tools/families".into(),
+            ListPairings | OpenPairing => "/home/pairing".into(),
+            GetPairing { id } | CancelPairing { id } => format!("/home/pairing/{}", id.as_str()),
+            GetHome | UpdateHome => "/home".into(),
+            GetVoice | UpdateVoice { .. } => "/system/config/voice".into(),
+            VerifyVoice => "/system/config/voice/verify".into(),
+            RestartSystem => "/system/restart".into(),
+            SpeechServices => "/system/speech".into(),
+            Orchestrator => "/system/services/orchestrator".into(),
+            ReconnectOrchestrator => "/system/services/orchestrator/reconnect".into(),
+            OrchestratorAgents => "/system/orchestrator/agents".into(),
+            Isolation | SetIsolation => "/system/orchestrator/isolation".into(),
+            Plugin => "/system/orchestrator/plugin".into(),
+            CheckPlugin => "/system/orchestrator/plugin/check".into(),
+            InstallPlugin => "/system/orchestrator/plugin/install".into(),
+            SystemAccess => "/system/access".into(),
+            House => "/home/ha".into(),
+            HouseStream => "/home/ha/stream".into(),
+            HouseControls => "/home/ha/controls".into(),
+            HouseAction { id } => format!("/home/ha/entities/{}/actions", id.as_str()),
+            HousePolicies => "/home/ha/policies".into(),
             // The parts are `[A-Za-z0-9._-]`: only the URL's own `:` and `/` need encoding.
             LinkPreview { link } => format!(
                 "/links/preview?url=https%3A%2F%2Fgithub.com%2F{}%2F{}%2F{}%2F{}",
@@ -413,7 +595,8 @@ impl HttpCall {
             | ListGroups
             | CreateGroup
             | RenameGroup { .. }
-            | DeleteGroup { .. } => MAX_LIST_BODY_BYTES,
+            | DeleteGroup { .. } | ListMyDevices | ListUsers | ListAgentModels | ListRoles | ListDevices | GetDevice { .. } | DeviceProfiles { .. } | ToolFamilies | ListPairings | GetVoice | SpeechServices | OrchestratorAgents | Isolation | SetIsolation | SystemAccess | HousePolicies => MAX_LIST_BODY_BYTES,
+            Plugin | CheckPlugin | InstallPlugin | HouseControls => MAX_HOUSE_BODY_BYTES,
             ListAutomations | ListNotices => MAX_AUTOMATIONS_BODY_BYTES,
             SystemState => SYSTEM_STATE_MAX_BODY_BYTES,
             _ => MAX_BODY_BYTES,
@@ -422,7 +605,39 @@ impl HttpCall {
 
     pub fn is_stream(&self) -> bool {
         use HttpCall::*;
-        matches!(self, Events { .. } | Speech { .. } | NoticeSpeech { .. })
+        matches!(
+            self,
+            Events { .. } | Speech { .. } | NoticeSpeech { .. } | HouseStream
+        )
+    }
+
+    /// The whole exchange's deadline for the calls the gateway itself answers slowly (it asks
+    /// another machine first). `None`: the usual one.
+    pub fn deadline(&self) -> Option<Duration> {
+        use HttpCall::*;
+        let secs = match self {
+            UpdateVoice { .. }
+            | RestartSystem
+            | SpeechServices
+            | ReconnectOrchestrator
+            | OrchestratorAgents
+            | Isolation
+            | Plugin
+            | SystemAccess
+            | HouseAction { .. } => 20,
+            VerifyVoice | CheckPlugin => 30,
+            SetIsolation | InstallPlugin => 60,
+            _ => return None,
+        };
+        Some(Duration::from_secs(secs))
+    }
+
+    /// The value of `If-Match`, for the one write the gateway takes only with it.
+    pub fn if_match(&self) -> Option<&PathId> {
+        match self {
+            HttpCall::UpdateVoice { etag } => Some(etag),
+            _ => None,
+        }
     }
 
     /// Needs the session credential (everything except discovery and login).
@@ -431,6 +646,124 @@ impl HttpCall {
             self,
             HttpCall::WellKnown | HttpCall::WellKnownLegacy | HttpCall::Login
         )
+    }
+}
+
+/// What the app may ask the gateway through the relay (`IpcRequest::GatewayCall`). Closed: login,
+/// logout, conversations and the rest of [`HttpCall`] have no name here, so they cannot be asked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GatewayOp {
+    Me,
+    MyDevices,
+    MyDeviceDelete,
+    Users,
+    UserCreate,
+    UserUpdate,
+    UserDelete,
+    UserPassword,
+    UserAgentRetry,
+    AgentModels,
+    Roles,
+    RoleCreate,
+    RoleUpdate,
+    RoleDelete,
+    Devices,
+    Device,
+    DeviceCreate,
+    DeviceUpdate,
+    DeviceDelete,
+    DeviceRotateKey,
+    DeviceProfiles,
+    ToolFamilies,
+    Pairings,
+    PairingOpen,
+    Pairing,
+    PairingCancel,
+    Home,
+    HomeUpdate,
+    Voice,
+    VoiceUpdate,
+    VoiceVerify,
+    SystemRestart,
+    Speech,
+    Orchestrator,
+    OrchestratorReconnect,
+    OrchestratorAgents,
+    Isolation,
+    IsolationSet,
+    Plugin,
+    PluginCheck,
+    PluginInstall,
+    Access,
+    ConversationAgents,
+    House,
+    HouseStream,
+    HouseControls,
+    HouseAction,
+    HousePolicies,
+}
+
+impl GatewayOp {
+    /// The call, with `id` in its place. `None` when the id is missing, is not one, or the
+    /// operation takes none.
+    pub fn call(self, id: Option<&str>) -> Option<HttpCall> {
+        use GatewayOp as Op;
+        let id = match id {
+            Some(id) => Some(PathId::new(id)?),
+            None => None,
+        };
+        let none = id.is_none();
+        let call = match self {
+            Op::Me => return none.then_some(HttpCall::Me),
+            Op::MyDevices => return none.then_some(HttpCall::ListMyDevices),
+            Op::MyDeviceDelete => HttpCall::DeleteMyDevice { id: id? },
+            Op::Users => return none.then_some(HttpCall::ListUsers),
+            Op::UserCreate => return none.then_some(HttpCall::CreateUser),
+            Op::UserUpdate => HttpCall::UpdateUser { id: id? },
+            Op::UserDelete => HttpCall::DeleteUser { id: id? },
+            Op::UserPassword => HttpCall::SetUserPassword { id: id? },
+            Op::UserAgentRetry => HttpCall::RetryUserAgent { id: id? },
+            Op::AgentModels => return none.then_some(HttpCall::ListAgentModels),
+            Op::Roles => return none.then_some(HttpCall::ListRoles),
+            Op::RoleCreate => return none.then_some(HttpCall::CreateRole),
+            Op::RoleUpdate => HttpCall::UpdateRole { id: id? },
+            Op::RoleDelete => HttpCall::DeleteRole { id: id? },
+            Op::Devices => return none.then_some(HttpCall::ListDevices),
+            Op::Device => HttpCall::GetDevice { id: id? },
+            Op::DeviceCreate => return none.then_some(HttpCall::CreateDevice),
+            Op::DeviceUpdate => HttpCall::UpdateDevice { id: id? },
+            Op::DeviceDelete => HttpCall::DeleteDevice { id: id? },
+            Op::DeviceRotateKey => HttpCall::RotateDeviceKey { id: id? },
+            Op::DeviceProfiles => HttpCall::DeviceProfiles { id: id? },
+            Op::ToolFamilies => return none.then_some(HttpCall::ToolFamilies),
+            Op::Pairings => return none.then_some(HttpCall::ListPairings),
+            Op::PairingOpen => return none.then_some(HttpCall::OpenPairing),
+            Op::Pairing => HttpCall::GetPairing { id: id? },
+            Op::PairingCancel => HttpCall::CancelPairing { id: id? },
+            Op::Home => return none.then_some(HttpCall::GetHome),
+            Op::HomeUpdate => return none.then_some(HttpCall::UpdateHome),
+            Op::Voice => return none.then_some(HttpCall::GetVoice),
+            Op::VoiceUpdate => HttpCall::UpdateVoice { etag: id? },
+            Op::VoiceVerify => return none.then_some(HttpCall::VerifyVoice),
+            Op::SystemRestart => return none.then_some(HttpCall::RestartSystem),
+            Op::Speech => return none.then_some(HttpCall::SpeechServices),
+            Op::Orchestrator => return none.then_some(HttpCall::Orchestrator),
+            Op::OrchestratorReconnect => return none.then_some(HttpCall::ReconnectOrchestrator),
+            Op::OrchestratorAgents => return none.then_some(HttpCall::OrchestratorAgents),
+            Op::Isolation => return none.then_some(HttpCall::Isolation),
+            Op::IsolationSet => return none.then_some(HttpCall::SetIsolation),
+            Op::Plugin => return none.then_some(HttpCall::Plugin),
+            Op::PluginCheck => return none.then_some(HttpCall::CheckPlugin),
+            Op::PluginInstall => return none.then_some(HttpCall::InstallPlugin),
+            Op::Access => return none.then_some(HttpCall::SystemAccess),
+            Op::ConversationAgents => return none.then_some(HttpCall::ListAgents),
+            Op::House => return none.then_some(HttpCall::House),
+            Op::HouseStream => return none.then_some(HttpCall::HouseStream),
+            Op::HouseControls => return none.then_some(HttpCall::HouseControls),
+            Op::HouseAction => HttpCall::HouseAction { id: id? },
+            Op::HousePolicies => return none.then_some(HttpCall::HousePolicies),
+        };
+        Some(call)
     }
 }
 
@@ -503,7 +836,7 @@ pub trait GatewayHttp: Send + Sync + 'static {
     type Body: ResponseBody;
 
     /// One request/response exchange. Method, path and `Content-Type: application/json` (only
-    /// when there is a body) come from `call`; the body is wiped after sending. The token goes
+    /// when there is a body) come from `call`, and so does `If-Match` ([`HttpCall::if_match`]); the body is wiped after sending. The token goes
     /// out as `Authorization: Bearer <token>`.
     ///
     /// `Refused`, without touching the network, when `call.is_stream()` (streams have their own
@@ -519,7 +852,7 @@ pub trait GatewayHttp: Send + Sync + 'static {
     ) -> impl Future<Output = Result<HttpReply, HttpError>> + Send;
 
     /// Opens a streamed response (`call.is_stream()`): returns once the response head arrived.
-    /// Sends `Accept: text/event-stream` for `Events`, `application/octet-stream` for `Speech`,
+    /// Sends `Accept: text/event-stream` for `Events` and `HouseStream`, `application/octet-stream` for `Speech`,
     /// and `Last-Event-ID` when given. `Refused`, without touching the network, unless
     /// [`stream_allowed`] holds, or when the transport policy refuses `addr`.
     fn open_stream(
@@ -961,6 +1294,256 @@ mod tests {
                 _ => MAX_BODY_BYTES,
             };
             assert_eq!(call.max_body(), max, "{call:?}");
+        }
+    }
+
+    /// The relay's whole contract with the app: operation, route, body cap and deadline.
+    #[test]
+    fn gateway_ops_map_to_their_calls() {
+        use GatewayOp as Op;
+        const K: usize = 1024;
+        // (op, takes an id, method, path, body cap, deadline in s; 0 = the usual)
+        let cases = [
+            (Op::Me, false, "GET", "/auth/me", 16 * K, 0),
+            (Op::MyDevices, false, "GET", "/auth/devices", 256 * K, 0),
+            (
+                Op::MyDeviceDelete,
+                true,
+                "DELETE",
+                "/auth/devices/x.1",
+                16 * K,
+                0,
+            ),
+            (Op::Users, false, "GET", "/home/users", 256 * K, 0),
+            (Op::UserCreate, false, "POST", "/home/users", 16 * K, 0),
+            (Op::UserUpdate, true, "PATCH", "/home/users/x.1", 16 * K, 0),
+            (Op::UserDelete, true, "DELETE", "/home/users/x.1", 16 * K, 0),
+            (
+                Op::UserPassword,
+                true,
+                "PUT",
+                "/home/users/x.1/password",
+                16 * K,
+                0,
+            ),
+            (
+                Op::UserAgentRetry,
+                true,
+                "POST",
+                "/home/users/x.1/agent/retry",
+                16 * K,
+                0,
+            ),
+            (
+                Op::AgentModels,
+                false,
+                "GET",
+                "/home/users/agent-models",
+                256 * K,
+                0,
+            ),
+            (Op::Roles, false, "GET", "/home/roles", 256 * K, 0),
+            (Op::RoleCreate, false, "POST", "/home/roles", 16 * K, 0),
+            (Op::RoleUpdate, true, "PATCH", "/home/roles/x.1", 16 * K, 0),
+            (Op::RoleDelete, true, "DELETE", "/home/roles/x.1", 16 * K, 0),
+            (Op::Devices, false, "GET", "/home/devices", 256 * K, 0),
+            (Op::Device, true, "GET", "/home/devices/x.1", 256 * K, 0),
+            (Op::DeviceCreate, false, "POST", "/home/devices", 16 * K, 0),
+            (
+                Op::DeviceUpdate,
+                true,
+                "PATCH",
+                "/home/devices/x.1",
+                16 * K,
+                0,
+            ),
+            (
+                Op::DeviceDelete,
+                true,
+                "DELETE",
+                "/home/devices/x.1",
+                16 * K,
+                0,
+            ),
+            (
+                Op::DeviceRotateKey,
+                true,
+                "POST",
+                "/home/devices/x.1/rotate-key",
+                16 * K,
+                0,
+            ),
+            (
+                Op::DeviceProfiles,
+                true,
+                "GET",
+                "/home/devices/x.1/profiles",
+                256 * K,
+                0,
+            ),
+            (
+                Op::ToolFamilies,
+                false,
+                "GET",
+                "/home/tools/families",
+                256 * K,
+                0,
+            ),
+            (Op::Pairings, false, "GET", "/home/pairing", 256 * K, 0),
+            (Op::PairingOpen, false, "POST", "/home/pairing", 16 * K, 0),
+            (Op::Pairing, true, "GET", "/home/pairing/x.1", 16 * K, 0),
+            (
+                Op::PairingCancel,
+                true,
+                "DELETE",
+                "/home/pairing/x.1",
+                16 * K,
+                0,
+            ),
+            (Op::Home, false, "GET", "/home", 16 * K, 0),
+            (Op::HomeUpdate, false, "PATCH", "/home", 16 * K, 0),
+            (Op::Voice, false, "GET", "/system/config/voice", 256 * K, 0),
+            (
+                Op::VoiceUpdate,
+                true,
+                "PUT",
+                "/system/config/voice",
+                16 * K,
+                20,
+            ),
+            (
+                Op::VoiceVerify,
+                false,
+                "POST",
+                "/system/config/voice/verify",
+                16 * K,
+                30,
+            ),
+            (
+                Op::SystemRestart,
+                false,
+                "POST",
+                "/system/restart",
+                16 * K,
+                20,
+            ),
+            (Op::Speech, false, "GET", "/system/speech", 256 * K, 20),
+            (
+                Op::Orchestrator,
+                false,
+                "GET",
+                "/system/services/orchestrator",
+                16 * K,
+                0,
+            ),
+            (
+                Op::OrchestratorReconnect,
+                false,
+                "POST",
+                "/system/services/orchestrator/reconnect",
+                16 * K,
+                20,
+            ),
+            (
+                Op::OrchestratorAgents,
+                false,
+                "GET",
+                "/system/orchestrator/agents",
+                256 * K,
+                20,
+            ),
+            (
+                Op::Isolation,
+                false,
+                "GET",
+                "/system/orchestrator/isolation",
+                256 * K,
+                20,
+            ),
+            (
+                Op::IsolationSet,
+                false,
+                "POST",
+                "/system/orchestrator/isolation",
+                256 * K,
+                60,
+            ),
+            (
+                Op::Plugin,
+                false,
+                "GET",
+                "/system/orchestrator/plugin",
+                1024 * K,
+                20,
+            ),
+            (
+                Op::PluginCheck,
+                false,
+                "POST",
+                "/system/orchestrator/plugin/check",
+                1024 * K,
+                30,
+            ),
+            (
+                Op::PluginInstall,
+                false,
+                "POST",
+                "/system/orchestrator/plugin/install",
+                1024 * K,
+                60,
+            ),
+            (Op::Access, false, "GET", "/system/access", 256 * K, 20),
+            (
+                Op::ConversationAgents,
+                false,
+                "GET",
+                "/conversations/agents",
+                256 * K,
+                0,
+            ),
+            (Op::House, false, "GET", "/home/ha", 16 * K, 0),
+            (Op::HouseStream, false, "GET", "/home/ha/stream", 16 * K, 0),
+            (
+                Op::HouseControls,
+                false,
+                "GET",
+                "/home/ha/controls",
+                1024 * K,
+                0,
+            ),
+            (
+                Op::HouseAction,
+                true,
+                "POST",
+                "/home/ha/entities/x.1/actions",
+                16 * K,
+                20,
+            ),
+            (
+                Op::HousePolicies,
+                false,
+                "GET",
+                "/home/ha/policies",
+                256 * K,
+                0,
+            ),
+        ];
+        for (op, takes_id, method, path, max, secs) in cases {
+            let call = op.call(takes_id.then_some("x.1")).unwrap();
+            assert_eq!(
+                (call.method(), call.path().as_str(), call.max_body()),
+                (method, path, max),
+                "{op:?}"
+            );
+            assert_eq!(call.deadline().map_or(0, |d| d.as_secs()), secs, "{op:?}");
+            assert_eq!(call.is_stream(), op == Op::HouseStream, "{op:?}");
+            assert!(call.authenticated(), "{op:?}");
+            assert_eq!(call.if_match().is_some(), op == Op::VoiceUpdate, "{op:?}");
+            // A missing or superfluous id, or one that would leave its segment, is no call.
+            assert!(op.call((!takes_id).then_some("x.1")).is_none(), "{op:?}");
+            for bad in ["", "..", "a/b", "a?b", "a\r\nb"] {
+                assert!(op.call(Some(bad)).is_none(), "{op:?} {bad:?}");
+            }
         }
     }
 
