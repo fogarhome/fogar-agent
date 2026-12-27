@@ -264,6 +264,35 @@ nonisolated private func encargo(_ id: String = "e", _ resultado: WireOrderOutco
         #expect(m.flotante?.id == "viejo")
     }
 
+    /// A pointer left on a silent one does not keep a timer waiting; on one that rings it still holds.
+    @Test func elPunteroNoRetieneAUnoCalladoSiOtroSuena() {
+        let r = Reloj(), m = modelo(r)
+        recibeAvisos(m, true)
+        llegan(m, [encargo()])
+        m.enVista(true)
+        m.puntero(encima: true)
+        #expect(m.plazo == nil)
+        llegan(m, [encargo(), encargo("otro")])
+        #expect(m.plazo == nil, "another silent one can wait")
+        llegan(m, [encargo(), aviso("t", kind: .timer, hasta: 600)])
+        #expect(m.plazo == .seconds(8))
+        m.descartar()
+        m.enVista(true)
+        llegan(m, [aviso("t", kind: .timer, hasta: 600), aviso("t2", kind: .timer, hasta: 600)])
+        #expect(m.flotante?.id == "t" && m.plazo == nil)
+        // One that stays, about to be pressed, does not leave for a silent one.
+        let n = modelo(r)
+        recibeAvisos(n, true)
+        llegan(n, [encargo(fijo: true)])
+        n.enVista(true)
+        n.puntero(encima: true)
+        llegan(n, [encargo(fijo: true), encargo("f")])
+        #expect(n.plazo == nil)
+        n.puntero(encima: false)
+        #expect(n.plazo == .zero)
+        r.vencer()
+    }
+
     @Test func dejarDeRecibirlosLosRetira() {
         let r = Reloj(), m = modelo(r)
         recibeAvisos(m, true)

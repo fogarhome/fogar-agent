@@ -182,7 +182,8 @@ Three kinds, one look each:
   one highlighted button here, and «No continuar» instead of «Visto» and «Posponer», which would give it
   up without saying so [NN/g, error prevention]. «Visto», not «Hecho»: it may have failed. «Continuar» opens its chat, where the permission is asked.
 - **One that stays** (the person chose so for that order) waits until a button, Esc or its chat takes it
-  away, still unseen. It gives way to any alert that does not stay, also under a pointer left there, and comes back.
+  away, still unseen. It gives way to any alert that does not stay, and comes back.
+- **The pointer holds an alert**, except a silent one, or one that stays, when another rings.
 - **What rings goes first**, then the silent ones, then the ones that stay.
 - **The flame dot** is «happening now» and breathes while it speaks. The other buttons weigh the
   same. A fade only, so Reduce Motion takes nothing away.

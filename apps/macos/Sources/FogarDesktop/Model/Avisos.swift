@@ -122,8 +122,8 @@ final class Avisos {
                 dibujado = nuevo
                 if nuevo.voice == .playing { sonado = true; porOir = false }
                 // Only a voice that starts or ends moves the wait; any other push leaves it running.
-                // One that stays looks whether it must give way.
-                if nuevo.voice != a.voice || !viva || nuevo.sticky { recontar() }
+                // One that stays, or that is held, looks whether it must give way.
+                if nuevo.voice != a.voice || !viva || nuevo.sticky || encima || leyendo { recontar() }
                 // Said to a connection that went away, it may never have been heard.
                 if viva, caida, visible, porOir { avisarALaVista(a.id) }
             } else {
@@ -254,11 +254,13 @@ final class Avisos {
 
     /// How long the alert stays from now; `nil` while something holds it. Eight seconds once heard;
     /// in silence, as long as its text takes to read if that is longer. One that stays only leaves to
-    /// give way to one that does not, also from under a pointer left there: a timer would ring unheard.
+    /// give way to one that does not. A pointer left there does not hold what is silent, or stays, when
+    /// another rings: that one would go unheard.
     var plazo: Duration? {
         guard let a = flotante, visible, !conTeclado, !hablando(a), !ocupados.contains(a.id) else { return nil }
+        let otraSuena = (a.sticky || !suena(a)) && porMostrar.contains { !$0.sticky && suena($0) }
+        guard otraSuena || (!encima && !leyendo) else { return nil }
         if a.sticky { return porMostrar.contains { !$0.sticky } ? .zero : nil }
-        guard !encima, !leyendo else { return nil }
         let letras = (a.text?.count ?? 0) + (Textos.estado(a)?.count ?? 0)
         return sonado ? Self.espera : max(Self.espera, .seconds(Double(letras) / 18))
     }
