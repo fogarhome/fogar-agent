@@ -1095,6 +1095,77 @@ public struct WireRenameGroup: Codable, Sendable, Equatable, Hashable {
 	}
 }
 
+public enum WireProgress: String, Codable, Sendable, Equatable, Hashable {
+	case preparing
+	case thinking
+	case tool
+	case working
+}
+
+/// `running` once its turn has an `outcome`: it never finished.
+public enum WireStepState: String, Codable, Sendable, Equatable, Hashable {
+	case running
+	case done
+	case failed
+}
+
+/// One step of a turn, folded at `at` (UTF-16 units into `WireTurn::reply`; clamp it).
+public struct WireStep: Codable, Sendable, Equatable, Hashable {
+	public let step: UInt32
+	public let name: String?
+	public let state: WireStepState
+	public let ms: UInt32?
+	public let detail: String?
+	public let at: UInt32
+	/// `step_io` can answer.
+	public let io: Bool
+
+	public init(step: UInt32, name: String?, state: WireStepState, ms: UInt32?, detail: String?, at: UInt32, io: Bool) {
+		self.step = step
+		self.name = name
+		self.state = state
+		self.ms = ms
+		self.detail = detail
+		self.at = at
+		self.io = io
+	}
+}
+
+/// A turn running now in `conversation`, open or not. `since_ms`: when the agent saw it start
+/// (ms since 1970, this Mac's clock), `null` = it was already running when the agent learned of
+/// it. `progress: null` = nothing said yet, or the reply's text is arriving. `steps`: the latest,
+/// in start order, always with `at` 0 and `io` false (`step_io` only answers for the open
+/// conversation); `steps_left_out`: how many older ones are not here.
+public struct WireRunningTurn: Codable, Sendable, Equatable, Hashable {
+	public let conversation: String
+	public let turn_id: String
+	public let since_ms: Int?
+	public let progress: WireProgress?
+	public let tool: String?
+	public let steps: [WireStep]
+	public let steps_left_out: UInt32
+
+	public init(conversation: String, turn_id: String, since_ms: Int?, progress: WireProgress?, tool: String?, steps: [WireStep], steps_left_out: UInt32) {
+		self.conversation = conversation
+		self.turn_id = turn_id
+		self.since_ms = since_ms
+		self.progress = progress
+		self.tool = tool
+		self.steps = steps
+		self.steps_left_out = steps_left_out
+	}
+}
+
+/// `activity`: every running turn the agent knows, the one that started last at the end. It
+/// replaces the one before; empty = nothing runs.
+public struct WireRunningTurns: Codable, Sendable, Equatable, Hashable {
+	public let turns: [WireRunningTurn]
+
+	public init(turns: [WireRunningTurn]) {
+		self.turns = turns
+	}
+}
+
 public struct WireSendText: Codable, Sendable, Equatable, Hashable {
 	public let text: String
 	/// «Enviar ya» (v7); absent = false.
@@ -1165,35 +1236,6 @@ public struct WireStatus: Codable, Sendable, Equatable, Hashable {
 		self.read_only = read_only
 		self.account = account
 		self.orchestrator = orchestrator
-	}
-}
-
-/// `running` once its turn has an `outcome`: it never finished.
-public enum WireStepState: String, Codable, Sendable, Equatable, Hashable {
-	case running
-	case done
-	case failed
-}
-
-/// One step of a turn, folded at `at` (UTF-16 units into `WireTurn::reply`; clamp it).
-public struct WireStep: Codable, Sendable, Equatable, Hashable {
-	public let step: UInt32
-	public let name: String?
-	public let state: WireStepState
-	public let ms: UInt32?
-	public let detail: String?
-	public let at: UInt32
-	/// `step_io` can answer.
-	public let io: Bool
-
-	public init(step: UInt32, name: String?, state: WireStepState, ms: UInt32?, detail: String?, at: UInt32, io: Bool) {
-		self.step = step
-		self.name = name
-		self.state = state
-		self.ms = ms
-		self.detail = detail
-		self.at = at
-		self.io = io
 	}
 }
 
@@ -1273,13 +1315,6 @@ public enum WireSource: String, Codable, Sendable, Equatable, Hashable {
 	case push
 }
 
-public enum WireProgress: String, Codable, Sendable, Equatable, Hashable {
-	case preparing
-	case thinking
-	case tool
-	case working
-}
-
 public enum WireOutcome: String, Codable, Sendable, Equatable, Hashable {
 	case done
 	case cancelled
@@ -1351,6 +1386,15 @@ public struct WireVocabularyRefused: Codable, Sendable, Equatable, Hashable {
 	}
 }
 
+/// `watch_activity` (request) and `activity_watch` (its answer).
+public struct WireWatchActivity: Codable, Sendable, Equatable, Hashable {
+	public let on: Bool
+
+	public init(on: Bool) {
+		self.on = on
+	}
+}
+
 /// `watch_system_state` (request) and `system_state_watch` (its answer).
 public struct WireWatchSystemState: Codable, Sendable, Equatable, Hashable {
 	public let on: Bool
@@ -1412,6 +1456,7 @@ public enum WireRequest: Codable, Sendable, Equatable, Hashable {
 	case cancelAutomation(WireAlertId)
 	case continueOrder(WireAlertId)
 	case gatewayCall(WireGatewayCall)
+	case watchActivity(WireWatchActivity)
 
 	enum CodingKeys: String, CodingKey, Codable {
 		case hello,
@@ -1456,7 +1501,8 @@ public enum WireRequest: Codable, Sendable, Equatable, Hashable {
 			snoozeAlert = "snooze_alert",
 			cancelAutomation = "cancel_automation",
 			continueOrder = "continue_order",
-			gatewayCall = "gateway_call"
+			gatewayCall = "gateway_call",
+			watchActivity = "watch_activity"
 	}
 
 	private enum ContainerCodingKeys: String, CodingKey {
@@ -1658,6 +1704,11 @@ public enum WireRequest: Codable, Sendable, Equatable, Hashable {
 					self = .gatewayCall(content)
 					return
 				}
+			case .watchActivity:
+				if let content = try? container.decode(WireWatchActivity.self, forKey: .data) {
+					self = .watchActivity(content)
+					return
+				}
 			}
 		}
 		throw DecodingError.typeMismatch(WireRequest.self, DecodingError.Context(codingPath: decoder.codingPath, debugDescription: "Wrong type for WireRequest"))
@@ -1783,6 +1834,9 @@ public enum WireRequest: Codable, Sendable, Equatable, Hashable {
 		case .gatewayCall(let content):
 			try container.encode(CodingKeys.gatewayCall, forKey: .type)
 			try container.encode(content, forKey: .data)
+		case .watchActivity(let content):
+			try container.encode(CodingKeys.watchActivity, forKey: .type)
+			try container.encode(content, forKey: .data)
 		}
 	}
 }
@@ -1822,6 +1876,8 @@ public enum WireResponse: Codable, Sendable, Equatable, Hashable {
 	case listenStopped
 	case systemStateWatch(WireWatchSystemState)
 	case systemState(WireSystemState)
+	case activityWatch(WireWatchActivity)
+	case activity(WireRunningTurns)
 	case vocabularyList(WireVocabularyList)
 	case vocabularyAdded(WireVocabularyEntry)
 	case vocabularyDeleted
@@ -1876,6 +1932,8 @@ public enum WireResponse: Codable, Sendable, Equatable, Hashable {
 			listenStopped = "listen_stopped",
 			systemStateWatch = "system_state_watch",
 			systemState = "system_state",
+			activityWatch = "activity_watch",
+			activity,
 			vocabularyList = "vocabulary_list",
 			vocabularyAdded = "vocabulary_added",
 			vocabularyDeleted = "vocabulary_deleted",
@@ -2042,6 +2100,16 @@ public enum WireResponse: Codable, Sendable, Equatable, Hashable {
 			case .systemState:
 				if let content = try? container.decode(WireSystemState.self, forKey: .data) {
 					self = .systemState(content)
+					return
+				}
+			case .activityWatch:
+				if let content = try? container.decode(WireWatchActivity.self, forKey: .data) {
+					self = .activityWatch(content)
+					return
+				}
+			case .activity:
+				if let content = try? container.decode(WireRunningTurns.self, forKey: .data) {
+					self = .activity(content)
 					return
 				}
 			case .vocabularyList:
@@ -2218,6 +2286,12 @@ public enum WireResponse: Codable, Sendable, Equatable, Hashable {
 			try container.encode(content, forKey: .data)
 		case .systemState(let content):
 			try container.encode(CodingKeys.systemState, forKey: .type)
+			try container.encode(content, forKey: .data)
+		case .activityWatch(let content):
+			try container.encode(CodingKeys.activityWatch, forKey: .type)
+			try container.encode(content, forKey: .data)
+		case .activity(let content):
+			try container.encode(CodingKeys.activity, forKey: .type)
 			try container.encode(content, forKey: .data)
 		case .vocabularyList(let content):
 			try container.encode(CodingKeys.vocabularyList, forKey: .type)

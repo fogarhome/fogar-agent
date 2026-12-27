@@ -310,6 +310,12 @@ pub enum IpcRequest {
     /// `ActionRefused(NotReady)` while that is not known yet. It stops with `on: false`, when
     /// this connection closes, when the agent stops, and at a `Failed(Forbidden)`.
     WatchSystemState { on: bool },
+    // ---- the turns running in every conversation (v24). Same-signer only: a step's `detail` is
+    // the command, the query or the path. ----
+    /// «Actividad» opened (`on`) or closed. While on, the agent pushes `IpcResponse::Activity` to
+    /// this connection. Answered with `ActivityWatch`, then (`on`) one `Activity`. It stops with
+    /// `on: false` and when this connection closes.
+    WatchActivity { on: bool },
     // ---- approvals (v10, gateway §20). Same-signer only: they show the commands OpenClaw wants
     // to run and answering one lets it run. ----
     /// From now on the agent pushes `IpcResponse::Approvals` (latest view only, every
@@ -955,6 +961,14 @@ pub enum IpcResponse {
     },
     /// Pushed WITHOUT a request while this connection watches the state (v9): each read.
     SystemState(SystemStateUpdate),
+    /// `WatchActivity` accepted: `on` is what the connection asked.
+    ActivityWatch {
+        on: bool,
+    },
+    /// Pushed WITHOUT a request while this connection watches the activity (v24): every running
+    /// turn the agent knows, the one that started last at the end (≤ `ACTIVITY_TURNS_MAX`). The
+    /// whole set each time, only when it changed, at most four times a second.
+    Activity(Vec<RunningTurn>),
     /// `WatchApprovals` accepted; one `Approvals` follows, then one per change.
     ApprovalsSubscribed,
     /// Pushed WITHOUT a request after `WatchApprovals`: the latest view (watch, no backlog).
@@ -1031,8 +1045,9 @@ pub enum IpcResponse {
 /// 22 = the alerts of scheduled orders (`AlertKind::Order`, `AlertView::outcome` and `sticky`,
 /// `ContinueOrder`, `ActionRefusal::NotWaiting`). 21 is taken by another change under way.
 /// 24 = the gateway's operations for the app's own screens (`GatewayCall`, `GatewayPart`,
-/// `GatewayFailed`) and the person's permissions (`AccountInfo::permissions`). 23 is taken by
-/// another change under way.
+/// `GatewayFailed`), the person's permissions (`AccountInfo::permissions`) and the turns running
+/// in every conversation (`WatchActivity`, `ActivityWatch`, `Activity`). 23 is taken by another
+/// change under way.
 pub const IPC_VERSION: u32 = 24;
 
 /// The most `CaptureLevel` pushes a second (v11): enough for a wave, cheap for the app.
@@ -1727,6 +1742,32 @@ impl std::fmt::Debug for StepView {
             .field("io", &self.io)
             .finish()
     }
+}
+
+/// Most turns in `IpcResponse::Activity` (one per conversation).
+pub const ACTIVITY_TURNS_MAX: usize = 50;
+/// Most steps of each. At these caps they may not fit one frame: fogar-host's encoder leaves out
+/// the oldest steps of the turn that has most (counted in `RunningTurn::steps_left_out`) and only
+/// then the oldest turn.
+pub const ACTIVITY_STEPS_MAX: usize = 32;
+
+/// A turn running now in a conversation, open or not (v24). Never its reply, nor a step's input
+/// or output. `Debug` prints sizes (`StepView`).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub struct RunningTurn {
+    pub conversation: String,
+    pub turn_id: String,
+    /// When the agent saw it start, in ms since 1970 on this Mac's clock; `None`: it was already
+    /// running when the agent learned of it.
+    pub since_ms: Option<u64>,
+    /// `None`: nothing said yet, or the reply's text is arriving.
+    pub progress: Option<ProgressKind>,
+    pub tool: Option<String>,
+    /// In start order; `at` is 0 and `io` false (they belong to the open conversation's view).
+    pub steps: Vec<StepView>,
+    /// Finished steps known but not in `steps`.
+    pub steps_left_out: u32,
 }
 
 /// The texts of one step (answer to `IpcRequest::StepIo`): the command and what it printed, as

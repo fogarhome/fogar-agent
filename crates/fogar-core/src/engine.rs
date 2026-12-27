@@ -101,8 +101,8 @@ use fogar_ports::{
         AccountInfo, ActionRefusal, AlertView, ApprovalDecision, ApprovalOutcome, ApprovalsView,
         AutomationView, CaptureMode, CaptureRefusal, CaptureThen, ConversationList,
         ConversationView, IncompleteReason, ListenState, ListenView, Notice, OlderPage,
-        SYSTEM_STATE_EVERY, SYSTEM_STATE_TOO_LARGE_EVERY, ServiceState, SystemStateError,
-        SystemStateUpdate, TextRefusal, UserActivity,
+        RunningTurn, SYSTEM_STATE_EVERY, SYSTEM_STATE_TOO_LARGE_EVERY, ServiceState,
+        SystemStateError, SystemStateUpdate, TextRefusal, UserActivity,
     },
 };
 use fogar_proto::{
@@ -412,6 +412,9 @@ pub(crate) struct Engine<C, H, L, A> {
     pub(crate) status: watch::Sender<EngineStatus>,
     /// Each `/system/state` read, for the connections that watch it (IPC v9).
     pub(crate) system: watch::Sender<SystemStateFeed>,
+    /// The turns running in every conversation (IPC v24).
+    #[expect(dead_code, reason = "filled by the next commit")]
+    pub(crate) activity: watch::Sender<Vec<RunningTurn>>,
     /// The approvals tray as the app draws it (IPC v10).
     pub(crate) approvals: watch::Sender<ApprovalsView>,
     /// The alerts nobody has seen, and the active timers and reminders (IPC v20); `None` = this

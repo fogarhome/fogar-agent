@@ -25,7 +25,7 @@ use fogar_ports::{
         IncompleteReason, IpcError, IpcRequest, IpcResponse, LearnedView, LinkPhase, ListState,
         ListenState, ListenView, LoginFailure, LoginForm, MAX_FRAME_BYTES, MessageState,
         MessageView, Notice, OlderPage, OrderOutcome, Password, PeerCheck, ProgressKind,
-        ServiceState, StatusReport, StepIo, StepState, StepView, SystemStateError,
+        RunningTurn, ServiceState, StatusReport, StepIo, StepState, StepView, SystemStateError,
         SystemStateUpdate, TextRefusal, TurnOutcome, TurnSource, TurnView, UserActivity, UserText,
         ViewEntry, VocabularyEntry, VocabularyFailure, VocabularyKind, VocabularyList, Weekday,
     },
@@ -126,6 +126,7 @@ pub enum WireRequest {
     CancelAutomation(WireAlertId),
     ContinueOrder(WireAlertId),
     GatewayCall(WireGatewayCall),
+    WatchActivity(WireWatchActivity),
 }
 
 // ---- the gateway's operations for the app's own screens (v24).
@@ -959,6 +960,44 @@ pub struct WireWatchSystemState {
     pub on: bool,
 }
 
+// ---- the turns running in every conversation (v24) ----
+
+/// `watch_activity` (request) and `activity_watch` (its answer).
+#[cfg_attr(typeshare, typeshare)]
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WireWatchActivity {
+    pub on: bool,
+}
+
+/// A turn running now in `conversation`, open or not. `since_ms`: when the agent saw it start
+/// (ms since 1970, this Mac's clock), `null` = it was already running when the agent learned of
+/// it. `progress: null` = nothing said yet, or the reply's text is arriving. `steps`: the latest,
+/// in start order, always with `at` 0 and `io` false (`step_io` only answers for the open
+/// conversation); `steps_left_out`: how many older ones are not here.
+#[cfg_attr(typeshare, typeshare)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WireRunningTurn {
+    pub conversation: String,
+    pub turn_id: String,
+    #[cfg_attr(typeshare, typeshare(serialized_as = "Option<Int>"))]
+    pub since_ms: Option<u64>,
+    pub progress: Option<WireProgress>,
+    pub tool: Option<String>,
+    pub steps: Vec<WireStep>,
+    pub steps_left_out: u32,
+}
+
+/// `activity`: every running turn the agent knows, the one that started last at the end. It
+/// replaces the one before; empty = nothing runs.
+#[cfg_attr(typeshare, typeshare)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WireRunningTurns {
+    pub turns: Vec<WireRunningTurn>,
+}
+
 /// `too_large`: did not fit one frame; `unavailable`: no answer, 5xx or an odd body (both: the
 /// next read tries again); `forbidden`: 401/403 or no longer an administrator, the watch
 /// stopped.
@@ -1686,6 +1725,8 @@ pub enum WireResponse {
     ListenStopped,
     SystemStateWatch(WireWatchSystemState),
     SystemState(WireSystemState),
+    ActivityWatch(WireWatchActivity),
+    Activity(WireRunningTurns),
     VocabularyList(WireVocabularyList),
     VocabularyAdded(WireVocabularyEntry),
     VocabularyDeleted,
@@ -1846,6 +1887,7 @@ pub fn decode_request(body: &[u8]) -> Result<IpcRequest, IpcError> {
             },
             WireRequest::StopListening => IpcRequest::StopListening,
             WireRequest::WatchSystemState(w) => IpcRequest::WatchSystemState { on: w.on },
+            WireRequest::WatchActivity(w) => IpcRequest::WatchActivity { on: w.on },
             WireRequest::ListVocabulary(l) => IpcRequest::ListVocabulary {
                 kind: vocab_kind_from_wire(l.kind),
             },
@@ -1980,6 +2022,9 @@ pub fn encode_request(r: &IpcRequest) -> Result<Zeroizing<Vec<u8>>, IpcError> {
         IpcRequest::StopListening => WireRequest::StopListening,
         IpcRequest::WatchSystemState { on } => {
             WireRequest::WatchSystemState(WireWatchSystemState { on: *on })
+        }
+        IpcRequest::WatchActivity { on } => {
+            WireRequest::WatchActivity(WireWatchActivity { on: *on })
         }
         IpcRequest::ListVocabulary { kind } => WireRequest::ListVocabulary(WireListVocabulary {
             kind: vocab_kind_to_wire(*kind),
@@ -2319,6 +2364,56 @@ fn action_refusal_from_wire(r: WireActionRefusal) -> ActionRefusal {
     }
 }
 
+fn progress_to_wire(p: ProgressKind) -> WireProgress {
+    match p {
+        ProgressKind::Preparing => WireProgress::Preparing,
+        ProgressKind::Thinking => WireProgress::Thinking,
+        ProgressKind::Tool => WireProgress::Tool,
+        _ => WireProgress::Working,
+    }
+}
+
+fn progress_from_wire(p: WireProgress) -> ProgressKind {
+    match p {
+        WireProgress::Preparing => ProgressKind::Preparing,
+        WireProgress::Thinking => ProgressKind::Thinking,
+        WireProgress::Tool => ProgressKind::Tool,
+        WireProgress::Working => ProgressKind::Working,
+    }
+}
+
+fn step_to_wire(s: StepView) -> WireStep {
+    WireStep {
+        step: s.step,
+        name: s.name,
+        state: match s.state {
+            StepState::Done => WireStepState::Done,
+            StepState::Failed => WireStepState::Failed,
+            _ => WireStepState::Running,
+        },
+        ms: s.ms,
+        detail: s.detail,
+        at: s.at,
+        io: s.io,
+    }
+}
+
+fn step_from_wire(s: WireStep) -> StepView {
+    let mut v = StepView::default();
+    v.step = s.step;
+    v.name = s.name;
+    v.state = match s.state {
+        WireStepState::Running => StepState::Running,
+        WireStepState::Done => StepState::Done,
+        WireStepState::Failed => StepState::Failed,
+    };
+    v.ms = s.ms;
+    v.detail = s.detail;
+    v.at = s.at;
+    v.io = s.io;
+    v
+}
+
 fn turn_to_wire(t: TurnView) -> WireTurn {
     WireTurn {
         turn_id: t.turn_id,
@@ -2329,12 +2424,7 @@ fn turn_to_wire(t: TurnView) -> WireTurn {
         by_name: t.by_name,
         by_self: t.by_self,
         reply: t.reply,
-        progress: t.progress.map(|p| match p {
-            ProgressKind::Preparing => WireProgress::Preparing,
-            ProgressKind::Thinking => WireProgress::Thinking,
-            ProgressKind::Tool => WireProgress::Tool,
-            _ => WireProgress::Working,
-        }),
+        progress: t.progress.map(progress_to_wire),
         tool: t.tool,
         outcome: t.outcome.map(|o| match o {
             TurnOutcome::Done => WireOutcome::Done,
@@ -2347,23 +2437,7 @@ fn turn_to_wire(t: TurnView) -> WireTurn {
         }),
         error_code: t.error_code,
         history_id: t.history_id,
-        steps: t
-            .steps
-            .into_iter()
-            .map(|s| WireStep {
-                step: s.step,
-                name: s.name,
-                state: match s.state {
-                    StepState::Done => WireStepState::Done,
-                    StepState::Failed => WireStepState::Failed,
-                    _ => WireStepState::Running,
-                },
-                ms: s.ms,
-                detail: s.detail,
-                at: s.at,
-                io: s.io,
-            })
-            .collect(),
+        steps: t.steps.into_iter().map(step_to_wire).collect(),
     }
 }
 
@@ -2377,12 +2451,7 @@ fn turn_from_wire(t: WireTurn) -> TurnView {
     v.by_name = t.by_name;
     v.by_self = t.by_self;
     v.reply = t.reply;
-    v.progress = t.progress.map(|p| match p {
-        WireProgress::Preparing => ProgressKind::Preparing,
-        WireProgress::Thinking => ProgressKind::Thinking,
-        WireProgress::Tool => ProgressKind::Tool,
-        WireProgress::Working => ProgressKind::Working,
-    });
+    v.progress = t.progress.map(progress_from_wire);
     v.tool = t.tool;
     v.outcome = t.outcome.map(|o| match o {
         WireOutcome::Done => TurnOutcome::Done,
@@ -2395,25 +2464,7 @@ fn turn_from_wire(t: WireTurn) -> TurnView {
     });
     v.error_code = t.error_code;
     v.history_id = t.history_id;
-    v.steps = t
-        .steps
-        .into_iter()
-        .map(|s| {
-            let mut v = StepView::default();
-            v.step = s.step;
-            v.name = s.name;
-            v.state = match s.state {
-                WireStepState::Running => StepState::Running,
-                WireStepState::Done => StepState::Done,
-                WireStepState::Failed => StepState::Failed,
-            };
-            v.ms = s.ms;
-            v.detail = s.detail;
-            v.at = s.at;
-            v.io = s.io;
-            v
-        })
-        .collect();
+    v.steps = t.steps.into_iter().map(step_from_wire).collect();
     v
 }
 
@@ -3116,6 +3167,61 @@ fn approval_from_wire(a: WireApproval) -> ApprovalView {
     v
 }
 
+fn running_to_wire(t: RunningTurn) -> WireRunningTurn {
+    WireRunningTurn {
+        conversation: t.conversation,
+        turn_id: t.turn_id,
+        since_ms: t.since_ms,
+        progress: t.progress.map(progress_to_wire),
+        tool: t.tool,
+        steps: t.steps.into_iter().map(step_to_wire).collect(),
+        steps_left_out: t.steps_left_out,
+    }
+}
+
+fn running_from_wire(w: WireRunningTurn) -> RunningTurn {
+    let mut t = RunningTurn::default();
+    t.conversation = w.conversation;
+    t.turn_id = w.turn_id;
+    t.since_ms = w.since_ms;
+    t.progress = w.progress.map(progress_from_wire);
+    t.tool = w.tool;
+    t.steps = w.steps.into_iter().map(step_from_wire).collect();
+    t.steps_left_out = w.steps_left_out;
+    t
+}
+
+/// Encodes the running turns so the frame ALWAYS fits: the turns with most steps lose the oldest
+/// half of them first; a turn (the oldest) goes only when no step is left.
+fn encode_activity(turns: Vec<RunningTurn>) -> Result<Vec<u8>, IpcError> {
+    let mut a = WireRunningTurns {
+        turns: turns.into_iter().map(running_to_wire).collect(),
+    };
+    loop {
+        let body = serde_json::to_vec(&WireResponse::Activity(a.clone()))
+            .map_err(|_| IpcError::Malformed)?;
+        if body.len() <= MAX_FRAME_BYTES {
+            return Ok(body);
+        }
+        let most = a.turns.iter().map(|t| t.steps.len()).max().unwrap_or(0);
+        if most > 0 {
+            // All the long ones at once: a full set is encoded a few times, not hundreds.
+            for t in &mut a.turns {
+                let out = t.steps.len().saturating_sub(most / 2);
+                t.steps.drain(..out);
+                t.steps_left_out += u32::try_from(out).unwrap_or(u32::MAX);
+            }
+        } else if a.turns.is_empty() {
+            return Err(IpcError::TooLarge {
+                len: body.len(),
+                max: MAX_FRAME_BYTES,
+            });
+        } else {
+            a.turns.remove(0);
+        }
+    }
+}
+
 fn approvals_to_wire(v: ApprovalsView) -> WireApprovals {
     WireApprovals {
         items: v.items.into_iter().map(approval_to_wire).collect(),
@@ -3507,6 +3613,8 @@ fn encode_plain(r: IpcResponse) -> Result<Vec<u8>, IpcError> {
         IpcResponse::GatewayFailed(f) => WireResponse::GatewayFailed(WireGatewayFailed {
             reason: gateway_failure_to_wire(f),
         }),
+        IpcResponse::ActivityWatch { on } => WireResponse::ActivityWatch(WireWatchActivity { on }),
+        IpcResponse::Activity(t) => return encode_activity(t),
         IpcResponse::ApprovalsSubscribed => WireResponse::ApprovalsSubscribed,
         IpcResponse::Approvals(v) => return encode_approvals(approvals_to_wire(v)),
         IpcResponse::ApprovalAnswered(o) => WireResponse::ApprovalAnswered(WireApprovalAnswered {
@@ -3650,6 +3758,10 @@ pub fn decode_response(body: &[u8]) -> Result<IpcResponse, IpcError> {
             WireResponse::GatewayFailed(f) => {
                 IpcResponse::GatewayFailed(gateway_failure_from_wire(f.reason))
             }
+            WireResponse::ActivityWatch(w) => IpcResponse::ActivityWatch { on: w.on },
+            WireResponse::Activity(a) => {
+                IpcResponse::Activity(a.turns.into_iter().map(running_from_wire).collect())
+            }
             WireResponse::ApprovalsSubscribed => IpcResponse::ApprovalsSubscribed,
             WireResponse::Approvals(v) => IpcResponse::Approvals(approvals_from_wire(v)),
             WireResponse::ApprovalAnswered(a) => {
@@ -3673,8 +3785,9 @@ pub fn decode_response(body: &[u8]) -> Result<IpcResponse, IpcError> {
 mod tests {
     use super::*;
     use fogar_ports::ipc::{
-        ALERT_TEXT_MAX_BYTES, ALERTS_MAX, APPROVAL_SUMMARY_MAX_BYTES, APPROVAL_TITLE_MAX_BYTES,
-        APPROVALS_MAX, AUTOMATIONS_MAX,
+        ACTIVITY_STEPS_MAX, ACTIVITY_TURNS_MAX, ALERT_TEXT_MAX_BYTES, ALERTS_MAX,
+        APPROVAL_SUMMARY_MAX_BYTES, APPROVAL_TITLE_MAX_BYTES, APPROVALS_MAX, AUTOMATIONS_MAX,
+        STEP_DETAIL_VIEW_MAX_BYTES,
     };
 
     fn report() -> StatusReport {
@@ -3806,6 +3919,101 @@ mod tests {
             IpcRequest::WatchSystemState { on: true },
             IpcRequest::WatchSystemState { on: false },
         ]
+    }
+
+    fn running() -> Vec<RunningTurn> {
+        let mut s = StepView::default();
+        s.step = 3;
+        s.name = Some("exec".into());
+        s.state = StepState::Done;
+        s.ms = Some(1840);
+        s.detail = Some("cargo \"test\"".into());
+        let mut a = RunningTurn::default();
+        a.conversation = "c-1".into();
+        a.turn_id = "t-1".into();
+        a.since_ms = Some(1_798_221_600_000);
+        a.progress = Some(ProgressKind::Tool);
+        a.tool = Some("exec".into());
+        a.steps = vec![s];
+        a.steps_left_out = 2;
+        let mut b = RunningTurn::default();
+        b.conversation = "c-2".into();
+        b.turn_id = "t-2".into();
+        vec![a, b]
+    }
+
+    #[test]
+    fn the_activity_crosses_the_wire() {
+        for (on, json) in [
+            (true, r#"{"type":"watch_activity","data":{"on":true}}"#),
+            (false, r#"{"type":"watch_activity","data":{"on":false}}"#),
+        ] {
+            let req = IpcRequest::WatchActivity { on };
+            let body = encode_request(&req).unwrap();
+            assert_eq!(std::str::from_utf8(&body).unwrap(), json);
+            assert_eq!(decode_request(&body).unwrap(), req);
+        }
+        for (resp, json) in [
+            (
+                IpcResponse::ActivityWatch { on: true },
+                r#"{"type":"activity_watch","data":{"on":true}}"#,
+            ),
+            (
+                IpcResponse::Activity(running()),
+                r#"{"type":"activity","data":{"turns":[{"conversation":"c-1","turn_id":"t-1","since_ms":1798221600000,"progress":"tool","tool":"exec","steps":[{"step":3,"name":"exec","state":"done","ms":1840,"detail":"cargo \"test\"","at":0,"io":false}],"steps_left_out":2},{"conversation":"c-2","turn_id":"t-2","since_ms":null,"progress":null,"tool":null,"steps":[],"steps_left_out":0}]}}"#,
+            ),
+            (
+                IpcResponse::Activity(Vec::new()),
+                r#"{"type":"activity","data":{"turns":[]}}"#,
+            ),
+        ] {
+            let body = encode_plain(resp.clone()).unwrap();
+            assert_eq!(String::from_utf8(body.clone()).unwrap(), json);
+            assert_eq!(decode_response(&body).unwrap(), resp);
+        }
+        for bad in [
+            &br#"{"type":"watch_activity"}"#[..],
+            br#"{"type":"watch_activity","data":{}}"#,
+            br#"{"type":"watch_activity","data":{"on":true,"every_ms":1}}"#,
+        ] {
+            assert!(decode_request(bad).is_err());
+        }
+    }
+
+    /// At every cap, with text that escapes to twice its size: every turn is there, with its
+    /// newest steps, and what was left out is counted.
+    #[test]
+    fn a_full_activity_fits_a_frame() {
+        let turns: Vec<_> = (0..ACTIVITY_TURNS_MAX)
+            .map(|n| {
+                let mut t = RunningTurn::default();
+                t.conversation = format!("{n:0>128}");
+                t.turn_id = "t".repeat(128);
+                t.steps = (1..=ACTIVITY_STEPS_MAX as u32)
+                    .map(|n| {
+                        let mut s = StepView::default();
+                        s.step = n;
+                        s.name = Some("n".repeat(64));
+                        s.detail = Some("\"".repeat(STEP_DETAIL_VIEW_MAX_BYTES));
+                        s
+                    })
+                    .collect();
+                t
+            })
+            .collect();
+        let body = encode_plain(IpcResponse::Activity(turns)).unwrap();
+        assert!(body.len() <= MAX_FRAME_BYTES);
+        let IpcResponse::Activity(back) = decode_response(&body).unwrap() else {
+            panic!("not the activity");
+        };
+        assert_eq!(back.len(), ACTIVITY_TURNS_MAX);
+        for t in &back {
+            assert_eq!(t.steps.last().unwrap().step, ACTIVITY_STEPS_MAX as u32);
+            assert_eq!(
+                t.steps.len() + t.steps_left_out as usize,
+                ACTIVITY_STEPS_MAX
+            );
+        }
     }
 
     fn v10_requests() -> Vec<IpcRequest> {
@@ -4732,7 +4940,7 @@ mod tests {
     /// steps the core never sends (huge or full of escapes) are cut by the encoder, never fail.
     #[test]
     fn a_turn_with_all_its_steps_fits_a_frame() {
-        use fogar_ports::ipc::{STEP_DETAIL_VIEW_MAX_BYTES, TURN_STEPS_MAX};
+        use fogar_ports::ipc::TURN_STEPS_MAX;
         let steps = |name: &str, detail: &str| -> Vec<StepView> {
             (1..=TURN_STEPS_MAX)
                 .map(|n| {
