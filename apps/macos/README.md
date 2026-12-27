@@ -1,11 +1,14 @@
 # Fogar Desktop (macOS)
 
-The companion app for `fogar-agent`: a SwiftUI app with a main window (a strip of icons that never
-hides: Chats ⌘1, Estado ⌘2, and at its foot Ajustes ⌘, — shown in the window; there is no separate
-Settings window — and the account, with «Cerrar sesión…», or «Entrar» without a session; the chat list beside
-it hides with ⌃⌘S) and a menu bar quick view. Closing the window takes the app out of the Dock; it goes on in the menu bar.
-Estado draws this Mac → agent → gateway → its services (OpenClaw for administrators, transcription, voice); an
-administrator also gets «Tu gateway», the gateway's own `/system/state` (IPC v9), watched only while Estado shows. It talks to the agent over the agent's Unix socket
+The companion app for `fogar-agent`: a SwiftUI app with a main window and a menu bar quick view. The window
+has a strip of icons that never hides: Chats ⌘1, Casa ⌘2, Actividad ⌘3, and at its foot Ajustes ⌘, (shown in the
+window; there is no separate Settings window) and the account, with «Cerrar sesión…», or «Entrar» without a session.
+The list beside it hides with ⌃⌘S. Closing the window takes the app out of the Dock; it goes on in the menu bar.
+Casa is the home live, through the gateway; Actividad, what every conversation's agent is doing now (watched only while
+it shows). Ajustes has the account, this Mac and, for who may manage them, people, roles, devices, voice, the
+orchestrator and the time zone; its page Conexión draws the way from the gateway to the home and says what fails.
+Those pages go through `gateway_call`, a closed list of operations: the app never holds the credential.
+It talks to the agent over the agent's Unix socket
 (ADR-0002) using the wire types generated from `crates/fogar-host/src/ipc_wire.rs` (ADR-0004).
 macOS 14+. Bundle id `com.fogar.desktop` (GUESSED: the agent's peer check requires exactly this).
 
@@ -144,7 +147,7 @@ On stdin: `push` (Fogar writes on its own), `otro <texto>` (another device, «Co
 open conversation), `solo_lectura` / `escritura` (the account loses / gets `conversations:write`),
 `mic <state>`, `transcriber <state>`, `tts <state>`, `silencio` / `seguridad` (cut the open take),
 `incompleto <motivo>` (the open take, of the chat or of any app, loses words: `phrase_lost`, `phrase_truncated`,
-`no_final`, `speech_off`, `replaced`, `stt_failed`, `other`; said before the first word, it is left empty). Ajustes → Voz → Mi vocabulario (IPC v10) works on an in-memory list; on stdin `aprende <palabra>` or
+`no_final`, `speech_off`, `replaced`, `stt_failed`, `other`; said before the first word, it is left empty). Ajustes → Mi vocabulario (IPC v10) works on an in-memory list; on stdin `aprende <palabra>` or
 `aprende <oído> <escrito>` makes the gateway learn a word or a rule (the «Aprendido · Deshacer» notice for 30 s;
 a second one joins it) and `vocabulario <motivo>` (`unsupported`, `person_required`, `too_many_writes`, `full`,
 `conflict`, `invalid`, `missing_scope`, `not_ready`, `busy`) refuses every vocabulary request with that reason
@@ -152,7 +155,7 @@ a second one joins it) and `vocabulario <motivo>` (`unsupported`, `person_requir
 screen and appearance.
 
 The account and the home's state (IPC v9): signed in, the account is «Sito» in «Casa de Sito», owner and
-administrator; `--cuenta miembro` plays a member (no OpenClaw, no «Tu gateway»). While Estado shows, an
+administrator; `--cuenta miembro` plays a member (no OpenClaw, no home's state). While Conexión shows, an
 administrator's app watches the home's state and gets a synthetic `/system/state` every 2.5 s.
 `--openclaw up|reconnecting|down`, `--casa ok|grande|caida|prohibido` (too_large, unavailable, forbidden). On stdin:
 `cuenta admin|miembro` (losing admin stops the watch with forbidden), `openclaw <state>`, `casa <modo>`. Everything at

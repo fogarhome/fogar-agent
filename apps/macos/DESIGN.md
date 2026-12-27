@@ -73,6 +73,18 @@ Rules:
   scrolling takes it off the end; then neither older pages nor new messages move it. A page of older
   messages is asked for once a climb, not one after another.
 
+## Casa (`Views/CasaView.swift`, `Views/Casa/`; Sito, 2026-12-27, from the approved prototype)
+
+- **One line** runs through the cards of a row and becomes each thing: lamp, blind, television. The
+  drawing is also its control. Fogar picks it from the kind, the class and the name; what it does not
+  know gets the plain box (`Dibujo.de`), never a wrong thing.
+- **A lit lamp fills its card** with its real colour and brightness; off, the card is the room's.
+- **What was asked shows at once** and gives way to what the home says. Orders to one thing go in
+  turn, and only the same order replaces one that waits. Silence is a doubt («no se sabe»), not a failure.
+- **Old is not live.** Without Home Assistant, or back after a while, the cards are dimmed and
+  without controls until the home answers.
+- **What opens, disarms or makes noise asks first.** A whole room or home off can be undone for 8 s.
+
 ## Actividad (`Model/Trabajos.swift`, `Views/ActividadView.swift`; Sito, 2026-12-27)
 
 - **It is for watching.** One row per conversation Fogar works in. Nothing is answered here and no
@@ -289,7 +301,7 @@ A reply is read as blocks (`Model/BloquesMarkdown.swift`, like the dashboard) an
   what it is, what it does, its control on the right; what failed goes under it, in its own row.
 - **`Interruptor`**: ours, because the system's tinted bone looks nearly the same on and off. Fill,
   outline and side change (HIG Toggles: not by colour alone).
-- **`Renglon`** (`Theme/Trazo.swift`): cells side by side whose drawings stand on one line, from the
+- **`Renglon`** (`Theme/FormaTrazo.swift`): cells side by side whose drawings stand on one line, from the
   prototype's own SVG paths (`Trazo`): the three appearances, the three shortcuts, Fogar–plugin–OpenClaw.
 - **Shortcuts** are solid keys standing on that line, and the keys are the button that changes them.
   Their line is the flame's only while the keyboard is being read.
