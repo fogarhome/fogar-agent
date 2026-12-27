@@ -350,6 +350,50 @@ private nonisolated final class PuertaFalsa: PuertaCasa, @unchecked Sendable {
         #expect(c.aviso == nil)
     }
 
+    @Test func elGrupoNoAfirmaLoQueNoSabe() async {
+        let si = #"[{"action":"turn_on","decision":"allow"},{"action":"turn_off","decision":"allow"}]"#
+        let p = PuertaFalsa(controles: #"{"light.a":\#(si),"light.b":\#(si)}"#)
+        var otra = Entidad(id: "light.b", nombre: "Techo", area: "s", estado: "on", atr: Self.luz.atr)
+        otra.atr.brillo = 255
+        let c = await casa([Self.luz, otra], p), a = c.aparato("light.a")!, b = c.aparato("light.b")!
+        p.respuestas = [nil, .rechazado(504, codigo: "x")]
+        c.apagar(["light.a", "light.b"])
+        await hasta { c.aviso != nil }
+        #expect(c.aviso?.texto == "Apagada 1 luz.")
+        let dudosa = a.aviso == .duda ? a : b
+        #expect(c.aviso?.fallo == "\(dudosa.real.nombre): no sabemos si ha cambiado.")
+        c.aviso?.accion?()
+        await hasta { p.ordenes.count == 4 }
+        #expect(Set(p.ordenes.dropFirst(2).map(\.0)) == ["light.a", "light.b"], "lo dudoso también se deshace")
+        await hasta { a.pedido == nil && b.pedido == nil }
+
+        c.aviso = nil
+        p.respuesta = .rechazado(504, codigo: "x")
+        c.brillo([a, b], 30)
+        await hasta { c.aviso != nil }
+        #expect(c.aviso?.texto == "La casa no ha contestado." && c.aviso?.boton == "Deshacer")
+
+        // A newer one takes the place of the one that waits: neither done nor failed.
+        c.aviso = nil
+        p.respuesta = nil
+        p.tarda = .milliseconds(40)
+        let n = p.ordenes.count
+        c.mandar(a, .brillo(10))
+        await hasta { p.ordenes.count == n + 1 }
+        c.brillo([a, b], 40)
+        c.mandar(a, .brillo(60))
+        await hasta { c.aviso != nil }
+        #expect(c.aviso?.texto == "1 luz al 40 %." && c.aviso?.fallo == nil)
+        await hasta { p.ordenes.count == n + 3 }
+        try? await Task.sleep(for: .milliseconds(80))
+        c.aviso = nil
+        c.mandar(a, .brillo(10))
+        await hasta { p.ordenes.count == n + 4 }
+        c.brillo([a], 40)
+        c.mandar(a, .brillo(60))
+        #expect(c.aviso == nil, "sustituida entera, no hay nada que decir")
+    }
+
     @Test func laSirenaPreguntaSiempre() async {
         let p = PuertaFalsa(controles: #"{"siren.s":[{"action":"turn_on","decision":"allow"},{"action":"turn_off","decision":"allow"}]}"#)
         let c = await casa([Entidad(id: "siren.s", nombre: "Sirena", area: "s", estado: "off")], p), a = c.aparato("siren.s")!

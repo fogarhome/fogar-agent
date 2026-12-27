@@ -128,7 +128,8 @@ struct FichaLuz: View {
                     defer { desde = nil; cancelado = false }
                     guard !cancelado else { return }
                     if desde != nil { return tanteo.suelta() }
-                    if CGRect(origin: .zero, size: t).contains(d.location) { alterna() }
+                    // A drag that was cut is not a click.
+                    if !regula || abs(d.location.x - d.startLocation.x) < 4, CGRect(origin: .zero, size: t).contains(d.location) { alterna() }
                 })
             .focusable(interactions: .activate)
             .focused($foco)
@@ -142,7 +143,7 @@ struct FichaLuz: View {
             .accessibilityAddTraits(.isButton)
             .accessibilityAction { alterna() }
             .accessibilityAdjustableAction { if regula { _ = poco($0 == .increment ? 5 : -5) } }
-            .onDisappear { tanteo.suelta(); a.suelta() }
+            .onDisappear { tanteo.suelta(); a.suelta(); desde = nil; cancelado = false }
     }
 
     /// The brightness after dragging `dx` along a wire of a card this wide: never 0, that is turning it off.
@@ -153,6 +154,7 @@ struct FichaLuz: View {
     private func alterna() { tanteo.olvida(); casa.mandar(a, Orden(accion: a.e.encendida ? "turn_off" : "turn_on")) }
 
     private func poco(_ d: Double) -> KeyPress.Result {
+        guard d > 0 || a.e.encendida else { return .handled } // off: down does not light it
         let v = ((a.e.encendida ? a.e.brilloPct ?? 0 : 0) + d).acotado(1, 100)
         a.tantea(.brillo(v))
         tanteo.tecla(v) { casa.mandar(a, .brillo($0)) }
