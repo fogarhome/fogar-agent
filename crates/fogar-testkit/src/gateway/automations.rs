@@ -3,7 +3,8 @@
 //! yet, so nothing here is pinned to a commit). Served by the events hub.
 //!
 //! Modelled: both lists with `now`, snoozing a notice (idempotent by `request_id`),
-//! cancelling, seen (repeatable), the limit of 100, `ring`, `ring_until` and `late` computed on every send, and
+//! cancelling, seen (repeatable), an order's notice (`outcome`, `card`) and going on with one that
+//! waits (gateway 5.32), the limit of 100, `ring`, `ring_until` and `late` computed on every send, and
 //! `404` on every route for a gateway without the feature (`HubConfig::automations` off).
 //! Nothing goes off by itself: a test says when (`EventsHub::fire`).
 //! NOT modelled: creating (`POST /automations`), which this product never does; the home's time
@@ -27,6 +28,7 @@ pub(super) enum Call<'a> {
     Notices,
     Seen(&'a str),
     Snooze(&'a str),
+    Continue(&'a str),
 }
 
 impl Call<'_> {
@@ -46,6 +48,11 @@ struct Item {
     days: Vec<&'static str>,
     home: bool,
     conversation: Option<String>,
+    /// An order: how it ends when it goes off.
+    outcome: Option<&'static str>,
+    sticky: bool,
+    /// Of a notice: what left it.
+    automation: Option<String>,
 }
 
 /// What a test plants (`EventsHub::add_automation`).
@@ -60,6 +67,10 @@ pub struct Planted<'a> {
     pub days: &'a [&'static str],
     pub home: bool,
     pub conversation: Option<&'a str>,
+    /// An order of the agent's, which ends so (`waiting`, `done`…) when it goes off.
+    pub order: Option<&'static str>,
+    /// Its notice stays on screen.
+    pub sticky: bool,
 }
 
 #[derive(Debug, Default)]
@@ -137,14 +148,20 @@ impl Item {
     }
 
     fn notice_json(&self, now: u64, ring_here: bool) -> Value {
-        let until = (self.kind == "timer").then(|| self.at_ms + TIMER_RINGS_MS);
-        json!({
+        let until = (self.kind != "reminder").then(|| self.at_ms + TIMER_RINGS_MS);
+        let mut v = json!({
             "id": self.id, "kind": self.kind, "text": self.text, "due_at": iso(self.at_ms),
             "late": now > self.at_ms + LATE_MS,
             "ring": ring_here && until.is_none_or(|u| now < u),
             "ring_until": until.map(iso),
             "owner": self.owner(), "conversation": self.conversation,
-        })
+            "automation_id": self.automation,
+        });
+        if self.kind == "order" {
+            v["outcome"] = self.outcome.into();
+            v["card"] = if self.sticky { "sticky" } else { "auto" }.into();
+        }
+        v
     }
 }
 
@@ -158,24 +175,33 @@ impl Automations {
         let id = self.id("au");
         self.active.push(Item {
             id: id.clone(),
-            kind: if p.reminder { "reminder" } else { "timer" },
+            kind: match (p.order, p.reminder) {
+                (Some(_), _) => "order",
+                (None, true) => "reminder",
+                (None, false) => "timer",
+            },
             text: p.text.map(str::to_owned),
             at_ms: now + p.in_s * 1000,
-            duration_s: (!p.reminder).then_some(p.in_s),
+            duration_s: (!p.reminder && p.order.is_none()).then_some(p.in_s),
             days: p.days.to_vec(),
             home: p.home,
             conversation: p.conversation.map(str::to_owned),
+            outcome: p.order,
+            sticky: p.sticky,
+            automation: None,
         });
         id
     }
 
-    /// Its time came `ago_ms` ago: a notice with its own id. A repeating one stays active.
+    /// Its time came `ago_ms` ago: a notice with its own id. A repeating one stays active, and so
+    /// does an order while its run waits.
     pub(super) fn fire(&mut self, id: &str, now: u64, ago_ms: u64) -> Option<String> {
         let ix = self.active.iter().position(|a| a.id == id)?;
         let mut n = self.active[ix].clone();
-        if n.days.is_empty() {
+        if n.days.is_empty() && n.outcome != Some("waiting") {
             self.active.remove(ix);
         }
+        n.automation = Some(n.id);
         n.id = self.id("no");
         n.at_ms = now.saturating_sub(ago_ms);
         self.notices.push(n);
@@ -244,6 +270,21 @@ impl Automations {
                     (no_content(), vec![json!({ "type": "automations_changed" })])
                 }
             },
+            Call::Continue(id) => {
+                let waits =
+                    |n: &&Item| n.automation.as_deref() == Some(id) && n.outcome == Some("waiting");
+                let notice = self.notices.iter().find(waits).map(|n| n.id.clone());
+                match (self.active.iter().find(|a| a.id == id), notice) {
+                    (Some(a), Some(n)) => {
+                        let body = a.active_json();
+                        let mut events: Vec<Value> = self.see(&n).into_iter().collect();
+                        events.push(json!({ "type": "automations_changed" }));
+                        (reply(200, &body), events)
+                    }
+                    (Some(_), None) => (code(409, "order_not_waiting"), Vec::new()),
+                    (None, _) => (code(404, "automation_not_found"), Vec::new()),
+                }
+            }
             Call::Seen(id) => match self.see(id) {
                 Some(ev) => (no_content(), vec![ev]),
                 None if self.seen.iter().any(|s| s == id) => (no_content(), Vec::new()),
@@ -285,6 +326,13 @@ impl Automations {
             id: self.id("au"),
             at_ms: now + in_s * 1000,
             duration_s: (n.kind == "timer").then_some(in_s),
+            // An order's comes back as a reminder: nothing runs again.
+            kind: if n.kind == "order" {
+                "reminder"
+            } else {
+                n.kind
+            },
+            outcome: None,
             days: Vec::new(),
             ..n
         };

@@ -117,7 +117,7 @@ pub struct UdsConn {
     stream: UnixStream,
     /// Wiped on drop: it holds login frames (the password).
     buf: Zeroizing<Vec<u8>>,
-    /// What this connection was last sent of the conversation (v21 patches).
+    /// What this connection was last sent of the conversation (v23 patches).
     enc: ResponseEncoder,
 }
 
@@ -179,7 +179,7 @@ impl IpcConn for UdsConn {
 pub struct UdsIpcClient {
     stream: UnixStream,
     buf: Vec<u8>,
-    /// Rebuilds the conversation from its v21 patches.
+    /// Rebuilds the conversation from its v23 patches.
     dec: ResponseDecoder,
 }
 

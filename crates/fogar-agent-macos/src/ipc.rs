@@ -490,7 +490,7 @@ pub struct MacIpcConn {
     buf: Zeroizing<Vec<u8>>,
     /// `Some` on a verified (`SameSigner`) connection: who may send privileged requests.
     verified: Option<Attribution>,
-    /// What this connection was last sent of the conversation (v21 patches).
+    /// What this connection was last sent of the conversation (v23 patches).
     enc: ResponseEncoder,
 }
 
@@ -598,7 +598,7 @@ impl IpcConn for MacIpcConn {
 pub struct MacIpcClient {
     stream: UnixStream,
     buf: Vec<u8>,
-    /// Rebuilds the conversation from its v21 patches.
+    /// Rebuilds the conversation from its v23 patches.
     dec: ResponseDecoder,
 }
 

@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.28.0](https://github.com/fogarhome/fogar-agent/compare/v1.27.2...v1.28.0) (2026-12-27)
+
+### Features
+
+* los avisos de los encargos llegan al Mac ([#147](https://github.com/fogarhome/fogar-agent/issues/147)) ([4386241](https://github.com/fogarhome/fogar-agent/commit/4386241be63d54735a0732e213c1f9801ef1e05a))
+
 ## [1.27.2](https://github.com/fogarhome/fogar-agent/compare/v1.27.1...v1.27.2) (2026-12-27)
 
 ### Bug Fixes

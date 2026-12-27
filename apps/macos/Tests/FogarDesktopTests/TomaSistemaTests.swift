@@ -149,7 +149,7 @@ import Testing
             .captureStart(WireCaptureStart(gesture: .toggle, mode: .auto(WireAutoMode(silence_ms: 2000)), then: .deliver))))
     }
 
-    /// IPC v21: the activity can come in a patch's `head`; the take needs no base to read it.
+    /// IPC v23: the activity can come in a patch's `head`; the take needs no base to read it.
     @Test func theAgentEndsItOnSilenceInAPatch() async throws {
         let agent = try agente(Registro()) { req in
             guard case .captureStart = req else { return nil }

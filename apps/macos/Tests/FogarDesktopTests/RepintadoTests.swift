@@ -144,7 +144,7 @@ struct TrabajoRepintado {
               activity: .awaitingReply)
     }
 
-    /// The patch the agent sends for one token (`fogar-host::ipc_wire`, v21): no head, every entry
+    /// The patch the agent sends for one token (`fogar-host::ipc_wire`, v23): no head, every entry
     /// kept, the text appended to the last turn.
     static func parche(_ seq: Int, _ token: String) -> WireResponse {
         .conversationPatch(WireConversationPatch(seq: UInt32(seq), head: nil, drop: 0, keep: UInt32(entradas),

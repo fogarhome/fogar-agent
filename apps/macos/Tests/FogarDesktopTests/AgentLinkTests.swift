@@ -87,7 +87,7 @@ func answers(version: UInt32 = ipcVersion, login: WireResponse = .loggedIn(ready
              .watchApprovals, .answerApproval,
              .listVocabulary, .addVocabularyTerm, .addVocabularyRule, .deleteVocabulary, .stepIo,
              .createGroup, .moveToGroup, .renameGroup, .deleteGroup, .askGithubState,
-             .watchAlerts, .alertShown, .listenAlert, .alertSeen, .snoozeAlert, .cancelAutomation:
+             .watchAlerts, .alertShown, .listenAlert, .alertSeen, .snoozeAlert, .cancelAutomation, .continueOrder:
             [.refused(WireRefused(reason: "not in these tests"))]
 
         }

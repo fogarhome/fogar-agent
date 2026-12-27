@@ -35,7 +35,7 @@ final class TomaSistema {
     private var tirada = false
     private var pidiendoMicro = false
     /// The conversation's activity as the frames since the take began tell it; `nil` until one
-    /// says it (a whole view, or a patch with `head`: IPC v21 sends it only when it changed).
+    /// says it (a whole view, or a patch with `head`: IPC v23 sends it only when it changed).
     private var actividad: WireActivity?
     /// The agent's worst case after an end: connect 10 s, write 5, wait 15, close 1.
     private static let plazoTexto = Duration.seconds(35)

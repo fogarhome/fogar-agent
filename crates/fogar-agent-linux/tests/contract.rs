@@ -103,7 +103,7 @@ fn stale_socket_is_replaced_but_live_one_is_not() {
     });
 }
 
-/// v21 through the real socket: two connections (one reads every view, one is sent only some and
+/// v23 through the real socket: two connections (one reads every view, one is sent only some and
 /// reads them late, as a watch skips versions), a re-subscription mid-stream, and a raw reader
 /// that sees the patches on the wire. Every rebuilt view equals what a whole view would show.
 /// Writes and reads in one task: keep the views small (far under a frame) or a full socket

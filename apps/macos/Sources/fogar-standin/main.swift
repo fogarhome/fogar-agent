@@ -58,6 +58,8 @@
 // longer one, and reminders. Their voice is only its states (loading, playing, ended). On stdin:
 // `aviso [texto]` one that rings now, `aviso_callado <texto>` one that only waits in the list,
 // `aviso_tarde [texto]` one from yesterday, `aviso_visto` another device sees the first one,
+// `encargo|encargo_fijo <done|failed|unconfirmed|waiting|paused|limit> [nombre]` how an order ended,
+// on an alert that closes by itself or that stays,
 // `avisos no|si` a gateway without them or with them, `avisos lleno|sitio` snoozing is refused
 // (limit_reached) or not, `voz_avisos <unavailable|no_voice|failed|ok>` how the next voices go.
 // The approvals (IPC v10, signed app only): synthetic requests of every kind (normal, high risk,
@@ -428,7 +430,7 @@ actor StandIn {
              .watchApprovals, .answerApproval,
              .listVocabulary, .addVocabularyTerm, .addVocabularyRule, .deleteVocabulary, .stepIo,
              .createGroup, .moveToGroup, .renameGroup, .deleteGroup, .askGithubState,
-             .watchAlerts, .alertShown, .listenAlert, .alertSeen, .snoozeAlert, .cancelAutomation:
+             .watchAlerts, .alertShown, .listenAlert, .alertSeen, .snoozeAlert, .cancelAutomation, .continueOrder:
             // Like the core: the conversation is strictly for the signed app (no dev opt-in);
             // `serve` sends these to `conversar` before they get here. The approvals (v10) are
             // served by `serve` before this too (signed app only).
@@ -443,7 +445,7 @@ actor StandIn {
              .requestMicPermission, .listConversations, .openConversation, .newConversation, .withdraw, .loadOlder, .setNotifyDevice,
              .listen, .stopListening, .listVocabulary, .addVocabularyTerm, .addVocabularyRule, .deleteVocabulary, .stepIo,
              .createGroup, .moveToGroup, .renameGroup, .deleteGroup, .askGithubState,
-             .alertShown, .listenAlert, .alertSeen, .snoozeAlert, .cancelAutomation: true
+             .alertShown, .listenAlert, .alertSeen, .snoozeAlert, .cancelAutomation, .continueOrder: true
         default: false
         }
     }
@@ -518,7 +520,7 @@ actor StandIn {
         case .listenAlert(let a):
             respuesta = sim.escucharAviso(a.id, conexion: id)
             simularVozAviso()
-        case .alertSeen, .snoozeAlert, .cancelAutomation:
+        case .alertSeen, .snoozeAlert, .cancelAutomation, .continueOrder:
             try? await Task.sleep(for: .milliseconds(300)) // the gateway call
             respuesta = sim.zanjarAviso(request, ahora: Date())
         case .stepIo(let p):
@@ -910,6 +912,12 @@ actor StandIn {
             await cambiar { $0.avisos.avisar(resto(palabras), suena: false, ahora: Date()) }
         case ("aviso_tarde", _):
             await cambiar { $0.avisos.avisar(resto(palabras), hace: 86_400, ahora: Date()) }
+        case ("encargo", let e?), ("encargo_fijo", let e?):
+            let nombre = palabras.dropFirst(2).joined(separator: " ")
+            await cambiar {
+                $0.avisos.encargar(nombre.isEmpty ? "Correo de la mañana" : nombre, WireOrderOutcome(rawValue: e),
+                                   fijo: palabras[0] == "encargo_fijo", ahora: Date())
+            }
         case ("aviso_visto", _):
             await cambiar { s in if let a = s.avisos.alertas.first { s.avisos.visto(a.id) } }
         case ("avisos", let e?):

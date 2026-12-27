@@ -169,14 +169,23 @@ Three kinds, one look each:
 
 ## The floating alert (`Views/PanelAviso.swift`, `Views/AvisosView.swift`)
 
-- **A timer or reminder that rings on this Mac**, top right of the screen with the pointer, where
+- **A timer or reminder that rings on this Mac**, or an order that ended or waits, top right of the screen with the pointer, where
   macOS shows its notifications; over full screen too, and it never takes the focus. The window is
   exactly the card, so clicks beside it reach the app below. Same background as the dictation panel.
 - **One at a time**, the one due first, with how many more wait. Never the same one twice.
 - **Its voice starts only once the panel can really be seen.** It closes 8 s after its voice (or as
   long as a long silent text takes to read), never under the pointer, the keyboard or VoiceOver.
   Closing is not «seen»: it stays in the list.
-- **The flame dot** is «happening now» and breathes while it speaks. The three buttons weigh the
+- **An order's** (what the agent did by itself) says how it ended under its name: words, never only
+  a colour [WCAG 1.4.1]. It comes in silence too, only on the Mac with «Recibir avisos en este Mac» on,
+  and does not come back when the app opens again. One that waits for a permission offers «Continuar», the
+  one highlighted button here, and «No continuar» instead of «Visto» and «Posponer», which would give it
+  up without saying so [NN/g, error prevention]. «Visto», not «Hecho»: it may have failed. «Continuar» opens its chat, where the permission is asked.
+- **One that stays** (the person chose so for that order) waits until a button, Esc or its chat takes it
+  away, still unseen. It gives way to any alert that does not stay, or that has yet to ring, and comes back.
+- **The pointer holds an alert**, except a silent one, or one that stays, when another rings.
+- **What rings goes first**, then the silent ones, then the ones that stay.
+- **The flame dot** is «happening now» and breathes while it speaks. The other buttons weigh the
   same. A fade only, so Reduce Motion takes nothing away.
 - **It takes clicks and keys half a second after it is in**, so what was meant for the alert before
   it, or for the app below, never answers it.

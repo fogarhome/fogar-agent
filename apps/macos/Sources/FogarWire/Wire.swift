@@ -35,6 +35,7 @@ public enum WireActionRefusal: String, Codable, Sendable, Equatable, Hashable {
 	case missingScope = "missing_scope"
 	case noHistoryId = "no_history_id"
 	case limitReached = "limit_reached"
+	case notWaiting = "not_waiting"
 }
 
 public struct WireActionRefused: Codable, Sendable, Equatable, Hashable {
@@ -68,6 +69,7 @@ public struct WireAddTerm: Codable, Sendable, Equatable, Hashable {
 public enum WireAlertKind: String, Codable, Sendable, Equatable, Hashable {
 	case timer
 	case reminder
+	case order
 }
 
 public enum WireListenState: String, Codable, Sendable, Equatable, Hashable {
@@ -78,9 +80,20 @@ public enum WireListenState: String, Codable, Sendable, Equatable, Hashable {
 	case failed
 }
 
+/// How an order's run ended, or what holds it (v22).
+public enum WireOrderOutcome: String, Codable, Sendable, Equatable, Hashable {
+	case done
+	case failed
+	case unconfirmed
+	case waiting
+	case paused
+	case limit
+}
+
 /// Something whose time came and nobody has seen. `ring`: it rings on this Mac (bring it forward)
 /// until `ring_until_ms` (`null`: until seen); else it only waits in the list. `voice`: what its
-/// voice is doing, `null` = nothing.
+/// voice is doing, `null` = nothing. `outcome`: an order's, `null` = not one, or not known.
+/// `sticky`: it stays on screen until dismissed.
 public struct WireAlert: Codable, Sendable, Equatable, Hashable {
 	public let id: String
 	public let kind: WireAlertKind
@@ -92,8 +105,10 @@ public struct WireAlert: Codable, Sendable, Equatable, Hashable {
 	public let home: Bool
 	public let conversation: String?
 	public let voice: WireListenState?
+	public let outcome: WireOrderOutcome?
+	public let sticky: Bool
 
-	public init(id: String, kind: WireAlertKind, text: String?, due_ms: Int, late: Bool, ring: Bool, ring_until_ms: Int?, home: Bool, conversation: String?, voice: WireListenState?) {
+	public init(id: String, kind: WireAlertKind, text: String?, due_ms: Int, late: Bool, ring: Bool, ring_until_ms: Int?, home: Bool, conversation: String?, voice: WireListenState?, outcome: WireOrderOutcome?, sticky: Bool) {
 		self.id = id
 		self.kind = kind
 		self.text = text
@@ -104,6 +119,8 @@ public struct WireAlert: Codable, Sendable, Equatable, Hashable {
 		self.home = home
 		self.conversation = conversation
 		self.voice = voice
+		self.outcome = outcome
+		self.sticky = sticky
 	}
 }
 
@@ -624,7 +641,7 @@ public struct WireConversationGroups: Codable, Sendable, Equatable, Hashable {
 }
 
 /// What changed in the conversation since the connection's previous `conversation` or
-/// `conversation_patch` (v21). The new entries are `old[drop .. drop + keep]`, then `append` is
+/// `conversation_patch` (v23). The new entries are `old[drop .. drop + keep]`, then `append` is
 /// added to the `reply` of the last of them (always a turn), then `tail` follows. A reader that
 /// cannot apply it exactly (wrong `seq`, a range or `count` that does not match, `append` on a
 /// message) keeps what it shows and asks for the whole view again (`subscribe_conversation`).
@@ -1301,6 +1318,7 @@ public enum WireRequest: Codable, Sendable, Equatable, Hashable {
 	case alertSeen(WireAlertId)
 	case snoozeAlert(WireAlertId)
 	case cancelAutomation(WireAlertId)
+	case continueOrder(WireAlertId)
 
 	enum CodingKeys: String, CodingKey, Codable {
 		case hello,
@@ -1343,7 +1361,8 @@ public enum WireRequest: Codable, Sendable, Equatable, Hashable {
 			listenAlert = "listen_alert",
 			alertSeen = "alert_seen",
 			snoozeAlert = "snooze_alert",
-			cancelAutomation = "cancel_automation"
+			cancelAutomation = "cancel_automation",
+			continueOrder = "continue_order"
 	}
 
 	private enum ContainerCodingKeys: String, CodingKey {
@@ -1535,6 +1554,11 @@ public enum WireRequest: Codable, Sendable, Equatable, Hashable {
 					self = .cancelAutomation(content)
 					return
 				}
+			case .continueOrder:
+				if let content = try? container.decode(WireAlertId.self, forKey: .data) {
+					self = .continueOrder(content)
+					return
+				}
 			}
 		}
 		throw DecodingError.typeMismatch(WireRequest.self, DecodingError.Context(codingPath: decoder.codingPath, debugDescription: "Wrong type for WireRequest"))
@@ -1653,6 +1677,9 @@ public enum WireRequest: Codable, Sendable, Equatable, Hashable {
 			try container.encode(content, forKey: .data)
 		case .cancelAutomation(let content):
 			try container.encode(CodingKeys.cancelAutomation, forKey: .type)
+			try container.encode(content, forKey: .data)
+		case .continueOrder(let content):
+			try container.encode(CodingKeys.continueOrder, forKey: .type)
 			try container.encode(content, forKey: .data)
 		}
 	}

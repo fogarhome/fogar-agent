@@ -135,7 +135,7 @@ impl Drop for AgentThread {
 }
 
 /// The app: the latest view and list, plus pushes, wire bytes and the wire encode/decode time
-/// (with the per-connection codec the socket adapters use: v21 patches).
+/// (with the per-connection codec the socket adapters use: v23 patches).
 struct App {
     c: FakeIpcClient,
     enc: fogar_host::ipc_wire::ResponseEncoder,

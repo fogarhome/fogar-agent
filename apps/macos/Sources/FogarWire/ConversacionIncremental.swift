@@ -1,6 +1,6 @@
 import Foundation
 
-/// The conversation as one connection's frames build it (IPC v21): a whole `conversation` is the
+/// The conversation as one connection's frames build it (IPC v23): a whole `conversation` is the
 /// new base (numbered 0) and each `conversation_patch` applies to the one before, exactly like
 /// `fogar-host::ipc_wire::apply_conversation_patch`, all or nothing. A patch that does not apply
 /// exactly (wrong `seq`, a range or `count` that does not match, `append` on a message, a `head`

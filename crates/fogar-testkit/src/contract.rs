@@ -1142,8 +1142,8 @@ pub mod ipc_server {
         CaptureThen, ConversationList, ConversationSummary, ConversationView, GatewayInfo,
         GithubState, GroupFailure, GroupNames, IpcConn, IpcRequest, IpcResponse, IpcServer,
         LinkPhase, ListState, ListenState, LoginFailure, LoginForm, MessageState, MessageView,
-        OlderPage, Password, PeerCheck, StatusReport, TurnOutcome, TurnView, UserText, ViewEntry,
-        Weekday,
+        OlderPage, OrderOutcome, Password, PeerCheck, StatusReport, TurnOutcome, TurnView,
+        UserText, ViewEntry, Weekday,
     };
     use std::{future::Future, time::Duration};
 
@@ -1303,6 +1303,9 @@ pub mod ipc_server {
                     IpcResponse::ActionRefused(ActionRefusal::LimitReached)
                 }
                 IpcRequest::CancelAutomation { id } if id == "a-5" => IpcResponse::AlertDone,
+                IpcRequest::ContinueOrder { id } if id == "a-6" => {
+                    IpcResponse::ActionRefused(ActionRefusal::NotWaiting)
+                }
                 _ => IpcResponse::Refused {
                     reason: "unsupported request",
                 },
@@ -1322,7 +1325,12 @@ pub mod ipc_server {
         a.ring = true;
         a.ring_until_ms = Some(1_798_222_200_000);
         a.voice = Some(ListenState::Playing);
-        vec![a, AlertView::default()]
+        let mut o = AlertView::default();
+        o.id = "a-6".into();
+        o.kind = AlertKind::Order;
+        o.outcome = Some(OrderOutcome::Waiting);
+        o.sticky = true;
+        vec![a, AlertView::default(), o]
     }
 
     fn automations() -> Vec<AutomationView> {
@@ -1378,6 +1386,10 @@ pub mod ipc_server {
                 (
                     IpcRequest::CancelAutomation { id: id("a-5") },
                     IpcResponse::AlertDone,
+                ),
+                (
+                    IpcRequest::ContinueOrder { id: id("a-6") },
+                    IpcResponse::ActionRefused(ActionRefusal::NotWaiting),
                 ),
             ] {
                 assert_eq!(c.request(req).await, Some(want));
@@ -2466,6 +2478,12 @@ pub mod gateway_http {
                 "DELETE",
                 "/automations/a-1",
                 204,
+            ),
+            (
+                HttpCall::ContinueOrder { id: id() },
+                "POST",
+                "/automations/a-1/continue",
+                409,
             ),
             (HttpCall::ListNotices, "GET", "/notices", 200),
             (

@@ -1561,6 +1561,9 @@ impl RouteHook for Hook {
             ("POST", ["conversations", id, "messages", m, "speech"]) => Route::Speech(id, m),
             ("GET", ["automations"]) => Route::Automations(automations::Call::List),
             ("DELETE", ["automations", id]) => Route::Automations(automations::Call::Cancel(id)),
+            ("POST", ["automations", id, "continue"]) => {
+                Route::Automations(automations::Call::Continue(id))
+            }
             ("GET", ["notices"]) => Route::Automations(automations::Call::Notices),
             ("POST", ["notices", id, "seen"]) => Route::Automations(automations::Call::Seen(id)),
             ("POST", ["notices", id, "snooze"]) => {

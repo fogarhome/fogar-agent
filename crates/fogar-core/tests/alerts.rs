@@ -7,8 +7,8 @@ mod common;
 use common::*;
 use fogar_ports::audio::MicPermission;
 use fogar_ports::ipc::{
-    ActionRefusal, AlertView, AutomationView, CaptureGesture, CaptureMode, CaptureThen, IpcRequest,
-    IpcResponse, ListenState,
+    ActionRefusal, AlertKind, AlertView, AutomationView, CaptureGesture, CaptureMode, CaptureThen,
+    IpcRequest, IpcResponse, ListenState, OrderOutcome,
 };
 use fogar_testkit::{EventsHub, FakeAppOpener, FakeIpcClient, MockConfig, gateway::Planted};
 use std::time::Duration;
@@ -732,6 +732,114 @@ async fn snoozing() {
     stop(rig).await;
 }
 
+/// An order whose run just ended so (or waits); it and its notice.
+fn order(hub: &EventsHub, outcome: &'static str) -> (String, String) {
+    let o = hub.add_automation(&Planted {
+        text: Some("Correo"),
+        in_s: 60,
+        conversation: Some("c-order"),
+        order: Some(outcome),
+        sticky: true,
+        ..Planted::default()
+    });
+    let n = hub.fire(&o, Duration::ZERO).unwrap();
+    (o, n)
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_order_that_waits_goes_on_when_the_person_says() {
+    let (rig, mut app) = rig_with(|h| h.set_config(|c| c.ring_here = false)).await;
+    let (o, id) = order(&rig.hub, "waiting");
+    app.settle(SOON).await;
+    let a = app.alert(&id).unwrap();
+    assert_eq!(
+        (a.kind, a.outcome),
+        (AlertKind::Order, Some(OrderOutcome::Waiting))
+    );
+    assert!(a.sticky && !a.ring);
+    assert_eq!(a.conversation.as_deref(), Some("c-order"));
+    assert!(
+        app.automations.as_ref().unwrap().is_empty(),
+        "never among the timers"
+    );
+    assert_eq!(
+        app.show(&id).await,
+        None,
+        "an order with no voice stays silent"
+    );
+
+    let go = |id: &str| IpcRequest::ContinueOrder { id: id.into() };
+    let path = format!("/automations/{o}/continue");
+    // No answer: it still waits.
+    rig.routes.set("POST", &path, 503, "{}");
+    let refused = |r| IpcResponse::ActionRefused(r);
+    assert_eq!(app.ask(go(&id)).await, refused(ActionRefusal::NotReady));
+    assert!(app.alert(&id).is_some());
+    rig.routes.unset("POST", &path);
+    assert_eq!(app.ask(go(&id)).await, IpcResponse::AlertDone);
+    app.settle(SOON).await;
+    assert!(app.alert(&id).is_none());
+    assert_eq!(calls(&rig, "POST", &format!("/notices/{id}/seen")), 0);
+    // Twice is not «it goes on».
+    assert_eq!(app.ask(go(&id)).await, refused(ActionRefusal::NotWaiting));
+    assert_eq!(calls(&rig, "POST", &path), 2);
+
+    // Seen gives the run up; put off, it comes back as a reminder.
+    let (o, id) = order(&rig.hub, "waiting");
+    app.settle(SOON).await;
+    let seen = IpcRequest::AlertSeen { id: id.clone() };
+    assert_eq!(app.ask(seen).await, IpcResponse::AlertDone);
+    assert_eq!(app.ask(go(&id)).await, refused(ActionRefusal::NotWaiting));
+    let path = format!("/automations/{o}/continue");
+    assert_eq!(calls(&rig, "POST", &path), 0);
+    let (_, id) = order(&rig.hub, "done");
+    app.settle(SOON).await;
+    let later = IpcRequest::SnoozeAlert { id: id.clone() };
+    assert_eq!(app.ask(later).await, IpcResponse::AlertDone);
+    app.settle(SOON).await;
+    assert!(app.alert(&id).is_none());
+    let kinds: Vec<_> = app.automations.iter().flatten().map(|a| a.kind).collect();
+    assert_eq!(kinds, [AlertKind::Reminder]);
+    stop(rig).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_order_that_no_longer_waits_is_said() {
+    let (rig, mut app) = rig().await;
+    let go = |id: &str| IpcRequest::ContinueOrder { id: id.into() };
+    let refused = || IpcResponse::ActionRefused(ActionRefusal::NotWaiting);
+    for (status, code) in [(409, "order_not_waiting"), (404, "automation_not_found")] {
+        let (o, id) = order(&rig.hub, "waiting");
+        app.settle(SOON).await;
+        let before = calls(&rig, "GET", "/notices");
+        let body = format!(r#"{{"detail":"{code}"}}"#);
+        rig.routes.set(
+            "POST",
+            &format!("/automations/{o}/continue"),
+            status,
+            &*body,
+        );
+        assert_eq!(app.ask(go(&id)).await, refused());
+        app.settle(SOON).await;
+        assert_eq!(
+            calls(&rig, "GET", "/notices"),
+            before + 1,
+            "what there is now"
+        );
+    }
+    // One that ended, and what is not an order, never reach the gateway.
+    let (o, done) = order(&rig.hub, "done");
+    let timer = ring(&rig.hub);
+    app.settle(SOON).await;
+    assert_eq!(app.ask(go(&done)).await, refused());
+    assert_eq!(app.ask(go(&timer)).await, refused());
+    assert_eq!(
+        calls(&rig, "POST", &format!("/automations/{o}/continue")),
+        0
+    );
+    stop(rig).await;
+}
+
 #[tokio::test(start_paused = true)]
 async fn cancelling_and_signing_out() {
     let (rig, mut app) = rig().await;
@@ -815,6 +923,7 @@ async fn a_closed_app_is_opened_once_per_alert() {
     drop(app);
     rig.hub.set_config(|c| c.ring_here = false);
     ring(&rig.hub);
+    order(&rig.hub, "waiting");
     // (With that, this Mac no longer rings for the others either.)
     tokio::time::sleep(5 * MIN).await;
     assert_eq!(opens(), 2);

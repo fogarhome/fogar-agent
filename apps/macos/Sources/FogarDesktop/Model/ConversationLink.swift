@@ -147,7 +147,7 @@ final class ConversationLink {
     @ObservationIgnored private var vigilando = false
     /// Called on every new view, before `vista` changes (the model takes the draft from here).
     @ObservationIgnored var alCambiar: (WireConversation) -> Void = { _ in }
-    /// Called after `alertas` changed, and when the connection drops (their voice ended with it).
+    /// Called after `alertas` or «Recibir avisos en este Mac» changed, and when the connection drops (their voice ended with it).
     @ObservationIgnored var alCambiarAlertas: () -> Void = {}
     /// Called when the connection drops (any take on it ended with `discard` in the agent).
     @ObservationIgnored var alPerder: () -> Void = {}
@@ -176,7 +176,7 @@ final class ConversationLink {
     @ObservationIgnored private var olvidoAlertas = false
     @ObservationIgnored private var olvidoAutomatizaciones = false
     @ObservationIgnored private var aparteEsperan: [CheckedContinuation<Void, Never>] = []
-    /// The view as this connection's frames build it (IPC v21: whole views and patches); reset
+    /// The view as this connection's frames build it (IPC v23: whole views and patches); reset
     /// when the connection ends, since the next one starts with a whole view.
     @ObservationIgnored private var incremental = ConversacionIncremental()
     /// The `subscribe_conversation` sent to get the whole view again after a patch did not apply
@@ -265,7 +265,7 @@ final class ConversationLink {
                     }
                     // The list on the same connection: `list_subscribed`, then the first list (read
                     // by the loop below). The latest view pushed meanwhile is kept, built from
-                    // the whole one and the patches after it (v21); `rota`: a patch did not apply.
+                    // the whole one and the patches after it (v23); `rota`: a patch did not apply.
                     try await c.send(WireCodec.encode(WireRequest.listConversations))
                     var ultima = ConversacionIncremental()
                     var rota = false
@@ -386,9 +386,12 @@ final class ConversationLink {
     private func mostrar(_ v: WireConversation) {
         // Before `vista` moves on: the model compares the new view with the one it replaces.
         alCambiar(v)
+        let antes = vista?.notify_device
         vista = v
         proyectar(v)
         olvidoPendiente = false
+        // Whether the orders' alerts come forward on this Mac.
+        if antes != v.notify_device { alCambiarAlertas() }
     }
 
     /// Keeps `cabecera`, `resumen` and `enDirecto` in step with `vista`, right after it is written.

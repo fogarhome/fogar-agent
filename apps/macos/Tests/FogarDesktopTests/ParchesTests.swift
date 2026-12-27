@@ -9,7 +9,7 @@ nonisolated func parcheAlFinal(_ seq: UInt32, _ append: String, cola: [WireEntry
                                              tail: cola, count: UInt32(1 + cola.count)))
 }
 
-/// IPC v21: between whole views the agent sends `conversation_patch`. One that applies moves the
+/// IPC v23: between whole views the agent sends `conversation_patch`. One that applies moves the
 /// view on; one that does not (here a gap in the numbering) never shows a wrongly joined text: the
 /// view stays and the app asks for the whole view again, once.
 @Suite(.serialized) struct ParchesPorElSocket {

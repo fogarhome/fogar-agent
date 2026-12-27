@@ -1,4 +1,4 @@
-//! IPC v21: the view the core renders, sent through the wire codec as patches and rebuilt by
+//! IPC v23: the view the core renders, sent through the wire codec as patches and rebuilt by
 //! readers, through the changes that tend to break it: steps between tokens, a turn cancelled
 //! with a step running, another conversation opened mid-turn, a message from another device,
 //! the turn and text bounds, the account changing mid-turn, emoji and accents split across tokens.

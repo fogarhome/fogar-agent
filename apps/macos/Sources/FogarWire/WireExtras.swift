@@ -19,9 +19,10 @@ import Foundation
 /// 19 = why a take's text is incomplete (`WireNotice.incomplete`, `WireDictated.incomplete`);
 /// 20 = timers, reminders and their alerts (`watch_alerts`, `alert_shown`, `listen_alert`,
 /// `alert_seen`, `snooze_alert`, `cancel_automation`, `alerts`, `automations`, `alert_done`);
-/// 21 = the conversation goes whole only when it must and otherwise as `conversation_patch`
-/// (`ConversacionIncremental` rebuilds it).
-public let ipcVersion: UInt32 = 21
+/// 22 = the alerts of scheduled orders (`order`, `WireAlert.outcome` and `sticky`, `continue_order`,
+/// `not_waiting`); 23 = the conversation goes whole only when it must and otherwise as
+/// `conversation_patch` (`ConversacionIncremental` rebuilds it).
+public let ipcVersion: UInt32 = 23
 
 public enum WireCodec {
     public static func encode(_ value: some Encodable) throws -> Data {
@@ -69,7 +70,7 @@ extension WireCodec {
     /// (an unknown activity as `awaiting_reply`, an unknown outcome as `error`, an unknown progress
     /// as `working`, an unknown source as `push`, an unknown message state as `delivered`), an
     /// entry of an unknown kind is left out, and an undecodable answer to a request reads as
-    /// `refused`, so the answers' order is kept. A `conversation_patch` (v21) is read the same way.
+    /// `refused`, so the answers' order is kept. A `conversation_patch` (v23) is read the same way.
     /// A frame of an unknown type still throws.
     public static func decodeResponseTolerante(_ body: Data) throws -> WireResponse {
         try decodeResponseToleranteExacta(body).respuesta
@@ -216,7 +217,7 @@ struct ConversacionTolerante: Decodable {
     }
 }
 
-/// A `conversation_patch` (v21) read like the whole view: `head` as a tolerant view, `tail` with
+/// A `conversation_patch` (v23) read like the whole view: `head` as a tolerant view, `tail` with
 /// the entries of unknown kinds left out (`exacto` is false then: it cannot be applied exactly).
 struct ParcheTolerante: Decodable {
     let wire: WireConversationPatch
