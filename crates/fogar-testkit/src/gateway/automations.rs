@@ -1,6 +1,5 @@
-//! `/automations` and `/notices` of the mock gateway, after the contract agreed on 2026-12-25 (vault,
-//! spec «Automatizaciones: temporizadores, recordatorios y avisos»; no gateway has shipped it
-//! yet, so nothing here is pinned to a commit). Served by the events hub.
+//! `/automations` and `/notices` of the mock gateway, after §21 of the pinned gateway spec.
+//! Served by the events hub.
 //!
 //! Modelled: both lists with `now`, snoozing a notice (idempotent by `request_id`),
 //! cancelling, seen (repeatable), an order's notice (`outcome`, `card`) and going on with one that

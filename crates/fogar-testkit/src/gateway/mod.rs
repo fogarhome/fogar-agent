@@ -32,17 +32,18 @@
 //! empty: the mock runs no tools), `vocabulary_learned` (5.17, §16 «Learning»), the optional
 //! `dictation_id` of `transcription` / `send` / `POST …/messages` and `applied_replacements` of
 //! `transcription` (5.17), the login's `installation_id` (the same device again), the title the
-//! gateway gives a conversation on its own (#451).
+//! gateway gives a conversation on its own (#451), what an order does besides its notice (creating,
+//! changing and running it, 5.32) and the `notices` capability of the handshake (5.29).
 //!
 //! The spec this mock follows is pinned below; `tests/spec_pin.rs` fails when a gateway checkout
 //! (`FOGAR_GATEWAY_DIR`) has a different `docs/client-protocol.md`: review the diff, update the
 //! mock, then bump both constants.
 
-/// fogar-gateway commit (tag `v5.22.1`) whose `docs/client-protocol.md` this mock
+/// fogar-gateway commit (tag `v5.33.0`) whose `docs/client-protocol.md` this mock
 /// was last checked against.
-pub const SPEC_GATEWAY_COMMIT: &str = "ddd01ad1fff84fc38db6dba2b0d5dd626d6e8cea";
+pub const SPEC_GATEWAY_COMMIT: &str = "b090896823960cbf07a46b18ee0dc6b7208f7b9e";
 /// `git hash-object docs/client-protocol.md` at [`SPEC_GATEWAY_COMMIT`].
-pub const SPEC_BLOB: &str = "2df32d9d4869e9645db80aa64d6c4ecb539bf3fc";
+pub const SPEC_BLOB: &str = "f5e5ee794c0a6a80f63f2833f9afcde92b3df562";
 
 mod automations;
 mod dictation;
