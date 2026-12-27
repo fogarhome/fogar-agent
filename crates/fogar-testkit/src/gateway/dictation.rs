@@ -16,7 +16,7 @@
 //!   4901 (1011 for `stt_failed`). `dictation_explains = false`: closes without the message.
 //!
 //! Source: fogar-gateway `d77a805` (v5.0.0), `api/dictation_routes.py` and `core/config.py`.
-//! The message is from the doc at the pin (5.22.1). NOT modelled: 1011 for an unreadable device
+//! The message is from the doc (5.22). NOT modelled: 1011 for an unreadable device
 //! config.
 
 use super::driver::{ClientIn, Ctl, MockConfig, ServerOut, ServerTransport, SharedLog};
