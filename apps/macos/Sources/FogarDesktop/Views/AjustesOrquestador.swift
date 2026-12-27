@@ -31,6 +31,8 @@ struct AjustesOrquestador: View {
             orq = o
             await o.cargar()
         }
+        // Back from an outage: what failed is read again by itself.
+        .onChange(of: conectado) { _, si in if si { Task { await orq?.cargar() } } }
         .task(id: orq?.plugin.valor?.instalando) { await orq?.seguirInstalacion() }
         .onChange(of: orq?.plugin.valor?.job) { antes, t in
             if antes?.status == "installing", let t, t.status != "installing" { AccessibilityNotification.Announcement(Textos.instalacion(t)).post() }
@@ -68,19 +70,20 @@ struct AjustesOrquestador: View {
 
     private func dibujo(_ orq: Orquestador) -> some View {
         let version = orq.plugin.valor?.installed
-        let e = estado(orq), roto = e == .down || e == .reconnecting
+        let e = estado(orq)
+        let trazo: Color = switch e { case .up: .hueso; case .unknown, nil: .huesoTenue; default: .error }
         return Renglon {
             celda("M-300 58H18Q22 58 22 54V22Q22 18 26 18H64Q68 18 68 22V54Q68 58 72 58H390M33 32C41 30 47 34 54 32C60 29 53 25 49 30C46 34 47 44 41 46C37 47 34 45 33 43M43 39H52", "Fogar")
             celda("M-300 58H22C30 58 30 50 30 46V38H60V46C60 50 60 58 68 58H390M38 38V28M52 38V28", version.map { "Plugin \($0)" } ?? "Plugin Fogar")
-            celda("M-300 58H26C36 58 36 50 31 45C25.2 39.3 23.4 30.7 26.5 23.2C29.6 15.6 36.9 10.7 45 10.7C53.1 10.7 60.4 15.6 63.5 23.2C66.6 30.7 64.8 39.3 59 45C54 50 54 58 64 58H390M38 30V34M52 30V34", "OpenClaw", roto: roto)
+            celda("M-300 58H26C36 58 36 50 31 45C25.2 39.3 23.4 30.7 26.5 23.2C29.6 15.6 36.9 10.7 45 10.7C53.1 10.7 60.4 15.6 63.5 23.2C66.6 30.7 64.8 39.3 59 45C54 50 54 58 64 58H390M38 30V34M52 30V34", "OpenClaw", trazo)
         }
         .accessibilityHidden(true) // the groups below say all of it
     }
 
-    private func celda(_ d: String, _ nombre: String, roto: Bool = false) -> some View {
+    private func celda(_ d: String, _ nombre: String, _ trazo: Color = .hueso) -> some View {
         VStack(spacing: 8) {
             Trazo(d: d, caja: CGRect(x: 0, y: 0, width: 90, height: 66))
-                .stroke(roto ? Color.error : .hueso, style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round, dash: roto ? [4, 5] : []))
+                .stroke(trazo, style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round, dash: trazo == .hueso ? [] : [4, 5]))
                 .frame(height: 66)
                 .clipped()
             Text(verbatim: nombre).font(Tipo.texto(13, peso: 550)).foregroundStyle(Color.hueso).lineLimit(1)
@@ -91,14 +94,14 @@ struct AjustesOrquestador: View {
 
     // MARK: OpenClaw
 
-    /// The live state while it is watched; else the page's own reading.
+    private var conectado: Bool { link.state.status?.phase == .ready }
+
     private func estado(_ orq: Orquestador) -> WireService? {
-        if conv.link.casaError == nil, let s = conv.link.casa?.services?.orchestrator { return s.estado }
-        return orq.openclaw.valor.map { EstadoSistema.Servicio(state: $0.state, last_error: nil, provider: nil).estado }
+        orq.estado(vivo: conv.link.casaError == nil ? conv.link.casa?.services?.orchestrator?.estado : nil, conectado: conectado)
     }
 
     @ViewBuilder private func conexion(_ orq: Orquestador) -> some View {
-        let acceso = conv.link.casa?.services?.acceso
+        let acceso = estado(orq) == nil ? nil : conv.link.casa?.services?.acceso
         Grupo(titulo: "Conexión con OpenClaw") {
             if let e = estado(orq) {
                 FilaAjuste(titulo: e == .up ? "Conectado" : e == .reconnecting ? "Reconectando…" : e == .unknown ? "Sin noticias de OpenClaw" : "Sin conexión con OpenClaw",
@@ -108,7 +111,7 @@ struct AjustesOrquestador: View {
                         .buttonStyle(Pildora(pequena: true, ocupado: orq.tarea == .reconectar)).disabled(orq.tarea != nil)
                 }
                 if let a = orq.avisoConexion, e != .up || a.hasPrefix("Ya") { Text(a).meta().modifier(EnFila()) }
-            } else if let f = orq.openclaw.fallo {
+            } else if let f = conectado ? orq.openclaw.fallo : FalloPasarela.sinConexion.texto {
                 Reintento(texto: f) { await orq.cargar() }.modifier(EnFila())
             } else { cargando }
             if acceso?.pairing == "pending" {

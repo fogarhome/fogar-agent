@@ -220,7 +220,7 @@ Three kinds, one look each:
   [Plataforma, HIG Menu bar extras: keep it brief]. The row opens Ajustes › Conexión.
 - **Dictation starts and ends in the same row**: «Dictar», «Terminar y pegar», «Transcribiendo…»
   (off, not hidden) [NN/g, visibility of system status]. The name says where the words go: pasted,
-  copied (no Accessibility) or left in the chat. The switch and the shortcuts live in Ajustes › Voz.
+  copied (no Accessibility) or left in the chat. The switch and the shortcuts live in Ajustes › Dictado.
 - **With approvals pending**, only the last dictation shows, so the panel fits a small screen.
 - **The latest dictations** (five) live in memory only, never include one that began or ended in a
   password field, and go when the app quits or the account changes.
@@ -252,8 +252,8 @@ A reply is read as blocks (`Model/BloquesMarkdown.swift`, like the dashboard) an
 
 ## Ajustes (`Theme/Ajustes.swift`)
 
-- **Four parts**, their selector always in sight and the last one remembered (HIG Settings). At
-  most one page below a part («Mi vocabulario»; NN/g, progressive disclosure).
+- **Three groups** of pages in the list beside them («Tú», «Este Mac», «Fogar»), always in sight
+  (HIG Settings); «Fogar» only shows what the account may manage.
 - **`Grupo`** holds rows on `vidrioFino`, never a group inside another (HIG Boxes). **`FilaAjuste`**:
   what it is, what it does, its control on the right; what failed goes under it, in its own row.
 - **`Interruptor`**: ours, because the system's tinted bone looks nearly the same on and off. Fill,

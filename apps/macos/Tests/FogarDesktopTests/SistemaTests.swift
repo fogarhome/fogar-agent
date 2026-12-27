@@ -137,6 +137,15 @@ import Testing
     }
 
     /// What is copied into a terminal never carries anything but a version.
+    /// Whatever was read before, without the gateway nobody knows.
+    @Test func sinConexionNoDiceConectado() async {
+        let o = Orquestador(Pasarela(socketPath: "/tmp/no-hay/agent.sock", verificacion: .rutaYUsuario))
+        #expect(o.estado(vivo: .up, conectado: true) == .up)
+        #expect(o.estado(vivo: .up, conectado: false) == nil)
+        await o.leerOpenClaw()
+        #expect(o.incomunicado && o.estado(vivo: .up, conectado: true) == nil)
+    }
+
     @Test func laOrdenAManoNoLlevaTextoDeFuera() throws {
         #expect(try leer(PluginFogar.self, #"{"latest":"1.5.0"}"#).paraInstalarAMano == "1.5.0")
         #expect(try leer(PluginFogar.self, #"{"latest":"1.5.0; rm -rf ~"}"#).paraInstalarAMano == nil)

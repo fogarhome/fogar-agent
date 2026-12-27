@@ -93,6 +93,8 @@ final class Orquestador {
     private(set) var aislamiento = Parte<Aislamiento>()
     private(set) var plugin = Parte<PluginFogar>()
     private(set) var tarea: Tarea?
+    /// The last question about OpenClaw did not even reach the gateway.
+    private(set) var incomunicado = false
     private(set) var avisoConexion: String?
     private(set) var falloConexion: String?
     private(set) var falloAislar: String?
@@ -114,7 +116,20 @@ final class Orquestador {
     }
 
     func leerOpenClaw() async {
-        do { poner(\.openclaw, try await pasarela.leer(EstadoOpenClaw.self, .orchestrator)) } catch { openclaw.fallo = error.texto }
+        do {
+            poner(\.openclaw, try await pasarela.leer(EstadoOpenClaw.self, .orchestrator))
+            incomunicado = false
+        } catch {
+            openclaw.fallo = error.texto
+            incomunicado = error == .sinConexion || error == .sinAgente
+        }
+    }
+
+    /// OpenClaw now: the live state before the page's own reading, and nothing (`nil`) when the
+    /// gateway itself cannot be reached, however well it was before.
+    func estado(vivo: WireService?, conectado: Bool) -> WireService? {
+        guard conectado, !incomunicado else { return nil }
+        return vivo ?? openclaw.valor.map { EstadoSistema.Servicio(state: $0.state, last_error: nil, provider: nil).estado }
     }
 
     func leerAgentes() async {

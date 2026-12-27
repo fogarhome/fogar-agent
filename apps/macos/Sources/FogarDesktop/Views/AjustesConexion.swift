@@ -124,6 +124,7 @@ private struct DibujoConexion: View {
     let voz: Comprobacion.Voz?
     let casa: String?
     let desde: Date?
+    @Environment(AgentLink.self) private var link
 
     private enum Tramo { case vivo, caido, apagado }
 
@@ -186,7 +187,7 @@ private struct DibujoConexion: View {
                 pie("Este Mac", status == nil && state != .looking ? "Fogar no está en marcha aquí" : "", mal: false)
                 TimelineView(.everyMinute) { t in
                     pie(status?.account.flatMap { $0.home.isEmpty ? nil : $0.home } ?? "Tu casa",
-                        status?.phase == .ready && casa == nil ? "Sin noticias de la casa" : Textos.casaConectada(casa, desde: desde, ahora: t.date), mal: tramoCasa == .caido)
+                        status?.phase == .ready && casa == nil ? (link.puede("house.view") || link.puede("status") ? "Sin noticias de la casa" : "Tu cuenta no puede ver su estado") : Textos.casaConectada(casa, desde: desde, ahora: t.date), mal: tramoCasa == .caido)
                 }
             }
             .padding(.top, 12).padding(.bottom, 14)
