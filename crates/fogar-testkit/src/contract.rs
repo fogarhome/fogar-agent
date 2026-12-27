@@ -1144,8 +1144,8 @@ pub mod ipc_server {
         GATEWAY_BODY_MAX_BYTES, GATEWAY_PART_MAX_BYTES, GatewayInfo, GatewayText, GithubState,
         GroupFailure, GroupNames, IpcConn, IpcRequest, IpcResponse, IpcServer, LinkPhase,
         ListState, ListenState, LoginFailure, LoginForm, MessageState, MessageView, OlderPage,
-        OrderOutcome, Password, PeerCheck, StatusReport, TurnOutcome, TurnView, UserText,
-        ViewEntry, Weekday,
+        OrderOutcome, Password, PeerCheck, ProgressKind, RunningTurn, StatusReport, StepState,
+        StepView, TurnOutcome, TurnView, UserText, ViewEntry, Weekday,
     };
     use std::{future::Future, time::Duration};
 
@@ -1286,6 +1286,20 @@ pub mod ipc_server {
                     IpcResponse::GithubState(Some(GithubState::Merged))
                 }
                 IpcRequest::AskGithubState { .. } => IpcResponse::GithubState(None),
+                // v24
+                IpcRequest::WatchActivity { on } => {
+                    conn.send(IpcResponse::ActivityWatch { on })
+                        .await
+                        .expect("send");
+                    if on {
+                        for turns in [running(), Vec::new()] {
+                            conn.send(IpcResponse::Activity(turns))
+                                .await
+                                .expect("push the activity");
+                        }
+                    }
+                    continue;
+                }
                 // v20
                 IpcRequest::WatchAlerts => {
                     for r in [
@@ -1459,6 +1473,24 @@ pub mod ipc_server {
         l
     }
 
+    fn running() -> Vec<RunningTurn> {
+        let mut s = StepView::default();
+        s.step = 7;
+        s.name = Some("exec".into());
+        s.state = StepState::Failed;
+        s.ms = Some(12);
+        s.detail = Some(USER_TEXT.into());
+        let mut t = RunningTurn::default();
+        t.conversation = "c-9".into();
+        t.turn_id = "t-9".into();
+        t.since_ms = Some(1_798_221_600_000);
+        t.progress = Some(ProgressKind::Tool);
+        t.tool = Some("exec".into());
+        t.steps = vec![s];
+        t.steps_left_out = 6;
+        vec![t, RunningTurn::default()]
+    }
+
     fn groups() -> GroupNames {
         GroupNames(vec![USER_TEXT.into(), "Casa".into()])
     }
@@ -1550,6 +1582,17 @@ pub mod ipc_server {
             ] {
                 assert_eq!(c.request(req).await, Some(want));
             }
+            // v24: the activity's pushes, until it is turned off.
+            assert_eq!(
+                c.request(IpcRequest::WatchActivity { on: true }).await,
+                Some(IpcResponse::ActivityWatch { on: true })
+            );
+            assert_eq!(c.next().await, Some(IpcResponse::Activity(running())));
+            assert_eq!(c.next().await, Some(IpcResponse::Activity(Vec::new())));
+            assert_eq!(
+                c.request(IpcRequest::WatchActivity { on: false }).await,
+                Some(IpcResponse::ActivityWatch { on: false })
+            );
             let user = || UserText(USER_TEXT.into());
             for (req, want) in [
                 (

@@ -470,6 +470,9 @@ async fn serve_requests<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers>(
     let mut groups = c.health.groups.clone();
     let mut engine_status = c.health.status.clone();
     let mut system = c.health.system.clone();
+    let mut activity = c.health.activity.clone();
+    // This connection watches the running turns (v24).
+    let mut activity_watch = false;
     let mut approvals = c.health.approvals.clone();
     // This connection watches the approvals tray (v10).
     let mut approvals_watch = false;
@@ -513,7 +516,7 @@ async fn serve_requests<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers>(
                 }
                 // Requests BEFORE pushes (review M2): a dense token stream must never starve a
                 // CancelTurn/SendText on a subscribed connection.
-                r = recv_within(&*c.clock, &mut c.conn, (!subscribed && !conv_subscribed && !list_subscribed && !approvals_watch && alerts_watch.is_none()).then_some(c.limits.idle_timeout)) => match r {
+                r = recv_within(&*c.clock, &mut c.conn, (!subscribed && !conv_subscribed && !list_subscribed && !activity_watch && !approvals_watch && alerts_watch.is_none()).then_some(c.limits.idle_timeout)) => match r {
                     Some(Ok(Some(req))) => req,
                     // Idle, peer gone or a bad frame: close the connection (dropping it).
                     None | Some(Ok(None) | Err(_)) => return,
@@ -596,6 +599,17 @@ async fn serve_requests<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers>(
                     }
                     continue;
                 }
+                // The running turns, while this connection watches them (the engine paces them).
+                r = activity.changed(), if activity_watch => {
+                    if r.is_err() {
+                        return;
+                    }
+                    let latest = activity.borrow_and_update().clone();
+                    if !c.send(IpcResponse::Activity(latest)).await {
+                        return;
+                    }
+                    continue;
+                }
                 // The approvals tray, while this connection watches it.
                 r = approvals.changed(), if approvals_watch => {
                     if r.is_err() {
@@ -671,6 +685,7 @@ async fn serve_requests<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers>(
                 }
                 if !version_ok {
                     system_owner = None;
+                    activity_watch = false;
                     approvals_watch = false;
                 }
                 IpcResponse::Hello {
@@ -708,6 +723,7 @@ async fn serve_requests<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers>(
             | IpcRequest::Listen { .. }
             | IpcRequest::StopListening
             | IpcRequest::WatchSystemState { .. }
+            | IpcRequest::WatchActivity { .. }
             | IpcRequest::WatchApprovals
             | IpcRequest::AnswerApproval { .. }
             | IpcRequest::StepIo { .. }
@@ -1096,6 +1112,17 @@ async fn serve_requests<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers>(
                         reason: "no take on this connection",
                     },
                     None => BUSY,
+                }
+            }
+            IpcRequest::WatchActivity { on } => {
+                activity_watch = on;
+                if on {
+                    if !c.send(IpcResponse::ActivityWatch { on }).await {
+                        return;
+                    }
+                    IpcResponse::Activity(activity.borrow_and_update().clone())
+                } else {
+                    IpcResponse::ActivityWatch { on }
                 }
             }
             IpcRequest::WatchApprovals => {
