@@ -79,8 +79,10 @@ Rules:
   chat is shown: a button goes to the job's own.
 - **Sections:** «Te espera», «En marcha», «Espera a otra persona» (only an administrator can answer).
   An empty one is not there.
-- **Only what is known.** Steps come for the open chat alone, so any other job says so; opening it
-  from here would change the person's chat. No «since when»: nothing sends it.
+- **Only what is known.** What runs, its steps and since when come from the agent's running turns
+  alone, also for the open chat (two sources would contradict each other); they are asked for only
+  while the screen is in sight. A turn that was already running when the agent learned of it has no
+  «desde hace». The minutes move once a minute.
 - **Its steps are the chat's** (`PasosTurno`, on a wider line through `\.hilo`), down to a big sign:
   a lock (your permission), the ember (working), a pause (someone else), dashes (offline).
 - The strip's icon has the ember while something runs, never offline or stopped at a permission.
