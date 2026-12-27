@@ -74,6 +74,7 @@ private nonisolated final class PuertaFalsa: PuertaCasa, @unchecked Sendable {
 
     private func casa(_ e: [Entidad], _ p: PuertaFalsa) async -> Casa {
         let c = Casa()
+        c.manda = true
         await c.seguirUnaVez(p)
         c.recibir(.foto(Self.foto(e)))
         await hasta { c.aparato(e[0].id)?.controles != nil } // the photo asks for them
@@ -165,7 +166,9 @@ private nonisolated final class PuertaFalsa: PuertaCasa, @unchecked Sendable {
         let p = PuertaFalsa(controles: Self.permite)
         p.tarda = .milliseconds(40)
         let c = await casa([Self.luz], p), a = c.aparato("light.a")!
-        for b in [20.0, 40, 60, 90] { c.mandar(a, .brillo(b)) }
+        c.mandar(a, .brillo(20))
+        await hasta { p.ordenes.count == 1 }
+        for b in [40.0, 60, 90] { c.mandar(a, .brillo(b)) }
         await hasta { p.ordenes.count == 2 }
         try? await Task.sleep(for: .milliseconds(80))
         #expect(p.ordenes.map(\.1) == [20, 90].map { "{\"action\":\"turn_on\",\"params\":{\"brightness_pct\":\($0)}}" })
@@ -181,6 +184,16 @@ private nonisolated final class PuertaFalsa: PuertaCasa, @unchecked Sendable {
         c.mandar(a, Orden(accion: "unlock"), confirmada: true)
         await hasta { !p.ordenes.isEmpty }
         #expect(p.ordenes.first?.1 == #"{"action":"unlock","confirm":true}"#)
+    }
+
+    @Test func sinPermisoSeVeYNoSeToca() async {
+        let p = PuertaFalsa(controles: Self.permite)
+        let c = await casa([Self.luz], p), a = c.aparato("light.a")!
+        c.manda = false
+        c.mandar(a, Orden(accion: "turn_off"))
+        #expect(a.pedido == nil && !c.puede(a, "turn_off") && a.e.encendida)
+        try? await Task.sleep(for: .milliseconds(20))
+        #expect(p.ordenes.isEmpty)
     }
 
     @Test func un409SeTrataComoPregunta() async {
@@ -286,5 +299,49 @@ private extension Casa {
             }
         }
         #expect(peor >= 4.5 && peorArriba >= 3, "peor bajo el cable \(peor), encima \(peorArriba)")
+    }
+}
+
+@Suite struct RepartoTests {
+    @Test func lasLucesLlenanSuPanelSinHuecos() {
+        for n in 1...30 {
+            for grande in [false, true] {
+                for estrecho in [false, true] {
+                    let h = Reparto.luces(n, grande: grande, estrecho: estrecho)
+                    let filas = h.map { $0.fila + $0.filas }.max() ?? 0
+                    var celdas = [Int](repeating: 0, count: filas * 60)
+                    for c in h { for f in c.fila..<c.fila + c.filas { for x in c.x..<c.x + c.ancho { celdas[f * 60 + x] += 1 } } }
+                    #expect(h.count == n && celdas.allSatisfy { $0 == 1 }, "\(n) luces, grande \(grande), estrecho \(estrecho)")
+                }
+            }
+        }
+    }
+
+    @Test func lasFilasSonPocasYParejas() {
+        #expect(Reparto.aparatos([1.2, 1.2, 1.2, 1.2, 1.2, 1.2], tope: 6.25) { $0 }.map(\.count) == [3, 3])
+        #expect(Reparto.aparatos([9.0, 1], tope: 6.25) { $0 }.map(\.count) == [1, 1])
+        #expect(Reparto.aparatos([Double](), tope: 6.25) { $0 }.isEmpty)
+        let b = Reparto.bordes([1.5, 1.3, 2.08], ancho: 501, escala: 2)
+        #expect(b.first == 0 && b.last == 501 && b.allSatisfy { ($0 * 2).rounded() == $0 * 2 })
+    }
+
+    /// The line of one card goes on in the next: on the pixels, at every joint and at both ends.
+    @Test func laLineaNoSeCortaEntreFichas() throws {
+        let c = Casa()
+        func e(_ id: String, _ clase: String? = nil) -> Entidad { Entidad(id: id, nombre: "A", clase: clase, area: "s", estado: "on") }
+        let l = [e("climate.a"), e("cover.a"), e("switch.a"), e("binary_sensor.a", "door"), e("vacuum.a")]
+        c.recibir(.foto(FotoCasa(areas: [Area(area_id: "s", name: "S", floor_id: nil)], entidades: l)))
+        let ids = l.map(\.id), ancho = 700.0
+        let r = ImageRenderer(content: FilaAparatos(ids: ids, ancho: ancho).environment(c).environment(\.colorScheme, .dark).environment(\.displayScale, 2).background(.black))
+        r.scale = 2
+        let mapa = NSBitmapImageRep(cgImage: try #require(r.cgImage))
+        let suelo = Int((208 * 0.88 + 10 - 12 * 0.88) * 2)
+        let bordes = Reparto.bordes(ids.compactMap { c.aparato($0) }.map { Reparto.peso($0.dibujo) }, ancho: ancho, escala: 2)
+        for b in bordes {
+            for x in max(2, Int(b * 2) - 8)..<min(mapa.pixelsWide - 2, Int(b * 2) + 8) {
+                let luz = (suelo - 3...suelo + 3).compactMap { mapa.colorAt(x: x, y: $0)?.usingColorSpace(.sRGB)?.brightnessComponent }.max() ?? 0
+                #expect(luz > 0.6, "cortada en x \(x)")
+            }
+        }
     }
 }

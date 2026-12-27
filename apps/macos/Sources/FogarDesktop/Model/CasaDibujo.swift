@@ -147,7 +147,9 @@ nonisolated enum Dibujo: Equatable, Sendable {
     /// Its place in a room: lights, what is handled, what is read.
     var orden: Int {
         switch self {
-        case .luz(.colgante), .luz(.plafon): 0
+        case .luz(.colgante), .luz(.plafon): -3
+        case .luz(.pie): -2
+        case .luz(.mesa), .luz(.tira): -1
         case .luz: 1
         case .clima: 2
         case .persiana: 3

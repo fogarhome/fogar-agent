@@ -153,7 +153,33 @@ final class Casa {
     /// Shown, but no longer true for sure: nothing is offered meanwhile.
     var vieja: Bool { hayFoto && (conexion == .caida || (ha != nil && ha != "ready" && ha != "syncing")) }
 
+    /// The account may handle the house (`house.control`).
+    var manda = false
+    /// A card just jumped to, marked for a moment.
+    private(set) var mirada: String?
+    @ObservationIgnored private var enganchada = false
+
     func aparato(_ id: String) -> Aparato? { aparatos[id] }
+
+    /// Offered now: the account, the house and the gateway's own list say so.
+    func puede(_ a: Aparato, _ accion: String) -> Bool { manda && !vieja && a.puede(accion) }
+
+    /// Nothing of one account reaches the next, even if it changes with Casa out of sight.
+    func enganchar(_ link: AgentLink) {
+        poner(\.manda, link.puede("house.control"))
+        guard !enganchada else { return }
+        enganchada = true
+        let antes = link.alCambiarCuenta
+        link.alCambiarCuenta = { [weak self] in antes(); self?.vaciar() }
+    }
+
+    func mirar(_ id: String) {
+        mirada = id
+        Task {
+            try? await Task.sleep(for: .seconds(1.2))
+            if mirada == id { mirada = nil }
+        }
+    }
 
     // MARK: The stream
 
@@ -343,8 +369,8 @@ final class Casa {
         a.arrastra = false
         a.pregunta = nil
         let decision = a.control(o.accion)?.decision
-        guard !vieja, a.real.responde, decision == .allow || (decision == .confirm && confirmada) else {
-            if decision == .confirm, !vieja, a.real.responde { a.pregunta = o }
+        guard manda, !vieja, a.real.responde, decision == .allow || (decision == .confirm && confirmada) else {
+            if decision == .confirm, manda, !vieja, a.real.responde { a.pregunta = o }
             if !a.enviando { a.asienta() }
             return fin(false)
         }
