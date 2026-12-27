@@ -298,7 +298,7 @@ pub struct WireGatewayPart {
 }
 
 /// `gateway_failed`: the gateway gave no (whole) answer; throw away any part received. A write
-/// ended by `offline` or `timeout` may have happened: do not repeat it.
+/// ended by `offline`, `timeout` or `too_large` may have happened: do not repeat it.
 #[cfg_attr(typeshare, typeshare)]
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1690,7 +1690,9 @@ pub enum WireResponse {
 
 /// Pops one complete frame body from `buf` if present (leaves partial frames in place, so a
 /// reader that keeps `buf` across cancelled reads is cancel-safe).
-/// The returned body and the consumed bytes of `buf` are wiped (a password may be inside).
+/// The returned body and the consumed bytes of `buf` are wiped (a password may be inside). For a
+/// frame that does not fit, `buf` grows here, once and wiping the old one: no reader may let it
+/// reallocate by itself.
 pub fn take_frame(buf: &mut Vec<u8>) -> Result<Option<Zeroizing<Vec<u8>>>, IpcError> {
     let Some(hdr) = buf.first_chunk::<4>() else {
         return Ok(None);
@@ -1703,6 +1705,11 @@ pub fn take_frame(buf: &mut Vec<u8>) -> Result<Option<Zeroizing<Vec<u8>>>, IpcEr
         });
     }
     if buf.len() < 4 + len {
+        if buf.capacity() < 4 + len {
+            let mut old = Zeroizing::new(Vec::with_capacity(4 + len));
+            old.extend_from_slice(buf);
+            std::mem::swap(buf, &mut old);
+        }
         return Ok(None);
     }
     let body = Zeroizing::new(buf[4..4 + len].to_vec());
@@ -5763,6 +5770,28 @@ mod tests {
             );
             assert_eq!(decode_response(json.as_bytes()).unwrap(), r);
         }
+    }
+
+    /// The reader's buffer grows once for a long frame, as soon as its length is known, so the
+    /// rest arrives without reallocating (an unwiped copy of a password).
+    #[test]
+    fn a_long_frame_makes_room_once() {
+        let whole = frame(&vec![b'x'; MAX_FRAME_BYTES]).unwrap();
+        let mut buf = Vec::with_capacity(8);
+        buf.extend_from_slice(&whole[..8]);
+        assert!(take_frame(&mut buf).unwrap().is_none());
+        assert_eq!(buf.as_slice(), &whole[..8]);
+        let at = buf.as_ptr();
+        assert!(buf.capacity() >= whole.len());
+        for piece in whole[8..].chunks(1000) {
+            assert!(take_frame(&mut buf).unwrap().is_none());
+            buf.extend_from_slice(piece);
+        }
+        assert_eq!(buf.as_ptr(), at);
+        assert_eq!(
+            take_frame(&mut buf).unwrap().unwrap().len(),
+            MAX_FRAME_BYTES
+        );
     }
 
     #[test]

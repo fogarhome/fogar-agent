@@ -125,6 +125,9 @@ impl AccountRecord {
     pub(crate) fn set_gateway_version(&mut self, version: String) {
         self.gateway_version = version;
     }
+    pub(crate) fn signed_in(&self) -> SignedIn {
+        Some((self.address.clone(), self.token.clone()))
+    }
     /// This device's id at the gateway (empty for the development key).
     pub(crate) fn client_id(&self) -> &str {
         &self.client_id
@@ -199,6 +202,10 @@ fn token_is_usable(t: &SecretString) -> bool {
     t.expose_secret().len() <= MAX_TOKEN_LEN && token_is_sendable(t)
 }
 
+/// Whom the relay asks for: the account's address and token, as the link last read them. `None`:
+/// signed out, or not known. It is in memory so that nothing but the link reads the store.
+pub(crate) type SignedIn = Option<(GatewayAddr, SecretString)>;
+
 /// The stored account; a corrupt or unknown one counts as none.
 pub(crate) fn load(secrets: &dyn SecretStore) -> Result<Option<AccountRecord>, SecretError> {
     Ok(secrets
@@ -255,8 +262,9 @@ pub(crate) struct Account<C, H, T> {
     pub(crate) random: Arc<dyn Random>,
     pub(crate) cfg: Arc<Config>,
     pub(crate) stats: Arc<Stats>,
-    /// Bumped after every account write/delete; the link restarts on it.
-    pub(crate) changed: watch::Sender<()>,
+    /// The account the relay uses. Its version is bumped after every write/delete: the link
+    /// restarts on it and the relay drops what is in flight.
+    pub(crate) changed: watch::Sender<SignedIn>,
     /// Bumped by an IPC `Reconnect`; the parked link makes one new attempt on it.
     pub(crate) reconnect: watch::Sender<()>,
     /// How many IPC connections watch the alerts now.
@@ -289,10 +297,12 @@ impl<C, H, T> Clone for Account<C, H, T> {
 impl<C: Clock, H: GatewayHttp, T: TailnetPeers> Account<C, H, T> {
     /// Option B, without sending anything to `addr`: `https` (a `.ts.net` name too); or a tailnet IP
     /// literal that Tailscale lists as a peer (CGNAT operators use 100.64/10 too). This machine
-    /// (loopback literal or `localhost`) only with `Config::login_over_loopback` (development):
+    /// (loopback literal or `localhost`) only with `loopback`: a sign-in passes
+    /// `Config::login_over_loopback` (development), because
     /// another local user can listen on 127.0.0.1:8004 and receive the password and the token.
+    /// The relay asks again before a call with a secret, for the gateway it is signed in to.
     /// Anything else (LAN, `.local`, bare names, public IPs) would carry the password in clear.
-    async fn secure_enough(&self, addr: &GatewayAddr) -> bool {
+    pub(crate) async fn secure_enough(&self, addr: &GatewayAddr, loopback: bool) -> bool {
         if addr.scheme() == Scheme::Tls {
             return true;
         }
@@ -300,13 +310,13 @@ impl<C: Clock, H: GatewayHttp, T: TailnetPeers> Account<C, H, T> {
         // it. Names go over `https` (above); clear text only to a listed tailnet IP (below).
         let host = addr.host();
         if host == "localhost" {
-            return self.cfg.login_over_loopback;
+            return loopback;
         }
         let Ok(ip) = host.parse::<IpAddr>().map(unmap_ipv4) else {
             return false;
         };
         if ip.is_loopback() {
-            return self.cfg.login_over_loopback;
+            return loopback;
         }
         if !is_tailnet_ip(ip) || !self.tailnet.capabilities().is_available() {
             return false;
@@ -324,7 +334,10 @@ impl<C: Clock, H: GatewayHttp, T: TailnetPeers> Account<C, H, T> {
         password: Option<&Password>,
     ) -> Result<GatewayInfo, LoginFailure> {
         let addr = GatewayAddr::parse(address).map_err(|_| LoginFailure::BadAddress)?;
-        if !self.secure_enough(&addr).await {
+        if !self
+            .secure_enough(&addr, self.cfg.login_over_loopback)
+            .await
+        {
             return Err(LoginFailure::NeedsSecureAddress);
         }
         let username = username.trim();
@@ -423,7 +436,7 @@ impl<C: Clock, H: GatewayHttp, T: TailnetPeers> Account<C, H, T> {
             return Err(e);
         }
         self.delete_legacy();
-        self.changed.send_replace(());
+        self.changed.send_replace(record.signed_in());
         Ok(record.info())
     }
 
@@ -462,7 +475,7 @@ impl<C: Clock, H: GatewayHttp, T: TailnetPeers> Account<C, H, T> {
                 // Never leave a half-stored record behind; if even that fails, let the link
                 // look at whatever the store holds now instead of a stale idea of it.
                 if self.secrets.delete(SecretKey::GatewayAccount).is_err() {
-                    self.changed.send_replace(());
+                    self.changed.send_replace(None);
                 }
                 Err(LoginFailure::StorageFailed)
             }
@@ -510,7 +523,7 @@ impl<C: Clock, H: GatewayHttp, T: TailnetPeers> Account<C, H, T> {
         }
         self.delete_legacy();
         let deleted = self.secrets.delete(SecretKey::GatewayAccount);
-        self.changed.send_replace(());
+        self.changed.send_replace(None);
         deleted.map(|()| reached)
     }
 }

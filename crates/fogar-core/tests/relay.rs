@@ -5,13 +5,15 @@
 
 mod common;
 use common::*;
+use fogar_core::AccountRecord;
 use fogar_core::queues::RELAY_IN_FLIGHT;
 use fogar_ports::{
+    gateway::GatewayAddr,
     gateway_http::{GatewayOp as Op, MAX_LIST_BODY_BYTES},
     ipc::{GATEWAY_PART_MAX_BYTES, GatewayFailure as F, GatewayText, IpcRequest, IpcResponse},
     secrets::{SecretKey, SecretStore},
 };
-use fogar_testkit::{FakeIpcClient, MockConfig, StreamStep};
+use fogar_testkit::{FakeIpcClient, FakeTailnet, MockConfig, StreamStep};
 use std::time::Duration;
 use tokio::time::Instant;
 
@@ -343,6 +345,17 @@ async fn the_app_leaving_cuts_the_stream() {
             StreamStep::HoldOpen,
         ],
     );
+    // The three connections the app always keeps do not use up the relay's places.
+    let mut fixed = Vec::new();
+    for what in [
+        IpcRequest::Subscribe,
+        IpcRequest::SubscribeConversation,
+        IpcRequest::Status,
+    ] {
+        let mut c = app(&rig).await;
+        assert!(c.request(what).await.is_some());
+        fixed.push(c);
+    }
     let mut streams = Vec::new();
     for _ in 0..RELAY_IN_FLIGHT {
         let mut c = app(&rig).await;
@@ -397,4 +410,191 @@ async fn the_status_says_what_the_person_may_do() {
     })
     .await;
     assert_eq!(account.permissions, ["house.view", "chat"]);
+}
+
+/// The house stream's script, after a first `: ping`.
+fn house(rig: &Rig, then: Vec<StreamStep>) {
+    let mut script = vec![StreamStep::Bytes(b": ping\n\n".to_vec())];
+    script.extend(then);
+    rig.routes.set_stream("GET", "/home/ha/stream", 200, script);
+}
+
+async fn open_house(rig: &Rig) -> FakeIpcClient {
+    let mut c = app(rig).await;
+    send(&mut c, call(Op::HouseStream, None, None)).await;
+    assert!(matches!(
+        c.next().await,
+        Some(IpcResponse::GatewayPart { last: false, .. })
+    ));
+    c
+}
+
+/// A keychain read blocks the agent's only thread for as long as it takes: the relay never makes
+/// one, so a slow keychain cannot stop the rest of the IPC because of it.
+#[tokio::test(start_paused = true)]
+async fn a_call_never_reads_the_keychain() {
+    let rig = rig().await;
+    house(&rig, vec![StreamStep::HoldOpen]);
+    let reads = || rig.secrets.reads.load(std::sync::atomic::Ordering::SeqCst);
+    let before = reads();
+    assert!(before > 0, "the link did read it");
+    assert_eq!(ask(&rig, call(Op::Me, None, None)).await.unwrap().0, 200);
+    drop(open_house(&rig).await);
+    drop(open_house(&rig).await);
+    assert!(matches!(
+        app(&rig).await.request(IpcRequest::Status).await,
+        Some(IpcResponse::Status(_))
+    ));
+    assert_eq!(reads(), before);
+}
+
+/// The gateway revokes the session: what was in flight ends then, as when signing out.
+#[tokio::test(start_paused = true)]
+async fn a_revocation_cuts_the_calls_in_flight() {
+    let mut rig = rig().await;
+    let ever = Duration::from_secs(600);
+    let install = "/system/orchestrator/plugin/install";
+    rig.routes.set_delayed("POST", install, 200, "{}", ever);
+    let ping = || StreamStep::Bytes(b": ping\n\n".to_vec());
+    let pings = (0..60).flat_map(|_| [StreamStep::Wait(Duration::from_secs(1)), ping()]);
+    house(&rig, pings.collect());
+    let mut one = app(&rig).await;
+    send(&mut one, call(Op::PluginInstall, None, Some("{}"))).await;
+    let mut stream = open_house(&rig).await;
+    rig.hub.revoke();
+    let ((a, a_at), (b, b_at), signed_out) = tokio::join!(
+        async { (answer(&mut one).await, Instant::now()) },
+        async { (answer(&mut stream).await, Instant::now()) },
+        async {
+            wait_state(&mut rig.health, |v| {
+                v.state == fogar_core::LinkState::NotPaired
+            })
+            .await;
+            Instant::now()
+        }
+    );
+    assert_eq!((a, b), (Err(F::Offline), Err(F::Offline)));
+    assert_eq!((a_at, b_at), (signed_out, signed_out));
+}
+
+/// The app is watched all the time a call runs, so what it sends meanwhile is bounded: one
+/// request waits, a second one (or any during the stream, which may never end) closes.
+#[tokio::test(start_paused = true)]
+async fn too_many_requests_meanwhile_close_the_connection() {
+    let rig = rig().await;
+    house(&rig, vec![StreamStep::HoldOpen]);
+    let before = rig.routes.disconnects();
+    let mut stream = open_house(&rig).await;
+    assert_eq!(stream.request(IpcRequest::Status).await, None);
+    eventually(Duration::from_secs(1), || rig.routes.disconnects() > before).await;
+
+    let slow = Duration::from_secs(5);
+    rig.routes
+        .set_delayed("GET", "/home/roles", 200, "[]", slow);
+    let mut c = app(&rig).await;
+    let t0 = Instant::now();
+    send(&mut c, call(Op::Roles, None, None)).await;
+    send(&mut c, IpcRequest::Status).await;
+    assert_eq!(c.request(IpcRequest::Status).await, None);
+    assert!(t0.elapsed() < slow);
+}
+
+/// A stream the gateway refuses says why its answer could not be read, as any other call.
+#[tokio::test(start_paused = true)]
+async fn a_refused_house_stream_tells_too_slow_from_too_large() {
+    let rig = rig().await;
+    for (step, want) in [
+        (StreamStep::HoldOpen, F::Timeout),
+        (StreamStep::Bytes(vec![b' '; 16 * 1024 + 1]), F::TooLarge),
+        (StreamStep::Break, F::Offline),
+    ] {
+        rig.routes
+            .set_stream("GET", "/home/ha/stream", 503, vec![step.clone()]);
+        let got = ask(&rig, call(Op::HouseStream, None, None)).await;
+        assert_eq!(got, Err(want), "{step:?}");
+    }
+}
+
+/// A stream that is not text, ends inside a character or breaks never ends as if it were whole.
+#[tokio::test(start_paused = true)]
+async fn a_broken_house_stream_is_never_a_whole_one() {
+    let rig = rig().await;
+    for step in [
+        StreamStep::Bytes(b"data: \xff\n\n".to_vec()),
+        StreamStep::Bytes("data: 🔥".as_bytes()[..8].to_vec()),
+        StreamStep::Break,
+    ] {
+        house(&rig, vec![step.clone()]);
+        let mut c = open_house(&rig).await;
+        assert_eq!(answer(&mut c).await, Err(F::Offline), "{step:?}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn stopping_the_agent_cuts_the_calls_in_flight() {
+    let rig = rig().await;
+    house(&rig, vec![StreamStep::HoldOpen]);
+    let slow = Duration::from_secs(9);
+    rig.routes
+        .set_delayed("GET", "/home/users", 200, "{}", slow);
+    let mut one = app(&rig).await;
+    send(&mut one, call(Op::Users, None, None)).await;
+    let mut stream = open_house(&rig).await;
+    let t0 = Instant::now();
+    assert!(rig.agent.shutdown(Duration::from_secs(4)).await.clean);
+    assert!(t0.elapsed() < Duration::from_secs(1), "{:?}", t0.elapsed());
+    assert_eq!((one.next().await, stream.next().await), (None, None));
+}
+
+/// A password, a key or a code goes in clear only to an address that Tailscale lists now (the
+/// check of the sign-in); the rest of the calls do not ask.
+#[tokio::test(start_paused = true)]
+async fn a_secret_needs_tailscale_to_list_the_gateway() {
+    let secrets = [
+        call(Op::MyDeviceDelete, Some("c-1"), None),
+        call(Op::UserCreate, None, Some("{}")),
+        call(Op::UserPassword, Some("u-1"), Some("{}")),
+        call(Op::DeviceCreate, None, Some("{}")),
+        call(Op::DeviceRotateKey, Some("d-1"), None),
+        call(Op::PairingOpen, None, Some("{}")),
+        call(Op::VoiceUpdate, Some("ab12"), Some("{}")),
+        call(Op::VoiceVerify, None, Some("{}")),
+    ];
+    for (tailnet, ok, wait) in [
+        (FakeTailnet::with_peers(&["100.64.0.20"]), true, 0),
+        (FakeTailnet::with_peers(&["100.64.0.21"]), false, 0),
+        (FakeTailnet::not_running(), false, 0),
+        (FakeTailnet::unsupported(), false, 0),
+        (FakeTailnet::hanging(), false, 2),
+    ] {
+        let mut b = RigBuilder::fake(MockConfig::default());
+        b.with_ipc = true;
+        b.http_addrs = vec!["100.64.0.20:8004"];
+        let there = AccountRecord::new(
+            GatewayAddr::parse("100.64.0.20:8004").unwrap(),
+            "client-1".into(),
+            MockConfig::default().client_key.into(),
+        );
+        b.secrets
+            .put(SecretKey::GatewayAccount, there.encode())
+            .unwrap();
+        let asked = tailnet.calls.clone();
+        b.tailnet = tailnet;
+        let mut rig = b.start();
+        wait_ready(&mut rig.health).await;
+        assert_eq!(ask(&rig, call(Op::Me, None, None)).await.unwrap().0, 200);
+        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 0);
+        for req in &secrets {
+            let before = rig.routes.seen().len();
+            let t0 = Instant::now();
+            let got = ask(&rig, req.clone()).await;
+            assert_eq!(t0.elapsed().as_secs(), wait, "{req:?}");
+            if ok {
+                assert!(got.is_ok(), "{req:?} {got:?}");
+            } else {
+                assert_eq!(got, Err(F::Offline), "{req:?}");
+                assert_eq!(rig.routes.seen().len(), before, "{req:?} left");
+            }
+        }
+    }
 }
