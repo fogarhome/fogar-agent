@@ -131,7 +131,7 @@ struct ListaConversaciones: View {
                     .lineLimit(nil) // a sidebar list cuts its rows at one line
                     .fixedSize(horizontal: false, vertical: true)
                 if caida {
-                    Button("Ver conexión") { nav.seccion = .estado }.buttonStyle(EnlaceBoton()).font(Tipo.meta)
+                    Button("Ver conexión") { nav.abrirAjustes(.conexion) }.buttonStyle(EnlaceBoton()).font(Tipo.meta)
                 }
             }
         }
