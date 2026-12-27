@@ -56,6 +56,23 @@ Rules:
 - **The top band** (52 pt) holds the open chat's name and what waits in the whole window. There is
   no toolbar: its height would come and go with the pills.
 
+## The chat and Fogar's line (Sito, 2026-12-27, from the approved prototype)
+
+- **The line is the box's edge** (`LineaViva/LineaChat.swift`). It runs along the floor, climbs
+  around the box and goes on. Its shape says the state, never only its colour [WCAG 1.4.1]:
+  - a door for each permission this chat waits for (five at most), beside its card, one card at a time;
+  - a cut and dashes with no connection;
+  - in a new chat, the F's loop, and then all around the box.
+- **Flame only while Fogar works.** Then a light travels along it and embers show under the box.
+  Waiting for a permission, it is bone: it is the person's turn. Core Animation moves it, so it
+  costs next to nothing, and nothing at all when still, out of sight or under Reduce Motion.
+- **The queue and the permission** rise from the box in one panel (`Views/PanelCaja.swift`).
+- **The list** (`Model/SeccionesChats.swift`): «Te espera», «En marcha», then the groups. A chat is
+  in one place only; an empty section is not there; offline there are only groups.
+- **An open chat stands at its last message** (`Views/SitioHilo.swift`). Only the person's own
+  scrolling takes it off the end; then neither older pages nor new messages move it. A page of older
+  messages is asked for once a climb, not one after another.
+
 ## State marks (`Theme/Components.swift`, the dashboard's status-marks)
 
 - **What is fine draws nothing** [Plataforma, HIG Feedback; Sito's rule of 2026-12-09].
@@ -71,7 +88,7 @@ Rules:
 - **Never empty while it loads** (Sito, 2026-12-23). The greeting of a new conversation is only for
   one that has nothing.
 - One seen a moment ago shows at once and is brought up to date behind.
-- The spinner and its words wait 200 ms, so a quick load does not blink.
+- The line on its way and its words wait 200 ms, so a quick load does not blink.
 - A history that lands does not animate: only what arrives while the person looks on moves.
 
 ## Links
@@ -106,7 +123,7 @@ Three kinds, one look each:
 
 | State | Text action | Disc |
 |---|---|---|
-| Rest | `velo` pill (8 % dark / 6 % light), `huesoSuave` text. Escuchar has no pill: its icon already signals it | `accion` or `velo`; the mic has no fill at rest |
+| Rest | `velo` pill (8 % dark / 6 % light), `huesoSuave` text | `accion` or `velo`; the mic has no fill at rest |
 | Hover | `veloAlto` (12 / 10 %), text to `hueso` | `accionAlta` or `veloAlto` |
 | Pressed | `veloPulsado` (18 / 15 %) **at once** | scale 0.97 **at once** |
 | Disabled | its shape at 42 %, no reaction | at 42 % |
@@ -133,14 +150,15 @@ Three kinds, one look each:
   accent gets theirs [Plataforma, HIG Color].
 - **Focus.**
   - Use the system's focus where it works [Plataforma].
-  - The text box: `bordeControl` 1 pt at rest; on focus a 2 pt `huesoSuave` ring, not animated
-    [WCAG 2.4.7 / 2.4.13]. While recording, the `llama` edge wins.
+  - The text box: its line goes from 1.6 to 2.4 pt, not animated, besides the cursor [WCAG 2.4.7].
 - **Disabled.** Dimmed to 42 % with its shape kept (`Medida.apagado`). It says why [Plataforma].
-- **Target size.** At least 24 pt [Norma, WCAG 2.5.8]: text actions and step rows have a 24 pt
-  minimum height; discs are 34 pt.
+- **Target size.** At least 24 pt [Norma, WCAG 2.5.8]: text actions have a 24 pt
+  minimum height, step rows 28; discs are 34 pt.
 - **Icons.** One meaning per glyph: `stop.fill` cancels Fogar's answer, `checkmark` ends a take and
   keeps the text, and «Parar» under a reply stops the voice next to its own word.
-- **Steps.** The chevron sits on the right in a slot every row keeps, so durations line up. A row
+- **Steps.** They hang from Fogar's line: a loop for one done, a pink cut for one that failed,
+  dashes for one left halfway, the ember for the one running. More than five done in a row fold
+  into one; a failure never does. The chevron sits on the right in a slot every row keeps, so durations line up. A row
   that unfolds gets the `velo` hover and a tooltip.
 - **Cursor.** The hand only on `EnlaceBoton`. Links inside Fogar's text get what SwiftUI's `Text`
   gives them; a per-link hand needs the C1 renderer.
@@ -230,7 +248,7 @@ Three kinds, one look each:
 These values are bets [Oficio]:
 
 - **Rhythm.** A reply sits 14 pt under its question. The next question opens 36 pt below.
-- **Width.** The thread and the box fill the window, with 32 pt margins: no fixed column, so a
+- **Width.** The thread and the box fill the window, with 28 pt margins: no fixed column, so a
   wider window shows more (Sito, 2026-12-22).
 - **Measure.** Fogar's prose grows with the window up to 880 pt, about 105 characters a line; the
   person's bubble up to 680 pt. WCAG 1.4.8 AAA asks for no more than 80; we trade some of that for

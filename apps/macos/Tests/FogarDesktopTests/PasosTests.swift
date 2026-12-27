@@ -36,9 +36,20 @@ private func paso(_ n: UInt32, at: UInt32, _ state: WireStepState = .done) -> Wi
             == [.texto("abc\n"), .pasos([paso(1, at: 1), paso(2, at: 2)]), .texto("d")])
     }
 
+    @Test func masDeCincoHechosSeguidosSePlieganYUnFalloNunca() {
+        let hechos = (1...6).map { paso($0, at: 0) }
+        #expect(Pasos.filas(hechos) == [hechos])
+        #expect(Pasos.filas(Array(hechos.prefix(5))).count == 5)
+        let conFallo = hechos + [paso(7, at: 0, .failed), paso(8, at: 0), paso(9, at: 0, .running)]
+        #expect(Pasos.filas(conFallo).map(\.count) == [6, 1, 1, 1])
+        #expect(Pasos.filas([]).isEmpty)
+    }
+
     @Test func estadoNombreYDuracion() {
-        #expect(Pasos.estado(paso(1, at: 0, .running), turnoAcabado: true) == "sin terminar")
-        #expect(Pasos.estado(paso(1, at: 0, .running), turnoAcabado: false) == "en curso")
+        #expect(Pasos.estado(paso(1, at: 0, .running), fin: .done) == "sin terminar")
+        #expect(Pasos.estado(paso(1, at: 0, .running), fin: .cancelled) == "cancelado")
+        #expect(Pasos.estado(paso(1, at: 0, .running), fin: .interrupted) == "cortado")
+        #expect(Pasos.estado(paso(1, at: 0, .running), fin: nil) == "en marcha")
         let raro = WireStep(step: 1, name: "rm -rf\u{202E}", state: .done, ms: nil, detail: nil, at: 0, io: false)
         #expect(Pasos.nombre(raro) == "Herramienta")
         #expect(Pasos.duracion(120) == "120 ms")
