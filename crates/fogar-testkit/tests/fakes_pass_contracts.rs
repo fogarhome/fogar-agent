@@ -224,6 +224,9 @@ mod mock_http_server_matches_the_fake {
         if let Some(t) = token {
             req += &format!("Authorization: Bearer {}\r\n", t.expose_secret());
         }
+        if let Some(etag) = call.if_match() {
+            req += &format!("If-Match: \"{}\"\r\n", etag.as_str());
+        }
         if let Some(b) = body {
             req += &format!(
                 "Content-Type: application/json\r\nContent-Length: {}\r\n",

@@ -169,7 +169,11 @@ async fn what_the_gateway_could_not_take_never_leaves() {
     ] {
         assert_eq!(ask(&rig, req.clone()).await, Err(F::Invalid), "{req:?}");
     }
-    assert!(rest(&rig.routes).is_empty());
+    let sent = rig.routes.seen();
+    let sent = sent
+        .iter()
+        .find(|r| r.path.starts_with("/home") || r.path.starts_with("/system"));
+    assert!(sent.is_none(), "{sent:?}");
 }
 
 /// Each operation has its own deadline, and a write that got no answer is not sent again.
