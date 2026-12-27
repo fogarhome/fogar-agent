@@ -516,9 +516,8 @@ impl MacIpcConn {
     fn new(stream: UnixStream, verified: Option<Attribution>) -> Self {
         Self {
             stream,
-            // 8 KiB: a typical login frame (even a 1024-byte escaped password) fits without
-            // reallocating. A frame with a very long address, or one queued behind a big frame,
-            // can still grow the buffer and free one unwiped partial copy.
+            // 8 KiB: a typical login frame (even a 1024-byte escaped password) fits. For a longer
+            // one `take_frame` grows it, wiping the old buffer.
             buf: Zeroizing::new(Vec::with_capacity(8 * 1024)),
             verified,
         }

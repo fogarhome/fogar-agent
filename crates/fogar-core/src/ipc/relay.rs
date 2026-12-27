@@ -6,11 +6,14 @@
 //! happened. A `401` goes to the app like any other answer; as with the engine's calls, it is the
 //! link that signs out, when its own `/events` is refused.
 //!
-//! What one person asked is never delivered to another: the account generation is watched from
-//! before the stored account is read, and looked at again before every part.
+//! What one person asked is never delivered to another: the address and token come with the
+//! account generation they belong to, which is looked at again before every part.
+//!
+//! A call that carries a secret in clear goes only to an address that Tailscale lists now, as a
+//! sign-in does (`Account::secure_enough`): with Tailscale off, 100.64/10 may be anybody's.
 
 use super::*;
-use crate::{account, link::read_capped, queues::GATEWAY_PART_JSON_BYTES};
+use crate::{account::SignedIn, link::read_capped, queues::GATEWAY_PART_JSON_BYTES};
 use fogar_ports::{
     gateway_http::{GatewayOp, HttpCall, HttpError, MAX_BODY_BYTES, ResponseBody},
     ipc::{GATEWAY_BODY_MAX_BYTES, GATEWAY_PART_MAX_BYTES, GatewayFailure, GatewayText},
@@ -22,7 +25,7 @@ use std::io;
 enum Cut {
     /// Signed out, or in as somebody else.
     Account,
-    /// The app closed the connection, or the agent stops: nobody to answer.
+    /// The app closed the connection or sent too much on it, or the agent stops: nobody to answer.
     Gone,
 }
 
@@ -44,18 +47,28 @@ impl<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers> Conn<K, C, H, T> {
             Stats::inc(&self.health.stats.rest_busy);
             return failed(GatewayFailure::Busy);
         };
-        // Before reading the account: a change from here on is seen.
+        // The link's copy, never the store: a keychain read would block the agent's only thread.
         let mut changed = self.account.changed.subscribe();
-        let Ok(Some(record)) = account::load(&*self.account.secrets) else {
+        let Some((addr, token)) = changed.borrow_and_update().clone() else {
             return failed(GatewayFailure::Offline);
         };
+        let mut queue = (!call.is_stream()).then_some(pipelined);
+        if call.carries_secret() {
+            let account = self.account.clone();
+            let secure = account.secure_enough(&addr, true);
+            match self.unless_cut(&mut changed, &mut queue, secure).await {
+                Ok(true) => {}
+                Ok(false) => return failed(GatewayFailure::Offline),
+                Err(cut) => return cut.answer(),
+            }
+        }
         let body = body.map(|b| Zeroizing::new(b.as_str().as_bytes().to_vec()));
         let (http, clock) = (self.account.http.clone(), self.clock.clone());
         let within = call.deadline().unwrap_or(self.account.cfg.http_timeout);
         if !call.is_stream() {
-            let ask = http.request(record.address(), &call, Some(record.token()), body);
+            let ask = http.request(&addr, &call, Some(&token), body);
             let ask = deadline(&*clock, within, ask);
-            return match self.unless_cut(&mut changed, pipelined, ask).await {
+            return match self.unless_cut(&mut changed, &mut queue, ask).await {
                 Ok(Some(Ok(r))) => self.whole(&changed, r.status, &r.body).await,
                 Ok(Some(Err(e))) => failed(failure(&e)),
                 Ok(None) => failed(GatewayFailure::Timeout),
@@ -63,9 +76,9 @@ impl<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers> Conn<K, C, H, T> {
             };
         }
 
-        let open = http.open_stream(record.address(), &call, record.token(), None, body);
+        let open = http.open_stream(&addr, &call, &token, None, body);
         let open = deadline(&*clock, within, open);
-        let mut stream = match self.unless_cut(&mut changed, pipelined, open).await {
+        let mut stream = match self.unless_cut(&mut changed, &mut queue, open).await {
             Ok(Some(Ok(s))) => s,
             Ok(Some(Err(e))) => return failed(failure(&e)),
             Ok(None) => return failed(GatewayFailure::Timeout),
@@ -73,9 +86,10 @@ impl<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers> Conn<K, C, H, T> {
         };
         if !(200..300).contains(&stream.status) {
             let read = read_capped(&*clock, &mut stream.body, MAX_BODY_BYTES, within);
-            return match self.unless_cut(&mut changed, pipelined, read).await {
-                Ok(Some(b)) => self.whole(&changed, stream.status, &b).await,
-                Ok(None) => failed(GatewayFailure::Offline),
+            return match self.unless_cut(&mut changed, &mut queue, read).await {
+                Ok(Some(Ok(b))) => self.whole(&changed, stream.status, &b).await,
+                Ok(Some(Err(e))) => failed(failure(&e)),
+                Ok(None) => failed(GatewayFailure::Timeout),
                 Err(cut) => cut.answer(),
             };
         }
@@ -84,7 +98,7 @@ impl<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers> Conn<K, C, H, T> {
         let mut held: Vec<u8> = Vec::new();
         loop {
             let chunk = deadline(&*clock, silence, stream.body.chunk());
-            match self.unless_cut(&mut changed, pipelined, chunk).await {
+            match self.unless_cut(&mut changed, &mut queue, chunk).await {
                 Ok(Some(Ok(Some(bytes)))) => held.extend_from_slice(&bytes),
                 Ok(Some(Ok(None))) if held.is_empty() => {
                     return Some(part(stream.status, "", true));
@@ -117,7 +131,7 @@ impl<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers> Conn<K, C, H, T> {
     /// A body that is already here, in as many parts as it needs (at least one).
     async fn whole(
         &mut self,
-        changed: &watch::Receiver<()>,
+        changed: &watch::Receiver<SignedIn>,
         status: u16,
         body: &[u8],
     ) -> Option<IpcResponse> {
@@ -141,11 +155,13 @@ impl<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers> Conn<K, C, H, T> {
     }
 
     /// Waits for `f` (which has its own deadline) unless the agent stops, the account changes or
-    /// the app leaves: then `f` is dropped, which closes its socket.
+    /// the app leaves: then `f` is dropped, which closes its socket. The app is watched all the
+    /// time, so what it sends meanwhile has to go somewhere: one request to `queue` (`None`: the
+    /// stream, which may not end); more than that closes the connection.
     async fn unless_cut<F: Future>(
         &mut self,
-        changed: &mut watch::Receiver<()>,
-        pipelined: &mut Option<IpcRequest>,
+        changed: &mut watch::Receiver<SignedIn>,
+        queue: &mut Option<&mut Option<IpcRequest>>,
         f: F,
     ) -> Result<F::Output, Cut> {
         tokio::pin!(f);
@@ -154,9 +170,9 @@ impl<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers> Conn<K, C, H, T> {
                 biased;
                 () = self.cancel.cancelled() => return Err(Cut::Gone),
                 _ = changed.changed() => return Err(Cut::Account),
-                r = self.conn.recv(), if pipelined.is_none() => match r {
-                    Ok(Some(req)) => *pipelined = Some(req),
-                    Ok(None) | Err(_) => return Err(Cut::Gone),
+                r = self.conn.recv() => match (r, queue.as_deref_mut()) {
+                    (Ok(Some(req)), Some(free @ None)) => *free = Some(req),
+                    _ => return Err(Cut::Gone),
                 },
                 v = &mut f => return Ok(v),
             }
@@ -185,7 +201,7 @@ fn part(status: u16, text: &str, last: bool) -> IpcResponse {
     }
 }
 
-fn account_changed(changed: &watch::Receiver<()>) -> bool {
+fn account_changed(changed: &watch::Receiver<SignedIn>) -> bool {
     changed.has_changed().unwrap_or(true)
 }
 

@@ -122,16 +122,17 @@ impl std::fmt::Debug for GatewayText {
     }
 }
 
-/// Why a `GatewayCall` got no answer from the gateway (v24). A write that ends in `Offline` or
-/// `Timeout` may have happened: nobody repeats it.
+/// Why a `GatewayCall` got no answer from the gateway (v24). A write that ends in `Offline`,
+/// `Timeout` or `TooLarge` may have happened: nobody repeats it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum GatewayFailure {
-    /// No account, no gateway, or the connection (or the account) went away midway.
+    /// No account, no gateway, or the connection (or the account) went away midway. Also a call
+    /// with a secret to a tailnet address in clear that Tailscale does not list now: not sent.
     Offline,
     /// Over its deadline (a stream: too long without a byte).
     Timeout,
-    /// The answer is over the operation's cap.
+    /// The gateway answered, over the operation's cap: what it said, also of a write, is lost.
     TooLarge,
     /// Not sent: the id is missing, wrong or not wanted, or the body is not JSON, is over
     /// `GATEWAY_BODY_MAX_BYTES` or goes with a read.
@@ -396,7 +397,8 @@ pub enum IpcRequest {
     /// One operation of the gateway for the app's own screens (v24), as the signed-in person.
     /// Same authorization as `Login` (it reads and changes the home). Answered with one or more
     /// `GatewayPart` in order, or `GatewayFailed`; `HouseStream` keeps answering until the
-    /// gateway ends it. Closing the connection cuts the call at once.
+    /// gateway ends it. Closing the connection cuts the call at once. One more request may wait
+    /// its turn on the connection; a second one, or any during `HouseStream`, closes it.
     GatewayCall {
         op: GatewayOp,
         /// Only for the operations that take one; for `VoiceUpdate`, the `etag` of the last

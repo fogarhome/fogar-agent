@@ -340,7 +340,7 @@ pub enum HttpCall {
     /// `GET /system/config/voice`.
     GetVoice,
     /// `PUT /system/config/voice`. `etag` is the one its last `GET` carried and goes out as
-    /// `If-Match` (`428` without it, `412` when somebody else saved in between).
+    /// `If-Match` (`428` without it, `409` `config_changed` when somebody else saved in between).
     UpdateVoice { etag: PathId },
     /// `POST /system/config/voice/verify`.
     VerifyVoice,
@@ -630,6 +630,23 @@ impl HttpCall {
             _ => return None,
         };
         Some(Duration::from_secs(secs))
+    }
+
+    /// A password, a service's key, a device's key or a pairing code goes up or comes down.
+    pub fn carries_secret(&self) -> bool {
+        use HttpCall::*;
+        matches!(
+            self,
+            Login
+                | DeleteMyDevice { .. }
+                | CreateUser
+                | SetUserPassword { .. }
+                | CreateDevice
+                | RotateDeviceKey { .. }
+                | OpenPairing
+                | UpdateVoice { .. }
+                | VerifyVoice
+        )
     }
 
     /// The value of `If-Match`, for the one write the gateway takes only with it.

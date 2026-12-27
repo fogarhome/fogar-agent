@@ -210,7 +210,7 @@ impl<C: Clock> Agent<C> {
             gateway: None,
         });
         // Account generation (`queues`: watch, coalescing): IPC login/logout -> link.
-        let (account_tx, account_rx) = watch::channel(());
+        let (account_tx, account_rx) = watch::channel(None);
         // IPC reconnect -> parked link (`queues`: watch, coalescing).
         let (reconnect_tx, reconnect_rx) = watch::channel(());
         // This Mac is the notification device -> `/events?audio=1` (`queues`: watch, coalescing).
@@ -306,7 +306,7 @@ impl<C: Clock> Agent<C> {
             view: view_tx.clone(),
             budget: queues::ByteBudget::new(queues::INBOUND_BYTES),
             account: account_rx,
-            _account_keep: account_tx.clone(),
+            signed_in: account_tx.clone(),
             reconnect: reconnect_rx,
             _reconnect_keep: reconnect_tx.clone(),
             audio: audio_rx,

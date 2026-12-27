@@ -1137,13 +1137,15 @@ pub mod ipc_server {
     //! `$make` evaluates (inside the runtime) to `(server, connect)` where `connect().await`
     //! yields a client speaking the adapter's wire format through [`IpcTestClient`].
     use fogar_ports::audio::MicPermission;
+    use fogar_ports::gateway_http::GatewayOp;
     use fogar_ports::ipc::{
         ActionRefusal, AlertKind, AlertView, AutomationView, CaptureGesture, CaptureMode,
-        CaptureThen, ConversationList, ConversationSummary, ConversationView, GatewayInfo,
-        GithubState, GroupFailure, GroupNames, IpcConn, IpcRequest, IpcResponse, IpcServer,
-        LinkPhase, ListState, ListenState, LoginFailure, LoginForm, MessageState, MessageView,
-        OlderPage, OrderOutcome, Password, PeerCheck, StatusReport, TurnOutcome, TurnView,
-        UserText, ViewEntry, Weekday,
+        CaptureThen, ConversationList, ConversationSummary, ConversationView,
+        GATEWAY_BODY_MAX_BYTES, GATEWAY_PART_MAX_BYTES, GatewayInfo, GatewayText, GithubState,
+        GroupFailure, GroupNames, IpcConn, IpcRequest, IpcResponse, IpcServer, LinkPhase,
+        ListState, ListenState, LoginFailure, LoginForm, MessageState, MessageView, OlderPage,
+        OrderOutcome, Password, PeerCheck, StatusReport, TurnOutcome, TurnView, UserText,
+        ViewEntry, Weekday,
     };
     use std::{future::Future, time::Duration};
 
@@ -1772,6 +1774,86 @@ pub mod ipc_server {
         bounded(async { tokio::join!(serve, client) }).await;
     }
 
+    /// v24: the largest body of a `GatewayCall` crosses intact, its parts come in order, an
+    /// agent that goes away between two parts is a close (never a made-up `last`), and so is the
+    /// app going away for the agent.
+    pub async fn gateway_parts_cross_in_order_until_a_close<S, F, Fut, K>(server: S, connect: F)
+    where
+        S: IpcServer,
+        F: FnOnce() -> Fut,
+        Fut: Future<Output = K>,
+        K: IpcTestClient,
+    {
+        let call = || IpcRequest::GatewayCall {
+            op: GatewayOp::UserPassword,
+            id: Some("u-1".into()),
+            body: Some(GatewayText::new(format!(
+                "\"{}\"",
+                "ñ".repeat(GATEWAY_BODY_MAX_BYTES / 2 - 1)
+            ))),
+        };
+        let part = |c: &str, last| IpcResponse::GatewayPart {
+            status: 200,
+            text: GatewayText::new(c.repeat(GATEWAY_PART_MAX_BYTES / c.len())),
+            last,
+        };
+        let serve = async {
+            let (_peer, mut conn) = server.accept().await.expect("accept");
+            assert_eq!(conn.recv().await.expect("recv"), Some(call()));
+            for (c, last) in [("a", false), ("\"", false), ("🔥", true), ("b", false)] {
+                conn.send(part(c, last)).await.expect("part");
+            }
+            assert_eq!(conn.recv().await.expect("recv"), Some(IpcRequest::Status));
+            drop(conn);
+        };
+        let client = async {
+            let mut c = connect().await;
+            assert_eq!(c.request(call()).await, Some(part("a", false)));
+            assert_eq!(c.next().await, Some(part("\"", false)));
+            assert_eq!(c.next().await, Some(part("🔥", true)));
+            assert_eq!(c.next().await, Some(part("b", false)));
+            assert_eq!(c.request(IpcRequest::Status).await, None);
+        };
+        bounded(async { tokio::join!(serve, client) }).await;
+    }
+
+    /// The app going away in the middle of an answer: the agent hears it at once.
+    pub async fn the_app_leaving_between_parts_is_heard<S, F, Fut, K>(server: S, connect: F)
+    where
+        S: IpcServer,
+        F: FnOnce() -> Fut,
+        Fut: Future<Output = K>,
+        K: IpcTestClient,
+    {
+        let serve = async {
+            let (_peer, mut conn) = server.accept().await.expect("accept");
+            let asked = conn.recv().await.expect("recv");
+            assert!(matches!(asked, Some(IpcRequest::GatewayCall { .. })));
+            conn.send(IpcResponse::GatewayPart {
+                status: 200,
+                text: GatewayText::new("a".into()),
+                last: false,
+            })
+            .await
+            .expect("part");
+            assert!(matches!(conn.recv().await, Ok(None)), "the app is gone");
+        };
+        let client = async {
+            let mut c = connect().await;
+            let call = IpcRequest::GatewayCall {
+                op: GatewayOp::HouseStream,
+                id: None,
+                body: None,
+            };
+            assert!(matches!(
+                c.request(call).await,
+                Some(IpcResponse::GatewayPart { last: false, .. })
+            ));
+            drop(c);
+        };
+        bounded(async { tokio::join!(serve, client) }).await;
+    }
+
     fn req_clone() -> IpcRequest {
         login("green-house", PASSWORD)
     }
@@ -1837,6 +1919,20 @@ pub mod ipc_server {
                     $crate::run_async(async {
                         let (server, connect) = $make;
                         c::recv_is_cancel_safe_around_pushes(server, connect).await
+                    })
+                }
+                #[test]
+                fn gateway_parts_cross_in_order_until_a_close() {
+                    $crate::run_async(async {
+                        let (server, connect) = $make;
+                        c::gateway_parts_cross_in_order_until_a_close(server, connect).await
+                    })
+                }
+                #[test]
+                fn the_app_leaving_between_parts_is_heard() {
+                    $crate::run_async(async {
+                        let (server, connect) = $make;
+                        c::the_app_leaving_between_parts_is_heard(server, connect).await
                     })
                 }
                 #[test]
@@ -2389,12 +2485,12 @@ pub mod gateway_http {
             async move { bounded(h.request(addr, &call, Some(tok), body)).await }
         };
         let conflict = r#"{"detail":{"code":"config_changed"}}"#;
-        routes.set("PUT", "/system/config/voice", 412, conflict);
+        routes.set("PUT", "/system/config/voice", 409, conflict);
         let call = HttpCall::UpdateVoice {
             etag: PathId::new("ab12").unwrap(),
         };
         let r = ask(call, Some(b"{}")).await.expect("voice");
-        assert_eq!((r.status, &r.body[..]), (412, conflict.as_bytes()));
+        assert_eq!((r.status, &r.body[..]), (409, conflict.as_bytes()));
         let seen = routes.seen().pop().unwrap();
         assert_eq!(seen.if_match.as_deref(), Some("\"ab12\""));
         assert_eq!(seen.body, b"{}");
@@ -2884,6 +2980,24 @@ pub mod gateway_stream {
         );
     }
 
+    /// A body whose connection breaks before its end is an error, never a clean end.
+    pub async fn a_broken_body_is_an_error<H: GatewayHttp>(
+        h: &H,
+        addr: &GatewayAddr,
+        routes: &HttpRoutes,
+    ) {
+        let script = vec![StreamStep::Bytes(b": hi\n\n".to_vec()), StreamStep::Break];
+        routes.set_stream("GET", "/events", 200, script);
+        let mut s = bounded(h.open_stream(addr, &EVENTS, &tok(), None, None))
+            .await
+            .expect("open");
+        assert_eq!(
+            bounded(s.body.chunk()).await.expect("chunk").as_deref(),
+            Some(&b": hi\n\n"[..])
+        );
+        assert!(bounded(s.body.chunk()).await.is_err());
+    }
+
     /// `HoldOpen`: the server keeps the stream open; dropping the reply closes the socket.
     pub async fn drop_closes_the_socket<H: GatewayHttp>(
         h: &H,
@@ -3023,6 +3137,13 @@ pub mod gateway_stream {
                     $crate::run_async(async {
                         let (h, s) = $make;
                         c::drop_closes_the_socket(&h, &s.addr(), &s.routes()).await
+                    })
+                }
+                #[test]
+                fn a_broken_body_is_an_error() {
+                    $crate::run_async(async {
+                        let (h, s) = $make;
+                        c::a_broken_body_is_an_error(&h, &s.addr(), &s.routes()).await
                     })
                 }
                 #[test]

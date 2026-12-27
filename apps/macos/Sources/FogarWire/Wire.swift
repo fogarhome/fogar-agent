@@ -812,7 +812,7 @@ public enum WireGatewayFailure: String, Codable, Sendable, Equatable, Hashable {
 }
 
 /// `gateway_failed`: the gateway gave no (whole) answer; throw away any part received. A write
-/// ended by `offline` or `timeout` may have happened: do not repeat it.
+/// ended by `offline`, `timeout` or `too_large` may have happened: do not repeat it.
 public struct WireGatewayFailed: Codable, Sendable, Equatable, Hashable {
 	public let reason: WireGatewayFailure
 

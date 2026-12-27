@@ -35,11 +35,13 @@ impl Random for SeededRandom {
     }
 }
 
-/// In-memory secret store. `fail_next` injects `Unavailable` (locked keychain).
+/// In-memory secret store. `fail_next` injects `Unavailable` (locked keychain); `reads`
+/// counts every read (a real one blocks the thread that asks).
 #[derive(Debug, Default)]
 pub struct MemorySecretStore {
     map: Mutex<HashMap<SecretKey, SecretString>>,
     fail: Mutex<u32>,
+    pub reads: AtomicU64,
 }
 
 impl MemorySecretStore {
@@ -67,6 +69,7 @@ impl SecretStore for MemorySecretStore {
         c
     }
     fn get(&self, key: SecretKey) -> Result<Option<SecretString>, SecretError> {
+        self.reads.fetch_add(1, Ordering::SeqCst);
         {
             let mut f = self.fail.lock().unwrap();
             if *f > 0 {

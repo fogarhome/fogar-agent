@@ -56,6 +56,8 @@ pub enum StreamStep {
     Wait(Duration),
     /// Keep the stream open until the client closes it (counted by `disconnects`).
     HoldOpen,
+    /// The connection breaks here, before the end of the body.
+    Break,
 }
 
 /// Depth of the fake's stream channel.
@@ -388,7 +390,7 @@ impl GatewayHttp for FakeGatewayHttp {
                 match step {
                     StreamStep::Bytes(b) => {
                         for piece in b.chunks(MAX_CHUNK_BYTES) {
-                            if tx.send(piece.to_vec()).await.is_err() {
+                            if tx.send(Ok(piece.to_vec())).await.is_err() {
                                 return;
                             }
                         }
@@ -397,6 +399,11 @@ impl GatewayHttp for FakeGatewayHttp {
                     StreamStep::HoldOpen => {
                         tx.closed().await;
                         disconnects.fetch_add(1, Ordering::SeqCst);
+                        return;
+                    }
+                    StreamStep::Break => {
+                        let e = std::io::Error::from(std::io::ErrorKind::ConnectionReset);
+                        let _ = tx.send(Err(HttpError::Transport(e.into()))).await;
                         return;
                     }
                 }
@@ -415,7 +422,7 @@ pub struct FakeStreamBody(Inner);
 
 #[derive(Debug)]
 enum Inner {
-    Script(tokio::sync::mpsc::Receiver<Vec<u8>>),
+    Script(tokio::sync::mpsc::Receiver<Result<Vec<u8>, HttpError>>),
     Live(LiveStream),
 }
 
@@ -423,7 +430,7 @@ impl ResponseBody for FakeStreamBody {
     async fn chunk(&mut self) -> Result<Option<Vec<u8>>, HttpError> {
         // Both `recv` and `LiveStream::next` are cancel-safe.
         match &mut self.0 {
-            Inner::Script(rx) => Ok(rx.recv().await),
+            Inner::Script(rx) => rx.recv().await.transpose(),
             Inner::Live(live) => Ok(live.next().await),
         }
     }
@@ -554,6 +561,7 @@ async fn serve_stream(
             }
             StreamStep::Bytes(_) => {}
             StreamStep::Wait(d) => tokio::time::sleep(d).await,
+            StreamStep::Break => return,
             StreamStep::HoldOpen => {
                 // EOF or a reset (unread data on the client side): the client closed.
                 let _ = sock.read(&mut [0u8; 1]).await;
