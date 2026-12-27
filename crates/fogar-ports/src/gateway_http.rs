@@ -257,9 +257,8 @@ pub enum HttpCall {
     /// private, missing, GitHub's limit). CERTAIN (gateway `api/link_routes.py`, #517; older
     /// gateways answer 404)
     LinkPreview { link: GithubRef },
-    /// `GET /automations`: the active timers and reminders of the person and the home. LIKELY
-    /// (contract agreed 2026-12-25, not shipped yet; a gateway without it answers 404), like the
-    /// five calls below
+    /// `GET /automations`: the active timers and reminders of the person and the home.
+    /// CERTAIN (gateway 5.26; an older one answers 404), like the five calls below
     ListAutomations,
     /// `DELETE /automations/{id}`: `204`.
     DeleteAutomation { id: PathId },

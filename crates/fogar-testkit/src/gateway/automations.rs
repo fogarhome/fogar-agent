@@ -1,6 +1,5 @@
-//! `/automations` and `/notices` of the mock gateway, after the contract agreed on 2026-12-25 (vault,
-//! spec «Automatizaciones: temporizadores, recordatorios y avisos»; no gateway has shipped it
-//! yet, so nothing here is pinned to a commit). Served by the events hub.
+//! `/automations` and `/notices` of the mock gateway, after §21 of the pinned gateway spec.
+//! Served by the events hub.
 //!
 //! Modelled: both lists with `now`, snoozing a notice (idempotent by `request_id`),
 //! cancelling, seen (repeatable), an order's notice (`outcome`, `card`) and going on with one that
@@ -8,7 +7,8 @@
 //! `404` on every route for a gateway without the feature (`HubConfig::automations` off).
 //! Nothing goes off by itself: a test says when (`EventsHub::fire`).
 //! NOT modelled: creating (`POST /automations`), which this product never does; the home's time
-//! zone.
+//! zone; a newer notice of the same automation taking the place of the unseen one; the
+//! `automations_changed` of giving up an order that waits.
 
 use super::http::HookReply;
 use serde_json::{Value, json};
@@ -274,7 +274,10 @@ impl Automations {
                 let waits =
                     |n: &&Item| n.automation.as_deref() == Some(id) && n.outcome == Some("waiting");
                 let notice = self.notices.iter().find(waits).map(|n| n.id.clone());
-                match (self.active.iter().find(|a| a.id == id), notice) {
+                match (
+                    self.active.iter().find(|a| a.id == id && a.kind == "order"),
+                    notice,
+                ) {
                     (Some(a), Some(n)) => {
                         let body = a.active_json();
                         let mut events: Vec<Value> = self.see(&n).into_iter().collect();
