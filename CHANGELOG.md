@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.27.2](https://github.com/fogarhome/fogar-agent/compare/v1.27.1...v1.27.2) (2026-12-27)
+
+### Bug Fixes
+
+* lo dictado va al chat donde se dictó ([#145](https://github.com/fogarhome/fogar-agent/issues/145)) ([a16b625](https://github.com/fogarhome/fogar-agent/commit/a16b62561649fdc8b428db4bc8b3067d80295ff2))
+
 ## [1.27.1](https://github.com/fogarhome/fogar-agent/compare/v1.27.0...v1.27.1) (2026-12-26)
 
 ### Bug Fixes

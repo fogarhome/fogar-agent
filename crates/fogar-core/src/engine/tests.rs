@@ -1043,26 +1043,41 @@ async fn a_failed_create_never_shows_in_another_conversation() {
     r.stop().await;
 }
 
-/// Review M-2: a create that succeeds takes the view, even if another conversation was
-/// opened meanwhile (the person's text started it).
+/// A create that succeeds opens the new conversation, unless the person asked for another (or
+/// for «Nueva» again) meanwhile: that one stays, and the new one goes to the list.
 #[tokio::test(start_paused = true)]
-async fn a_created_conversation_takes_the_view() {
-    let mut r = rig_with(|hub, routes| {
-        hub.seed_conversation("c-1", "Serie");
-        routes.set_delayed(
-            "POST",
-            "/conversations",
-            201,
-            r#"{"id":"c-new","agent":"main","created_at":"x","title":null}"#,
-            Duration::from_secs(2),
-        );
-    });
-    r.ready().await;
-    assert_eq!(r.send("hola").await, Some(Ok(())));
-    r.open("c-1").await;
-    eventually("switched", || r.health.chat().open_id() == Some("c-new")).await;
-    assert_eq!(r.health.conversation().id.as_deref(), Some("c-new"));
-    r.stop().await;
+async fn a_created_conversation_opens_unless_another_was_asked_for() {
+    for (asked, open) in [
+        (None, Some("c-new")),
+        (Some("c-1"), Some("c-1")),
+        (Some(""), None),
+    ] {
+        let mut r = rig_with(|hub, routes| {
+            hub.seed_conversation("c-1", "Serie");
+            routes.set_delayed(
+                "POST",
+                "/conversations",
+                201,
+                r#"{"id":"c-new","agent":"main","created_at":"x","title":null}"#,
+                Duration::from_secs(2),
+            );
+        });
+        r.ready().await;
+        assert_eq!(r.send("hola").await, Some(Ok(())));
+        match asked {
+            None => {}
+            Some("") => r.new_conv(None).await.unwrap().unwrap(),
+            Some(id) => r.open(id).await,
+        }
+        eventually("listed", || {
+            r.health.chat().list.iter().any(|c| c.id == "c-new")
+        })
+        .await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert_eq!(r.health.chat().open_id(), open);
+        assert_eq!(r.health.conversation().id.as_deref(), open);
+        r.stop().await;
+    }
 }
 
 /// Review L8: stop with a conversation open but no link is answered honestly (nothing was
