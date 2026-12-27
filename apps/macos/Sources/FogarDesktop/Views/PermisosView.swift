@@ -147,7 +147,7 @@ struct TarjetaPermiso: View {
 /// The summary as sent, all of it reachable (the core caps it at 2000 characters): a command in
 /// monospace and selectable, so every character is read before approving. Past a few lines it
 /// folds, with «Ver entero» to unfold it. Hidden characters show as ⟨U+202E⟩ in the warning colour.
-private struct Resumen: View {
+struct Resumen: View {
     let texto: String
     let comando: Bool
     @Binding var abierto: Bool

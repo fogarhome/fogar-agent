@@ -4,6 +4,13 @@ import SwiftUI
 extension EnvironmentValues {
     /// This chat waits for a permission: Fogar is stopped, so nothing in it burns.
     @Entry var esperaPermiso = false
+    @Entry var hilo = MedidaHilo(x: 18, ancho: 30)
+}
+
+/// Where the line runs in a step's row, and the room it takes before the name.
+struct MedidaHilo: Equatable {
+    let x: CGFloat
+    let ancho: CGFloat
 }
 
 /// A group of a turn's steps, where they happened in the reply, hanging from Fogar's line: name,
@@ -38,6 +45,7 @@ struct PasosTurno: View {
 private struct PasosHechos: View {
     let pasos: [WireStep]
     let abrir: () -> Void
+    @Environment(\.hilo) private var hilo
     @State private var hover = false
 
     var body: some View {
@@ -46,7 +54,7 @@ private struct PasosHechos: View {
         let total = ms.count == pasos.count ? Pasos.duracion(ms.reduce(0) { $0 &+ $1 }) : nil
         Button(action: abrir) {
             HStack(spacing: 8) {
-                HiloPaso(signo: .hechos).frame(width: 30)
+                HiloPaso(signo: .hechos).frame(width: hilo.ancho)
                 Text("\(pasos.count) pasos hechos").font(Tipo.texto(13, peso: 550)).foregroundStyle(Color.huesoSuave)
                 Spacer(minLength: 8)
                 if let total { Text(total).meta().monospacedDigit() }
@@ -83,13 +91,11 @@ private struct Galon: View {
 private struct HiloPaso: View {
     enum Signo { case hecho, hechos, fallo, cortado, marcha, espera }
     let signo: Signo
-
-    /// The line's place in the row.
-    static let x: CGFloat = 18
+    @Environment(\.hilo) private var hilo
 
     var body: some View {
         Canvas { ctx, size in
-            let x = Self.x, y = CGFloat(14), f = size.height
+            let x = hilo.x, y = CGFloat(14), f = size.height
             func p(_ dx: CGFloat, _ dy: CGFloat) -> CGPoint { .init(x: x + dx, y: y + dy) }
             func traza(_ c: Color, _ ancho: CGFloat = 1.6, dash: [CGFloat] = [], _ dibujo: (inout Path) -> Void) {
                 var q = Path()
@@ -135,6 +141,7 @@ private struct FilaPaso: View {
     @Environment(Conversacion.self) private var conv
     @Environment(\.accessibilityReduceMotion) private var reduce
     @Environment(\.esperaPermiso) private var espera
+    @Environment(\.hilo) private var hilo
     @State private var abierto = false
     @State private var hover = false
     /// `nil` while asking.
@@ -169,14 +176,14 @@ private struct FilaPaso: View {
             if abierto {
                 // Under the name; the line goes on beside it.
                 Detalle(textos: textos, cabecera: paso.detail)
-                    .padding(.leading, 38)
+                    .padding(.leading, hilo.ancho + 8)
                     .padding(.top, 2)
                     .padding(.bottom, 10)
                     .background(alignment: .leading) {
                         if signo != .cortado {
                             Rectangle().fill(signo == .marcha ? Color.llama : Color.hueso)
                                 .frame(width: 1.6)
-                                .padding(.leading, HiloPaso.x - 0.8)
+                                .padding(.leading, hilo.x - 0.8)
                         }
                     }
                     .transition(.opacity)
@@ -199,7 +206,7 @@ private struct FilaPaso: View {
     private func linea(estado: String, duracion: String?) -> some View {
         let fallo = paso.state == .failed, marcha = signo == .marcha || signo == .espera
         return HStack(spacing: 8) {
-            HiloPaso(signo: signo).frame(width: 30)
+            HiloPaso(signo: signo).frame(width: hilo.ancho)
             Text(Pasos.nombre(paso)).font(Tipo.texto(13, peso: marcha ? 650 : 550))
                 .foregroundStyle(fallo ? Color.error : marcha ? Color.hueso : Color.huesoSuave)
                 .lineLimit(1)

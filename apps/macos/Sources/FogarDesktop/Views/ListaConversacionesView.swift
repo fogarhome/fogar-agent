@@ -2,7 +2,7 @@ import FogarWire
 import SwiftUI
 
 /// The conversations, newest first, as the agent pushes them: «Nueva» on top, then a native
-/// sidebar list (its selection, arrows, focus and VoiceOver are the system's, in the app's accent),
+/// sidebar list (its selection, arrows, focus and VoiceOver are the system's; its veil is ours),
 /// with what waits for the person and where Fogar is answering now (on this Mac or another device)
 /// in sections of their own on top. With groups (IPC v15, OpenClaw's), one section per group; «Mover a grupo» in
 /// each row's menu; renaming and deleting a group, in its header's menu, only for an administrator
@@ -12,6 +12,7 @@ struct ListaConversaciones: View {
     @Environment(AgentLink.self) private var agente
     @Environment(Bandeja.self) private var bandeja
     @Environment(Navegacion.self) private var nav
+    @FocusState private var enLista: Bool
     /// The dates of the rows count from here: moved on at midnight.
     @State private var hoy = Date.now
     /// The dialog open now, and what went wrong with the last change.
@@ -69,6 +70,7 @@ struct ListaConversaciones: View {
                 }
             }
             .listStyle(.sidebar)
+            .focused($enLista)
             .scrollContentBackground(.hidden)
         }
         .accessibilityElement(children: .contain)
@@ -145,11 +147,21 @@ struct ListaConversaciones: View {
                              conGrupos: conv.grupos != nil, hoy: hoy,
                              primerMensaje: c.id == abierta ? conv.primerMensaje : nil)
                 .tag(c.id)
+                .background(SinResalte())
+                .listRowBackground(velo(c.id == (conv.abriendo ?? abierta)))
                 .selectionDisabled(!conv.vivo)
                 // Offline: dimmed, as the rows will not open.
                 .opacity(conv.vivo ? 1 : Medida.apagado)
                 .contextMenu { menuMover(c) }
         }
+    }
+
+    /// The chosen row, as in every other list of the app; with the keyboard in the list, outlined.
+    private func velo(_ elegida: Bool) -> some View {
+        let forma = RoundedRectangle(cornerRadius: Medida.radioNodo)
+        return forma.fill(elegida ? Color.veloAlto : .clear)
+            .overlay { if elegida && enLista { forma.strokeBorder(Color.bordeControl, lineWidth: 1.5) } }
+            .padding(.horizontal, 10)
     }
 
     /// A section's name over its chats; a group's menu renames and deletes it.
@@ -228,6 +240,22 @@ struct ListaConversaciones: View {
     }
 }
 
+/// Turns off the system's own highlight (tinted with the accent) of the list this row is in: the
+/// selection, the arrows and VoiceOver stay the table's.
+private struct SinResalte: NSViewRepresentable {
+    final class Vista: NSView {
+        override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); quitar() }
+        func quitar() {
+            var v = superview
+            while let w = v, !(w is NSTableView) { v = w.superview }
+            if let t = v as? NSTableView, t.selectionHighlightStyle != .none { t.selectionHighlightStyle = .none }
+        }
+    }
+
+    func makeNSView(context: Context) -> Vista { Vista() }
+    func updateNSView(_ v: Vista, context: Context) { v.quitar() }
+}
+
 /// «Nueva conversación» with the default agent and, when the gateway offers agents, the menu to
 /// choose another. Together wherever they are: without a default, only the menu can start one.
 struct BotonNueva: View {
@@ -293,7 +321,7 @@ private enum DialogoGrupo: Equatable {
 }
 
 /// A row: the title and when it last moved; in the two sections on top, instead of when, what is
-/// going on and its group. Hierarchical colours, so the system's selection restyles them.
+/// going on and its group.
 private struct FilaConversacion: View {
     let conversacion: WireSummary
     let seccion: SeccionChats.Tipo

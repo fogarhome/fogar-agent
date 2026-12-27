@@ -9,18 +9,22 @@ struct TiraPrincipal: View {
     @Environment(AgentLink.self) private var link
     @Environment(Navegacion.self) private var nav
     @Environment(Bandeja.self) private var bandeja
+    @Environment(Conversacion.self) private var conv
 
     var body: some View {
         let estado = EstadoAgente(state: link.state)
+        let marcha = conv.vivo && link.state.status?.phase == .ready
+            && Trabajo.lista(conv.lista, piden: bandeja.pendientes, permite: bandeja.permite).contains { $0.estado == .marcha }
         VStack(spacing: 4) {
             ForEach(Seccion.barra.filter { Self.visible($0, link) }) { s in
                 Button { nav.seccion = s } label: {
                     BotonTira(icono: s.icono, titulo: s.titulo, activo: nav.seccion == s,
-                              cuenta: s == .conversacion ? bandeja.pendientes.count : 0)
+                              cuenta: s == .conversacion ? bandeja.pendientes.count : 0,
+                              marcha: s == .actividad && marcha)
                 }
                 .buttonStyle(.plain)
                 .help(s.titulo + (s.atajo.map { " (⌘\($0.character))" } ?? ""))
-                .accessibilityLabel(Self.leido(s, permisos: bandeja.pendientes.count, estado: estado))
+                .accessibilityLabel(Self.leido(s, permisos: bandeja.pendientes.count, estado: estado, marcha: marcha))
                 .accessibilityAddTraits(nav.seccion == s ? .isSelected : [])
             }
             Spacer(minLength: 0)
@@ -51,9 +55,10 @@ struct TiraPrincipal: View {
         return cuenta.permissions.isEmpty ? s != .casa : link.puede(permiso)
     }
 
-    static func leido(_ s: Seccion, permisos: Int, estado: EstadoAgente) -> String {
+    static func leido(_ s: Seccion, permisos: Int, estado: EstadoAgente, marcha: Bool = false) -> String {
         switch s {
         case .conversacion where permisos > 0: "\(s.titulo), \(permisos == 1 ? "1 permiso pendiente" : "\(permisos) permisos pendientes")"
+        case .actividad where marcha: "\(s.titulo), hay trabajos en marcha"
         case .ajustes where estado.tono == .bad: "\(s.titulo). \(estado.texto)"
         default: s.titulo
         }
@@ -90,13 +95,16 @@ struct TiraPrincipal: View {
     }
 }
 
-/// An icon over its name. The mark on the icon: how many permissions wait, or the failure's arch.
+/// An icon over its name. The mark on the icon: how many permissions wait, the ember of a job under
+/// way, or the failure's arch.
 private struct BotonTira: View {
     let icono: String
     let titulo: String
     let activo: Bool
     var cuenta = 0
     var fallo = false
+    /// Fogar is working somewhere.
+    var marcha = false
     @State private var hover = false
 
     var body: some View {
@@ -125,6 +133,10 @@ private struct BotonTira: View {
             EstadoIcono(tono: .bad, tam: 11)
                 .background(Circle().fill(Color.noche).padding(-2))
                 .offset(x: 5, y: -3)
+        } else if marcha {
+            Circle().fill(Color.llama).frame(width: 9, height: 9)
+                .background(Circle().fill(Color.noche).padding(-2))
+                .offset(x: 3, y: -2)
         } else if cuenta > 0 {
             Text("\(cuenta)")
                 .font(Tipo.texto(11, peso: 700)).monospacedDigit()

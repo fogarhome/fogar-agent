@@ -73,6 +73,18 @@ Rules:
   scrolling takes it off the end; then neither older pages nor new messages move it. A page of older
   messages is asked for once a climb, not one after another.
 
+## Actividad (`Model/Trabajos.swift`, `Views/ActividadView.swift`; Sito, 2026-12-27)
+
+- **It is for watching.** One row per conversation Fogar works in. Nothing is answered here and no
+  chat is shown: a button goes to the job's own.
+- **Sections:** «Te espera», «En marcha», «Espera a otra persona» (only an administrator can answer).
+  An empty one is not there.
+- **Only what is known.** Steps come for the open chat alone, so any other job says so; opening it
+  from here would change the person's chat. No «since when»: nothing sends it.
+- **Its steps are the chat's** (`PasosTurno`, on a wider line through `\.hilo`), down to a big sign:
+  a lock (your permission), the ember (working), a pause (someone else), dashes (offline).
+- The strip's icon has the ember while something runs, never offline or stopped at a permission.
+
 ## State marks (`Theme/Components.swift`, the dashboard's status-marks)
 
 - **What is fine draws nothing** [Plataforma, HIG Feedback; Sito's rule of 2026-12-09].
@@ -137,11 +149,10 @@ Three kinds, one look each:
   - Scale only on discs and pills (`Pildora`), to 0.97, and not under Reduce Motion. Never on rows,
     text actions or links [Oficio; HIG].
 - **Selected.** Selected differs from hover by more than its fill, with 3:1 [Norma, WCAG 1.4.11].
-  The chat list is a native `List(selection:)`: the selection, the arrows, focus and VoiceOver are the system's [Plataforma, HIG Sidebars]. Focused, the fill is the
-  app's accent; unfocused (the box usually has the focus), the system's grey,
-  which is ~1.3:1 on `noche`: an accepted exception, as the system draws it and the open
-  conversation is also on screen. Row text uses
-  `.primary` / `.secondary`, so the system restyles it on the accent.
+  The chat list is a native `List(selection:)`: the selection, the arrows, focus and VoiceOver are
+  the system's [Plataforma, HIG Sidebars]. Only its highlight is ours (`veloAlto`, as in every list
+  of the app): the system's came tinted with the accent. With the keyboard in the list, the chosen
+  row also gets a `bordeControl` outline [WCAG 2.4.7].
 - **Accent.** `AccentColor` (Resources/Assets.xcassets, `NSAccentColorName`): fogar-brand has no
   colour accent, so it is a slate from the tokens, with white text ≥4.5:1 on it and ≥3:1 against
   `noche` — dark #5E6A70 (5.6 / 3.4), light #4E5961 (7.2 / 6.1), high contrast #66737A (4.9 / 3.9)
