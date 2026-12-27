@@ -1952,7 +1952,7 @@ pub mod gateway_http {
         gateway::GatewayAddr,
         gateway_http::{
             GatewayHttp, HttpCall, HttpError, MAX_AUTOMATIONS_BODY_BYTES, MAX_BODY_BYTES,
-            MAX_LIST_BODY_BYTES, PathId, SYSTEM_STATE_MAX_BODY_BYTES,
+            MAX_HOUSE_BODY_BYTES, MAX_LIST_BODY_BYTES, PathId, SYSTEM_STATE_MAX_BODY_BYTES,
         },
     };
     use secrecy::{SecretString, zeroize::Zeroizing};
@@ -2375,6 +2375,53 @@ pub mod gateway_http {
         assert!(routes.seen().is_empty(), "nothing reached the wire");
     }
 
+    /// What the app's screens ask (IPC v24): the write that needs `If-Match` carries it quoted and
+    /// no other call does; an error's body comes back whole; 1 MiB answers fit where they may.
+    pub async fn screen_calls_and_replies<H: GatewayHttp>(
+        h: &H,
+        addr: &GatewayAddr,
+        routes: &HttpRoutes,
+    ) {
+        let tok = SecretString::from("t");
+        let ask = |call: HttpCall, body: Option<&[u8]>| {
+            let body = body.map(|b| Zeroizing::new(b.to_vec()));
+            let tok = &tok;
+            async move { bounded(h.request(addr, &call, Some(tok), body)).await }
+        };
+        let conflict = r#"{"detail":{"code":"config_changed"}}"#;
+        routes.set("PUT", "/system/config/voice", 412, conflict);
+        let call = HttpCall::UpdateVoice {
+            etag: PathId::new("ab12").unwrap(),
+        };
+        let r = ask(call, Some(b"{}")).await.expect("voice");
+        assert_eq!((r.status, &r.body[..]), (412, conflict.as_bytes()));
+        let seen = routes.seen().pop().unwrap();
+        assert_eq!(seen.if_match.as_deref(), Some("\"ab12\""));
+        assert_eq!(seen.body, b"{}");
+        routes.set("POST", "/system/restart", 202, "{}");
+        let r = ask(HttpCall::RestartSystem, None).await.expect("restart");
+        assert_eq!(r.status, 202);
+        assert_eq!(routes.seen().pop().unwrap().if_match, None);
+        routes.set(
+            "GET",
+            "/home/ha/controls",
+            200,
+            vec![b' '; MAX_HOUSE_BODY_BYTES],
+        );
+        let r = ask(HttpCall::HouseControls, None).await.expect("controls");
+        assert_eq!(r.body.len(), MAX_HOUSE_BODY_BYTES);
+        routes.set(
+            "GET",
+            "/home/ha/controls",
+            200,
+            vec![b' '; MAX_HOUSE_BODY_BYTES + 1],
+        );
+        assert!(matches!(
+            ask(HttpCall::HouseControls, None).await,
+            Err(HttpError::TooLarge { .. })
+        ));
+    }
+
     /// §20 (gateway 5.11 / 5.16): the three approval calls reach their route with their method,
     /// the answer's body goes out as is, and every documented reply of `POST /approvals/{id}` comes
     /// back as a reply (status and body intact), never a transport error.
@@ -2658,6 +2705,13 @@ pub mod gateway_http {
                     $crate::run_async(async {
                         let (h, s) = $make;
                         c::approval_calls_and_replies(&h, &s.addr(), &s.routes()).await
+                    })
+                }
+                #[test]
+                fn screen_calls_and_replies() {
+                    $crate::run_async(async {
+                        let (h, s) = $make;
+                        c::screen_calls_and_replies(&h, &s.addr(), &s.routes()).await
                     })
                 }
                 #[test]

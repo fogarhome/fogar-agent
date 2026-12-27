@@ -39,7 +39,6 @@ enum Tipo {
     static let cuerpo = texto(15)
     static let etiqueta = texto(14, peso: 550)
     static let meta = texto(13)
-    static let cifra = texto(32, peso: 500)
 }
 
 extension View {

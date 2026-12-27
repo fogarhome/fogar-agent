@@ -220,6 +220,22 @@ fn account_info(me: &Me) -> AccountInfo {
         home,
     )
     .with_admin(is_admin(me))
+    .with_permissions(permissions(me))
+}
+
+/// Most permissions kept (the gateway has 13).
+const PERMISSIONS_MAX: usize = 64;
+
+/// The person's permissions; an odd or overlong one is left out, never cut into another.
+fn permissions(me: &Me) -> Vec<String> {
+    me.permissions
+        .iter()
+        .flatten()
+        .filter_map(serde_json::Value::as_str)
+        .filter(|p| (1..=64).contains(&p.len()))
+        .take(PERMISSIONS_MAX)
+        .map(str::to_owned)
+        .collect()
 }
 
 /// IPC -> engine (`queues::ENGINE_COMMANDS`). Each carries the reply channel; the IPC side waits

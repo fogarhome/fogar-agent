@@ -23,7 +23,6 @@ import Testing
         let otra = Textos.agenteTitulo(.activo, enlace: .versionMismatch(agent: 1))
         #expect(otra == Textos.titular(.versionMismatch(agent: 1)).titulo)
         #expect(Textos.agenteTitulo(.activo, enlace: .notRunning) == "El agente no está en marcha")
-        #expect(Textos.agenteNoArranca(.activo) == nil && Textos.agenteNoArranca(.noIncluido) == nil)
-        #expect(Textos.agenteNoArranca(.pendienteAprobacion) != nil && Textos.agenteNoArranca(.desactivado) != nil)
+        #expect(Textos.agenteTitulo(.pendienteAprobacion, enlace: .notRunning) == "Falta tu permiso")
     }
 }

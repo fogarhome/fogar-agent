@@ -1418,6 +1418,7 @@ impl State {
             "scopes": scopes,
             "notify_client_id": self.notify,
             "levels": levels,
+            "permissions": ["house.view", "chat"],
         })
     }
 

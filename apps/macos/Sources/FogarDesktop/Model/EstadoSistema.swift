@@ -27,10 +27,32 @@ nonisolated struct EstadoSistema: Decodable, Equatable, Sendable {
         }
     }
 
+    /// How the gateway is let into OpenClaw. Never a secret; absent without the permission to see it.
+    nonisolated struct Acceso: Decodable, Equatable, Sendable {
+        /// `paired`, `not_required`, `pending`, `identity_required`, `unknown`.
+        let pairing: String?
+        let scopes: [String]?
+        /// With `pending`: the command that approves it on OpenClaw's machine, in the gateway's words.
+        let approve_command: String?
+        let identity_error_text: String?
+    }
+
     nonisolated struct Servicios: Decodable, Equatable, Sendable {
         let orchestrator: Servicio?
         let stt: Servicio?
         let tts: Servicio?
+        let acceso: Acceso?
+
+        private enum CodingKeys: CodingKey { case orchestrator, stt, tts }
+
+        init(from decoder: any Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            orchestrator = try c.decodeIfPresent(Servicio.self, forKey: .orchestrator)
+            stt = try c.decodeIfPresent(Servicio.self, forKey: .stt)
+            tts = try c.decodeIfPresent(Servicio.self, forKey: .tts)
+            // Apart: an access of another shape must not blank the whole state.
+            acceso = try? c.decodeIfPresent(Acceso.self, forKey: .orchestrator)
+        }
     }
 
     nonisolated struct Totales: Decodable, Equatable, Sendable {
@@ -44,6 +66,7 @@ nonisolated struct EstadoSistema: Decodable, Equatable, Sendable {
     nonisolated struct HomeAssistant: Decodable, Equatable, Sendable {
         let connected: Bool?
         let ha_version: String?
+        let since: String?
     }
 
     let gateway: Gateway?

@@ -48,6 +48,13 @@ nonisolated struct Pasarela: Sendable {
     /// `cuerpo`: `NSNull()` for a JSON null. Returns the body of a 2xx.
     @discardableResult
     func pedir(_ op: WireGatewayOp, id: String? = nil, cuerpo: [String: Any]? = nil) async throws(FalloPasarela) -> Data {
+        let (estado, datos) = try await responder(op, id: id, cuerpo: cuerpo)
+        guard (200..<300).contains(estado) else { throw .rechazado(estado, codigo: Self.codigo(datos)) }
+        return datos
+    }
+
+    /// The gateway's answer whatever its status, for a screen that also reads a refusal's body.
+    func responder(_ op: WireGatewayOp, id: String? = nil, cuerpo: [String: Any]? = nil) async throws(FalloPasarela) -> (estado: Int, datos: Data) {
         let llamada = try Self.llamada(op, id, cuerpo)
         await turno.entrar()
         let r: Result<(Int, Data), FalloPasarela>
@@ -65,9 +72,7 @@ nonisolated struct Pasarela: Sendable {
             })
         } catch { r = .failure(Self.fallo(error)) }
         await turno.salir()
-        let (estado, datos) = try r.get()
-        guard (200..<300).contains(estado) else { throw .rechazado(estado, codigo: Self.codigo(datos)) }
-        return datos
+        return try r.get()
     }
 
     func leer<T: Decodable>(_ tipo: T.Type, _ op: WireGatewayOp, id: String? = nil, cuerpo: [String: Any]? = nil) async throws(FalloPasarela) -> T {

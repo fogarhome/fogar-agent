@@ -14,11 +14,16 @@
 //! bounded command queue (`queues::ENGINE_COMMANDS`: full => "busy" at once). Text is never
 //! logged; counters only. The rest is read-only.
 //!
+//! `GatewayCall` (IPC v24) reads and changes the home with the person's account, so it has the
+//! same rule and no opt-in either; see [`relay`].
+//!
 //! Capture (spec S2 «punto único de consentimiento»): this module is the ONLY place that can
 //! build a [`UserAct`], the one `capture::Start` of S2, and it does so only for a `CaptureStart`
 //! from a same-signer connection that is subscribed to the conversation. The take belongs to
 //! that connection: it keeps the sending half of an owner channel, so the take ends (`Discard`)
 //! the moment the connection closes or stops being subscribed.
+
+mod relay;
 
 use crate::{
     account::Account,
@@ -487,8 +492,8 @@ async fn serve_requests<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers>(
     // The listen this connection asked for stops when the connection goes (or asks again).
     // Held only for its drop (`_`: never read).
     let mut _listen_owner: Option<oneshot::Sender<Infallible>> = None;
-    // A request read while this connection waited for its `CaptureStart` answer (review F1:
-    // that wait also watches for the peer leaving); served next.
+    // A request read while this connection waited for its `CaptureStart` or `GatewayCall` answer
+    // (review F1: that wait also watches for the peer leaving); served next.
     let mut pipelined: Option<IpcRequest> = None;
     loop {
         let req = if let Some(r) = pipelined.take() {
@@ -722,6 +727,7 @@ async fn serve_requests<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers>(
             | IpcRequest::SnoozeAlert { .. }
             | IpcRequest::CancelAutomation { .. }
             | IpcRequest::ContinueOrder { .. }
+            | IpcRequest::GatewayCall { .. }
                 if c.peer_check != PeerCheck::SameSigner =>
             {
                 IpcResponse::Refused {
@@ -1167,6 +1173,15 @@ async fn serve_requests<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers>(
             // Read straight from the store (no engine round trip): what it keeps, or `None`.
             IpcRequest::StepIo { turn, step } => {
                 IpcResponse::StepIo(c.health.chat.borrow().step_io(&turn, step))
+            }
+            IpcRequest::GatewayCall { op, id, body } => {
+                match c
+                    .gateway_call(op, id.as_deref(), body, &mut pipelined)
+                    .await
+                {
+                    Some(last) => last,
+                    None => return,
+                }
             }
             IpcRequest::RequestMicPermission => {
                 let within = c.limits.permission_wait;

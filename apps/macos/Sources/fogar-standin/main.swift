@@ -331,14 +331,19 @@ actor StandIn {
             return d
         }
         let encendido = Date().timeIntervalSince(arranque) + 3 * 3600 + 17 * 60
+        // `openclaw down`: it waits for its approval on OpenClaw's machine.
+        let acceso: [String: Any] = openclaw == .down
+            ? ["pairing": "pending", "approve_command": "openclaw devices approve 7f3a-ejemplo", "scopes": NSNull()]
+            : ["pairing": "paired", "scopes": ["operator.read", "operator.write", "operator.admin"]]
         let cuerpo: [String: Any] = [
             "gateway": ["started_at": ISO8601DateFormatter().string(from: Date(timeIntervalSinceNow: -encendido)),
                         "uptime_s": encendido, "version": "5.2.1", "dashboards": 1] as [String: Any],
-            "services": ["orchestrator": servicio(openclaw, nil), "stt": servicio(sim.transcriber, "whisper"),
+            "services": ["orchestrator": servicio(openclaw, nil).merging(acceso) { a, _ in a }, "stt": servicio(sim.transcriber, "whisper"),
                          "tts": servicio(sim.tts, "piper")] as [String: Any],
             "totals": ["sessions_active": 5, "sessions_opened": 41] as [String: Any],
             "sessions": ["Mac de Sito", "Cocina", "Salón", "Móvil de Ana", "Tele"].map { ["client_name": $0, "input_mode": "text"] },
             "home_assistant": ["connected": true, "ha_version": "2026.11.3",
+                               "since": ISO8601DateFormatter().string(from: Date(timeIntervalSinceNow: -26 * 3600)),
                                "device": ["id": "ha-1", "name": "Home Assistant"]] as [String: Any],
         ]
         let datos = (try? JSONSerialization.data(withJSONObject: cuerpo)) ?? Data("{}".utf8)

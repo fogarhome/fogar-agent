@@ -1,0 +1,252 @@
+import FogarWire
+import Foundation
+import SwiftUI
+import Testing
+@testable import FogarDesktop
+
+/// Ajustes › Voz: what a save really sends, and what stops it.
+@Suite struct VozDelHogar {
+    static func config(stt: String = "fogar", etag: String = #""e1""#, voz: String = "ana", token: Bool = true, pausa: Int = 800) throws -> ConfigVoz {
+        try JSONDecoder().decode(ConfigVoz.self, from: Data("""
+        {"stt":{"provider":"\(stt)","url":"127.0.0.1:8003","token_set":\(token),"partials":false},
+         "tts":{"provider":"fogar","url":"127.0.0.1:8005","token_set":\(token)},
+         "stt_fallback":"off","stt_endpointing_ms":\(pausa),"elevenlabs":{"api_key_set":false,"tts_voice":"\(voz)"},
+         "pending_restart":false,"etag":\(etag),"nuevo":1}
+        """.utf8))
+    }
+
+    private func json(_ d: [String: Any]) throws -> String {
+        String(decoding: try JSONSerialization.data(withJSONObject: d, options: [.sortedKeys, .withoutEscapingSlashes]), as: UTF8.self)
+    }
+
+    @Test func soloVaLoQueCambia() throws {
+        let c = try Self.config()
+        var f = FormVoz(c)
+        #expect(f.cambios(c).isEmpty)
+        f.sttUrl = " 127.0.0.1:8003 " // the same address
+        #expect(f.cambios(c).isEmpty)
+        f.pausa = "0"
+        f.subtitulos = true
+        #expect(try json(f.cambios(c)) == #"{"stt_endpointing_ms":0,"transcriber_partials":true}"#)
+        f = FormVoz(c)
+        f.ttsClave = " nueva\n"
+        #expect(try json(f.cambios(c)) == #"{"tts":{"provider":"fogar","token":"nueva"}}"#)
+        // Off: what only its service had goes with it.
+        f = FormVoz(c)
+        f.stt = "off"
+        f.reserva = true
+        f.pausa = "500"
+        #expect(try json(f.cambios(c)) == #"{"stt":{"provider":"off"}}"#)
+        #expect(f.apaga(c).stt && !f.apaga(c).tts)
+        #expect(!f.apaga(try Self.config(stt: "off")).stt) // it already was
+    }
+
+    @Test func unaDireccionNuevaVaConSuClave() throws {
+        let c = try Self.config()
+        var f = FormVoz(c)
+        f.sttUrl = "127.0.0.1:9000"
+        #expect(f.problemas(c)[.sttClave] != nil)
+        f.sttClave = "x"
+        #expect(f.problemas(c).isEmpty)
+        #expect(try json(f.cambios(c)) == #"{"stt":{"provider":"fogar","token":"x","url":"127.0.0.1:9000"}}"#)
+        // A service without a key can move too, and says so.
+        let sin = try Self.config(token: false)
+        f = FormVoz(sin)
+        f.sttUrl = "127.0.0.1:9000"
+        #expect(f.problemas(sin).isEmpty)
+        #expect(try json(f.cambios(sin)) == #"{"stt":{"provider":"fogar","token":"","url":"127.0.0.1:9000"}}"#)
+        f.sttUrl = "http://127.0.0.1"
+        #expect(f.problemas(sin)[.sttUrl] != nil)
+    }
+
+    @Test func laPausaEsCeroODeDoscientosADiezMil() throws {
+        let c = try Self.config()
+        for (t, vale) in [("0", true), ("200", true), ("10000", true), ("199", false), ("10001", false), ("", false), ("1,5", false)] {
+            var f = FormVoz(c)
+            f.pausa = t
+            #expect((f.problemas(c)[.pausa] == nil) == vale, "\(t)")
+        }
+    }
+
+    @Test func comprobarSiempreMiraLosDos() throws {
+        let c = try Self.config()
+        #expect(try json(FormVoz(c).comprobacion(c)) == #"{"stt":{"provider":"fogar"},"tts":{"provider":"fogar"}}"#)
+        var f = FormVoz(c)
+        f.tts = "off"
+        f.sttClave = "x"
+        #expect(try json(f.comprobacion(c)) == #"{"stt":{"provider":"fogar","token":"x"},"tts":{"provider":"off"}}"#)
+    }
+
+    /// Somebody else saved first: theirs stays, and what this person typed stays on top.
+    @Test func loEscritoSobreviveAOtroGuardado() throws {
+        let antes = try Self.config(), nueva = try Self.config(etag: #""e2""#, voz: "eva", pausa: 400)
+        var f = FormVoz(antes)
+        f.subtitulos = true
+        f.elevenClave = "k"
+        let g = f.sobre(nueva, antes: antes)
+        #expect(g.subtitulos && g.elevenClave == "k" && g.elevenVoz == "eva" && g.pausa == "400")
+        #expect(try json(g.cambios(nueva)) == #"{"elevenlabs":{"api_key":"k"},"transcriber_partials":true}"#)
+    }
+
+    @Test func sinArchivoNoHayEtag() throws {
+        #expect(try Self.config(etag: "null").etag == nil)
+    }
+
+    @Test func cadaRechazoTieneSuTexto() {
+        let sinNada = FalloPasarela.rechazado(400, codigo: nil).texto
+        for c in ["owner_required", "insecure_transport", "config_changed", "config_file_missing", "config_invalid", "write_failed",
+                  "audit_unavailable", "rate_limited", "restart_unsupported", "restart_in_progress"] {
+            let t = Textos.voz(.rechazado(400, codigo: c))
+            #expect(t != sinNada && !t.contains("_"), "\(c)")
+        }
+        #expect(Textos.voz(.sinConexion) == FalloPasarela.sinConexion.texto)
+        // The gateway's sentence only where this app has none.
+        #expect(Textos.resultadoVoz(ParteVoz(part: "stt", ok: false, reason: "unreachable", detail: "x")) == "No responde.")
+        #expect(Textos.resultadoVoz(ParteVoz(part: "stt", ok: false, reason: "otro", detail: "Lo que dice.")) == "Lo que dice.")
+    }
+}
+
+@Suite struct OrquestadorDelHogar {
+    private func leer<T: Decodable>(_ t: T.Type, _ s: String) throws -> T { try JSONDecoder().decode(t, from: Data(s.utf8)) }
+
+    @Test func dondeEjecuta() {
+        #expect(Textos.ejecuta(AgenteEjecuta(agent: "a", terminal: "server", files: "server")) == "En el servidor, sin caja")
+        #expect(Textos.ejecuta(AgenteEjecuta(agent: "a", terminal: "none", files: "server")) == "Sin terminal, pero abre archivos del servidor")
+        #expect(Textos.ejecuta(AgenteEjecuta(agent: "a", terminal: "luna", files: nil)) == "No se sabe")
+    }
+
+    @Test func elAislamientoMezclaPalabrasYSiONo() throws {
+        let a = try leer(Aislamiento.self, """
+        {"settings":[{"key":"tools.sessions.visibility","current":"all","proposed":"self"},
+                     {"key":"tools.agentToAgent.enabled","current":false,"proposed":false},
+                     {"key":"tools.elevated.enabled","current":null,"proposed":false}],"applied":true}
+        """)
+        #expect(a.settings.map(Textos.estadoAislamiento) == ["Abierto", "Cerrado", "Sin cerrar"])
+        #expect(!a.cerrado)
+    }
+
+    @Test func elPermisoSoloSeAceptaParaLaVersionQueLoPidio() throws {
+        func p(_ instalada: String, _ motivo: String) throws -> PluginFogar {
+            try leer(PluginFogar.self, """
+            {"installed":"\(instalada)","latest":"1.5.0","job":{"version":"1.5.0","status":"failed","reason":"\(motivo)","consent":{"tools":["fogar_x"],"other":[]}}}
+            """)
+        }
+        #expect(try p("1.4.0", "consent_required").porAceptar?.version == "1.5.0")
+        #expect(try p("1.5.0", "consent_required").porAceptar == nil) // installed since
+        #expect(try p("1.4.0", "install_failed").porAceptar == nil)
+    }
+
+    /// What is copied into a terminal never carries anything but a version.
+    /// Whatever was read before, without the gateway nobody knows.
+    @Test func sinConexionNoDiceConectado() async {
+        let o = Orquestador(Pasarela(socketPath: "/tmp/no-hay/agent.sock", verificacion: .rutaYUsuario))
+        #expect(o.estado(vivo: .up, conectado: true) == .up)
+        #expect(o.estado(vivo: .up, conectado: false) == nil)
+        await o.leerOpenClaw()
+        #expect(o.incomunicado && o.estado(vivo: .up, conectado: true) == nil)
+    }
+
+    @Test func laOrdenAManoNoLlevaTextoDeFuera() throws {
+        #expect(try leer(PluginFogar.self, #"{"latest":"1.5.0"}"#).paraInstalarAMano == "1.5.0")
+        #expect(try leer(PluginFogar.self, #"{"latest":"1.5.0; rm -rf ~"}"#).paraInstalarAMano == nil)
+        #expect(Textos.pasosPlugin("1.5.0").contains("npm-pack:./fogarhome-openclaw-plugin-fogar-1.5.0.tgz"))
+    }
+
+    @Test func comoVaLaInstalacion() throws {
+        func t(_ estado: String, _ motivo: String? = nil) -> String {
+            Textos.instalacion(.init(version: "1.5.0", status: estado, reason: motivo, consent: nil))
+        }
+        #expect(t("installing").hasPrefix("Instalando la 1.5.0…"))
+        #expect(t("done") == "Instalada la 1.5.0.")
+        #expect(t("failed", "checksum_mismatch").hasPrefix("La 1.5.0 no se ha instalado."))
+        #expect(!t("failed", "algo_nuevo").contains("algo_nuevo"))
+    }
+
+    @Test func lasFechasComoSeDicen() throws {
+        var c = Calendar(identifier: .gregorian)
+        c.timeZone = try #require(TimeZone(identifier: "Europe/Madrid"))
+        let ahora = try #require(Textos.fecha("2026-12-27T12:00:00Z"))
+        for (iso, dicho) in [("2026-12-27T08:12:00.123456+00:00", "hoy, 9:12"), ("2026-12-26T22:10:00Z", "ayer, 23:10"),
+                             ("2026-12-20T08:00:00Z", "20 de diciembre, 9:00")] {
+            let d = try #require(Textos.fecha(iso))
+            #expect(Textos.cuando(d, ahora: ahora, calendario: c) == dicho)
+        }
+    }
+}
+
+/// Conexión's headline, and the watch's own data.
+@Suite struct ConexionDelMac {
+    private static let cuenta = WireAccount(display_name: "Ana", username: "ana", role: "member", home: "Casa", admin: false,
+                                            permissions: ["house.view", "house.control"])
+
+    private func t(tts: WireService = .up, stt: WireService = .up, openclaw: WireService = .unknown, voz: Comprobacion.Voz? = nil,
+                   casa: String? = "ready", fase: WirePhase = .ready) -> Textos.Titular {
+        Textos.conexion(.live(TextosDeServicios.status(tts: tts, transcriber: stt, orchestrator: openclaw, account: Self.cuenta, phase: fase)),
+                        retirado: false, voz: voz, casa: casa)
+    }
+
+    @Test func soloPrometeLoQueSeSabe() {
+        #expect(t().titulo == "Todo funciona")
+        #expect(t().sub == "Puedes escribir, dictar, escuchar y manejar la casa.")
+        #expect(t(tts: .unknown, casa: nil).sub == "Puedes escribir y dictar.")
+        #expect(t(casa: "disconnected").titulo == "Todo funciona") // it may never have had one
+    }
+
+    @Test func diceQueFallaYQueSePuedeHacer() {
+        #expect(t(tts: .down).titulo == "La voz de green-house no responde")
+        #expect(t(tts: .down, casa: nil).sub == "Puedes escribir y dictar. No podrás escuchar las respuestas hasta que vuelva.")
+        #expect(t(tts: .down, stt: .down).titulo == "La transcripción y la voz de green-house no responden")
+        #expect(t(openclaw: .down).titulo == "OpenClaw no responde")
+        #expect(t(casa: "auth_invalid").titulo == "Home Assistant no responde")
+        #expect(t(tts: .degraded).titulo == "La voz va con problemas")
+        #expect(t(fase: .reconnecting).titulo == "Sin conexión con green-house")
+    }
+
+    /// The agent only sees that it does not answer; off is not a failure.
+    @Test func apagadoNoEsAveria() {
+        let fuera = Comprobacion.Voz(stt: .init(provider: "fogar"), tts: .init(provider: "off"))
+        #expect(t(tts: .down, voz: fuera).titulo == "La voz de Fogar está apagada")
+        #expect(t(tts: .down, voz: fuera).tono == .warn)
+    }
+
+    @Test func losDemasEstadosSonLosDeSiempre() {
+        for e in [AgentState.notRunning, .looking, .noVerificado, .versionMismatch(agent: 1), .live(TextosDeServicios.status(phase: .notPaired))] {
+            #expect(Textos.conexion(e, retirado: false, voz: nil, casa: nil) == Textos.titular(e))
+        }
+    }
+
+    @Test func elAccesoDeOpenClawVaAparte() throws {
+        let e = try #require(EstadoSistema.leer(#"{"services":{"orchestrator":{"state":"DEGRADED","pairing":"pending","approve_command":"x","scopes":null}}}"#))
+        #expect(e.services?.acceso?.pairing == "pending" && e.services?.acceso?.approve_command == "x")
+        // Another shape loses the access, never the state.
+        let raro = try #require(EstadoSistema.leer(EstadoSistemaLectura.completo))
+        #expect(raro.services?.acceso == nil && raro.services?.orchestrator?.estado == .reconnecting)
+        #expect(Textos.permisosOpenClaw(["operator.read", "operator.write", "operator.admin"]) == "Permisos: leer, escribir y administrar")
+    }
+
+    @Test func losAparatosSeResumen() {
+        #expect(Textos.aparatosActivos([]) == nil)
+        #expect(Textos.aparatosActivos(["Mac", "Cocina"]) == "Mac y Cocina")
+        #expect(Textos.aparatosActivos(["a", "b", "c", "d", "e", "f"]) == "a, b, c, d y 2 más")
+    }
+}
+
+@Suite struct ZonaDelHogar {
+    @Test func seBuscaEnEspanolYSinTildes() {
+        #expect(ZonaHoraria.buscar("madrid", con: "Europe/Madrid") == ["Europe/Madrid"])
+        #expect(ZonaHoraria.buscar("buenos", con: "Europe/Madrid").contains { $0.hasSuffix("Buenos_Aires") })
+        #expect(ZonaHoraria.buscar("america", con: "Europe/Madrid").contains("America/Lima"))
+        #expect(ZonaHoraria.buscar("zzzz", con: "Europe/Madrid").isEmpty)
+        // Saved in the gateway but unknown to this Mac: still there.
+        #expect(ZonaHoraria.buscar("", con: "Europe/Inventada").contains("Europe/Inventada"))
+        #expect(ZonaHoraria.nombre("America/Argentina/Buenos_Aires") == "Buenos Aires, Argentina")
+    }
+}
+
+@Suite struct TrazoTests {
+    @Test func leeElTrazoDelPrototipo() {
+        let p = Trazo.leer("M34 140V100Q34 92 42 92H64C70 92 72 96 72 100Z")
+        #expect(p.boundingRect.integral == CGRect(x: 34, y: 92, width: 38, height: 48))
+        #expect(p.currentPoint == CGPoint(x: 34, y: 140))
+    }
+}
