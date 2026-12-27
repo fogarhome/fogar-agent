@@ -34,6 +34,8 @@ private nonisolated final class PuertaFalsa: PuertaCasa, @unchecked Sendable {
     private var _ordenes: [(String, String)] = []
     private var _abiertas = 0
     var respuesta: FalloPasarela?
+    /// One for each order, in turn; then `respuesta`.
+    var respuestas: [FalloPasarela?] = []
     var controles: String
     var tarda: Duration = .zero
 
@@ -60,9 +62,9 @@ private nonisolated final class PuertaFalsa: PuertaCasa, @unchecked Sendable {
 
     func ordenCasa(_ id: String, _ cuerpo: sending [String: Any]) async throws(FalloPasarela) {
         let t = (try? JSONSerialization.data(withJSONObject: cuerpo, options: .sortedKeys)).map { String(decoding: $0, as: UTF8.self) } ?? ""
-        cerrojo.withLock { _ordenes.append((id, t)) }
+        let fallo = cerrojo.withLock { _ordenes.append((id, t)); return respuestas.isEmpty ? respuesta : respuestas.removeFirst() }
         if tarda > .zero { try? await Task.sleep(for: tarda) }
-        if let respuesta { throw respuesta }
+        if let fallo { throw fallo }
     }
 }
 
@@ -232,6 +234,163 @@ private nonisolated final class PuertaFalsa: PuertaCasa, @unchecked Sendable {
         #expect(a.pregunta == Orden(accion: "turn_off") && a.aviso == nil && a.e.encendida)
     }
 
+    // MARK: Orders that cross
+
+    @Test func brilloYColorSalenLosDosYEntreColoresGanaElUltimo() async {
+        let p = PuertaFalsa(controles: Self.permite)
+        p.tarda = .milliseconds(40)
+        let c = await casa([Self.luz], p), a = c.aparato("light.a")!
+        c.mandar(a, .brillo(20))
+        await hasta { p.ordenes.count == 1 }
+        c.mandar(a, .brillo(30))
+        c.mandar(a, .blanco(4000, a.real))
+        c.mandar(a, .color(tono: 0, viveza: 1))
+        await hasta { p.ordenes.count == 3 }
+        try? await Task.sleep(for: .milliseconds(80))
+        #expect(p.ordenes.count == 3 && p.ordenes.dropFirst().first?.1.contains(#""brightness_pct":30"#) == true)
+        #expect(p.ordenes.last?.1.contains("rgb_color") == true)
+        #expect(a.e.brilloPct == 30 && a.e.enColor)
+    }
+
+    @Test func elFalloDeUnaViejaNoTiraLaNueva() async {
+        let p = PuertaFalsa(controles: Self.permite)
+        p.tarda = .milliseconds(40)
+        p.respuestas = [.rechazado(502, codigo: "ha_action_failed")]
+        let c = await casa([Self.luz], p), a = c.aparato("light.a")!
+        c.mandar(a, .brillo(20))
+        await hasta { p.ordenes.count == 1 }
+        c.mandar(a, Orden(accion: "turn_off"))
+        await hasta { p.ordenes.count == 2 }
+        #expect(p.ordenes.last?.1 == #"{"action":"turn_off"}"# && a.aviso == nil && !a.e.encendida)
+        try? await Task.sleep(for: .milliseconds(80))
+        #expect(a.aviso == nil && !a.e.encendida)
+        p.respuestas = [nil, .rechazado(502, codigo: "ha_action_failed")]
+        c.mandar(a, .brillo(20))
+        await hasta { p.ordenes.count == 3 }
+        c.mandar(a, Orden(accion: "turn_off"))
+        await hasta { a.aviso != nil }
+        #expect(a.aviso == .fallo("Home Assistant ha rechazado la orden.") && a.e.encendida, "la última sí avisa")
+    }
+
+    @Test func cancelarUnArrastreVuelveALoPedidoAntes() async {
+        let p = PuertaFalsa(controles: Self.permite)
+        p.tarda = .milliseconds(60)
+        let c = await casa([Self.luz], p), a = c.aparato("light.a")!
+        c.mandar(a, .brillo(20))
+        await hasta { p.ordenes.count == 1 }
+        a.tantea(.brillo(70))
+        a.tantea(.brillo(90))
+        a.suelta()
+        #expect(a.e.brilloPct == 20, "con la otra orden en vuelo")
+        a.suelta()
+        #expect(a.e.brilloPct == 20, "sin arrastre no hace nada")
+        // The house gets there while the hand is on it.
+        a.tantea(.brillo(90))
+        try? await Task.sleep(for: .milliseconds(90))
+        c.recibir(.cambio(id: "light.a", estado: "on", cuando: nil, atr: Self.atr { $0.modosColor = ["color_temp"]; $0.brillo = 51; $0.kelvin = 3000 }))
+        #expect(a.e.brilloPct == 90)
+        a.suelta()
+        #expect(a.pedido == nil && a.e.brilloPct == 20 && p.ordenes.count == 1)
+    }
+
+    @Test func losPermisosSeVuelvenALeer() async {
+        let p = PuertaFalsa(controles: Self.permite)
+        let c = await casa([Self.luz], p), a = c.aparato("light.a")!
+        p.controles = #"{"light.a":[{"action":"turn_off","decision":"deny"}]}"#
+        await c.seguirUnaVez(p)
+        await hasta { !a.puede("turn_off") }
+        #expect(!a.puede("turn_off"), "al volver a Casa")
+        p.controles = Self.permite
+        c.manda = false
+        c.manda = true
+        await hasta { a.puede("turn_off") }
+        #expect(a.puede("turn_off"), "al cambiar lo que puede la cuenta")
+    }
+
+    @Test func alVolverTrasUnRatoNoSeOfreceNadaHastaLaFoto() async {
+        let p = PuertaFalsa(controles: Self.permite)
+        let c = await casa([Self.luz], p), a = c.aparato("light.a")!
+        let poco = Task { await c.seguir(PuertaFalsa(flujos: [], controles: Self.permite), cuenta: "ana") }
+        try? await Task.sleep(for: .milliseconds(30))
+        #expect(c.puede(a, "turn_off"), "un momento fuera no apaga nada")
+        poco.cancel()
+        await poco.value
+        c.caducaFoto = .milliseconds(20)
+        let rato = Task { await c.seguir(PuertaFalsa(flujos: [], controles: Self.permite), cuenta: "ana") }
+        try? await Task.sleep(for: .milliseconds(30))
+        #expect(c.vieja && c.hayFoto && !c.puede(a, "turn_off") && c.conexion != .caida)
+        rato.cancel()
+        await rato.value
+        let foto = "data: {\"type\":\"status\",\"status\":\"ready\"}\n\n" + #"data: {"type":"snapshot","entities":[{"entity_id":"light.a","state":"off"}]}"# + "\n\n"
+        let bien = Task { await c.seguir(PuertaFalsa(flujos: [[foto]], controles: Self.permite), cuenta: "ana") }
+        await hasta { !c.vieja && c.puede(a, "turn_on") }
+        #expect(!c.vieja && !a.e.encendida && c.puede(a, "turn_on"))
+        bien.cancel()
+    }
+
+    @Test func unaEscenaQueContesta409Pregunta() async {
+        let p = PuertaFalsa(controles: #"{"scene.cine":[{"action":"turn_on","decision":"allow"}]}"#)
+        p.respuestas = [.rechazado(409, codigo: "confirmation_required")]
+        let c = await casa([Entidad(id: "scene.cine", nombre: "Cine", estado: "x")], p), a = c.aparato("scene.cine")!
+        c.lanzar(a)
+        await hasta { c.aviso != nil }
+        #expect(c.aviso?.texto == "¿Poner «Cine»?" && c.aviso?.boton == "Sí, ponerla" && a.pregunta == nil)
+        c.aviso?.accion?()
+        await hasta { p.ordenes.count == 2 }
+        #expect(p.ordenes.last?.1 == #"{"action":"turn_on","confirm":true}"#)
+    }
+
+    @Test func elAvisoCaducaAunqueNadieLoMire() async {
+        let c = await casa([Self.luz], PuertaFalsa(controles: Self.permite))
+        c.avisoDura = .milliseconds(100)
+        c.apagar(["light.a"])
+        await hasta { c.aviso != nil }
+        #expect(c.aviso?.boton == "Deshacer")
+        await hasta { c.aviso == nil }
+        #expect(c.aviso == nil)
+    }
+
+    @Test func laSirenaPreguntaSiempre() async {
+        let p = PuertaFalsa(controles: #"{"siren.s":[{"action":"turn_on","decision":"allow"},{"action":"turn_off","decision":"allow"}]}"#)
+        let c = await casa([Entidad(id: "siren.s", nombre: "Sirena", area: "s", estado: "off")], p), a = c.aparato("siren.s")!
+        c.mandar(a, Orden(accion: "turn_on"))
+        try? await Task.sleep(for: .milliseconds(20))
+        #expect(a.pregunta != nil && p.ordenes.isEmpty && EstadoFicha.si(a) == "Hacer sonar")
+        c.mandar(a, Orden(accion: "turn_on"), confirmada: true)
+        await hasta { !p.ordenes.isEmpty }
+        #expect(p.ordenes.count == 1)
+    }
+
+    @Test func loDeUnaCuentaNoSaleConLaSiguiente() async {
+        let p = PuertaFalsa(controles: Self.permite)
+        p.tarda = .milliseconds(40)
+        let c = await casa([Self.luz], p), a = c.aparato("light.a")!
+        c.apagar(["light.a"])
+        await hasta { p.ordenes.count == 1 }
+        c.vaciar()
+        c.mandar(a, .brillo(20))
+        c.brillo([a], 20)
+        try? await Task.sleep(for: .milliseconds(80))
+        #expect(p.ordenes.count == 1 && c.aviso == nil)
+    }
+
+    @Test func unSensorNoRehaceLaPagina() {
+        let c = Casa()
+        c.recibir(.foto(Self.foto([Self.luz, Entidad(id: "sensor.t", nombre: "Temperatura", clase: "temperature", area: "s", estado: "21")])))
+        nonisolated(unsafe) var avisos = 0
+        withObservationTracking { _ = TodosCasa.piezas(c, q: "temp", ancho: 700) } onChange: { avisos += 1 }
+        c.recibir(.cambio(id: "sensor.t", estado: "22", cuando: nil, atr: Atributos()))
+        c.recibir(.cambio(id: "light.a", estado: "off", cuando: nil, atr: Atributos()))
+        #expect(avisos == 0)
+        c.recibir(.foto(Self.foto([Self.luz, Entidad(id: "sensor.t", nombre: "Otro nombre", clase: "temperature", area: "s", estado: "22")])))
+        #expect(avisos == 1)
+    }
+
+    @Test func buscarEncuentraLasEscenas() async {
+        let c = await casa([Entidad(id: "scene.cine", nombre: "Cine", estado: "x")], PuertaFalsa(controles: #"{"scene.cine":[{"action":"turn_on","decision":"allow"}]}"#))
+        #expect(["", "cin", "escena", "cena"].map { Escenas.lista(c, $0).count } == [1, 1, 1, 0])
+    }
+
     @Test func enGrupoCuentaLoQueNoCambioYSeDeshace() async {
         let p = PuertaFalsa(controles: Self.permite)
         let c = await casa([Self.luz], p)
@@ -367,6 +526,28 @@ private extension Casa {
         #expect(sale("salon") == ["light.t", "cover.p"])
         #expect(sale("clima y pers") == ["cover.p", "cover.v"])
         #expect(TodosCasa.piezas(c, q: "zzz", ancho: 700).isEmpty)
+    }
+
+    @Test func loElegidoSaleUnaVezAunqueElMandoSeVaya() async {
+        let t = Tanteo()
+        var sale: [Double] = []
+        t.mueve(20) { sale.append($0) }
+        t.mueve(40) { sale.append($0) }
+        t.suelta() // the hand, and then the view that goes away
+        t.suelta()
+        #expect(sale == [40] && t.valor == nil)
+        t.tecla(45) { sale.append($0) }
+        t.tecla(50) { sale.append($0) }
+        t.suelta() // before the arrows' pause ends
+        try? await Task.sleep(for: .milliseconds(450))
+        #expect(sale == [40, 50])
+        t.tecla(55) { sale.append($0) }
+        try? await Task.sleep(for: .milliseconds(450))
+        #expect(sale == [40, 50, 55], "sola, al parar")
+        t.mueve(90) { sale.append($0) }
+        t.olvida()
+        t.suelta()
+        #expect(sale.count == 3)
     }
 
     /// The line of one card goes on in the next: on the pixels, at every joint and at both ends.

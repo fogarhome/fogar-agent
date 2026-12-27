@@ -12,7 +12,7 @@ struct FichaLuz: View {
     @Environment(\.accessibilityReduceMotion) private var reduce
     @State private var desde: Double?
     @State private var cancelado = false
-    @State private var espera: Task<Void, Never>?
+    @State private var tanteo = Tanteo()
     @State private var hover = false
     @FocusState private var foco: Bool
 
@@ -118,14 +118,16 @@ struct FichaLuz: View {
                     let dx = d.location.x - d.startLocation.x
                     if desde == nil, abs(dx) < 4 { return }
                     // Out by the top or the bottom changes one's mind; by the sides it is only the end of the wire.
-                    guard (0...t.height).contains(d.location.y) else { cancelado = true; a.suelta(); return }
+                    guard (0...t.height).contains(d.location.y) else { cancelado = true; tanteo.olvida(); a.suelta(); return }
                     if desde == nil { desde = a.e.encendida ? a.e.brilloPct ?? 0 : 0 }
-                    a.tantea(.brillo(Self.arrastre(desde!, dx, t.width)))
+                    let v = Self.arrastre(desde!, dx, t.width)
+                    a.tantea(.brillo(v))
+                    tanteo.mueve(v) { casa.mandar(a, .brillo($0)) }
                 }
                 .onEnded { d in
                     defer { desde = nil; cancelado = false }
                     guard !cancelado else { return }
-                    if desde != nil { return casa.mandar(a, .brillo(a.e.brilloPct ?? 1)) }
+                    if desde != nil { return tanteo.suelta() }
                     if CGRect(origin: .zero, size: t).contains(d.location) { alterna() }
                 })
             .focusable(interactions: .activate)
@@ -140,7 +142,7 @@ struct FichaLuz: View {
             .accessibilityAddTraits(.isButton)
             .accessibilityAction { alterna() }
             .accessibilityAdjustableAction { if regula { _ = poco($0 == .increment ? 5 : -5) } }
-            .onDisappear { espera?.cancel(); if desde != nil { a.suelta() } }
+            .onDisappear { tanteo.suelta(); a.suelta() }
     }
 
     /// The brightness after dragging `dx` along a wire of a card this wide: never 0, that is turning it off.
@@ -148,15 +150,12 @@ struct FichaLuz: View {
         (desde + dx / max(140, ancho - 28) * 100).rounded().acotado(1, 100)
     }
 
-    private func alterna() { casa.mandar(a, Orden(accion: a.e.encendida ? "turn_off" : "turn_on")) }
+    private func alterna() { tanteo.olvida(); casa.mandar(a, Orden(accion: a.e.encendida ? "turn_off" : "turn_on")) }
 
     private func poco(_ d: Double) -> KeyPress.Result {
-        a.tantea(.brillo(((a.e.encendida ? a.e.brilloPct ?? 0 : 0) + d).acotado(1, 100)))
-        espera?.cancel()
-        espera = Task {
-            try? await Task.sleep(for: .milliseconds(350))
-            if !Task.isCancelled { casa.mandar(a, .brillo(a.e.brilloPct ?? 1)) }
-        }
+        let v = ((a.e.encendida ? a.e.brilloPct ?? 0 : 0) + d).acotado(1, 100)
+        a.tantea(.brillo(v))
+        tanteo.tecla(v) { casa.mandar(a, .brillo($0)) }
         return .handled
     }
 

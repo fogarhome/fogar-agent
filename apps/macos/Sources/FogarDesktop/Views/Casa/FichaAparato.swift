@@ -262,7 +262,7 @@ struct BotonesAparato: View {
         case .caja(.valvula):
             if e.estado == "closed" { pildora("Abrir…", "open_valve") } else { pildora("Cerrar", "close_valve") }
         case .caja(.sirena):
-            if e.encendida { pildora("Callar", "turn_off") } else { pildora("Probar…", "turn_on") }
+            if e.encendida { pildora("Callar", "turn_off") } else { pildora("Hacer sonar…", "turn_on") }
         case .caja(.boton): pildora("Pulsar", "press")
         case .caja(.guion): pildora("Poner en marcha", "turn_on")
         default: EmptyView()

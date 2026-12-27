@@ -137,11 +137,13 @@ private struct LineaEstancias: View {
 /// The scenes Home Assistant already has, the ones this person may use.
 struct Escenas: View {
     var tope = Int.max
+    /// Already plain (`Dibujo.plano`).
+    var q = ""
     let ancho: CGFloat
     @Environment(Casa.self) private var casa
 
     var body: some View {
-        let l = casa.escenas.compactMap(casa.aparato).filter { casa.puede($0, "turn_on") }.prefix(tope)
+        let l = Self.lista(casa, q).prefix(tope)
         if !l.isEmpty {
             let n = min(l.count, ancho < 560 ? 3 : 4), filas = stride(from: 0, to: l.count, by: n).map { Array(l[$0..<min($0 + n, l.count)]) }
             VStack(spacing: 1) {
@@ -151,6 +153,10 @@ struct Escenas: View {
             }
             .clipShape(RoundedRectangle(cornerRadius: Medida.radioBloque))
         }
+    }
+
+    static func lista(_ casa: Casa, _ q: String) -> [Aparato] {
+        casa.escenas.compactMap(casa.aparato).filter { casa.puede($0, "turn_on") && (q.isEmpty || Dibujo.plano($0.nombre).contains(q) || "escenas".hasPrefix(q)) }
     }
 
     private struct Celda: View {
@@ -180,7 +186,7 @@ struct Escenas: View {
     }
 }
 
-/// What a group of orders did, for 8 s, with the way back.
+/// What a group of orders did, while `Casa.aviso` lasts, with the way back.
 private struct AvisoFlotante: ViewModifier {
     @Environment(Casa.self) private var casa
     @Environment(\.accessibilityReduceMotion) private var reduce
@@ -200,11 +206,7 @@ private struct AvisoFlotante: ViewModifier {
                 .frame(maxWidth: 560)
                 .padding(.bottom, 18).padding(.horizontal, 28)
                 .transition(reduce ? .opacity : .opacity.combined(with: .offset(y: 8)))
-                .task(id: a.id) {
-                    AccessibilityNotification.Announcement(a.texto + " " + (a.fallo ?? "")).post()
-                    try? await Task.sleep(for: .seconds(8))
-                    if !Task.isCancelled, casa.aviso?.id == a.id { casa.aviso = nil }
-                }
+                .task(id: a.id) { AccessibilityNotification.Announcement(a.texto + " " + (a.fallo ?? "")).post() }
             }
         }
         .animation(.easeOut(duration: Medida.base), value: casa.aviso)

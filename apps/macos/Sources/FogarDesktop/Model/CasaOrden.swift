@@ -24,6 +24,13 @@ nonisolated struct Orden: Equatable, Sendable {
         return c
     }
 
+    /// The newer one leaves nothing of the older: the same action on the same things. White and colour
+    /// are one thing, a light has one or the other.
+    func mismaClase(_ o: Orden) -> Bool {
+        func claves(_ o: Orden) -> Set<String> { Set(o.params.keys.map { $0 == "rgb_color" ? "color_temp_kelvin" : $0 }) }
+        return accion == o.accion && claves(self) == claves(o)
+    }
+
     // MARK: Building them
 
     /// 0 turns it off: Home Assistant would do the same, but then the state says so.
