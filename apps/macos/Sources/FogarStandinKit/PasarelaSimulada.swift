@@ -5,6 +5,14 @@ import Foundation
 /// `nil`: the operation is another part's. `cuerpo` is what the app sent, already parsed.
 public protocol AreaSimulada: Sendable {
     mutating func responder(_ op: WireGatewayOp, id: String?, cuerpo: [String: Any]) -> RespuestaSimulada?
+    /// For the operations with a second id (`sub`).
+    mutating func responder(_ op: WireGatewayOp, id: String?, sub: String?, cuerpo: [String: Any]) -> RespuestaSimulada?
+}
+
+extension AreaSimulada {
+    public mutating func responder(_ op: WireGatewayOp, id: String?, sub: String?, cuerpo: [String: Any]) -> RespuestaSimulada? {
+        responder(op, id: id, cuerpo: cuerpo)
+    }
 }
 
 public struct RespuestaSimulada: Sendable {
@@ -41,7 +49,7 @@ public struct PasarelaSimulada: Sendable {
         }
         let cuerpo = c.body.flatMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] } ?? [:]
         for i in areas.indices {
-            if let r = areas[i].responder(c.op, id: c.id, cuerpo: cuerpo) { return Self.partes(r) }
+            if let r = areas[i].responder(c.op, id: c.id, sub: c.sub, cuerpo: cuerpo) { return Self.partes(r) }
         }
         return Self.partes(.error(404, "not_simulated"))
     }

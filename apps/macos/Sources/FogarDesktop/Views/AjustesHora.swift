@@ -130,6 +130,8 @@ struct AjustesHora: View {
         }
         .barraGuardar(hora?.hayCambios ?? false, guardando: hora?.guardando ?? false, fallo: hora?.error,
                       guardar: { Task { await hora?.guardar() } }, descartar: hora?.esPropuesta == true ? nil : { hora?.descartar() })
+        // This Mac's zone, only proposed, is nothing of theirs to lose.
+        .declaraSinGuardar(hora.map { $0.hayCambios && !$0.esPropuesta } ?? false)
         .task {
             let h = HoraHogar(link.pasarela)
             hora = h

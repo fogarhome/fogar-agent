@@ -17,7 +17,7 @@ struct TiraPrincipal: View {
             && Trabajo.lista(conv.lista, piden: bandeja.pendientes, permite: bandeja.permite).contains { $0.estado == .marcha }
         VStack(spacing: 4) {
             ForEach(Seccion.barra.filter { Self.visible($0, link) }) { s in
-                Button { nav.seccion = s } label: {
+                Button { nav.ir(s) } label: {
                     BotonTira(icono: s.icono, titulo: s.titulo, activo: nav.seccion == s,
                               cuenta: s == .conversacion ? bandeja.pendientes.count : 0,
                               marcha: s == .actividad && marcha)
@@ -28,7 +28,7 @@ struct TiraPrincipal: View {
                 .accessibilityAddTraits(nav.seccion == s ? .isSelected : [])
             }
             Spacer(minLength: 0)
-            Button { nav.seccion = .ajustes } label: {
+            Button { nav.ir(.ajustes) } label: {
                 BotonTira(icono: Seccion.ajustes.icono, titulo: Seccion.ajustes.titulo, activo: nav.seccion == .ajustes,
                           fallo: estado.tono == .bad)
             }
@@ -71,8 +71,7 @@ struct TiraPrincipal: View {
             Menu {
                 Section("\(Textos.nombreCuenta(s)) · \(Textos.detalleCuenta(s))") {
                     Button("Cerrar sesión…") {
-                        nav.pedirCierre = true
-                        nav.abrirAjustes(.cuenta)
+                        nav.abrirAjustes(.cuenta) { nav.pedirCierre = true }
                     }
                 }
             } label: {
@@ -84,7 +83,7 @@ struct TiraPrincipal: View {
             .help("\(Textos.nombreCuenta(s)) · \(Textos.detalleCuenta(s))")
             .accessibilityLabel("Cuenta: \(Textos.nombreCuenta(s)), \(Textos.detalleCuenta(s))")
         } else {
-            Button { nav.seccion = .iniciarSesion } label: {
+            Button { nav.ir(.iniciarSesion) } label: {
                 BotonTira(icono: "person.crop.circle", titulo: "Entrar", activo: nav.seccion == .iniciarSesion)
             }
             .buttonStyle(.plain)

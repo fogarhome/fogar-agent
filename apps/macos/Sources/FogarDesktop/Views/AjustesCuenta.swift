@@ -22,7 +22,7 @@ struct AjustesCuenta: View {
             case .live:
                 Grupo {
                     FilaAjuste(titulo: "No hay ninguna sesión iniciada en este Mac") {
-                        Button("Iniciar sesión…") { nav.seccion = .iniciarSesion }.buttonStyle(Pildora(pequena: true))
+                        Button("Iniciar sesión…") { nav.ir(.iniciarSesion) }.buttonStyle(Pildora(pequena: true))
                     }
                 }
             default:

@@ -27,6 +27,7 @@ struct AjustesVozHogar: View {
             guard let voz, let g = voz.guardada, let a = voz.form?.apaga(g) else { return }
             if a.stt || a.tts { pregunta = .apagar } else { Task { await voz.guardar() } }
         } descartar: { voz?.descartar() }
+        .declaraSinGuardar(voz.map { $0.hayCambios && !$0.soloLectura } ?? false)
         .task {
             let v = VozHogar(link.pasarela)
             voz = v

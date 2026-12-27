@@ -79,7 +79,7 @@ private struct Situacion: View {
     @ViewBuilder private var accion: some View {
         switch link.state {
         case .live(let s) where s.phase == .notPaired:
-            Button("Iniciar sesión") { nav.seccion = .iniciarSesion }.buttonStyle(Pildora(variante: .principal, pequena: true))
+            Button("Iniciar sesión") { nav.ir(.iniciarSesion) }.buttonStyle(Pildora(variante: .principal, pequena: true))
         case .live(let s) where s.link == "parked_repair":
             Button("Ir a Cuenta") { nav.abrirAjustes(.cuenta) }.buttonStyle(Pildora(variante: .principal, pequena: true))
         case .live(let s) where s.link == "parked_missing_scope" || s.link == "parked_agent_refused" || s.link == "parked_upgrade_client":

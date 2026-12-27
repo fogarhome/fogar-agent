@@ -348,6 +348,6 @@ private struct DetalleTrabajo: View {
         if let id = ListaConversaciones.aAbrir(trabajo.id, abierta: conv.abriendo ?? conv.vista?.id, vivo: conv.vivo) {
             conv.abrirAhora(id)
         }
-        nav.seccion = .conversacion
+        nav.ir(.conversacion)
     }
 }

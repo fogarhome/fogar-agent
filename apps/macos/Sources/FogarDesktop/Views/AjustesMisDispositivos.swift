@@ -11,6 +11,8 @@ private struct PaginaMios: View {
     @Environment(Navegacion.self) private var nav
     @State private var modelo: ModeloHogar
     @State private var retira: MiAparato?
+    @State private var guardando = false
+    @State private var fallo: String?
 
     init(_ p: Pasarela) { _modelo = State(initialValue: ModeloHogar(p, esencial: [.mios, .yo])) }
 
@@ -29,15 +31,17 @@ private struct PaginaMios: View {
                         FilaAjuste(titulo: a.name, detalle: a.current == true ? "Este Mac"
                             : "Última vez: \(Textos.ultimaVez(a.last_seen_at))\(a.is_active == false ? " · Desactivado" : "")") {
                             // This Mac's session is the agent's: it is closed where the agent forgets it too.
-                            Button("Retirar…") { if a.current == true { nav.abrirAjustes(.cuenta); nav.pedirCierre = true } else { retira = a } }
+                            Button("Retirar…") { if a.current == true { nav.abrirAjustes(.cuenta) { nav.pedirCierre = true } } else { retira = a } }
                                 .buttonStyle(Pildora(pequena: true)).accessibilityLabel("Retirar \(a.name)")
                         }
                     }
                 }
                 let suena = modelo.mios.first { $0.id == modelo.yo?.notify_client_id }
                 Grupo(titulo: "Avisos") {
-                    FilaAjuste(titulo: "Avisos en…", detalle: suena == nil ? "Sin uno elegido, tus recordatorios no suenan en ningún sitio: solo se leen." : "Ahí suenan tus recordatorios.") {
-                        Text(suena?.name ?? "Ninguno").font(Tipo.cuerpo).foregroundStyle(Color.huesoSuave).lineLimit(1).truncationMode(.middle)
+                    FilaAjuste(titulo: "Avisos en…", detalle: suena == nil ? "Sin uno elegido, tus recordatorios no suenan en ningún sitio: solo se leen." : "Ahí suenan tus recordatorios.", fallo: fallo) {
+                        SelectorPildora(titulo: "Avisos en", opciones: [("", "Ninguno")] + modelo.mios.filter { $0.is_active != false || $0.id == suena?.id }.map { ($0.id, $0.name) },
+                                        vacio: "Uno que ya no está", elegida: modelo.yo?.notify_client_id ?? "", elegir: avisarEn)
+                            .disabled(guardando)
                     }
                 }
             }
@@ -48,6 +52,17 @@ private struct PaginaMios: View {
                       secreto: true, boton: "Retirar", vale: { !$0.isEmpty }) { clave in
                 await modelo.quitar(.myDeviceDelete, id: a.id, cuerpo: ["current_password": clave], releer: [.mios]) { modelo.mios.contains { $0.id == a.id } }
             }
+        }
+    }
+
+    private func avisarEn(_ id: String) {
+        guard id != modelo.yo?.notify_client_id ?? "" else { return }
+        (guardando, fallo) = (true, nil)
+        Task {
+            let f = await modelo.escribir(.meUpdate, cuerpo: ["notify_client_id": id.isEmpty ? NSNull() : id as Any], releer: [.yo, .mios])
+            // Without an answer, what was read again tells whether it was done.
+            fallo = f.flatMap { modelo.yo?.notify_client_id ?? "" == id ? nil : Textos.motivoGente($0) }
+            guardando = false
         }
     }
 }

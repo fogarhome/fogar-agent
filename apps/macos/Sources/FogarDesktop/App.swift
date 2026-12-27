@@ -57,10 +57,9 @@ struct FogarDesktopApp: App {
     private func conectarVentana() {
         delegado.abridor = { openWindow(id: "main") }
         avisos.alAbrir = { id in
-            nav.seccion = .conversacion
             delegado.abrirVentana()
             NSApp.activate()
-            conversacion.abrirAhora(id)
+            nav.ir(.conversacion) { conversacion.abrirAhora(id) }
         }
     }
 
@@ -175,7 +174,7 @@ enum Seccion: String, CaseIterable, Identifiable {
 /// The selected section, shared by the window, the menus and the menu bar view. Restored at launch.
 @Observable
 final class Navegacion {
-    var seccion: Seccion {
+    private(set) var seccion: Seccion {
         didSet { UserDefaults.standard.set(seccion.rawValue, forKey: "seccion") }
     }
 
@@ -189,13 +188,46 @@ final class Navegacion {
     var pedirCierre = false
 
     /// The page of Ajustes. Restored at launch.
-    var apartado: ApartadoAjustes {
+    private(set) var apartado: ApartadoAjustes {
         didSet { UserDefaults.standard.set(apartado.rawValue, forKey: "apartadoAjustes") }
     }
 
-    func abrirAjustes(_ a: ApartadoAjustes) {
-        apartado = a
-        seccion = .ajustes
+    struct Salto {
+        let seccion: Seccion
+        let apartado: ApartadoAjustes?
+        /// What only makes sense once there (open that chat, ask to sign out).
+        let luego: () -> Void
+    }
+
+    /// The jump that waits while the person is asked about what they have not saved.
+    private(set) var salto: Salto?
+    /// The pages on screen with something unsaved. By identity: a new page appears before the old one goes.
+    @ObservationIgnored private var sinGuardar: Set<UUID> = []
+
+    /// The one way to another section or page of Ajustes. It asks first if the page would lose something.
+    func ir(_ s: Seccion, _ a: ApartadoAjustes? = nil, luego: @escaping () -> Void = {}) {
+        let nuevo = Salto(seccion: s, apartado: a, luego: luego)
+        let sale = s != seccion || s == .ajustes && a != nil && a != apartado
+        // Already there: the page stays, and so does what it has unsaved.
+        if !sale { luego() } else if sinGuardar.isEmpty { saltar(nuevo) } else { salto = nuevo }
+    }
+
+    func abrirAjustes(_ a: ApartadoAjustes, luego: @escaping () -> Void = {}) { ir(.ajustes, a, luego: luego) }
+
+    /// Without asking: «Salir sin guardar», or a session that is already gone.
+    func saltar(_ s: Salto) {
+        (salto, sinGuardar) = (nil, [])
+        if let a = s.apartado { apartado = a }
+        seccion = s.seccion
+        s.luego()
+    }
+
+    func quedarse() { salto = nil }
+
+    /// A page says whether it has something unsaved. Saved meanwhile, the jump no longer has to wait.
+    func declarar(_ pagina: UUID, sinGuardar hay: Bool) {
+        if hay { sinGuardar.insert(pagina) } else { sinGuardar.remove(pagina) }
+        if sinGuardar.isEmpty, let salto { saltar(salto) }
     }
 
     init() {
@@ -254,7 +286,7 @@ struct FogarCommands: Commands {
         // ⌘, opens Ajustes in the main window: there is no separate Settings window.
         CommandGroup(replacing: .appSettings) {
             Button("Ajustes…") {
-                nav.seccion = .ajustes
+                nav.ir(.ajustes)
                 openWindow(id: "main")
             }
             .keyboardShortcut(",", modifiers: .command)
@@ -262,7 +294,7 @@ struct FogarCommands: Commands {
         CommandGroup(before: .sidebar) {
             ForEach(Seccion.atajos) { a in
                 Button(a.seccion.titulo) {
-                    nav.seccion = a.seccion
+                    nav.ir(a.seccion)
                     openWindow(id: "main")
                 }
                 .keyboardShortcut(a.tecla, modifiers: .command)
@@ -275,7 +307,7 @@ struct FogarCommands: Commands {
             Button("Volver a llamar al agente") { link.retryNow() }
                 .keyboardShortcut("r", modifiers: .command)
             Button("Permisos pendientes") {
-                nav.seccion = nav.seccion == .iniciarSesion ? .conversacion : nav.seccion
+                nav.ir(nav.seccion == .iniciarSesion ? .conversacion : nav.seccion)
                 openWindow(id: "main")
                 bandeja.mostrar = true
             }
@@ -283,7 +315,7 @@ struct FogarCommands: Commands {
             .disabled(bandeja.items.isEmpty)
             if avisos.disponible {
                 Button("Avisos y temporizadores") {
-                    nav.seccion = nav.seccion == .iniciarSesion ? .conversacion : nav.seccion
+                    nav.ir(nav.seccion == .iniciarSesion ? .conversacion : nav.seccion)
                     openWindow(id: "main")
                     avisos.mostrar = true
                 }

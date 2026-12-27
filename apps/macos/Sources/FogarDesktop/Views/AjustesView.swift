@@ -87,7 +87,7 @@ struct AjustesView: View {
                                 .accessibilityAddTraits(.isHeader)
                                 .padding(.leading, 10).padding(.top, g == .tu ? 4 : 18).padding(.bottom, 4)
                             ForEach(suyos) { a in
-                                FilaLista(titulo: a.titulo, icono: a.icono, activa: a == apartado) { nav.apartado = a }
+                                FilaLista(titulo: a.titulo, icono: a.icono, activa: a == apartado) { nav.ir(.ajustes, a) }
                             }
                         }
                     }

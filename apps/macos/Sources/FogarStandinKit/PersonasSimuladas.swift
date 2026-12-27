@@ -49,6 +49,7 @@ struct PersonasSimuladas: AreaSimulada {
         Rol(id: "r-1", nombre: "Peques", permisos: ["house.view", "chat"]),
     ]
     private var avisos: String? = "d-1"
+    private var misAvisos: String? = DispositivosSimulados.este
     private var zona = "Europe/Madrid"
     private var siguiente = 100
     private let agentes = ["main", "estudio", "cocina"]
@@ -90,12 +91,13 @@ struct PersonasSimuladas: AreaSimulada {
 
     mutating func responder(_ op: WireGatewayOp, id: String?, cuerpo: [String: Any]) -> RespuestaSimulada? {
         switch op {
-        case .me:
+        case .me, .meUpdate:
+            if let a = cuerpo["notify_client_id"] { misAvisos = a as? String }
             let p = personas[0]
             return RespuestaSimulada(200, [
                 "user": ["id": p.id, "username": p.usuario, "display_name": p.nombre, "role": p.rol],
                 "home": ["id": "h-1", "name": "Casa"], "device": ["id": DispositivosSimulados.este, "name": "MacBook Air"],
-                "permissions": permisos(de: p), "notify_client_id": DispositivosSimulados.este,
+                "permissions": permisos(de: p), "notify_client_id": misAvisos ?? NSNull() as Any,
             ])
         case .home: return RespuestaSimulada(200, hogar)
         case .homeUpdate:
