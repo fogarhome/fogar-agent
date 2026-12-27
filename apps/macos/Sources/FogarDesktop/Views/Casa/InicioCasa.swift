@@ -12,7 +12,7 @@ struct InicioCasa: View {
                 ConAncho { ancho in
                     let piezas = casa.estancias.filter { !$0.inicio.isEmpty }.flatMap { s in [.cabecera(sala: s.id)] + PiezaCasa.de(s.inicio, casa: casa, ancho: ancho) }
                     VStack(alignment: .leading, spacing: 14) {
-                        Resumen { id in ir(id, piezas, proxy) }
+                        FraseResumen { id in ir(id, piezas, proxy) }
                         AvisoCasa()
                         if casa.resumen.salas.count > 1 || casa.resumen.apagables > 0 {
                             LineaEstancias(aSala: { id in mueve { proxy.scrollTo("s:" + id, anchor: .top) } }, aAparato: { id in ir(id, piezas, proxy) })
@@ -42,7 +42,7 @@ struct InicioCasa: View {
     }
 }
 
-private struct Resumen: View {
+private struct FraseResumen: View {
     let ir: (String) -> Void
     @Environment(Casa.self) private var casa
 

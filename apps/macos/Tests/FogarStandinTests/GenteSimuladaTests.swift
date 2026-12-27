@@ -6,7 +6,7 @@ import Testing
 @Suite struct GenteSimuladaTests {
     private func pedir(_ p: inout PasarelaSimulada, _ op: WireGatewayOp, _ id: String? = nil, _ cuerpo: String? = nil) -> (UInt16, Any?) {
         var texto = "", estado: UInt16 = 0
-        for case .gatewayPart(let t) in p.contestar(WireGatewayCall(op: op, id: id, body: cuerpo)) { (texto, estado) = (texto + t.text, t.status) }
+        for case .gatewayPart(let t) in p.contestar(WireGatewayCall(op: op, id: id, sub: nil, body: cuerpo)) { (texto, estado) = (texto + t.text, t.status) }
         return (estado, try? JSONSerialization.jsonObject(with: Data(texto.utf8), options: .fragmentsAllowed))
     }
 

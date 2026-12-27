@@ -10,6 +10,8 @@ nonisolated enum FalloPasarela: Error, Equatable {
     /// No answer in time: a write may have gone through, so read again, never repeat it alone.
     case sinRespuesta
     case ocupado
+    /// It carried a password or a key and Tailscale does not vouch for the address: nothing was sent.
+    case sinProteger
     /// The gateway said no: its HTTP status and its `detail` code (`last_owner`, `missing_scope`…).
     case rechazado(Int, codigo: String?)
     case ilegible
@@ -21,6 +23,7 @@ nonisolated enum FalloPasarela: Error, Equatable {
         case .sinConexion: "No hay conexión con Fogar."
         case .sinRespuesta: "Fogar no ha contestado a tiempo."
         case .ocupado: "Fogar está ocupado. Prueba dentro de un momento."
+        case .sinProteger: "No se ha enviado: Tailscale no reconoce el equipo de Fogar. Comprueba que está encendido en este Mac."
         case .rechazado(401, _), .rechazado(403, _): "Tu cuenta no tiene permiso para esto."
         case .rechazado(404, _): "Ya no existe."
         case .rechazado(429, _): "Demasiados intentos. Espera un poco."
@@ -47,15 +50,15 @@ nonisolated struct Pasarela: Sendable {
 
     /// `cuerpo`: `NSNull()` for a JSON null. Returns the body of a 2xx.
     @discardableResult
-    func pedir(_ op: WireGatewayOp, id: String? = nil, cuerpo: [String: Any]? = nil) async throws(FalloPasarela) -> Data {
-        let (estado, datos) = try await responder(op, id: id, cuerpo: cuerpo)
+    func pedir(_ op: WireGatewayOp, id: String? = nil, sub: String? = nil, cuerpo: [String: Any]? = nil) async throws(FalloPasarela) -> Data {
+        let (estado, datos) = try await responder(op, id: id, sub: sub, cuerpo: cuerpo)
         guard (200..<300).contains(estado) else { throw .rechazado(estado, codigo: Self.codigo(datos)) }
         return datos
     }
 
     /// The gateway's answer whatever its status, for a screen that also reads a refusal's body.
-    func responder(_ op: WireGatewayOp, id: String? = nil, cuerpo: [String: Any]? = nil) async throws(FalloPasarela) -> (estado: Int, datos: Data) {
-        let llamada = try Self.llamada(op, id, cuerpo)
+    func responder(_ op: WireGatewayOp, id: String? = nil, sub: String? = nil, cuerpo: [String: Any]? = nil) async throws(FalloPasarela) -> (estado: Int, datos: Data) {
+        let llamada = try Self.llamada(op, id, sub, cuerpo)
         await turno.entrar()
         let r: Result<(Int, Data), FalloPasarela>
         do {
@@ -75,8 +78,8 @@ nonisolated struct Pasarela: Sendable {
         return try r.get()
     }
 
-    func leer<T: Decodable>(_ tipo: T.Type, _ op: WireGatewayOp, id: String? = nil, cuerpo: [String: Any]? = nil) async throws(FalloPasarela) -> T {
-        let datos = try await pedir(op, id: id, cuerpo: cuerpo)
+    func leer<T: Decodable>(_ tipo: T.Type, _ op: WireGatewayOp, id: String? = nil, sub: String? = nil, cuerpo: [String: Any]? = nil) async throws(FalloPasarela) -> T {
+        let datos = try await pedir(op, id: id, sub: sub, cuerpo: cuerpo)
         do { return try JSONDecoder().decode(tipo, from: datos) } catch { throw .ilegible }
     }
 
@@ -86,7 +89,7 @@ nonisolated struct Pasarela: Sendable {
         AsyncThrowingStream { salida in
             let t = Task {
                 do {
-                    let c = try await withDeadline(.seconds(15)) { [self] in try await abrir(Self.llamada(op, nil, nil)) }
+                    let c = try await withDeadline(.seconds(15)) { [self] in try await abrir(Self.llamada(op, nil, nil, nil)) }
                     defer { c.cancel() }
                     while true {
                         let p = try await Self.parte(c)
@@ -103,13 +106,13 @@ nonisolated struct Pasarela: Sendable {
         }
     }
 
-    private static func llamada(_ op: WireGatewayOp, _ id: String?, _ cuerpo: [String: Any]?) throws(FalloPasarela) -> WireRequest {
+    private static func llamada(_ op: WireGatewayOp, _ id: String?, _ sub: String?, _ cuerpo: [String: Any]?) throws(FalloPasarela) -> WireRequest {
         var texto: String?
         if let cuerpo {
             guard let d = try? JSONSerialization.data(withJSONObject: cuerpo) else { throw .ilegible }
             texto = String(decoding: d, as: UTF8.self)
         }
-        return .gatewayCall(WireGatewayCall(op: op, id: id, body: texto))
+        return .gatewayCall(WireGatewayCall(op: op, id: id, sub: sub, body: texto))
     }
 
     private func abrir(_ llamada: WireRequest) async throws -> FramedConnection {
@@ -131,6 +134,7 @@ nonisolated struct Pasarela: Sendable {
             case .gatewayFailed(let f):
                 throw switch f.reason {
                 case .offline: FalloPasarela.sinConexion
+                case .insecure: FalloPasarela.sinProteger
                 case .timeout: FalloPasarela.sinRespuesta
                 case .busy: FalloPasarela.ocupado
                 case .tooLarge, .invalid: FalloPasarela.ilegible
