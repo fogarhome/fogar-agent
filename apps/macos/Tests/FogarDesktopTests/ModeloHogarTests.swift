@@ -1,0 +1,112 @@
+import FogarWire
+import Foundation
+import Testing
+@testable import FogarDesktop
+
+/// The pairing codes and one device of a scripted gateway.
+private nonisolated final class Codigos: @unchecked Sendable {
+    private let candado = NSLock()
+    private var estados: [String: String] = [:]
+    private var miradas = 0
+    private var huella = "aaaa"
+    var abiertos: Int { candado.withLock { estados.values.count { $0 == "open" } } }
+
+    /// `usaTras`: a device uses the code at that look. `caben`: open at once.
+    func responder(usaTras: Int = .max, caben: Int = 5) -> @Sendable (WireRequest) -> [WireResponse] {
+        { [self] req in
+            if case .hello = req { return [.hello(WireHello(version: ipcVersion))] }
+            guard case .gatewayCall(let g) = req else { return [.refused(WireRefused(reason: "not here"))] }
+            func parte(_ s: UInt16, _ t: String) -> [WireResponse] { [.gatewayPart(WireGatewayPart(status: s, text: t, last: true))] }
+            func ficha(_ id: String) -> String {
+                let e = estados[id] ?? "cancelled"
+                return #"{"id":"\#(id)","state":"\#(e)","client_id":"d-9","client_name":"Altavoz"}"#
+            }
+            return candado.withLock {
+                switch g.op {
+                case .pairingOpen:
+                    if estados.values.count(where: { $0 == "open" }) >= caben { return parte(409, #"{"detail":"too_many"}"#) }
+                    let id = "p-\(estados.count + 1)"
+                    estados[id] = "open"
+                    return parte(201, #"{"id":"\#(id)","state":"open","code":"00000\#(estados.count)"}"#)
+                case .pairing:
+                    miradas += 1
+                    if miradas >= usaTras { estados[g.id ?? ""] = "used" }
+                    return parte(200, ficha(g.id ?? ""))
+                case .pairings: return parte(200, "[" + estados.keys.map(ficha).joined(separator: ",") + "]")
+                case .pairingCancel:
+                    guard estados[g.id ?? ""] == "open" else { return parte(404, #"{"detail":"not_found"}"#) }
+                    estados[g.id ?? ""] = "cancelled"
+                    return parte(204, "")
+                case .deviceRotateKey:
+                    huella = "bbbb"
+                    return [.gatewayFailed(WireGatewayFailed(reason: .timeout))]
+                case .devices: return parte(200, #"[{"id":"d","name":"Altavoz","key_fp":"\#(huella)","is_active":true}]"#)
+                default: return parte(404, #"{"detail":"not_found"}"#)
+                }
+            }
+        }
+    }
+}
+
+@Suite struct ModeloHogarTests {
+    /// The fake agent listens a moment after it is made: its socket says when.
+    private func pasarela(_ a: FakeAgent) async -> Pasarela {
+        for _ in 0..<100 where !FileManager.default.fileExists(atPath: a.path) { try? await Task.sleep(for: .milliseconds(20)) }
+        return Pasarela(socketPath: a.path, verificacion: .rutaYUsuario)
+    }
+
+    @Test func unCodigoSeUsaOCaduca() async throws {
+        let c = Codigos(), a = try FakeAgent(c.responder(usaTras: 2))
+        let m = ModeloCodigo(await pasarela(a), ritmo: .milliseconds(20))
+        await m.abrir()
+        #expect(m.estado == .abierto && m.codigo == "000001" && (590...595).contains(m.quedan()))
+        await m.vigilar()
+        #expect(m.estado == .usado(id: "d-9", nombre: "Altavoz") && m.codigo == nil)
+
+        let d = Codigos(), b = try FakeAgent(d.responder())
+        let n = ModeloCodigo(await pasarela(b), dura: .milliseconds(50), ritmo: .milliseconds(60))
+        await n.abrir()
+        await n.vigilar()
+        #expect(n.estado == .caducado && n.codigo == nil)
+    }
+
+    @Test func ningunCodigoQuedaAbiertoSinVerse() async throws {
+        let c = Codigos(), a = try FakeAgent(c.responder())
+        let m = ModeloCodigo(await pasarela(a))
+        await m.abrir()
+        await m.cambiar(PermisosCodigo(controlar: true))
+        #expect(m.codigo == "000002" && c.abiertos == 1)
+        // Closed while another one was on its way.
+        async let otro: Void = m.abrir()
+        while m.estado != .abriendo { await Task.yield() }
+        await m.cerrar()
+        await otro
+        #expect(m.estado == .anulado && c.abiertos == 0)
+    }
+
+    @Test func sinSitioSeAnulanLosAbiertos() async throws {
+        let c = Codigos(), a = try FakeAgent(c.responder(caben: 1))
+        await ModeloCodigo(pasarela(a)).abrir()
+        let m = ModeloCodigo(await pasarela(a))
+        await m.abrir()
+        #expect(m.estado == .lleno)
+        await m.anularAbiertos()
+        #expect(m.estado == .abierto && c.abiertos == 1)
+    }
+
+    /// `me` names its device with little more than the id.
+    @Test func quienSoySeEntiende() throws {
+        let yo = try JSONDecoder().decode(Yo.self, from: Data(#"{"user":{"id":"u","role":"member"},"device":{"id":"d"},"permissions":["house.read"]}"#.utf8))
+        #expect(yo.device?.id == "d")
+    }
+
+    /// The key changed but its answer was lost: said, and never rotated again by itself.
+    @Test func rotarSinRespuestaSeRelee() async throws {
+        let a = try FakeAgent(Codigos().responder())
+        let m = ModeloHogar(await pasarela(a), esencial: [.aparatos])
+        await m.cargar()
+        let r = await m.rotar(try #require(m.aparato("d")))
+        guard case .failure(let f) = r else { Issue.record("hay clave"); return }
+        #expect(f.texto.hasPrefix("La clave sí cambió") && m.aparato("d")?.key_fp == "bbbb")
+    }
+}

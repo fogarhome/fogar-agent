@@ -1,0 +1,251 @@
+import FogarWire
+import Foundation
+
+/// What the people and device pages of Ajustes read from the gateway. One per page and per account
+/// (the page's identity is the account), so an answer that comes late never reaches someone else's.
+@Observable final class ModeloHogar {
+    enum Dato: CaseIterable { case yo, personas, roles, aparatos, mios, agentes, hogar, familias }
+    enum Carga: Equatable { case cargando, lista, fallo(String) }
+
+    private(set) var carga = Carga.cargando
+    private(set) var yo: Yo?
+    private(set) var personas: [Persona] = []
+    private(set) var roles = Roles()
+    private(set) var aparatos: [AparatoHogar] = []
+    private(set) var mios: [MiAparato] = []
+    private(set) var agentes: AgentesConversacion?
+    private(set) var hogar: Hogar?
+    private(set) var familias: [FamiliaHogar] = []
+
+    @ObservationIgnored let pasarela: Pasarela
+    @ObservationIgnored private let esencial: [Dato]
+    @ObservationIgnored private let extra: [Dato]
+
+    /// `esencial`: without it there is no page. `extra`: what the account may not be allowed to
+    /// read; the page says less, but is there.
+    init(_ pasarela: Pasarela, esencial: [Dato], extra: [Dato] = []) {
+        self.pasarela = pasarela
+        self.esencial = esencial
+        self.extra = extra
+    }
+
+    func cargar() async {
+        if case .fallo = carga { carga = .cargando }
+        let f = await releer(esencial)
+        guard !Task.isCancelled else { return }
+        // What was already on screen stays there.
+        if let f, carga != .lista { carga = .fallo(Textos.motivoGente(f)); return }
+        await releer(extra)
+        if carga != .lista { carga = .lista }
+    }
+
+    /// Reads those again; the first failure, or nil.
+    @discardableResult
+    func releer(_ datos: [Dato]) async -> FalloPasarela? {
+        await withTaskGroup(of: FalloPasarela?.self) { g in
+            for d in datos { g.addTask { await self.leer(d) } }
+            var primero: FalloPasarela?
+            for await f in g { primero = primero ?? f }
+            return primero
+        }
+    }
+
+    private func leer(_ d: Dato) async -> FalloPasarela? {
+        do throws(FalloPasarela) {
+            switch d {
+            case .yo: poner(\.yo, try await pasarela.leer(Yo.self, .me))
+            case .personas: poner(\.personas, try await pasarela.leer([Persona].self, .users))
+            case .roles: poner(\.roles, try await pasarela.leer(Roles.self, .roles))
+            case .aparatos: poner(\.aparatos, try await pasarela.leer([AparatoHogar].self, .devices))
+            case .mios: poner(\.mios, try await pasarela.leer([MiAparato].self, .myDevices))
+            case .agentes: poner(\.agentes, try await pasarela.leer(AgentesConversacion.self, .conversationAgents))
+            case .hogar: poner(\.hogar, try await pasarela.leer(Hogar.self, .home))
+            case .familias: poner(\.familias, try await pasarela.leer([FamiliaHogar].self, .toolFamilies))
+            }
+            return nil
+        } catch { return error }
+    }
+
+    private func poner<V: Equatable>(_ k: ReferenceWritableKeyPath<ModeloHogar, V>, _ v: V) {
+        if self[keyPath: k] != v { self[keyPath: k] = v }
+    }
+
+    /// A write and, whatever it answered, what there is now. Never repeated by itself.
+    func escribir(_ op: WireGatewayOp, id: String? = nil, cuerpo: sending [String: Any]? = nil, releer datos: [Dato]) async -> FalloPasarela? {
+        var fallo: FalloPasarela?
+        do throws(FalloPasarela) { try await pasarela.pedir(op, id: id, cuerpo: cuerpo) } catch { fallo = error }
+        await releer(datos)
+        return fallo
+    }
+
+    /// The same for what takes something away: already gone is done, and without an answer the list tells.
+    func quitar(_ op: WireGatewayOp, id: String, cuerpo: sending [String: Any]? = nil, releer datos: [Dato], sigue: () -> Bool) async -> String? {
+        let f = await escribir(op, id: id, cuerpo: cuerpo, releer: datos)
+        switch f {
+        case nil, .rechazado(404, _): return nil
+        case .sinRespuesta where !sigue(): return nil
+        case let f?: return Textos.motivoGente(f)
+        }
+    }
+
+    // MARK: Who may do what
+
+    var alcance: Alcance? {
+        guard let yo else { return nil }
+        let mia = personas.first { $0.id == yo.user.id }
+        return Alcance(yo: yo.user.id, dueno: yo.user.role == "owner", permisos: Set(yo.permissions ?? []),
+                       agentes: yo.user.role == "owner" ? nil : mia.map(\.allowed_agents) ?? agentes?.agents, roles: roles)
+    }
+
+    /// The home's agents that can be given: never someone's own.
+    var repartibles: [String] {
+        let suyos = Set(personas.compactMap { $0.own_agent?.id })
+        return (agentes?.agents ?? []).filter { !suyos.contains($0) }
+    }
+
+    func aparato(_ id: String) -> AparatoHogar? { aparatos.first { $0.id == id } }
+
+    func persona(_ id: String?) -> Persona? { personas.first { $0.id == id } }
+
+    /// «de Marta», or «de una persona» when this account may not read who.
+    func duena(_ a: AparatoHogar) -> String? { a.user_id.map { persona($0).map { "de \($0.display_name)" } ?? "de una persona" } }
+
+    // MARK: Device keys (they are returned, never kept)
+
+    func rotar(_ a: AparatoHogar) async -> Result<ClaveNueva, AvisoGente> {
+        do throws(FalloPasarela) {
+            let c = try await pasarela.leer(ClaveNueva.self, .deviceRotateKey, id: a.id)
+            await releer([.aparatos])
+            return .success(c)
+        } catch {
+            let relectura = await releer([.aparatos])
+            guard error == .sinRespuesta || error == .ilegible else { return .failure(AvisoGente(Textos.motivoGente(error))) }
+            if relectura != nil { return .failure(AvisoGente("Fogar no ha contestado y no se sabe si la clave cambió. Si el aparato deja de entrar, rótala otra vez.")) }
+            return .failure(AvisoGente(aparato(a.id)?.key_fp == a.key_fp
+                ? "Fogar no ha contestado a tiempo y la clave sigue siendo la de antes."
+                : "La clave sí cambió, pero la nueva no ha llegado. Rótala otra vez para verla."))
+        }
+    }
+
+    func crearAparato(nombre: String, tipo: String) async -> Result<ClaveNueva, AvisoGente> {
+        let antes = Set(aparatos.map(\.id))
+        do throws(FalloPasarela) {
+            let c = try await pasarela.leer(ClaveNueva.self, .deviceCreate, cuerpo: ["name": nombre, "client_type": tipo.isEmpty ? NSNull() : tipo as Any])
+            await releer([.aparatos])
+            return .success(c)
+        } catch {
+            await releer([.aparatos])
+            // By id, not by name: names repeat.
+            if error == .sinRespuesta || error == .ilegible, aparatos.contains(where: { !antes.contains($0.id) && $0.name == nombre }) {
+                return .failure(AvisoGente("El aparato se ha creado, pero su clave no ha llegado. Ábrelo en la lista y rótala para verla."))
+            }
+            return .failure(AvisoGente(Textos.motivoGente(error)))
+        }
+    }
+}
+
+/// A sentence for the person, as an error.
+struct AvisoGente: Error, Equatable {
+    let texto: String
+    init(_ texto: String) { self.texto = texto }
+}
+
+/// A pairing code while its sheet is open. The code is only in memory, and dies with the sheet.
+@Observable final class ModeloCodigo {
+    enum Estado: Equatable {
+        case abriendo, abierto, caducado, quemado, anulado
+        case usado(id: String?, nombre: String)
+        /// The gateway keeps a few open at once and there is no room.
+        case lleno
+        case fallo(String)
+    }
+
+    private(set) var estado = Estado.abriendo
+    private(set) var codigo: String?
+    private(set) var permisos = PermisosCodigo()
+    /// By this Mac's own clock, which also runs asleep: the gateway's hour may not be the same.
+    private(set) var fin = ContinuousClock.now
+    @ObservationIgnored private var id: String?
+    @ObservationIgnored private var vuelta = 0
+    @ObservationIgnored private let pasarela: Pasarela
+    /// The gateway gives ten minutes; five seconds are for the answer's way here.
+    @ObservationIgnored private let dura: Duration
+    @ObservationIgnored private let ritmo: Duration
+
+    init(_ pasarela: Pasarela, dura: Duration = .seconds(595), ritmo: Duration = .seconds(2)) {
+        self.pasarela = pasarela
+        self.dura = dura
+        self.ritmo = ritmo
+    }
+
+    func quedan(_ ahora: ContinuousClock.Instant = .now) -> Int { max(0, Int(ahora.duration(to: fin).components.seconds)) }
+
+    /// What a code gives is fixed when it opens: another choice is another code.
+    func cambiar(_ p: PermisosCodigo) async {
+        permisos = p
+        await abrir()
+    }
+
+    func abrir() async {
+        vuelta += 1
+        let mia = vuelta
+        let anterior = id
+        (id, codigo, estado) = (nil, nil, .abriendo)
+        if let anterior, let usado = await anular(anterior) {
+            if mia == vuelta { estado = usado }
+            return
+        }
+        guard mia == vuelta else { return }
+        do throws(FalloPasarela) {
+            let e = try await pasarela.leer(Emparejamiento.self, .pairingOpen, cuerpo: permisos.plantilla)
+            // Closed, or changed, while it was opening: nobody will see this code.
+            guard mia == vuelta else { _ = await anular(e.id); return }
+            (id, codigo, fin, estado) = (e.id, e.code, .now + dura, .abierto)
+        } catch {
+            guard mia == vuelta else { return }
+            if case .rechazado(409, _) = error { estado = .lleno } else { estado = .fallo(Textos.motivoGente(error)) }
+        }
+    }
+
+    /// The sheet closes: the code must not outlive it.
+    func cerrar() async {
+        vuelta += 1
+        let abierto = id
+        (id, codigo) = (nil, nil)
+        if estado == .abierto || estado == .abriendo { estado = .anulado }
+        if let abierto { _ = await anular(abierto) }
+    }
+
+    /// Cancels it; if someone had already used it, says so.
+    private func anular(_ id: String) async -> Estado? {
+        do throws(FalloPasarela) { try await pasarela.pedir(.pairingCancel, id: id) } catch {
+            guard case .rechazado(404, _) = error, let e = try? await pasarela.leer(Emparejamiento.self, .pairing, id: id) else { return nil }
+            return e.state == "used" ? .usado(id: e.client_id, nombre: e.client_name ?? "El aparato") : nil
+        }
+        return nil
+    }
+
+    func anularAbiertos() async {
+        estado = .abriendo
+        let abiertos = (try? await pasarela.leer([Emparejamiento].self, .pairings))?.filter { $0.state == "open" } ?? []
+        for a in abiertos { _ = try? await pasarela.pedir(.pairingCancel, id: a.id) }
+        await abrir()
+    }
+
+    /// Looks whether a device used it, only while the sheet is on screen.
+    func vigilar() async {
+        while !Task.isCancelled, estado == .abierto || estado == .abriendo {
+            try? await Task.sleep(for: ritmo)
+            guard !Task.isCancelled, estado == .abierto, let id else { continue }
+            let e = try? await pasarela.leer(Emparejamiento.self, .pairing, id: id)
+            guard !Task.isCancelled, self.id == id else { continue }
+            let nuevo: Estado? = switch e?.state {
+            case "used": .usado(id: e?.client_id, nombre: e?.client_name ?? "El aparato")
+            case "expired": .caducado
+            case "cancelled": e?.burned == true ? .quemado : .anulado
+            default: quedan() == 0 ? .caducado : nil
+            }
+            if let nuevo { (self.id, codigo, estado) = (nil, nil, nuevo) }
+        }
+    }
+}

@@ -47,34 +47,25 @@ struct AjustesCuenta: View {
 
     @ViewBuilder private func sesion(_ s: WireStatus) -> some View {
         let nombre = Textos.nombreCuenta(s)
-        Grupo {
-            HStack(spacing: 14) {
-                Text(nombre.prefix(1).uppercased()).font(Tipo.titular(20)).foregroundStyle(Color.sobreAccion)
-                    .frame(width: 48, height: 48).background(Circle().fill(Color.accion))
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(nombre).font(Tipo.h2).foregroundStyle(Color.hueso)
-                    let detalle = Textos.detalleCuenta(s)
-                    Text(detalle.isEmpty ? "Sesión iniciada en este Mac" : detalle).meta()
-                }
-                .fixedSize(horizontal: false, vertical: true)
+        let usuario = [s.account?.username, s.gateway?.user].compactMap { $0 }.first { !$0.isEmpty }
+        HStack(spacing: 18) {
+            Text(nombre.prefix(1).uppercased()).font(Tipo.texto(34, peso: 350)).foregroundStyle(Color.hueso)
+                .frame(width: 76, height: 76).padding(.leading, 30).padding(.bottom, 37)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(nombre).font(Tipo.texto(26, peso: 350)).foregroundStyle(Color.hueso).lineLimit(2).help(nombre)
+                if let usuario, usuario != nombre { Text("Usuario: \(usuario)").font(Tipo.texto(14)).foregroundStyle(Color.huesoSuave).lineLimit(1).textSelection(.enabled) }
             }
-            .padding(.vertical, 5)
-            .modifier(EnFila())
-            .accessibilityElement(children: .combine)
-            if let usuario = [s.account?.username, s.gateway?.user].compactMap({ $0 }).first(where: { !$0.isEmpty }), usuario != nombre {
-                Separador()
-                FilaDato(titulo: "Usuario", valor: usuario)
-            }
-            if let g = s.gateway {
-                Separador()
-                FilaDato(titulo: "Conectado a", valor: g.name)
-                Separador()
-                FilaDato(titulo: "Dirección", valor: sinEsquema(g.address))
-            }
+            .padding(.trailing, 16)
+            Spacer(minLength: 0)
         }
-        Grupo {
-            FilaAjuste(titulo: "Cerrar sesión en este Mac", detalle: "Para volver necesitarás tu usuario y tu contraseña.") {
+        .frame(height: 128)
+        .background { SiluetaCuenta().stroke(Color.hueso, style: StrokeStyle(lineWidth: 2.5, lineCap: .round)).accessibilityHidden(true) }
+        .background(Color.vidrioFino)
+        .clipShape(RoundedRectangle(cornerRadius: Medida.radioBloque))
+        .overlay(RoundedRectangle(cornerRadius: Medida.radioBloque).strokeBorder(Color.veta, lineWidth: 1))
+        Grupo(titulo: "Tus lugares", pie: "Aquí puedes hacer lo que permita tu rol.") {
+            FilaAjuste(titulo: s.gateway?.name ?? "Este Fogar", detalle: s.gateway.map { sinEsquema($0.address) }) {
                 Button("Cerrar sesión…") { confirmar = true }
                     .buttonStyle(Pildora(pequena: true, ocupado: trabajando))
                     .disabled(trabajando)
@@ -102,6 +93,20 @@ struct AjustesCuenta: View {
                 cierre = AvisoCierre(texto: Textos.fallo(error), fallo: true)
             }
             if let cierre { AccessibilityNotification.Announcement(cierre.texto).post() }
+        }
+    }
+}
+
+/// A head drawn with the line of the floor, around the initial (the prototype's path).
+private struct SiluetaCuenta: Shape {
+    nonisolated func path(in r: CGRect) -> Path {
+        Path { p in
+            p.move(to: CGPoint(x: r.minX, y: 104))
+            p.addLine(to: CGPoint(x: 22, y: 104))
+            p.addCurve(to: CGPoint(x: 45, y: 76), control1: CGPoint(x: 50, y: 104), control2: CGPoint(x: 61, y: 88.2))
+            p.addArc(center: CGPoint(x: 68, y: 45.75), radius: 38, startAngle: .degrees(127.2), endAngle: .degrees(412.8), clockwise: false)
+            p.addCurve(to: CGPoint(x: 114, y: 104), control1: CGPoint(x: 75, y: 88.2), control2: CGPoint(x: 86, y: 104))
+            p.addLine(to: CGPoint(x: r.maxX, y: 104))
         }
     }
 }
