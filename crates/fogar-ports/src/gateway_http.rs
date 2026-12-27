@@ -262,6 +262,9 @@ pub enum HttpCall {
     ListAutomations,
     /// `DELETE /automations/{id}`: `204`.
     DeleteAutomation { id: PathId },
+    /// `POST /automations/{id}/continue`: an order that waits for a permission goes on. `200`;
+    /// `409 order_not_waiting`, `404 automation_not_found`. CERTAIN (gateway 5.32).
+    ContinueOrder { id: PathId },
     /// `GET /notices`: the ones nobody has seen.
     ListNotices,
     /// `POST /notices/{id}/seen`: `204`, also when repeated.
@@ -310,6 +313,7 @@ impl HttpCall {
             | AddTerm
             | AddRule
             | AnswerApproval { .. }
+            | ContinueOrder { .. }
             | SnoozeNotice { .. }
             | NoticeSeen { .. }
             | NoticeSpeech { .. }
@@ -377,6 +381,7 @@ impl HttpCall {
             SetGroup { id } => format!("/conversations/{}/group", id.as_str()),
             ListAutomations => "/automations".into(),
             DeleteAutomation { id } => format!("/automations/{}", id.as_str()),
+            ContinueOrder { id } => format!("/automations/{}/continue", id.as_str()),
             ListNotices => "/notices".into(),
             NoticeSeen { id } => format!("/notices/{}/seen", id.as_str()),
             SnoozeNotice { id } => format!("/notices/{}/snooze", id.as_str()),
@@ -900,6 +905,13 @@ mod tests {
                 HttpCall::DeleteAutomation { id: id() },
                 "DELETE",
                 "/automations/c1",
+                true,
+                false,
+            ),
+            (
+                HttpCall::ContinueOrder { id: id() },
+                "POST",
+                "/automations/c1/continue",
                 true,
                 false,
             ),

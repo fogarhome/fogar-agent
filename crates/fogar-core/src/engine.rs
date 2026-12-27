@@ -312,6 +312,8 @@ pub(crate) enum AlertAction {
     Seen,
     Snooze,
     Cancel,
+    /// An order that waits for a permission goes on, by its alert.
+    Continue,
 }
 
 /// Redacting `Debug`: the text is the user's.
@@ -468,7 +470,8 @@ enum Job {
     /// `GET /notices` and `GET /automations`: each replaces its list.
     Notices,
     Automations,
-    /// An alert seen or snoozed, or an automation cancelled; answered when the gateway did.
+    /// An alert seen or snoozed, an automation cancelled or an order continued; answered when the
+    /// gateway did.
     Alert {
         action: AlertAction,
         id: String,
@@ -1527,7 +1530,8 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink, A: AppOpener> Engine<C, H, L, A> 
         Ok(())
     }
 
-    /// Seen, snooze or cancel. An id no longer listed was dealt with already: done, no call.
+    /// Seen, snooze, cancel or continue. An id no longer listed was dealt with already: done, no
+    /// call. Except to continue: nothing goes on then, and it is said.
     fn alert_action(
         &self,
         st: &mut State,
@@ -1536,10 +1540,15 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink, A: AppOpener> Engine<C, H, L, A> 
         reply: oneshot::Sender<Result<(), ActionRefusal>>,
     ) {
         let listed = match action {
-            AlertAction::Seen | AlertAction::Snooze => st.alerts.has_alert(&id),
+            AlertAction::Seen | AlertAction::Snooze | AlertAction::Continue => {
+                st.alerts.has_alert(&id)
+            }
             AlertAction::Cancel => st.alerts.has_automation(&id),
         };
         let refusal = match (listed, st.online) {
+            (Some(false), _) if action == AlertAction::Continue => {
+                Some(Err(ActionRefusal::NotWaiting))
+            }
             (Some(false), _) => Some(Ok(())),
             _ if st.write_denied => Some(Err(ActionRefusal::MissingScope)),
             (None, _) | (_, false) => Some(Err(ActionRefusal::NotReady)),
@@ -1549,13 +1558,24 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink, A: AppOpener> Engine<C, H, L, A> 
             let _ = reply.send(answer);
             return;
         }
-        let Some(path) = PathId::new(&id) else {
-            let _ = reply.send(Err(ActionRefusal::NotReady));
-            return;
+        let path = match action {
+            AlertAction::Continue => st
+                .alerts
+                .waiting_order(&id)
+                .ok_or(ActionRefusal::NotWaiting),
+            _ => PathId::new(&id).ok_or(ActionRefusal::NotReady),
+        };
+        let path = match path {
+            Ok(path) => path,
+            Err(why) => {
+                let _ = reply.send(Err(why));
+                return;
+            }
         };
         let (call, body) = match action {
             AlertAction::Seen => (HttpCall::NoticeSeen { id: path }, None),
             AlertAction::Cancel => (HttpCall::DeleteAutomation { id: path }, None),
+            AlertAction::Continue => (HttpCall::ContinueOrder { id: path }, None),
             AlertAction::Snooze => {
                 // The notice's id, the same for every try: a lost answer never makes a second.
                 let body = serde_json::to_vec(&Snooze {
@@ -1581,6 +1601,13 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink, A: AppOpener> Engine<C, H, L, A> 
     ) -> Result<(), ActionRefusal> {
         let code = reply.and_then(detail);
         match (reply.map(|r| r.status), code.as_deref()) {
+            // It ended, or another device went on with it: the list says what there is now.
+            (Some(404), _) | (Some(409), Some("order_not_waiting"))
+                if action == AlertAction::Continue =>
+            {
+                self.read_notices(st);
+                return Err(ActionRefusal::NotWaiting);
+            }
             // Done, or somebody had dealt with it.
             (Some(200..=299 | 404), _) | (Some(409), Some("notice_seen")) => {}
             (Some(409), Some("automations_limit")) => return Err(ActionRefusal::LimitReached),
@@ -1591,7 +1618,9 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink, A: AppOpener> Engine<C, H, L, A> 
             }
         }
         match action {
-            AlertAction::Seen | AlertAction::Snooze => st.alerts.remove_alert(id),
+            AlertAction::Seen | AlertAction::Snooze | AlertAction::Continue => {
+                st.alerts.remove_alert(id);
+            }
             AlertAction::Cancel => st.alerts.remove_automation(id),
         }
         self.publish_alerts(st);

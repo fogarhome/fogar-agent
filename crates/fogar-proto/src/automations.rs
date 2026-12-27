@@ -41,6 +41,24 @@ const ID_MAX_BYTES: usize = 128;
 pub enum AutomationKind {
     Timer,
     Reminder,
+    /// Something the agent does by itself later. Only read as a notice: [`decode_automations`]
+    /// leaves orders out.
+    Order,
+}
+
+/// How a run of an order ended, or what holds it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Outcome {
+    Done,
+    Failed,
+    /// Cut half way: nobody knows whether it was done.
+    Unconfirmed,
+    /// It needs a permission.
+    Waiting,
+    /// It can no longer run.
+    Paused,
+    /// No runs left today.
+    Limit,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -84,8 +102,14 @@ pub struct Notice {
     pub ring: bool,
     pub ring_until_ms: Option<u64>,
     pub home: bool,
-    /// The conversation it was asked in, if any.
+    /// The conversation it was asked in (an order's: the one with its result), if any.
     pub conversation: Option<String>,
+    /// What left it.
+    pub automation: Option<String>,
+    /// An order's. `None`: not an order, or one that ended in a way we do not know.
+    pub outcome: Option<Outcome>,
+    /// `card: "sticky"`: it stays on screen until dismissed.
+    pub sticky: bool,
 }
 
 impl fmt::Debug for Automation {
@@ -112,6 +136,8 @@ impl fmt::Debug for Notice {
             .field("ring", &self.ring)
             .field("ring_until_ms", &self.ring_until_ms)
             .field("home", &self.home)
+            .field("outcome", &self.outcome)
+            .field("sticky", &self.sticky)
             .finish_non_exhaustive()
     }
 }
@@ -158,6 +184,12 @@ struct Raw {
     owner: Option<String>,
     #[serde(default, deserialize_with = "lenient_opt_string")]
     conversation: Option<String>,
+    #[serde(default, deserialize_with = "lenient_opt_string")]
+    automation_id: Option<String>,
+    #[serde(default, deserialize_with = "lenient_opt_string")]
+    outcome: Option<String>,
+    #[serde(default, deserialize_with = "lenient_opt_string")]
+    card: Option<String>,
 }
 
 fn text(t: Option<String>) -> Option<String> {
@@ -262,11 +294,24 @@ fn until<'de, D: Deserializer<'de>>(d: D) -> Result<Until, D::Error> {
     d.deserialize_any(UntilVisitor)
 }
 
+fn outcome(s: &str) -> Option<Outcome> {
+    Some(match s {
+        "done" => Outcome::Done,
+        "failed" => Outcome::Failed,
+        "unconfirmed" => Outcome::Unconfirmed,
+        "waiting" => Outcome::Waiting,
+        "paused" => Outcome::Paused,
+        "limit" => Outcome::Limit,
+        _ => return None,
+    })
+}
+
 impl Raw {
     fn id_and_kind(&mut self) -> Option<(String, AutomationKind)> {
         let kind = match self.kind.as_deref()? {
             "timer" => AutomationKind::Timer,
             "reminder" => AutomationKind::Reminder,
+            "order" => AutomationKind::Order,
             _ => return None,
         };
         let id = self.id.take()?;
@@ -276,7 +321,9 @@ impl Raw {
         self.owner.as_deref() == Some("home")
     }
     fn automation(mut self) -> Option<Automation> {
-        let (id, kind) = self.id_and_kind()?;
+        let (id, kind) = self
+            .id_and_kind()
+            .filter(|(_, k)| *k != AutomationKind::Order)?;
         Some(Automation {
             id,
             kind,
@@ -289,6 +336,8 @@ impl Raw {
     }
     fn notice(mut self) -> Option<Notice> {
         let (id, kind) = self.id_and_kind()?;
+        let order = kind == AutomationKind::Order;
+        let bounded = |c: &String| (1..=ID_MAX_BYTES).contains(&c.len());
         Some(Notice {
             id,
             kind,
@@ -300,9 +349,10 @@ impl Raw {
                 _ => None,
             },
             home: self.home(),
-            conversation: self
-                .conversation
-                .filter(|c| (1..=ID_MAX_BYTES).contains(&c.len())),
+            conversation: self.conversation.filter(bounded),
+            automation: self.automation_id.filter(bounded),
+            outcome: self.outcome.as_deref().filter(|_| order).and_then(outcome),
+            sticky: order && self.card.as_deref() == Some("sticky"),
             text: text(self.text),
         })
     }

@@ -8,10 +8,28 @@ private let t0 = Date(timeIntervalSince1970: 1_800_000_000) // Friday 15 January
 private let utc = TimeZone(identifier: "UTC")!
 
 nonisolated private func aviso(_ id: String = "a", _ texto: String? = "Llamar al taller", kind: WireAlertKind = .reminder, hace: Int = 0, late: Bool = false,
-                   ring: Bool = true, hasta: Int? = nil, home: Bool = false, voz: WireListenState? = nil) -> WireAlert {
+                   ring: Bool = true, hasta: Int? = nil, home: Bool = false, voz: WireListenState? = nil,
+                   resultado: WireOrderOutcome? = nil, fijo: Bool = false) -> WireAlert {
     WireAlert(id: id, kind: kind, text: texto, due_ms: 1_800_000_000_000 - hace * 1000, late: late, ring: ring,
-              ring_until_ms: hasta.map { 1_800_000_000_000 + $0 * 1000 }, home: home, conversation: "c1", voice: voz)
+              ring_until_ms: hasta.map { 1_800_000_000_000 + $0 * 1000 }, home: home, conversation: "c1", voice: voz,
+              outcome: resultado, sticky: fijo)
 }
+
+/// An order's: silent, as they come unless the person chose a voice.
+nonisolated private func encargo(_ id: String = "e", _ resultado: WireOrderOutcome? = .done, hace: Int = 0, ring: Bool = false,
+                                 fijo: Bool = false) -> WireAlert {
+    aviso(id, "Correo", kind: .order, hace: hace, ring: ring, hasta: 600, resultado: resultado, fijo: fijo)
+}
+
+/// Settings of their own, empty.
+@MainActor private func ajustes(_ nombre: String = #function) -> UserDefaults {
+    let d = UserDefaults(suiteName: "avisos-\(nombre)")!
+    d.removePersistentDomain(forName: "avisos-\(nombre)")
+    return d
+}
+
+/// «Recibir avisos en este Mac».
+@MainActor private func recibeAvisos(_ m: Avisos, _ si: Bool?) { m.link.recibir(.conversation(vista([], avisos: si))) }
 
 /// Waits are recorded, and end when the test says.
 @MainActor private final class Reloj {
@@ -32,8 +50,9 @@ nonisolated private func aviso(_ id: String = "a", _ texto: String? = "Llamar al
 }
 
 /// The model with alerts pushed by hand, without an agent or a panel.
-@MainActor private func modelo(_ r: Reloj) -> Avisos {
-    Avisos(link: ConversationLink(socketPath: "/nonexistent"), enPantalla: false, ahora: { r.ahora }, dormir: { await r.dormir($0) })
+@MainActor private func modelo(_ r: Reloj, _ d: UserDefaults? = nil) -> Avisos {
+    Avisos(link: ConversationLink(socketPath: "/nonexistent"), enPantalla: false, defaults: d ?? ajustes("modelo"),
+           ahora: { r.ahora }, dormir: { await r.dormir($0) })
 }
 
 @MainActor private func llegan(_ m: Avisos, _ a: [WireAlert]?) { m.link.recibir(.alerts(WireAlerts(alerts: a))) }
@@ -190,6 +209,126 @@ nonisolated private func aviso(_ id: String = "a", _ texto: String? = "Llamar al
     }
 }
 
+/// The alerts of the orders the agent did by itself.
+@Suite(.serialized) struct AvisoDeEncargo {
+    @Test func calladoSaleSoloDondeSeRecibenLosAvisos() {
+        let r = Reloj(), m = modelo(r)
+        llegan(m, [encargo()])
+        #expect(!m.abierto && m.alertas.count == 1, "not known yet: it waits in the list")
+        recibeAvisos(m, false)
+        #expect(!m.abierto)
+        recibeAvisos(m, true)
+        #expect(m.flotante?.id == "e", "also when the switch arrives after the alert")
+        llegan(m, [aviso("t", ring: false)])
+        #expect(!m.abierto, "a reminder that does not ring here still waits")
+        r.vencer()
+    }
+
+    @Test func seRecogeSoloYNoVuelveAlReiniciar() async {
+        let r = Reloj(), d = ajustes(), m = modelo(r, d)
+        recibeAvisos(m, true)
+        llegan(m, [encargo(hace: 3600)])
+        m.enVista(true)
+        #expect(m.plazo == .seconds(8))
+        #expect(await esperar { !r.plazos.isEmpty })
+        r.vencer()
+        #expect(await esperar { !m.abierto })
+        #expect(m.alertas.count == 1, "still unseen")
+
+        let otra = modelo(r, d)
+        recibeAvisos(otra, true)
+        llegan(otra, nil)
+        llegan(otra, [encargo(hace: 3600), encargo("nuevo")])
+        #expect(otra.flotante?.id == "nuevo" && otra.enCola == 0)
+        otra.enVista(true)
+        r.vencer()
+        let tercera = modelo(r, d)
+        recibeAvisos(tercera, true)
+        llegan(tercera, [encargo(hace: 3600), encargo("nuevo")])
+        #expect(!tercera.abierto, "the first one is not forgotten")
+        // What is gone from the list is not kept.
+        llegan(tercera, [encargo("tres")])
+        tercera.enVista(true)
+        #expect(d.stringArray(forKey: Avisos.claveRecogidos) == ["tres"])
+        r.vencer()
+    }
+
+    @Test func elQueSeQuedaEsperaALaPersonaTambienTrasReiniciar() {
+        let r = Reloj(), d = ajustes(), m = modelo(r, d)
+        recibeAvisos(m, true)
+        llegan(m, [encargo(ring: true, fijo: true)])
+        m.enVista(true)
+        #expect(m.plazo == nil)
+        r.ahora = t0.addingTimeInterval(3600)
+        m.enVista(false)
+        m.enVista(true)
+        #expect(m.abierto && r.plazos.isEmpty, "also when it no longer rings")
+        let otra = modelo(r, d)
+        recibeAvisos(otra, true)
+        llegan(otra, [encargo(fijo: true)])
+        #expect(otra.abierto, "nobody took it away")
+        otra.enVista(true)
+        otra.descartar()
+        #expect(!otra.abierto && otra.alertas.count == 1)
+        let tercera = modelo(r, d)
+        recibeAvisos(tercera, true)
+        llegan(tercera, [encargo(fijo: true)])
+        #expect(!tercera.abierto)
+    }
+
+    /// One that stays must never hide a timer that rings.
+    @Test func elQueSeQuedaCedeElSitioYVuelve() async {
+        let r = Reloj(), m = modelo(r)
+        recibeAvisos(m, true)
+        llegan(m, [encargo(hace: 60, fijo: true)])
+        m.enVista(true)
+        m.puntero(encima: true)
+        llegan(m, [encargo(hace: 60, fijo: true), aviso("t", kind: .timer, hasta: 600)])
+        #expect(m.flotante?.id == "e" && m.enCola == 1 && m.plazo == nil, "not from under the pointer")
+        m.puntero(encima: false)
+        #expect(await esperar { r.plazos == [.zero] })
+        r.vencer()
+        #expect(await esperar { m.flotante?.id == "t" })
+        m.enVista(true)
+        m.descartar()
+        #expect(m.flotante?.id == "e", "it comes back")
+        // Two that stay: the first one, until it is dealt with.
+        llegan(m, [encargo(hace: 60, fijo: true), encargo("f", fijo: true)])
+        m.enVista(true)
+        #expect(m.flotante?.id == "e" && m.enCola == 1 && m.plazo == nil)
+        // Both at once: what does not stay goes first.
+        let n = modelo(r)
+        recibeAvisos(n, true)
+        llegan(n, [encargo(hace: 60, fijo: true), encargo("f")])
+        #expect(n.flotante?.id == "f")
+        r.vencer()
+    }
+
+    @Test func abrirElChatRecogeElQueSeQueda() {
+        let r = Reloj(), m = modelo(r)
+        var abiertas: [String] = []
+        m.alAbrir = { abiertas.append($0) }
+        recibeAvisos(m, true)
+        llegan(m, [encargo(fijo: true)])
+        m.enVista(true)
+        m.abrir(m.alertas[0])
+        #expect(abiertas == ["c1"] && !m.abierto && m.alertas.count == 1, "put away, not seen")
+        llegan(m, [encargo(fijo: true)])
+        #expect(!m.abierto)
+    }
+
+    @Test func cadaFinalSeEntiende() {
+        let todos: [WireOrderOutcome?] = [.done, .failed, .unconfirmed, .waiting, .paused, .limit, nil]
+        let frases = todos.map { Textos.estado(encargo("e", $0)) }
+        #expect(Set(frases).count == todos.count && !frases.contains(nil))
+        #expect(Textos.estado(aviso()) == nil)
+        #expect(Textos.cabecera(encargo(), ahora: t0, zona: utc) == "Encargo")
+        let tarde = aviso("e", "Correo", kind: .order, hace: 86_400, late: true)
+        #expect(Textos.cabecera(tarde, ahora: t0, zona: utc) == "Encargo · ayer a las 8:00")
+        #expect(Textos.anuncio(encargo("e", .waiting), ahora: t0).contains("permiso"))
+    }
+}
+
 /// Over a real socket, with an agent that answers like the core.
 @Suite(.serialized) struct AvisosPorElSocket {
     private func montar(_ registro: Registro, _ alertas: [WireAlert],
@@ -207,7 +346,7 @@ nonisolated private func aviso(_ id: String = "a", _ texto: String? = "Llamar al
         try await Task.sleep(for: .milliseconds(200))
         let r = Reloj()
         let link = ConversationLink(socketPath: agent.path, verificacion: .rutaYUsuario)
-        let m = Avisos(link: link, enPantalla: false, ahora: { r.ahora }, dormir: { await r.dormir($0) })
+        let m = Avisos(link: link, enPantalla: false, defaults: ajustes("socket"), ahora: { r.ahora }, dormir: { await r.dormir($0) })
         link.start()
         return (agent, m, r)
     }
@@ -381,6 +520,30 @@ nonisolated private func aviso(_ id: String = "a", _ texto: String? = "Llamar al
         await m.escuchar("a")
         #expect(m.fallos["a"] == Textos.fallo(CommandError.agentNotRunning))
         #expect(m.ocupados.isEmpty)
+    }
+
+    /// «Continuar» opens the chat only once the agent goes on: the permission is asked there.
+    @Test(arguments: [false, true]) func continuarAbreElChatSoloSiSigue(_ sigue: Bool) async throws {
+        let registro = Registro()
+        let continuar = WireRequest.continueOrder(WireAlertId(id: "e"))
+        let (agent, m, r) = try await montar(registro, [encargo("e", .waiting, ring: true, fijo: true)]) { req in
+            switch req {
+            case .alertShown: [.alertDone]
+            case .continueOrder: [sigue ? .alertDone : .actionRefused(WireActionRefused(reason: .notWaiting))]
+            default: nil
+            }
+        }
+        defer { m.link.stop(); r.vencer(); _ = agent }
+        var abiertas: [String] = []
+        m.alAbrir = { abiertas.append($0) }
+        #expect(await esperar { m.abierto })
+        m.enVista(true)
+        await m.continuar(m.alertas[0])
+        #expect(registro.cuantos(continuar) == 1)
+        #expect(registro.cuantos(.alertSeen(WireAlertId(id: "e"))) == 0, "seen would give it up")
+        #expect(abiertas == (sigue ? ["c1"] : []))
+        #expect(m.abierto == !sigue)
+        #expect(m.fallos["e"] == (sigue ? nil : Textos.rechazoAccion(.notWaiting)))
     }
 
     @Test func unAgenteQueNoLosDaNoEnsenaNada() async throws {

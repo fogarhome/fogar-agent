@@ -311,7 +311,7 @@ impl<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers> Conn<K, C, H, T> {
         }
     }
 
-    /// Seen, snooze or cancel, answered after the gateway did.
+    /// Seen, snooze, cancel or continue, answered after the gateway did.
     async fn alert(&mut self, action: AlertAction, id: String) -> IpcResponse {
         let within = self.limits.rest_wait;
         match self
@@ -721,6 +721,7 @@ async fn serve_requests<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers>(
             | IpcRequest::AlertSeen { .. }
             | IpcRequest::SnoozeAlert { .. }
             | IpcRequest::CancelAutomation { .. }
+            | IpcRequest::ContinueOrder { .. }
                 if c.peer_check != PeerCheck::SameSigner =>
             {
                 IpcResponse::Refused {
@@ -1150,6 +1151,7 @@ async fn serve_requests<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers>(
             IpcRequest::AlertSeen { id } => c.alert(AlertAction::Seen, id).await,
             IpcRequest::SnoozeAlert { id } => c.alert(AlertAction::Snooze, id).await,
             IpcRequest::CancelAutomation { id } => c.alert(AlertAction::Cancel, id).await,
+            IpcRequest::ContinueOrder { id } => c.alert(AlertAction::Continue, id).await,
             // Answered after the gateway did (or `NotReady` when the engine could not in time).
             IpcRequest::AnswerApproval { id, approve } => {
                 let within = c.limits.rest_wait;

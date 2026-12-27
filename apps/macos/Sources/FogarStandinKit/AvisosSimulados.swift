@@ -63,13 +63,28 @@ public struct AvisosSimulados: Sendable, Equatable {
         nueva(texto == nil ? .timer : .reminder, texto, ms: Self.ms(ahora) - hace * 1000, suena: suena, casa: false, ahora: ahora)
     }
 
+    /// An order that just ended so, or waits; silent.
+    public mutating func encargar(_ nombre: String?, _ resultado: WireOrderOutcome?, fijo: Bool, ahora: Date) {
+        numero += 1
+        alertas.insert(WireAlert(id: "aviso-\(numero)", kind: .order, text: nombre, due_ms: Self.ms(ahora), late: false, ring: false,
+                                 ring_until_ms: nil, home: false, conversation: "conv-compra", voice: nil, outcome: resultado,
+                                 sticky: fijo), at: 0)
+    }
+
+    /// `false`: it does not wait.
+    public mutating func continuar(_ id: String) -> Bool {
+        guard alertas.contains(where: { $0.id == id && $0.outcome == .waiting }) else { return false }
+        visto(id)
+        return true
+    }
+
     private mutating func nueva(_ kind: WireAlertKind, _ texto: String?, ms: Int, suena: Bool, casa: Bool, ahora: Date) {
         numero += 1
         let tarde = Self.ms(ahora) - ms > 60_000
         // A timer rings for ten minutes; a reminder, until it is seen.
         alertas.insert(WireAlert(id: "aviso-\(numero)", kind: kind, text: texto, due_ms: ms, late: tarde, ring: suena,
                                  ring_until_ms: kind == .timer && !tarde ? ms + 600_000 : nil, home: casa,
-                                 conversation: casa ? nil : "conv-compra", voice: nil), at: 0)
+                                 conversation: casa ? nil : "conv-compra", voice: nil, outcome: nil, sticky: false), at: 0)
     }
 
     public mutating func visto(_ id: String) {
@@ -82,7 +97,7 @@ public struct AvisosSimulados: Sendable, Equatable {
         guard let a = alertas.first(where: { $0.id == id }) else { return true }
         guard !lleno else { return false }
         numero += 1
-        automatizaciones.append(WireAutomation(id: "auto-\(numero)", kind: a.kind, text: a.text, next_ms: Self.ms(ahora) + 600_000,
+        automatizaciones.append(WireAutomation(id: "auto-\(numero)", kind: a.kind == .order ? .reminder : a.kind, text: a.text, next_ms: Self.ms(ahora) + 600_000,
                                                duration_s: a.kind == .timer ? 600 : nil, days: [], home: a.home))
         visto(id)
         return true
@@ -114,7 +129,8 @@ public struct AvisosSimulados: Sendable, Equatable {
     private mutating func voz(_ id: String, _ v: WireListenState?) {
         alertas = alertas.map {
             $0.id != id ? $0 : WireAlert(id: $0.id, kind: $0.kind, text: $0.text, due_ms: $0.due_ms, late: $0.late, ring: $0.ring,
-                                         ring_until_ms: $0.ring_until_ms, home: $0.home, conversation: $0.conversation, voice: v)
+                                         ring_until_ms: $0.ring_until_ms, home: $0.home, conversation: $0.conversation, voice: v,
+                                         outcome: $0.outcome, sticky: $0.sticky)
         }
     }
 }

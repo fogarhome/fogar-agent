@@ -137,15 +137,20 @@ import Testing
         for (json, ok) in [
             (#"{"type":"alerts_subscribed"}"#, WireResponse.alertsSubscribed),
             (#"{"type":"alerts","data":{"alerts":null}}"#, .alerts(WireAlerts(alerts: nil))),
-            (#"{"type":"alerts","data":{"alerts":[{"id":"a-1","kind":"timer","text":"la \"pasta\"","due_ms":1798221600000,"late":true,"ring":true,"ring_until_ms":1798222200000,"home":false,"conversation":"0b9d","voice":"playing"}]}}"#,
+            (#"{"type":"alerts","data":{"alerts":[{"id":"a-1","kind":"timer","text":"la \"pasta\"","due_ms":1798221600000,"late":true,"ring":true,"ring_until_ms":1798222200000,"home":false,"conversation":"0b9d","voice":"playing","outcome":null,"sticky":false}]}}"#,
              .alerts(WireAlerts(alerts: [WireAlert(id: "a-1", kind: .timer, text: "la \"pasta\"", due_ms: 1_798_221_600_000, late: true,
-                                                   ring: true, ring_until_ms: 1_798_222_200_000, home: false, conversation: "0b9d", voice: .playing)]))),
+                                                   ring: true, ring_until_ms: 1_798_222_200_000, home: false, conversation: "0b9d", voice: .playing,
+                                                   outcome: nil, sticky: false)]))),
+            (#"{"type":"alerts","data":{"alerts":[{"id":"","kind":"order","text":null,"due_ms":0,"late":false,"ring":false,"ring_until_ms":null,"home":false,"conversation":null,"voice":null,"outcome":"waiting","sticky":false}]}}"#,
+             .alerts(WireAlerts(alerts: [WireAlert(id: "", kind: .order, text: nil, due_ms: 0, late: false, ring: false, ring_until_ms: nil,
+                                                   home: false, conversation: nil, voice: nil, outcome: .waiting, sticky: false)]))),
             (#"{"type":"automations","data":{"automations":null}}"#, .automations(WireAutomations(automations: nil))),
             (#"{"type":"automations","data":{"automations":[{"id":"a-2","kind":"reminder","text":"Sacar la basura","next_ms":1798221600000,"duration_s":null,"days":["mon","sun"],"home":true}]}}"#,
              .automations(WireAutomations(automations: [WireAutomation(id: "a-2", kind: .reminder, text: "Sacar la basura", next_ms: 1_798_221_600_000,
                                                                        duration_s: nil, days: [.mon, .sun], home: true)]))),
             (#"{"type":"alert_done"}"#, .alertDone),
             (#"{"type":"action_refused","data":{"reason":"limit_reached"}}"#, .actionRefused(WireActionRefused(reason: .limitReached))),
+            (#"{"type":"action_refused","data":{"reason":"not_waiting"}}"#, .actionRefused(WireActionRefused(reason: .notWaiting))),
         ] {
             #expect(try WireCodec.decodeResponse(Data(json.utf8)) == ok)
             #expect(!"\(ok)".contains("pasta") && !"\(ok)".contains("basura"))
@@ -305,6 +310,7 @@ import Testing
         (.alertSeen(WireAlertId(id: "a-1")), #"{"type":"alert_seen","data":{"id":"a-1"}}"#),
         (.snoozeAlert(WireAlertId(id: "a-1")), #"{"type":"snooze_alert","data":{"id":"a-1"}}"#),
         (.cancelAutomation(WireAlertId(id: "a-1")), #"{"type":"cancel_automation","data":{"id":"a-1"}}"#),
+        (.continueOrder(WireAlertId(id: "a-1")), #"{"type":"continue_order","data":{"id":"a-1"}}"#),
     ])
     func requestsMatchRust(request: WireRequest, golden: String) throws {
         let ours = try JSONSerialization.jsonObject(with: WireCodec.encode(request)) as? NSDictionary

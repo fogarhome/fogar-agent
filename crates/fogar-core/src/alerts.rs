@@ -17,11 +17,12 @@ use fogar_ports::{
     gateway_http::{HttpReply, PathId},
     ipc::{
         ALERT_TEXT_MAX_BYTES, ALERTS_MAX, AUTOMATIONS_MAX, AlertKind, AlertView, AutomationView,
-        ListenState, Weekday,
+        ListenState, OrderOutcome, Weekday,
     },
 };
 use fogar_proto::automations::{
-    self as wire, Automation, AutomationKind, Listing, Notice, decode_automations, decode_notices,
+    self as wire, Automation, AutomationKind, Listing, Notice, Outcome, decode_automations,
+    decode_notices,
 };
 use std::{collections::HashSet, time::Duration};
 
@@ -186,6 +187,18 @@ fn kind(k: AutomationKind) -> AlertKind {
     match k {
         AutomationKind::Timer => AlertKind::Timer,
         AutomationKind::Reminder => AlertKind::Reminder,
+        AutomationKind::Order => AlertKind::Order,
+    }
+}
+
+fn outcome(o: Outcome) -> OrderOutcome {
+    match o {
+        Outcome::Done => OrderOutcome::Done,
+        Outcome::Failed => OrderOutcome::Failed,
+        Outcome::Unconfirmed => OrderOutcome::Unconfirmed,
+        Outcome::Waiting => OrderOutcome::Waiting,
+        Outcome::Paused => OrderOutcome::Paused,
+        Outcome::Limit => OrderOutcome::Limit,
     }
 }
 
@@ -259,6 +272,13 @@ impl Alerts {
     pub(crate) fn has_alert(&self, id: &str) -> Option<bool> {
         let rows = self.notices.rows.as_ref()?;
         Some(rows.iter().any(|n| n.id == id))
+    }
+
+    /// The order this alert says waits for a permission.
+    pub(crate) fn waiting_order(&self, id: &str) -> Option<PathId> {
+        let mut rows = self.notices.rows.iter().flatten();
+        let n = rows.find(|n| n.id == id && n.outcome == Some(Outcome::Waiting))?;
+        PathId::new(n.automation.as_deref()?)
     }
 
     pub(crate) fn has_automation(&self, id: &str) -> Option<bool> {
@@ -356,6 +376,8 @@ impl Alerts {
             v.home = n.home;
             v.conversation = n.conversation.clone().filter(|c| PathId::new(c).is_some());
             v.voice = voice.filter(|(id, _)| *id == n.id).map(|(_, s)| s);
+            v.outcome = n.outcome.map(outcome);
+            v.sticky = n.sticky;
             v
         };
         Some(rows.into_iter().take(ALERTS_MAX).map(view).collect())

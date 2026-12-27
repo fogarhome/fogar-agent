@@ -1,15 +1,36 @@
 import FogarWire
 import Foundation
 
-/// Timers, reminders and their alerts.
+/// Timers, reminders, and their alerts and the orders'.
 extension Textos {
     static let posponer = "Posponer 10 minutos"
+    static let continuar = "Continuar"
+    static let noContinuar = "No continuar"
     static let avisosVacio = "No hay avisos, temporizadores ni recordatorios."
     static let avisosVacioPista = "Pídele uno a Fogar: «avísame en 10 minutos»."
 
     /// What the alert says.
     static func texto(_ a: WireAlert) -> String {
-        limpio(a.text) ?? (a.kind == .timer ? "Ha terminado el temporizador" : "Tienes un recordatorio")
+        if let t = limpio(a.text) { return t }
+        return switch a.kind {
+        case .timer: "Ha terminado el temporizador"
+        case .reminder: "Tienes un recordatorio"
+        case .order: "Un encargo tuyo"
+        }
+    }
+
+    /// How an order ended and what to do about it; `nil`: not an order's.
+    static func estado(_ a: WireAlert) -> String? {
+        guard a.kind == .order else { return nil }
+        return switch a.outcome {
+        case .done: "Ya está. El resultado está en su chat."
+        case .failed: "No se ha podido terminar. Mira en su chat hasta dónde llegó."
+        case .unconfirmed: "Se cortó a medias y no se sabe si llegó a hacerlo. Compruébalo en su chat."
+        case .waiting: "Necesita tu permiso. Si continúas, te lo volverá a pedir en su chat."
+        case .paused: "Está en pausa: ha perdido un permiso o un acceso que necesita."
+        case .limit: "Hoy no se ha hecho: tus encargos ya han llegado al máximo del día."
+        case nil: "Mira en su chat cómo ha ido."
+        }
     }
 
     /// A timer's or reminder's name in the list.
@@ -23,12 +44,19 @@ extension Textos {
 
     /// What it is, and whose when it is the home's.
     static func tipo(_ a: WireAlert) -> String {
-        (a.kind == .timer ? "Temporizador" : "Recordatorio") + (a.home ? " para la casa" : "")
+        let que = switch a.kind {
+        case .timer: "Temporizador"
+        case .reminder: "Recordatorio"
+        case .order: "Encargo"
+        }
+        return que + (a.home ? " para la casa" : "")
     }
 
     /// The line over a floating alert; a late one says when it was.
     static func cabecera(_ a: WireAlert, ahora: Date, zona: TimeZone = .current) -> String {
         guard a.late else { return tipo(a) }
+        // The time an order says is when it ended.
+        if a.kind == .order { return detalle(a, ahora: ahora, zona: zona) }
         return "\(tipo(a)) · era \(momento(Date(ms: a.due_ms), ahora: ahora, zona: zona))"
     }
 
@@ -39,7 +67,7 @@ extension Textos {
 
     /// For VoiceOver, when the panel appears.
     static func anuncio(_ a: WireAlert, ahora: Date) -> String {
-        "\(cabecera(a, ahora: ahora)). \(texto(a))"
+        "\(cabecera(a, ahora: ahora)). \([texto(a), estado(a)].compactMap(\.self).joined(separator: ". "))"
     }
 
     static func masEsperan(_ n: Int) -> String { n == 1 ? "1 más espera" : "\(n) más esperan" }

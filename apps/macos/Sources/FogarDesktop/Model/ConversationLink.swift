@@ -66,7 +66,7 @@ final class ConversationLink {
     @ObservationIgnored private var vigilando = false
     /// Called on every new view, before `vista` changes (the model takes the draft from here).
     @ObservationIgnored var alCambiar: (WireConversation) -> Void = { _ in }
-    /// Called after `alertas` changed, and when the connection drops (their voice ended with it).
+    /// Called after `alertas` or «Recibir avisos en este Mac» changed, and when the connection drops (their voice ended with it).
     @ObservationIgnored var alCambiarAlertas: () -> Void = {}
     /// Called when the connection drops (any take on it ended with `discard` in the agent).
     @ObservationIgnored var alPerder: () -> Void = {}
@@ -220,8 +220,11 @@ final class ConversationLink {
         case .conversation(let v):
             // Before `vista` moves on: the model compares the new view with the one it replaces.
             alCambiar(v)
+            let antes = vista?.notify_device
             vista = v
             olvidoPendiente = false
+            // Whether the orders' alerts come forward on this Mac.
+            if antes != v.notify_device { alCambiarAlertas() }
         case .conversations(let l):
             lista = l.conversations
             estadoLista = l.state
