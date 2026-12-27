@@ -162,6 +162,9 @@ actor StandIn {
     /// The approvals tray (IPC v10, synthetic) and the connections that watch it.
     private var permisos: PermisosSimulados
     private var vigiasPermisos: [Int: FramedConnection] = [:]
+    /// The connections that watch the running turns (v24), and what they were last sent.
+    private var vigiasActividad: [Int: FramedConnection] = [:]
+    private var ultimaActividad: [WireRunningTurn] = []
     /// The connections that watch the alerts, and what they were last sent.
     private var vigiasAvisos: [Int: FramedConnection] = [:]
     private var ultimosAvisos: AvisosSimulados?
@@ -273,6 +276,26 @@ actor StandIn {
         guard options.peer == .sameSigner, !options.old else { return soloAppFirmada }
         vigiasPermisos[id] = c
         return .approvalsSubscribed
+    }
+
+    /// `watch_activity` from connection `id`: like the core, signed app only.
+    func vigilarActividad(_ on: Bool, conexion id: Int, _ c: FramedConnection) -> WireResponse {
+        guard options.peer == .sameSigner, !options.old else { return soloAppFirmada }
+        vigiasActividad[id] = on ? c : nil
+        return .activityWatch(WireWatchActivity(on: on))
+    }
+
+    func vistaActividad() -> WireResponse { .activity(WireRunningTurns(turns: sim.enMarcha)) }
+
+    private func difundirActividad() async {
+        guard sim.enMarcha != ultimaActividad else { return }
+        ultimaActividad = sim.enMarcha
+        for (id, c) in vigiasActividad {
+            do { try await enviar(c, vistaActividad()) } catch {
+                vigiasActividad[id] = nil
+                c.cancel()
+            }
+        }
     }
 
     func vistaPermisos() -> WireResponse { .approvals(permisos.vista) }
@@ -461,7 +484,7 @@ actor StandIn {
              .listVocabulary, .addVocabularyTerm, .addVocabularyRule, .deleteVocabulary, .stepIo,
              .createGroup, .moveToGroup, .renameGroup, .deleteGroup, .askGithubState,
              .watchAlerts, .alertShown, .listenAlert, .alertSeen, .snoozeAlert, .cancelAutomation, .continueOrder,
-             .gatewayCall:
+             .gatewayCall, .watchActivity:
             // Like the core: the conversation is strictly for the signed app (no dev opt-in);
             // `serve` sends these to `conversar` before they get here. The approvals (v10) are
             // served by `serve` before this too (signed app only).
@@ -627,6 +650,7 @@ actor StandIn {
         conversacion[id] = nil
         listas[id] = nil
         vigiasPermisos[id] = nil
+        vigiasActividad[id] = nil
         vigiasAvisos[id] = nil
         if vigias.removeValue(forKey: id) != nil { pararLatido(); await broadcast() }
         sim.conexionPerdida(id)
@@ -645,6 +669,7 @@ actor StandIn {
             }
         }
         await difundirAvisos()
+        await difundirActividad()
         var cambios: [WireResponse] = []
         if sim.grupos != ultimosGrupos {
             ultimosGrupos = sim.grupos
@@ -732,7 +757,10 @@ actor StandIn {
             defer { olvidar(n) }
             try? await Task.sleep(for: .milliseconds(push ? 0 : 400))
             var abierto = ""
-            await cambiar { abierto = $0.abrirTurno(source: push ? .push : .mine, en: conv, por: nombre) }
+            await cambiar {
+                abierto = $0.abrirTurno(source: push ? .push : .mine, en: conv, por: nombre)
+                $0.inicios[abierto] = Int(Date().timeIntervalSince1970 * 1000)
+            }
             let id = abierto
             let minusculas = texto.lowercased()
             if !push {
@@ -1022,6 +1050,8 @@ func serve(_ c: FramedConnection, _ agent: StandIn) async {
                 response = await agent.vigilar(w.on, conexion: id, c)
             } else if case .watchApprovals = request {
                 response = await agent.vigilarPermisos(conexion: id, c)
+            } else if case .watchActivity(let w) = request {
+                response = await agent.vigilarActividad(w.on, conexion: id, c)
             } else if case .watchAlerts = request {
                 response = await agent.vigilarAvisos(conexion: id, c)
             } else if case .answerApproval(let a) = request {
@@ -1037,6 +1067,7 @@ func serve(_ c: FramedConnection, _ agent: StandIn) async {
             // Like the core: the first read soon after the watch starts.
             if case .systemStateWatch(let w) = response, w.on { await agent.empujarCasa() }
             if case .approvalsSubscribed = response { try await enviar(c, await agent.vistaPermisos()) }
+            if case .activityWatch(let w) = response, w.on { try await enviar(c, await agent.vistaActividad()) }
             if case .alertsSubscribed = response {
                 for v in await agent.vistaAvisos() { try await enviar(c, v) }
             }

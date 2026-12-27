@@ -2,7 +2,8 @@ import FogarWire
 import Foundation
 
 /// What Actividad follows: a conversation where Fogar is working or stopped at a permission. One
-/// per conversation, only from what the agent already pushes (the list and the approvals tray).
+/// per conversation, only from what the agent pushes (the list, the approvals tray and, with Actividad
+/// in sight, the running turns).
 struct Trabajo: Identifiable, Equatable {
     enum Estado: CaseIterable {
         /// A permission this account may answer.
@@ -13,35 +14,50 @@ struct Trabajo: Identifiable, Equatable {
     }
 
     let id: String
-    /// `nil`: a permission of a conversation older than what the list brings.
+    /// `nil`: a conversation the list does not bring (it is bounded).
     let chat: WireSummary?
     let estado: Estado
     /// Pending, oldest first.
     let permisos: [WireApproval]
 
-    static func lista(_ chats: [WireSummary], piden: [WireApproval], permite: (WireApproval) -> Permite) -> [Trabajo] {
+    /// The turn running there, when the agent has told it.
+    let turno: WireRunningTurn?
+
+    /// `corren`: the running turns as pushed, which alone say what runs; `nil` (not known yet, or
+    /// nobody watches them): the list's own marks.
+    static func lista(_ chats: [WireSummary], corren: [WireRunningTurn]?, piden: [WireApproval],
+                      permite: (WireApproval) -> Permite) -> [Trabajo] {
         let porChat = Dictionary(grouping: piden, by: \.conversation)
-        let conocidos = Set(chats.map(\.id))
-        var vistos: Set<String> = []
-        let sueltos = piden.map(\.conversation).filter { !conocidos.contains($0) && vistos.insert($0).inserted }
+        let turnos = Dictionary((corren ?? []).map { ($0.conversation, $0) }, uniquingKeysWith: { $1 })
+        var vistos = Set(chats.map(\.id))
+        let sueltos = (piden.map(\.conversation) + (corren ?? []).map(\.conversation)).filter { vistos.insert($0).inserted }
         let todos = chats.map { ($0.id, $0 as WireSummary?) } + sueltos.map { ($0, nil) }
         return todos.compactMap { id, chat in
-            let suyos = porChat[id] ?? []
+            let suyos = porChat[id] ?? [], turno = turnos[id]
             if suyos.isEmpty {
-                return chat?.running == true ? Trabajo(id: id, chat: chat, estado: .marcha, permisos: []) : nil
+                guard corren == nil ? chat?.running == true : turno != nil else { return nil }
+                return Trabajo(id: id, chat: chat, estado: .marcha, permisos: [], turno: turno)
             }
             // The one to answer first: what the row and the detail tell.
             let mios = suyos.filter { permite($0) != .soloAdmin }
-            return Trabajo(id: id, chat: chat, estado: mios.isEmpty ? .otro : .espera, permisos: mios.isEmpty ? suyos : mios)
+            return Trabajo(id: id, chat: chat, estado: mios.isEmpty ? .otro : .espera, permisos: mios.isEmpty ? suyos : mios, turno: turno)
         }
     }
 
-    /// The steps of the turn running in the open conversation, whole even when a message folded into
-    /// it splits it in the thread; `nil`: nothing runs there.
-    static func turnoVivo(_ entradas: [WireEntry]) -> (turno: WireTurn, pasos: [WireStep])? {
-        let turnos = entradas.compactMap { if case .turn(let t) = $0 { t } else { nil } }
-        guard let vivo = turnos.last(where: { $0.outcome == nil && !$0.turn_id.isEmpty }) else { return nil }
-        return (vivo, turnos.filter { $0.turn_id == vivo.turn_id }.flatMap(\.steps))
+    /// What it is on now, in the chat's words.
+    var ahora: String {
+        if let p = turno?.steps.last(where: { $0.state == .running }) { return Textos.progreso(.tool, herramienta: p.name) }
+        return turno?.progress.map { Textos.progreso($0, herramienta: turno?.tool) } ?? "Fogar está en ello"
+    }
+
+    /// Since when it runs, when the agent saw it start.
+    var desde: Date? { turno?.since_ms.map { Date(timeIntervalSince1970: Double($0) / 1000) } }
+
+    /// Its steps but the one running last, which `ahora` tells.
+    var pasos: [WireStep] {
+        var p = turno?.steps ?? []
+        if let i = p.lastIndex(where: { $0.state == .running }) { p.remove(at: i) }
+        return p
     }
 }
 
@@ -75,7 +91,16 @@ extension Textos {
     static func minutosPara(_ fin: Date, ahora: Date) -> String? {
         let s = fin.timeIntervalSince(ahora)
         guard s > 0 else { return nil }
-        let m = Int((s / 60).rounded(.up))
-        return m < 60 ? "\(m) min" : "\(m / 60) h" + (m % 60 > 0 ? " \(m % 60) min" : "")
+        return minutos(Int((s / 60).rounded(.up)))
+    }
+
+    /// «hace 2 min».
+    static func hace(_ inicio: Date, ahora: Date) -> String {
+        let m = Int(ahora.timeIntervalSince(inicio) / 60)
+        return m < 1 ? "hace unos segundos" : "hace " + minutos(m)
+    }
+
+    private static func minutos(_ m: Int) -> String {
+        m < 60 ? "\(m) min" : "\(m / 60) h" + (m % 60 > 0 ? " \(m % 60) min" : "")
     }
 }

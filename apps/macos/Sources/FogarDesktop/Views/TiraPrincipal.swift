@@ -14,7 +14,7 @@ struct TiraPrincipal: View {
     var body: some View {
         let estado = EstadoAgente(state: link.state)
         let marcha = conv.vivo && link.state.status?.phase == .ready
-            && Trabajo.lista(conv.lista, piden: bandeja.pendientes, permite: bandeja.permite).contains { $0.estado == .marcha }
+            && Trabajo.lista(conv.lista, corren: nil, piden: bandeja.pendientes, permite: bandeja.permite).contains { $0.estado == .marcha }
         VStack(spacing: 4) {
             ForEach(Seccion.barra.filter { Self.visible($0, link) }) { s in
                 Button { nav.ir(s) } label: {

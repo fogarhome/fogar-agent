@@ -87,6 +87,8 @@ pub struct HealthProbe {
     pub(crate) status: watch::Receiver<crate::engine::EngineStatus>,
     /// The home's state reads, for the connections that watch them (IPC v9).
     pub(crate) system: watch::Receiver<crate::engine::SystemStateFeed>,
+    /// The turns running in every conversation, for the connections that watch them (IPC v24).
+    pub(crate) activity: watch::Receiver<Vec<fogar_ports::ipc::RunningTurn>>,
     /// The approvals tray, for the connections that watch it (IPC v10).
     pub(crate) approvals: watch::Receiver<fogar_ports::ipc::ApprovalsView>,
     /// The alerts nobody has seen, and the active timers and reminders (IPC v20).
@@ -232,6 +234,8 @@ impl<C: Clock> Agent<C> {
         let (status_tx, status_rx) = watch::channel(crate::engine::EngineStatus::default());
         // The home's state reads (`queues`: watch, coalescing, numbered).
         let (system_tx, system_rx) = watch::channel((0, None));
+        // The running turns (`queues`: watch, coalescing).
+        let (activity_tx, activity_rx) = watch::channel(Vec::new());
         // The approvals tray (`queues`: watch, coalescing).
         let (approvals_tx, approvals_rx) = watch::channel(Default::default());
         // The alerts and the timers (`queues`: watch, coalescing).
@@ -249,6 +253,7 @@ impl<C: Clock> Agent<C> {
             groups: groups_rx,
             status: status_rx,
             system: system_rx,
+            activity: activity_rx,
             approvals: approvals_rx,
             alerts: alerts_rx,
             automations: automations_rx,
@@ -286,6 +291,7 @@ impl<C: Clock> Agent<C> {
             audio: audio_tx.clone(),
             status: status_tx,
             system: system_tx,
+            activity: activity_tx,
             approvals: approvals_tx,
             alerts: alerts_tx,
             automations: automations_tx,

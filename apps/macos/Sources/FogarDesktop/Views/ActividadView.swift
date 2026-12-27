@@ -8,12 +8,13 @@ struct ActividadView: View {
     @Environment(Conversacion.self) private var conv
     @Environment(AgentLink.self) private var link
     @Environment(Bandeja.self) private var bandeja
+    @Environment(\.ventanaVisible) private var visible
     @State private var elegido: String?
     @FocusState private var conTeclado: String?
 
     var body: some View {
         let listo = link.state.status?.phase == .ready
-        let trabajos = Trabajo.lista(conv.lista, piden: bandeja.pendientes, permite: bandeja.permite)
+        let trabajos = Trabajo.lista(conv.lista, corren: conv.link.enMarcha, piden: bandeja.pendientes, permite: bandeja.permite)
         let orden = Trabajo.Estado.allCases.flatMap { e in trabajos.filter { $0.estado == e } }
         // The one chosen, or the first when it is over.
         let actual = orden.first { $0.id == elegido } ?? orden.first
@@ -34,7 +35,13 @@ struct ActividadView: View {
                 }
             }
         }
+        // Nothing is asked for, nor redrawn, while this is not in sight.
+        .onAppear { conv.link.mirarActividad(visible) }
+        .onChange(of: visible) { _, v in conv.link.mirarActividad(v) }
+        .onDisappear { conv.link.mirarActividad(false) }
     }
+
+    // MARK: Rows
 
     private func filas(_ orden: [Trabajo], actual: Trabajo?, viva: Bool) -> some View {
         VStack(alignment: .leading, spacing: 1) {
@@ -121,10 +128,10 @@ private struct FilaTrabajo: View {
                     }
                     Group {
                         if let p = trabajo.permisos.first { Text(Textos.paraQue(p)).lineLimit(2) }
-                        else { AhoraTrabajo(trabajo: trabajo, viva: viva).lineLimit(1) }
+                        else { Text(viva ? trabajo.ahora : "Estaba en marcha").lineLimit(1) }
                     }
                     .font(Tipo.texto(14, peso: 500)).foregroundStyle(Color.hueso)
-                    PieTrabajo(trabajo: trabajo)
+                    PieTrabajo(trabajo: trabajo, viva: viva)
                 }
                 .multilineTextAlignment(.leading)
                 Spacer(minLength: 0)
@@ -149,58 +156,42 @@ private struct TituloTrabajo: View {
     var body: some View { Text(Self.texto(trabajo, conv)) }
 
     static func texto(_ t: Trabajo, _ conv: Conversacion) -> String {
-        guard let c = t.chat else { return "Un chat antiguo" }
+        guard let c = t.chat else { return "Un chat que no está en la lista" }
         let sinNombre = (c.title ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         return Textos.tituloConversacion(c, primerMensaje: sinNombre && conv.vista?.id == c.id ? conv.primerMensaje : nil)
     }
 }
 
-/// What it is on now: known only for the open chat (its steps are the only ones that come). A view of
-/// its own, so what arrives in that chat redraws this line and nothing else.
-private struct AhoraTrabajo: View {
-    let trabajo: Trabajo
-    let viva: Bool
-    @Environment(Conversacion.self) private var conv
-
-    var body: some View { Text(Self.texto(viva ? Self.abierto(trabajo, conv) : nil, viva: viva)) }
-
-    static func abierto(_ t: Trabajo, _ conv: Conversacion) -> (turno: WireTurn, pasos: [WireStep])? {
-        guard let v = conv.vista, v.id == t.id, v.state == .ready else { return nil }
-        return Trabajo.turnoVivo(v.entries)
-    }
-
-    static func texto(_ a: (turno: WireTurn, pasos: [WireStep])?, viva: Bool) -> String {
-        guard viva else { return "Estaba en marcha" }
-        if let p = a?.pasos.last(where: { $0.state == .running }) { return Textos.progreso(.tool, herramienta: p.name) }
-        return a?.turno.progress.map { Textos.progreso($0, herramienta: a?.turno.tool) } ?? "Fogar está en ello"
-    }
-}
-
-/// «Caduca en 29 min · Casa».
+/// «Caduca en 29 min · Casa», «Desde hace 2 min · Casa».
 private struct PieTrabajo: View {
     let trabajo: Trabajo
+    let viva: Bool
 
     var body: some View {
         let fin = trabajo.estado == .espera ? Bandeja.caduca(trabajo.permisos.first?.expires_at) : nil
-        if fin != nil || trabajo.chat?.group != nil {
-            CadaMinuto(activo: fin != nil) { ahora in
+        let desde = trabajo.estado == .marcha && viva ? trabajo.desde : nil
+        if fin != nil || desde != nil || trabajo.chat?.group != nil {
+            CadaMinuto(de: fin ?? desde) { ahora in
                 let caduca = fin.map { f in Textos.minutosPara(f, ahora: ahora).map { "Caduca en \($0)" } ?? "Caducando…" }
-                Text([caduca, trabajo.chat?.group].compactMap { $0 }.joined(separator: " · "))
+                let lleva = desde.map { "Desde " + Textos.hace($0, ahora: ahora) }
+                Text([caduca ?? lleva, trabajo.chat?.group].compactMap { $0 }.joined(separator: " · "))
                     .font(Tipo.texto(12.5)).foregroundStyle(Color.huesoTenue).lineLimit(1)
             }
         }
     }
 }
 
-/// The minutes left, moved on only while they are in sight.
+/// The minutes to or from a date, moved on as each one passes and only while they are in sight.
 private struct CadaMinuto<C: View>: View {
-    let activo: Bool
+    let de: Date?
     @ViewBuilder let contenido: (Date) -> C
     @Environment(\.ventanaVisible) private var visible
 
     var body: some View {
-        if activo && visible {
-            TimelineView(.periodic(from: .now, by: 15)) { contenido($0.date) }
+        if let de, visible {
+            // Half a second past each whole minute, so the count has already changed.
+            let resto = (Date.now.timeIntervalSince(de) - 0.5).truncatingRemainder(dividingBy: 60)
+            TimelineView(.periodic(from: .now - (resto < 0 ? resto + 60 : resto), by: 60)) { contenido($0.date) }
         } else {
             contenido(.now)
         }
@@ -251,9 +242,7 @@ private struct DetalleTrabajo: View {
     private static let hilo = MedidaHilo(x: 31, ancho: 74)
 
     var body: some View {
-        let abierto = AhoraTrabajo.abierto(trabajo, conv)
-        // The one running is what the big sign tells.
-        let pasos = (abierto?.pasos ?? []).filter { $0.state != .running }
+        let pasos = trabajo.pasos
         Pagina(titulo: TituloTrabajo.texto(trabajo, conv)) {
             if let c = trabajo.chat {
                 HStack(alignment: .top, spacing: 34) {
@@ -262,14 +251,25 @@ private struct DetalleTrabajo: View {
                 }
             }
             VStack(alignment: .leading, spacing: 0) {
-                if let t = abierto?.turno, !pasos.isEmpty {
-                    PasosTurno(turno: t, pasos: pasos)
+                if let n = trabajo.turno?.steps_left_out, n > 0 {
+                    Text(n == 1 ? "y 1 paso antes" : "y \(n) pasos antes").meta()
+                        .padding(.leading, Self.hilo.ancho + 8)
+                        .frame(height: 28)
+                        .background(alignment: .leading) {
+                            Rectangle().fill(Color.hueso).frame(width: 1.6).padding(.leading, Self.hilo.x - 0.8)
+                        }
+                }
+                if let t = trabajo.turno, !pasos.isEmpty {
+                    // As the chat's steps take it: a turn of which only the steps are known.
+                    PasosTurno(turno: WireTurn(turn_id: t.turn_id, source: .mine, by_name: nil, by_self: true, reply: "",
+                                               progress: t.progress, tool: t.tool, outcome: nil, error_code: nil,
+                                               history_id: nil, steps: []), pasos: pasos)
                         .environment(\.hilo, Self.hilo)
                         .environment(\.esperaPermiso, trabajo.estado != .marcha)
                 }
                 HStack(alignment: .top, spacing: 20) {
                     SelloTrabajo(estado: trabajo.estado, viva: viva, tam: 62, late: true)
-                    ahora(abierto)
+                    ahora
                 }
             }
         }
@@ -284,7 +284,7 @@ private struct DetalleTrabajo: View {
     }
 
     @ViewBuilder
-    private func ahora(_ abierto: (turno: WireTurn, pasos: [WireStep])?) -> some View {
+    private var ahora: some View {
         let permiso = trabajo.permisos.first
         VStack(alignment: .leading, spacing: 6) {
             Text(titulo).font(Tipo.texto(28, peso: 600)).foregroundStyle(Color.hueso)
@@ -296,21 +296,18 @@ private struct DetalleTrabajo: View {
                     if let permiso { Text(Textos.paraQue(permiso) + ".") }
                     if trabajo.permisos.count > 1 { Text("Pide \(trabajo.permisos.count) permisos, uno detrás de otro.") }
                     if let fin = Bandeja.caduca(permiso?.expires_at) {
-                        CadaMinuto(activo: true) { a in
+                        CadaMinuto(de: fin) { a in
                             Text(Textos.minutosPara(fin, ahora: a).map { "Tienes \($0) para contestar." } ?? "Se acaba el tiempo para contestar.")
-                                .fontWeight(.semibold).foregroundStyle(Color.hueso)
+                                .font(Tipo.texto(16, peso: 600)).foregroundStyle(Color.hueso)
                         }
                     }
                 case .otro:
                     if let permiso { Text(Textos.paraQue(permiso) + ".") }
                     Text("Tu cuenta no puede aprobarlo. Lo hace quien administra Fogar.")
                 case .marcha:
-                    if !viva {
-                        Text("Es lo último que se supo.")
-                    } else if conv.vista?.id == trabajo.id {
-                        Text(AhoraTrabajo.texto(abierto, viva: true))
-                    } else {
-                        Text("Sus pasos solo se ven aquí cuando su chat es el que tienes abierto.")
+                    Text(viva ? trabajo.ahora : "Es lo último que se supo.")
+                    if viva, let desde = trabajo.desde {
+                        CadaMinuto(de: desde) { Text("Empezó \(Textos.hace(desde, ahora: $0)).") }
                     }
                 }
             }
