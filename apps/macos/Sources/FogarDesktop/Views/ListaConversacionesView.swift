@@ -2,7 +2,7 @@ import FogarWire
 import SwiftUI
 
 /// The conversations, newest first, as the agent pushes them: «Nueva» on top, then a native
-/// sidebar list (its selection, arrows, focus and VoiceOver are the system's, in the app's accent),
+/// sidebar list (its selection, arrows, focus and VoiceOver are the system's; its veil is ours),
 /// with what waits for the person and where Fogar is answering now (on this Mac or another device)
 /// in sections of their own on top. With groups (IPC v15, OpenClaw's), one section per group; «Mover a grupo» in
 /// each row's menu; renaming and deleting a group, in its header's menu, only for an administrator
@@ -321,7 +321,7 @@ private enum DialogoGrupo: Equatable {
 }
 
 /// A row: the title and when it last moved; in the two sections on top, instead of when, what is
-/// going on and its group. Hierarchical colours, so the system's selection restyles them.
+/// going on and its group.
 private struct FilaConversacion: View {
     let conversacion: WireSummary
     let seccion: SeccionChats.Tipo
