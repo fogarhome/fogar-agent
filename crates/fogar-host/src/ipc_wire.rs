@@ -8,23 +8,26 @@
 //! decoded `WirePassword`. Known limit: serde_json's internal scratch for a string with escapes
 //! is not wiped: a password containing `"`, `\` or a control character leaves one unwiped copy
 //! in freed memory of the agent. The Swift app does not wipe at all: it gets a plain `String`
-//! (and Foundation's buffers), which must never be printed or logged. No key or token ever
-//! crosses IPC.
+//! (and Foundation's buffers), which must never be printed or logged. The person's own session
+//! token never crosses IPC. The relay's bodies (v24) do carry passwords up and new device keys
+//! and pairing codes down: `WireGatewayText` and every buffer around it get the same care, and
+//! the scratch limit above always applies to a body going up (JSON inside a JSON string).
 
 use fogar_ports::{
     audio::MicPermission,
+    gateway_http::GatewayOp,
     ipc::{
         AUTO_SILENCE_MS, AccountInfo, ActionRefusal, AlertKind, AlertView, ApprovalDecision,
         ApprovalKind, ApprovalOutcome, ApprovalResolution, ApprovalRisk, ApprovalView,
         ApprovalsView, AutomationView, CaptureGesture, CaptureMode, CaptureRefusal, CaptureThen,
         ConversationList, ConversationSummary, ConversationView, Dictation, GatewayCandidate,
-        GatewayInfo, GithubState, GroupFailure, GroupNames, IncompleteReason, IpcError, IpcRequest,
-        IpcResponse, LearnedView, LinkPhase, ListState, ListenState, ListenView, LoginFailure,
-        LoginForm, MAX_FRAME_BYTES, MessageState, MessageView, Notice, OlderPage, OrderOutcome,
-        Password, PeerCheck, ProgressKind, ServiceState, StatusReport, StepIo, StepState, StepView,
-        SystemStateError, SystemStateUpdate, TextRefusal, TurnOutcome, TurnSource, TurnView,
-        UserActivity, UserText, ViewEntry, VocabularyEntry, VocabularyFailure, VocabularyKind,
-        VocabularyList, Weekday,
+        GatewayFailure, GatewayInfo, GatewayText, GithubState, GroupFailure, GroupNames,
+        IncompleteReason, IpcError, IpcRequest, IpcResponse, LearnedView, LinkPhase, ListState,
+        ListenState, ListenView, LoginFailure, LoginForm, MAX_FRAME_BYTES, MessageState,
+        MessageView, Notice, OlderPage, OrderOutcome, Password, PeerCheck, ProgressKind,
+        ServiceState, StatusReport, StepIo, StepState, StepView, SystemStateError,
+        SystemStateUpdate, TextRefusal, TurnOutcome, TurnSource, TurnView, UserActivity, UserText,
+        ViewEntry, VocabularyEntry, VocabularyFailure, VocabularyKind, VocabularyList, Weekday,
     },
 };
 use secrecy::zeroize::{Zeroize, Zeroizing};
@@ -122,6 +125,217 @@ pub enum WireRequest {
     SnoozeAlert(WireAlertId),
     CancelAutomation(WireAlertId),
     ContinueOrder(WireAlertId),
+    GatewayCall(WireGatewayCall),
+}
+
+// ---- the gateway's operations for the app's own screens (v24).
+
+/// A JSON body, as text. In the agent: `Debug` shows its size, wiped on drop. It may carry a
+/// password (up) or a device key or pairing code (down): the app never prints, logs or stores it.
+#[cfg_attr(typeshare, typeshare)]
+#[derive(Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct WireGatewayText(String);
+
+impl std::fmt::Debug for WireGatewayText {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "WireGatewayText({} B)", self.0.len())
+    }
+}
+
+impl Drop for WireGatewayText {
+    fn drop(&mut self) {
+        self.0.zeroize();
+    }
+}
+
+impl From<WireGatewayText> for GatewayText {
+    fn from(mut w: WireGatewayText) -> Self {
+        GatewayText::new(std::mem::take(&mut w.0))
+    }
+}
+
+/// `gateway_call`. `id` only for the operations on one thing (a person, a device, an entity…);
+/// for `voice_update` it is the `etag` of the last `voice` read. `body` is JSON, at most 16 KiB,
+/// and never goes with a read.
+#[cfg_attr(typeshare, typeshare)]
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WireGatewayCall {
+    pub op: WireGatewayOp,
+    pub id: Option<String>,
+    pub body: Option<WireGatewayText>,
+}
+
+/// The closed list of operations (`fogar_ports::gateway_http::GatewayOp`): never a route.
+#[cfg_attr(typeshare, typeshare)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WireGatewayOp {
+    Me,
+    MyDevices,
+    MyDeviceDelete,
+    Users,
+    UserCreate,
+    UserUpdate,
+    UserDelete,
+    UserPassword,
+    UserAgentRetry,
+    AgentModels,
+    Roles,
+    RoleCreate,
+    RoleUpdate,
+    RoleDelete,
+    Devices,
+    Device,
+    DeviceCreate,
+    DeviceUpdate,
+    DeviceDelete,
+    DeviceRotateKey,
+    DeviceProfiles,
+    ToolFamilies,
+    Pairings,
+    PairingOpen,
+    Pairing,
+    PairingCancel,
+    Home,
+    HomeUpdate,
+    Voice,
+    VoiceUpdate,
+    VoiceVerify,
+    SystemRestart,
+    Speech,
+    Orchestrator,
+    OrchestratorReconnect,
+    OrchestratorAgents,
+    Isolation,
+    IsolationSet,
+    Plugin,
+    PluginCheck,
+    PluginInstall,
+    Access,
+    ConversationAgents,
+    House,
+    HouseStream,
+    HouseControls,
+    HouseAction,
+    HousePolicies,
+}
+
+/// Both directions from one list; a name missing here does not compile.
+macro_rules! gateway_ops {
+    ($($op:ident)*) => {
+        fn op_from_wire(op: WireGatewayOp) -> GatewayOp {
+            match op { $(WireGatewayOp::$op => GatewayOp::$op,)* }
+        }
+        fn op_to_wire(op: GatewayOp) -> WireGatewayOp {
+            match op { $(GatewayOp::$op => WireGatewayOp::$op,)* }
+        }
+        #[cfg(test)]
+        const GATEWAY_OPS: &[GatewayOp] = &[$(GatewayOp::$op,)*];
+    };
+}
+gateway_ops! {
+    Me
+    MyDevices
+    MyDeviceDelete
+    Users
+    UserCreate
+    UserUpdate
+    UserDelete
+    UserPassword
+    UserAgentRetry
+    AgentModels
+    Roles
+    RoleCreate
+    RoleUpdate
+    RoleDelete
+    Devices
+    Device
+    DeviceCreate
+    DeviceUpdate
+    DeviceDelete
+    DeviceRotateKey
+    DeviceProfiles
+    ToolFamilies
+    Pairings
+    PairingOpen
+    Pairing
+    PairingCancel
+    Home
+    HomeUpdate
+    Voice
+    VoiceUpdate
+    VoiceVerify
+    SystemRestart
+    Speech
+    Orchestrator
+    OrchestratorReconnect
+    OrchestratorAgents
+    Isolation
+    IsolationSet
+    Plugin
+    PluginCheck
+    PluginInstall
+    Access
+    ConversationAgents
+    House
+    HouseStream
+    HouseControls
+    HouseAction
+    HousePolicies
+}
+
+/// `gateway_part`: the gateway's status (the same in every part, also for an error) and a piece
+/// of its body, at most 24 KiB and never a split character. Join them until `last`.
+#[cfg_attr(typeshare, typeshare)]
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WireGatewayPart {
+    pub status: u16,
+    pub text: WireGatewayText,
+    pub last: bool,
+}
+
+/// `gateway_failed`: the gateway gave no (whole) answer; throw away any part received. A write
+/// ended by `offline` or `timeout` may have happened: do not repeat it.
+#[cfg_attr(typeshare, typeshare)]
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WireGatewayFailed {
+    pub reason: WireGatewayFailure,
+}
+
+#[cfg_attr(typeshare, typeshare)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WireGatewayFailure {
+    Offline,
+    Timeout,
+    TooLarge,
+    Invalid,
+    Busy,
+}
+
+fn gateway_failure_to_wire(f: GatewayFailure) -> WireGatewayFailure {
+    match f {
+        GatewayFailure::Timeout => WireGatewayFailure::Timeout,
+        GatewayFailure::TooLarge => WireGatewayFailure::TooLarge,
+        GatewayFailure::Invalid => WireGatewayFailure::Invalid,
+        GatewayFailure::Busy => WireGatewayFailure::Busy,
+        // `Offline`, and any later one: no answer, and the call may have happened.
+        _ => WireGatewayFailure::Offline,
+    }
+}
+
+fn gateway_failure_from_wire(f: WireGatewayFailure) -> GatewayFailure {
+    match f {
+        WireGatewayFailure::Offline => GatewayFailure::Offline,
+        WireGatewayFailure::Timeout => GatewayFailure::Timeout,
+        WireGatewayFailure::TooLarge => GatewayFailure::TooLarge,
+        WireGatewayFailure::Invalid => GatewayFailure::Invalid,
+        WireGatewayFailure::Busy => GatewayFailure::Busy,
+    }
 }
 
 // ---- a GitHub link's state (v17). Owner and repo are what the person reads: `Debug` hides them.
@@ -767,6 +981,9 @@ pub struct WireAccount {
     pub home: String,
     /// May watch `/system/state`.
     pub admin: bool,
+    /// What the person may see and do (`house.view`, `people`…; may grow). Empty with a gateway
+    /// that does not send them.
+    pub permissions: Vec<String>,
 }
 
 impl std::fmt::Debug for WireAccount {
@@ -1465,6 +1682,8 @@ pub enum WireResponse {
     Alerts(WireAlerts),
     Automations(WireAutomations),
     AlertDone,
+    GatewayPart(WireGatewayPart),
+    GatewayFailed(WireGatewayFailed),
 }
 
 // ---- framing -----------------------------------------------------------------------------
@@ -1641,6 +1860,11 @@ pub fn decode_request(body: &[u8]) -> Result<IpcRequest, IpcError> {
             WireRequest::SnoozeAlert(a) => IpcRequest::SnoozeAlert { id: a.id },
             WireRequest::CancelAutomation(a) => IpcRequest::CancelAutomation { id: a.id },
             WireRequest::ContinueOrder(a) => IpcRequest::ContinueOrder { id: a.id },
+            WireRequest::GatewayCall(c) => IpcRequest::GatewayCall {
+                op: op_from_wire(c.op),
+                id: c.id,
+                body: c.body.map(GatewayText::from),
+            },
             WireRequest::WatchApprovals => IpcRequest::WatchApprovals,
             WireRequest::AnswerApproval(a) => IpcRequest::AnswerApproval {
                 id: a.id,
@@ -1781,6 +2005,13 @@ pub fn encode_request(r: &IpcRequest) -> Result<Zeroizing<Vec<u8>>, IpcError> {
         IpcRequest::ContinueOrder { id } => {
             WireRequest::ContinueOrder(WireAlertId { id: id.clone() })
         }
+        IpcRequest::GatewayCall { op, id, body } => WireRequest::GatewayCall(WireGatewayCall {
+            op: op_to_wire(*op),
+            id: id.clone(),
+            body: body
+                .as_ref()
+                .map(|b| WireGatewayText(b.as_str().to_owned())),
+        }),
         IpcRequest::WatchApprovals => WireRequest::WatchApprovals,
         IpcRequest::AnswerApproval { id, approve } => {
             WireRequest::AnswerApproval(WireAnswerApproval {
@@ -1798,6 +2029,9 @@ pub fn encode_request(r: &IpcRequest) -> Result<Zeroizing<Vec<u8>>, IpcError> {
     // an unwiped copy of the password.
     let cap = match &w {
         WireRequest::Login(l) => (l.address.len() + l.username.len() + l.password.0.len()) * 6,
+        WireRequest::GatewayCall(c) => {
+            (c.id.as_ref().map_or(0, String::len) + c.body.as_ref().map_or(0, |b| b.0.len())) * 6
+        }
         _ => 0,
     } + 256;
     let mut out = Zeroizing::new(Vec::with_capacity(cap));
@@ -1953,11 +2187,14 @@ fn account_to_wire(a: AccountInfo) -> WireAccount {
         role: a.role,
         home: a.home,
         admin: a.admin,
+        permissions: a.permissions,
     }
 }
 
 fn account_from_wire(a: WireAccount) -> AccountInfo {
-    AccountInfo::new(a.display_name, a.username, a.role, a.home).with_admin(a.admin)
+    AccountInfo::new(a.display_name, a.username, a.role, a.home)
+        .with_admin(a.admin)
+        .with_permissions(a.permissions)
 }
 
 fn mic_to_wire(m: MicPermission) -> WireMic {
@@ -3079,7 +3316,24 @@ fn encode_items<T: Clone>(
 }
 
 /// Server side: port response -> frame body.
-pub fn encode_response(r: IpcResponse) -> Result<Vec<u8>, IpcError> {
+/// One response as JSON, wiped on drop: a `GatewayPart` may carry a device key or pairing code.
+pub fn encode_response(r: IpcResponse) -> Result<Zeroizing<Vec<u8>>, IpcError> {
+    if let IpcResponse::GatewayPart { status, text, last } = r {
+        // Pre-sized like `encode_request`; the core cuts parts so that they fit a frame.
+        let cap = (text.as_str().len() * 6).min(MAX_FRAME_BYTES) + 256;
+        let w = WireResponse::GatewayPart(WireGatewayPart {
+            status,
+            text: WireGatewayText(text.as_str().to_owned()),
+            last,
+        });
+        let mut out = Zeroizing::new(Vec::with_capacity(cap));
+        serde_json::to_writer(&mut *out, &w).map_err(|_| IpcError::Malformed)?;
+        return Ok(out);
+    }
+    encode_plain(r).map(Zeroizing::new)
+}
+
+fn encode_plain(r: IpcResponse) -> Result<Vec<u8>, IpcError> {
     let w = match r {
         IpcResponse::Hello { version } => WireResponse::Hello(WireHello { version }),
         IpcResponse::Status(s) => WireResponse::Status(status_to_wire(s)),
@@ -3218,6 +3472,9 @@ pub fn encode_response(r: IpcResponse) -> Result<Vec<u8>, IpcError> {
             );
         }
         IpcResponse::AlertDone => WireResponse::AlertDone,
+        IpcResponse::GatewayFailed(f) => WireResponse::GatewayFailed(WireGatewayFailed {
+            reason: gateway_failure_to_wire(f),
+        }),
         IpcResponse::ApprovalsSubscribed => WireResponse::ApprovalsSubscribed,
         IpcResponse::Approvals(v) => return encode_approvals(approvals_to_wire(v)),
         IpcResponse::ApprovalAnswered(o) => WireResponse::ApprovalAnswered(WireApprovalAnswered {
@@ -3353,6 +3610,14 @@ pub fn decode_response(body: &[u8]) -> Result<IpcResponse, IpcError> {
                     .map(|v| v.into_iter().map(automation_from_wire).collect()),
             ),
             WireResponse::AlertDone => IpcResponse::AlertDone,
+            WireResponse::GatewayPart(p) => IpcResponse::GatewayPart {
+                status: p.status,
+                text: p.text.into(),
+                last: p.last,
+            },
+            WireResponse::GatewayFailed(f) => {
+                IpcResponse::GatewayFailed(gateway_failure_from_wire(f.reason))
+            }
             WireResponse::ApprovalsSubscribed => IpcResponse::ApprovalsSubscribed,
             WireResponse::Approvals(v) => IpcResponse::Approvals(approvals_from_wire(v)),
             WireResponse::ApprovalAnswered(a) => {
@@ -3411,7 +3676,8 @@ mod tests {
                     "owner".into(),
                     "green-house".into(),
                 )
-                .with_admin(true),
+                .with_admin(true)
+                .with_permissions(vec!["house.view".into(), "people".into()]),
             ))
             .with_orchestrator(ServiceState::Reconnecting)
     }
@@ -4898,14 +5164,13 @@ mod tests {
     /// Golden JSON: this is what the Swift app parses. Changing it is an IPC_VERSION bump.
     #[test]
     fn golden_json() {
-        let s = String::from_utf8(encode_response(IpcResponse::Event(report())).unwrap()).unwrap();
+        let s = String::from_utf8(encode_plain(IpcResponse::Event(report())).unwrap()).unwrap();
         assert_eq!(
             s,
             r#"{"type":"event","data":{"link":"ready","phase":"ready","gateway":{"address":"http://green-house:8004","name":"green-house","version":"1.29.0","client_name":"Mac de Sito","user":"Sito"},"sessions":3,"turns_completed":7,"boot_mode":"normal","peer_check":"same_signer","transcriber":"up","tts":"down","read_only":false,"account":null,"orchestrator":"unknown"}}"#
         );
-        let s =
-            String::from_utf8(encode_response(IpcResponse::Conversation(conversation())).unwrap())
-                .unwrap();
+        let s = String::from_utf8(encode_plain(IpcResponse::Conversation(conversation())).unwrap())
+            .unwrap();
         assert_eq!(
             s,
             r#"{"type":"conversation","data":{"id":"0b9d","activity":"recording","live":"pon la","draft":"borrador","entries":[{"type":"message","data":{"id":"r-1","text":"¿qué tiempo hace?","mine":false,"from_name":"Cocina","state":"pending","error_code":null,"history_id":null}},{"type":"turn","data":{"turn_id":"t-3","source":"mine","by_name":"Cocina","by_self":false,"reply":"Soleado.","progress":"tool","tool":"ha_call_service","outcome":null,"error_code":null,"history_id":null,"steps":[{"step":1,"name":"exec","state":"failed","ms":2310,"detail":"ls -la","at":3,"io":true},{"step":0,"name":null,"state":"running","ms":null,"detail":null,"at":0,"io":false}]}},{"type":"turn","data":{"turn_id":"t-4","source":"push","by_name":null,"by_self":false,"reply":"Recuerda la cita.","progress":null,"tool":null,"outcome":"error","error_code":"TURN_ERROR","history_id":null,"steps":[]}},{"type":"message","data":{"id":"","text":"otra","mine":true,"from_name":null,"state":"failed","error_code":"missing_scope","history_id":null}}],"state":"loading","mic":"granted","transcriber":"degraded","notice":{"type":"silence_cut"},"read_only":true,"agents":["main","cocina"],"default_agent":"main","notify_device":true,"has_older":true,"older_from":"h-9","listen":{"conversation":"0b9d","turn_id":"t-3","history_id":null,"state":"playing"},"learned":{"seq":3,"entries":[{"kind":"term","id":7,"term":"main","from":null,"to":null,"learned":true},{"kind":"rule","id":9,"term":null,"from":"mina","to":"main","learned":true}]}}}"#
@@ -4969,7 +5234,7 @@ mod tests {
             ),
         ] {
             assert_eq!(
-                String::from_utf8(encode_response(resp).unwrap()).unwrap(),
+                String::from_utf8(encode_plain(resp).unwrap()).unwrap(),
                 json
             );
         }
@@ -5023,8 +5288,8 @@ mod tests {
         }
         // v9: the account, the orchestrator and the home's state.
         assert_eq!(
-            String::from_utf8(encode_response(IpcResponse::Event(report_v9())).unwrap()).unwrap(),
-            r#"{"type":"event","data":{"link":"ready","phase":"ready","gateway":{"address":"http://green-house:8004","name":"green-house","version":"1.29.0","client_name":"Mac de Sito","user":"Sito"},"sessions":3,"turns_completed":7,"boot_mode":"normal","peer_check":"same_signer","transcriber":"up","tts":"down","read_only":false,"account":{"display_name":"Sito","username":"sito","role":"owner","home":"green-house","admin":true},"orchestrator":"reconnecting"}}"#
+            String::from_utf8(encode_plain(IpcResponse::Event(report_v9())).unwrap()).unwrap(),
+            r#"{"type":"event","data":{"link":"ready","phase":"ready","gateway":{"address":"http://green-house:8004","name":"green-house","version":"1.29.0","client_name":"Mac de Sito","user":"Sito"},"sessions":3,"turns_completed":7,"boot_mode":"normal","peer_check":"same_signer","transcriber":"up","tts":"down","read_only":false,"account":{"display_name":"Sito","username":"sito","role":"owner","home":"green-house","admin":true,"permissions":["house.view","people"]},"orchestrator":"reconnecting"}}"#
         );
         for (resp, json) in [
             (
@@ -5045,7 +5310,7 @@ mod tests {
             ),
         ] {
             assert_eq!(
-                String::from_utf8(encode_response(resp).unwrap()).unwrap(),
+                String::from_utf8(encode_plain(resp).unwrap()).unwrap(),
                 json
             );
         }
@@ -5081,7 +5346,7 @@ mod tests {
             ),
         ] {
             assert_eq!(
-                String::from_utf8(encode_response(resp).unwrap()).unwrap(),
+                String::from_utf8(encode_plain(resp).unwrap()).unwrap(),
                 json
             );
         }
@@ -5135,7 +5400,7 @@ mod tests {
             let wire: WireResponse = serde_json::from_slice(&body).unwrap();
             let debug = format!("{wire:?}");
             assert!(!debug.contains("pasta") && !debug.contains("basura"));
-            assert_eq!(String::from_utf8(body).unwrap(), json);
+            assert_eq!(std::str::from_utf8(&body).unwrap(), json);
         }
         // v22: how an order ended.
         for (a, outcome) in orders().into_iter().zip([
@@ -5149,7 +5414,7 @@ mod tests {
         ]) {
             let body = encode_response(IpcResponse::Alerts(Some(vec![a]))).unwrap();
             assert_eq!(
-                String::from_utf8(body).unwrap(),
+                std::str::from_utf8(&body).unwrap(),
                 format!(
                     r#"{{"type":"alerts","data":{{"alerts":[{{"id":"","kind":"order","text":null,"due_ms":0,"late":false,"ring":false,"ring_until_ms":null,"home":false,"conversation":null,"voice":null,"outcome":{outcome}}}]}}}}"#
                 )
@@ -5188,7 +5453,7 @@ mod tests {
             r#"{"type":"group_refused","data":{"reason":"not_ready"}}"#,
         ]) {
             assert_eq!(
-                String::from_utf8(encode_response(resp).unwrap()).unwrap(),
+                String::from_utf8(encode_plain(resp).unwrap()).unwrap(),
                 json
             );
         }
@@ -5251,7 +5516,7 @@ mod tests {
             r#"{"type":"vocabulary_refused","data":{"reason":"busy"}}"#,
         ]) {
             assert_eq!(
-                String::from_utf8(encode_response(resp).unwrap()).unwrap(),
+                String::from_utf8(encode_plain(resp).unwrap()).unwrap(),
                 json
             );
         }
@@ -5298,7 +5563,7 @@ mod tests {
             Some("h-8".into()),
             ListenState::NoVoice,
         ));
-        let s = String::from_utf8(encode_response(IpcResponse::Conversation(c)).unwrap()).unwrap();
+        let s = String::from_utf8(encode_plain(IpcResponse::Conversation(c)).unwrap()).unwrap();
         assert!(
             s.ends_with(
                 r#","listen":{"conversation":"c-1","turn_id":null,"history_id":"h-8","state":"no_voice"},"learned":null}}"#
@@ -5327,11 +5592,11 @@ mod tests {
             ),
         ] {
             assert_eq!(
-                String::from_utf8(encode_response(resp).unwrap()).unwrap(),
+                String::from_utf8(encode_plain(resp).unwrap()).unwrap(),
                 json
             );
         }
-        let s = String::from_utf8(encode_response(IpcResponse::Subscribed).unwrap()).unwrap();
+        let s = String::from_utf8(encode_plain(IpcResponse::Subscribed).unwrap()).unwrap();
         assert_eq!(s, r#"{"type":"subscribed"}"#);
         // v5: the account.
         let r = encode_request(&IpcRequest::Login(Box::new(LoginForm {
@@ -5363,14 +5628,141 @@ mod tests {
             ),
         ] {
             assert_eq!(
-                String::from_utf8(encode_response(resp).unwrap()).unwrap(),
+                String::from_utf8(encode_plain(resp).unwrap()).unwrap(),
                 json
             );
         }
-        let s = String::from_utf8(encode_response(IpcResponse::Reconnecting).unwrap()).unwrap();
+        let s = String::from_utf8(encode_plain(IpcResponse::Reconnecting).unwrap()).unwrap();
         assert_eq!(s, r#"{"type":"reconnecting"}"#);
         let r = encode_request(&IpcRequest::Reconnect).unwrap();
         assert_eq!(std::str::from_utf8(&r).unwrap(), r#"{"type":"reconnect"}"#);
+    }
+
+    /// v24: the app and the agent name the operations alike, bodies travel as text and nothing
+    /// prints them.
+    #[test]
+    fn gateway_calls_cross_the_wire() {
+        let names = [
+            "me",
+            "my_devices",
+            "my_device_delete",
+            "users",
+            "user_create",
+            "user_update",
+            "user_delete",
+            "user_password",
+            "user_agent_retry",
+            "agent_models",
+            "roles",
+            "role_create",
+            "role_update",
+            "role_delete",
+            "devices",
+            "device",
+            "device_create",
+            "device_update",
+            "device_delete",
+            "device_rotate_key",
+            "device_profiles",
+            "tool_families",
+            "pairings",
+            "pairing_open",
+            "pairing",
+            "pairing_cancel",
+            "home",
+            "home_update",
+            "voice",
+            "voice_update",
+            "voice_verify",
+            "system_restart",
+            "speech",
+            "orchestrator",
+            "orchestrator_reconnect",
+            "orchestrator_agents",
+            "isolation",
+            "isolation_set",
+            "plugin",
+            "plugin_check",
+            "plugin_install",
+            "access",
+            "conversation_agents",
+            "house",
+            "house_stream",
+            "house_controls",
+            "house_action",
+            "house_policies",
+        ];
+        assert_eq!(names.len(), GATEWAY_OPS.len());
+        for (op, name) in GATEWAY_OPS.iter().zip(names) {
+            let req = IpcRequest::GatewayCall {
+                op: *op,
+                id: None,
+                body: None,
+            };
+            let json = format!(
+                r#"{{"type":"gateway_call","data":{{"op":"{name}","id":null,"body":null}}}}"#
+            );
+            assert_eq!(encode_request(&req).unwrap().as_slice(), json.as_bytes());
+            assert_eq!(decode_request(json.as_bytes()).unwrap(), req);
+        }
+        let req = IpcRequest::GatewayCall {
+            op: GatewayOp::UserPassword,
+            id: Some("u-1".into()),
+            body: Some(GatewayText::new(r#"{"new_password":"sentinel"}"#.into())),
+        };
+        let json = r#"{"type":"gateway_call","data":{"op":"user_password","id":"u-1","body":"{\"new_password\":\"sentinel\"}"}}"#;
+        let sent = encode_request(&req).unwrap();
+        assert_eq!(std::str::from_utf8(&sent).unwrap(), json);
+        assert!(sent.capacity() >= sent.len() + 200, "it was reallocated");
+        assert_eq!(decode_request(json.as_bytes()).unwrap(), req);
+        // Swift leaves a nil id and body out; a route is not an operation.
+        assert_eq!(
+            decode_request(br#"{"type":"gateway_call","data":{"op":"users"}}"#).unwrap(),
+            IpcRequest::GatewayCall {
+                op: GatewayOp::Users,
+                id: None,
+                body: None
+            }
+        );
+        for bad in ["login", "/home/users", "GET /home"] {
+            let json = format!(r#"{{"type":"gateway_call","data":{{"op":"{bad}"}}}}"#);
+            assert!(decode_request(json.as_bytes()).is_err(), "{bad}");
+        }
+
+        let part = IpcResponse::GatewayPart {
+            status: 201,
+            text: GatewayText::new(r#"{"key":"sentinel"}"#.into()),
+            last: true,
+        };
+        let json = r#"{"type":"gateway_part","data":{"status":201,"text":"{\"key\":\"sentinel\"}","last":true}}"#;
+        let sent = encode_response(part.clone()).unwrap();
+        assert_eq!(std::str::from_utf8(&sent).unwrap(), json);
+        assert_eq!(decode_response(json.as_bytes()).unwrap(), part);
+        for shown in [
+            format!("{req:?}"),
+            format!("{part:?}"),
+            format!(
+                "{:?}",
+                serde_json::from_slice::<WireResponse>(&sent).unwrap()
+            ),
+        ] {
+            assert!(!shown.contains("sentinel"), "{shown}");
+        }
+        for (f, name) in [
+            (GatewayFailure::Offline, "offline"),
+            (GatewayFailure::Timeout, "timeout"),
+            (GatewayFailure::TooLarge, "too_large"),
+            (GatewayFailure::Invalid, "invalid"),
+            (GatewayFailure::Busy, "busy"),
+        ] {
+            let json = format!(r#"{{"type":"gateway_failed","data":{{"reason":"{name}"}}}}"#);
+            let r = IpcResponse::GatewayFailed(f);
+            assert_eq!(
+                encode_response(r.clone()).unwrap().as_slice(),
+                json.as_bytes()
+            );
+            assert_eq!(decode_response(json.as_bytes()).unwrap(), r);
+        }
     }
 
     #[test]
