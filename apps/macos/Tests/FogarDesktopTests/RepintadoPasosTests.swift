@@ -17,7 +17,7 @@ private func duracionAntes(_ ms: UInt32) -> String {
     }
 }
 
-@Suite struct RepintadoPasos {
+@Suite(.sinCompetir) struct RepintadoPasos {
     /// Edges of every branch and of the one-decimal rounding, then a sweep over the first 70 s
     /// (the formatted range is 1-60 s), then values far past it.
     static let milisegundos: [UInt32] = {

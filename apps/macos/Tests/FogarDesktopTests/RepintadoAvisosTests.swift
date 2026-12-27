@@ -13,7 +13,7 @@ import Testing
 // and the panel still follows the switch both ways.
 // Counts are printed as `REPINTADO work=alert-panel-invalidations ...` so the CI log can be grepped.
 
-@Suite(.serialized) struct RepintadoAvisos {
+@Suite(.serialized, .sinCompetir) struct RepintadoAvisos {
     typealias Escena = RepintadoPorToken
 
     /// An order's alert that does not ring (as they come unless the person chose a voice).

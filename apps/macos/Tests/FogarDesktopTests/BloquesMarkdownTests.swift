@@ -97,8 +97,9 @@ import Testing
         #expect(leer(s).count <= BloquesMarkdown.bloquesMax * 2 + 2)
     }
 
-    /// 20 KB arriving in 500 tokens (it took 9.9 s in all before the blocks).
-    @Test func veinteKBEnQuinientosTrozos() {
+    /// 20 KB arriving in 500 tokens (it took 9.9 s in all before the blocks). Its budget is wall
+    /// clock: it takes turns with the heavy counting suites (`.sinCompetir`).
+    @Test(.sinCompetir) func veinteKBEnQuinientosTrozos() {
         let parte = "## Título\n\nUn párrafo con **negrita**, `código` y [enlace](https://fogar.example/a) que sigue.\n\n- uno\n- dos\n\n| a | b |\n|--|--|\n| 1 | 2 |\n\n"
         let s = String(repeating: parte, count: 20_000 / parte.utf8.count)
         let t = ContinuousClock().measure {

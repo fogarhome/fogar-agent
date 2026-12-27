@@ -183,7 +183,7 @@ struct AyudasConversacion: Equatable {
     }
 }
 
-@Suite(.serialized) struct RepintadoCabecera {
+@Suite(.serialized, .sinCompetir) struct RepintadoCabecera {
     typealias Escena = RepintadoPorToken
 
     // MARK: Budget

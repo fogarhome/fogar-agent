@@ -69,7 +69,7 @@ struct TrabajoRepintado {
     var bytesTextos = 0
 }
 
-@Suite(.serialized) struct RepintadoPorToken {
+@Suite(.serialized, .sinCompetir) struct RepintadoPorToken {
     static let tokens = 400
     /// 19 exchanges of history, one more question, and the turn that grows: 40 entries.
     static let entradas = 40

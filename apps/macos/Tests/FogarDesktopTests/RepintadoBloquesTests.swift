@@ -9,7 +9,7 @@ import Testing
 // Every count is printed as `REPINTADO work=…` so the CI log can be grepped, next to the baseline
 // in `RepintadoTests.swift`.
 
-@Suite(.serialized) struct RepintadoBloques {
+@Suite(.serialized, .sinCompetir) struct RepintadoBloques {
     /// The texts `RespuestaBloques.body` hands to `prosa` for `bloques`, in order: each paragraph
     /// and heading, each list item, and those inside a quote. Code, tables and rules have none.
     static func prosas(_ bloques: [Bloque]) -> [String] {
