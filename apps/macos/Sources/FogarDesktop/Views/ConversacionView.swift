@@ -173,8 +173,7 @@ struct Hilo: View {
     let vista: WireConversation?
     @Environment(Conversacion.self) private var conv
     @Environment(\.accessibilityReduceMotion) private var reduce
-    /// The bottom marker is on screen (a lazy stack reports it appearing and disappearing).
-    @State private var alFinal = true
+    @State private var sitio = SitioHilo()
     /// What was on screen before this update (`nil`: nothing yet).
     @State private var antes: Pantalla?
 
@@ -243,13 +242,11 @@ struct Hilo: View {
                     if estado == .failed {
                         HiloFallido(visto: !vacio).padding(.top, vacio ? 96 : 0)
                     }
-                    Color.clear.frame(height: 1).id("fin")
-                        .onAppear { alFinal = true }
-                        .onDisappear { alFinal = false }
                 }
+                .background(SitioHilo.Sonda(sitio: sitio))
                 .padding(.horizontal, 32)
                 .padding(.top, 28)
-                .padding(.bottom, 12)
+                .padding(.bottom, 27)
                 // The thread fills the window (Sito, 2026-12-22): no fixed column, only the margins.
                 .frame(maxWidth: .infinity)
                 .animation(!anima ? nil : reduce ? .easeOut(duration: Medida.rapido) : .spring(response: 0.45, dampingFraction: 0.86),
@@ -257,22 +254,21 @@ struct Hilo: View {
             }
             .defaultScrollAnchor(.bottom)
             .scrollIndicators(.automatic)
-            // A new entry: always to the bottom (I just wrote, or someone did), gently.
-            .onChange(of: visibles.count) {
-                withAnimation(reduce || !anima ? nil : .easeOut(duration: Medida.base)) { proxy.scrollTo("fin", anchor: .bottom) }
-            }
+            // `SitioHilo` keeps the end in sight as the thread grows. What I have just written (queued
+            // or not) is shown also from further up; anyone else's leaves a reader where they are.
+            .onChange(of: Self.ultimoMio(entradas)) { sitio.irAlFinal() }
             .onChange(of: pantalla, initial: true) { _, p in antes = p }
             // Another conversation opened: straight to its end.
-            .onChange(of: vista?.id) { proxy.scrollTo("fin", anchor: .bottom) }
-            // A page landed on top: the row that was first stays in sight.
+            .onChange(of: vista?.id) { sitio.irAlFinal() }
+            // A page landed on top while reading there: the row that was first stays in sight.
             .onChange(of: conv.anclaPagina) { _, a in
-                if let a { proxy.scrollTo(a, anchor: .top) }
-            }
-            // New text in the last turn: follow it only from the bottom, without animating per token.
-            .onChange(of: firma(visibles.map(\.element))) {
-                if alFinal { proxy.scrollTo("fin", anchor: .bottom) }
+                if let a, !sitio.alFinal { proxy.scrollTo(a, anchor: .top) }
             }
         }
+    }
+
+    static func ultimoMio(_ e: [WireEntry]) -> String? {
+        e.reversed().lazy.compactMap { if case .message(let m) = $0, m.mine { m.id } else { nil } }.first
     }
 
     /// A person's message after a reply, or Fogar writing on its own, opens a new exchange: more
@@ -291,15 +287,6 @@ struct Hilo: View {
         guard case .turn(let t) = e, conv.puedeEscuchar(t),
               !Conversacion.sigueMasAbajo(entradas, en: i) else { return Entrada(entrada: e) }
         return Entrada(entrada: e, escuchar: true, escucha: conv.escucha(de: t))
-    }
-
-    /// Changes whenever the last entry grows (a token, a progress step, its end, a state).
-    private func firma(_ e: [WireEntry]) -> String {
-        switch e.last {
-        case .turn(let u)?: "\(u.turn_id).\(u.reply.utf8.count).\(u.steps.count).\(u.progress?.rawValue ?? "").\(u.outcome?.rawValue ?? "")"
-        case .message(let m)?: "\(m.id).\(m.state.rawValue)"
-        case nil: ""
-        }
     }
 }
 
