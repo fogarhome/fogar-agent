@@ -26,7 +26,7 @@ private struct PaginaAparatos: View {
     var body: some View {
         Group {
             if let abierto {
-                if let a = modelo.aparato(abierto) { FichaAparato(modelo: modelo, aparato: a, clave: $clave) { self.abierto = nil }.id(abierto) } else {
+                if let a = modelo.aparato(abierto) { FichaDispositivo(modelo: modelo, aparato: a, clave: $clave) { self.abierto = nil }.id(abierto) } else {
                     Pagina(titulo: "Dispositivos de todos", volver: ("Dispositivos de todos", { self.abierto = nil })) {
                         Grupo { FilaAjuste(titulo: "Ese aparato ya no está") {} }
                     }
@@ -93,7 +93,7 @@ private struct PaginaAparatos: View {
 
 // MARK: One device
 
-private struct FichaAparato: View {
+private struct FichaDispositivo: View {
     let modelo: ModeloHogar
     let aparato: AparatoHogar
     @Binding var clave: ClaveNueva?

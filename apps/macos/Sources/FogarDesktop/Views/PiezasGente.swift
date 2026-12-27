@@ -447,7 +447,7 @@ struct LineaAparatos: View {
         HStack(alignment: .bottom, spacing: 0) {
             ForEach(aparatos.prefix(7)) { a in
                 VStack(spacing: 6) {
-                    DibujoAparato(tipo: a.nombre.localizedCaseInsensitiveContains("teléfono") ? "tel" : a.tipo)
+                    DibujoDispositivo(tipo: a.nombre.localizedCaseInsensitiveContains("teléfono") ? "tel" : a.tipo)
                         .stroke(a.conectado ? Color.hueso : .huesoTenue,
                                 style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round, dash: a.conectado ? [] : [5, 5]))
                         .frame(height: 60)
@@ -468,7 +468,7 @@ struct LineaAparatos: View {
 }
 
 /// The prototype's outlines, in a 90 × 66 box on a floor that reaches both edges.
-private struct DibujoAparato: Shape {
+private struct DibujoDispositivo: Shape {
     let tipo: String?
 
     private static let trazos: [String: String] = [
