@@ -208,7 +208,8 @@ final class Navegacion {
     func ir(_ s: Seccion, _ a: ApartadoAjustes? = nil, luego: @escaping () -> Void = {}) {
         let nuevo = Salto(seccion: s, apartado: a, luego: luego)
         let sale = s != seccion || s == .ajustes && a != nil && a != apartado
-        if sale, !sinGuardar.isEmpty { salto = nuevo } else { saltar(nuevo) }
+        // Already there: the page stays, and so does what it has unsaved.
+        if !sale { luego() } else if sinGuardar.isEmpty { saltar(nuevo) } else { salto = nuevo }
     }
 
     func abrirAjustes(_ a: ApartadoAjustes, luego: @escaping () -> Void = {}) { ir(.ajustes, a, luego: luego) }
