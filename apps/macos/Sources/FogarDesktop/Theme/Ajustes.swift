@@ -103,7 +103,7 @@ struct Interruptor: ToggleStyle {
     func makeBody(configuration: Configuration) -> some View {
         let on = configuration.isOn
         Button { configuration.isOn.toggle() } label: {
-            Capsule().fill(on ? Color.accion : Color.velo)
+            RoundedRectangle(cornerRadius: 12, style: .circular).fill(on ? Color.accion : Color.velo)
                 .strokeBorder(on ? Color.clear : Color.bordeControl, lineWidth: 1)
                 .frame(width: 40, height: 24)
                 .overlay(alignment: on ? .trailing : .leading) {
