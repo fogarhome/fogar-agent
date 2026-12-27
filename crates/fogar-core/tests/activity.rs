@@ -35,7 +35,17 @@ async fn watching(rig: &Rig) -> FakeIpcClient {
 async fn push(c: &mut FakeIpcClient, within: Duration) -> Option<Vec<RunningTurn>> {
     match timeout(within, c.next()).await {
         Err(_) => None,
-        Ok(Some(IpcResponse::Activity(t))) => Some(t),
+        Ok(Some(IpcResponse::Activity(t))) => {
+            // `step` publishes an input and an output: neither ever gets here.
+            for t in &t {
+                let steps = t.steps.iter().flat_map(|s| [&s.name, &s.detail]);
+                for text in steps.chain([&t.tool]).flatten() {
+                    assert!(!text.contains("SECRETO"), "{text}");
+                }
+                assert!(t.steps.iter().all(|s| !s.io && s.at == 0));
+            }
+            Some(t)
+        }
         Ok(other) => panic!("{other:?}"),
     }
 }
@@ -102,6 +112,24 @@ async fn turns_nobody_opened_reach_the_app_until_they_end() {
     );
     start(&rig, "c-1", "t-5");
     assert_eq!(push(&mut c, SOON).await, None);
+    assert!(rig.agent.shutdown(SOON).await.clean);
+}
+
+/// What went on while nobody watched is there, once, when someone does.
+#[tokio::test(start_paused = true)]
+async fn who_comes_late_gets_the_present() {
+    let rig = rig(true).await;
+    for n in 1..=3 {
+        start(&rig, "c-1", "t-1");
+        step(&rig, "c-1", "t-1", n, "done");
+        tokio::time::sleep(SOON).await;
+        let mut c = watching(&rig).await;
+        let t = push(&mut c, SOON).await.unwrap();
+        assert_eq!((t.len(), t[0].steps.len()), (1, n));
+        assert_eq!(push(&mut c, SOON).await, None, "told once");
+        drop(c);
+        tokio::time::sleep(SOON).await;
+    }
     assert!(rig.agent.shutdown(SOON).await.clean);
 }
 

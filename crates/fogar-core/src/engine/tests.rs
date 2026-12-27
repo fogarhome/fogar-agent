@@ -887,6 +887,7 @@ fn alone(routes: &HttpRoutes) -> Alone {
         })),
         app: Arc::new(crate::NoAppOpener),
         watching: watch::channel(0).1,
+        activity_watching: watch::channel(1).1,
         in_rx,
         cmd_rx,
         conv: conv_tx,
@@ -1179,6 +1180,7 @@ async fn no_gateway_sequence_opens_the_microphone_or_sounds() {
             link: Arc::new(FakeGatewayLink::new(MockConfig::default())),
             app: Arc::new(crate::NoAppOpener),
             watching: watch::channel(0).1,
+            activity_watching: watch::channel(0).1,
             in_rx,
             cmd_rx,
             conv: conv_tx,
@@ -2444,9 +2446,47 @@ async fn a_resync_flood_checks_one_running_turn_at_a_time() {
     a.stop().await;
 }
 
-/// A turn of `c-1` starts.
+/// A state that never comes is asked ever more rarely and keeps nobody waiting; one that cannot be
+/// read ends nothing.
+#[tokio::test(start_paused = true)]
+async fn a_state_that_never_comes_backs_off_alone() {
+    let routes = HttpRoutes::fogar();
+    EventsHub::new().install(&routes);
+    routes.set("GET", "/conversations/c-1", 503, "{}");
+    routes.set("GET", "/conversations/c-2", 200, "{}");
+    let over = r#"{"id":"c-3","agent":"main","created_at":"x","turn":null,"pending":[],"as_of":1}"#;
+    routes.set("GET", "/conversations/c-3", 200, over);
+    let a = alone(&routes);
+    a.in_tx.send(fresh_up()).await.unwrap();
+    for c in ["c-1", "c-2", "c-3"] {
+        a.in_tx.send(running_turn_of(c)).await.unwrap();
+    }
+    a.in_tx.send(Inbound::Resync).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let runs = |a: &Alone| -> Vec<String> {
+        let turns = a.activity.borrow();
+        turns.iter().map(|t| t.conversation.clone()).collect()
+    };
+    assert_eq!(runs(&a), ["c-1", "c-2"], "c-3 did not wait for the others");
+    let asked = |p: &str| routes.seen().iter().filter(|r| r.path == p).count();
+    tokio::time::sleep(Duration::from_secs(3600)).await;
+    // 0, 15, 45, 105, 225, 465 s, then every 300 s.
+    assert_eq!(asked("/conversations/c-1"), 16);
+    assert_eq!(asked("/conversations/c-2"), 16);
+    assert_eq!(asked("/conversations/c-3"), 1);
+    assert_eq!(runs(&a), ["c-1", "c-2"]);
+    a.stop().await;
+}
+
 fn running_turn() -> Inbound {
-    let json = r#"{"type":"turn_start","turn_id":"t-1","conversation":"c-1","origin":"user"}"#;
+    running_turn_of("c-1")
+}
+
+/// A turn of `conv` starts.
+fn running_turn_of(conv: &str) -> Inbound {
+    let json = &format!(
+        r#"{{"type":"turn_start","turn_id":"t-1","conversation":"{conv}","origin":"user"}}"#
+    );
     Inbound::Event {
         ev: decode_event(json),
         id: Some(1),

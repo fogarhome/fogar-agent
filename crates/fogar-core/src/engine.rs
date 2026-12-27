@@ -130,6 +130,8 @@ use tokio_util::sync::CancellationToken;
 const ACTIVITY_EVERY: Duration = Duration::from_millis(250);
 /// A running turn whose state got no answer after a resync is asked again this much later.
 const CHECK_RETRY_AFTER: Duration = Duration::from_secs(15);
+/// Each time twice as late, at most this.
+const CHECK_RETRY_MAX: Duration = Duration::from_secs(300);
 /// An unknown conversation in an event: the list is fetched once this much later (several
 /// events of a new conversation make one call).
 const LIST_DEBOUNCE: Duration = Duration::from_secs(1);
@@ -402,6 +404,8 @@ pub(crate) struct Engine<C, H, L, A> {
     pub(crate) app: Arc<A>,
     /// How many connections watch the alerts; closed: no IPC, so no app to show anything.
     pub(crate) watching: watch::Receiver<usize>,
+    /// How many connections watch the running turns: with none, nothing is copied nor timed.
+    pub(crate) activity_watching: watch::Receiver<usize>,
     pub(crate) in_rx: mpsc::Receiver<Inbound>,
     pub(crate) cmd_rx: mpsc::Receiver<Command>,
     pub(crate) conv: watch::Sender<ConversationView>,
@@ -703,8 +707,10 @@ struct State {
     checks: VecDeque<(String, u64)>,
     check_seq: u64,
     checking: bool,
-    /// When the ones that got no answer are asked again.
+    /// The ones that got no answer, when they are asked again and the wait after that.
+    check_again: VecDeque<(String, u64)>,
     check_at: Option<Mono>,
+    check_wait: Duration,
     /// The `Chat::activity_rev` the app was told, and when it may be told again.
     activity_rev: u64,
     activity_at: Option<Mono>,
@@ -855,7 +861,9 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink, A: AppOpener> Engine<C, H, L, A> 
             checks: VecDeque::new(),
             check_seq: 0,
             checking: false,
+            check_again: VecDeque::new(),
             check_at: None,
+            check_wait: CHECK_RETRY_AFTER,
             activity_rev: 0,
             activity_at: None,
             tray: Tray::default(),
@@ -940,6 +948,8 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink, A: AppOpener> Engine<C, H, L, A> 
                     let nobody = *self.watching.borrow_and_update() == 0;
                     st.unwatched = (ipc_open && nobody).then(|| self.clock.now());
                 }
+                // The first one in: `push_activity` below. Without IPC the branch is off.
+                Ok(()) = self.activity_watching.changed() => {}
                 ev = self.in_rx.recv() => match ev {
                     None => break,
                     Some(ev) => self.on_inbound(&mut st, ev),
@@ -1116,6 +1126,7 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink, A: AppOpener> Engine<C, H, L, A> 
         self.store(|c| ((), c.clear()));
         st.check_seq += 1;
         st.checks.clear();
+        st.check_again.clear();
         st.checking = false;
         st.check_at = None;
         st.activity_at = None;
@@ -1238,17 +1249,23 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink, A: AppOpener> Engine<C, H, L, A> 
 
     /// When a change of the running turns that waits its turn goes out.
     fn activity_due(&self, st: &State) -> Option<Mono> {
-        st.activity_at
-            .filter(|_| self.chat.borrow().activity_rev() != st.activity_rev)
+        st.activity_at.filter(|_| self.activity_waits(st))
+    }
+
+    /// Something to tell and someone to hear it (an empty set is always told: the account's).
+    fn activity_waits(&self, st: &State) -> bool {
+        let chat = self.chat.borrow();
+        chat.activity_rev() != st.activity_rev
+            && (chat.idle() || *self.activity_watching.borrow() > 0)
     }
 
     /// The running turns, when they changed: at once, then at most every [`ACTIVITY_EVERY`].
     fn push_activity(&self, st: &mut State) {
-        let chat = self.chat.borrow();
         let now = self.clock.now();
-        if chat.activity_rev() == st.activity_rev || st.activity_at.is_some_and(|t| t.0 > now.0) {
+        if !self.activity_waits(st) || st.activity_at.is_some_and(|t| t.0 > now.0) {
             return;
         }
+        let chat = self.chat.borrow();
         st.activity_rev = chat.activity_rev();
         let turns = chat.activity();
         let changed = self.activity.send_if_modified(|v| {
@@ -1262,11 +1279,18 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink, A: AppOpener> Engine<C, H, L, A> 
     /// Asks the next conversation that had a turn running whether it still does, one at a time.
     /// Offline they wait for the next `Up`: what was last known stays.
     fn next_check(&self, st: &mut State) {
-        st.check_at = None;
         while !st.checking && st.online {
             let Some((conv, last)) = st.checks.pop_front() else {
+                if !st.check_again.is_empty() && st.check_at.is_none() {
+                    st.check_at = Some(self.clock.now().saturating_add(st.check_wait));
+                    st.check_wait = (st.check_wait * 2).min(CHECK_RETRY_MAX);
+                }
                 return;
             };
+            // It ended, or an event said it runs.
+            if !self.chat.borrow().unsure(&conv, last) {
+                continue;
+            }
             let Some(id) = PathId::new(&conv) else {
                 self.store(|c| ((), c.check_refused(&conv, last)));
                 continue;
@@ -1279,6 +1303,14 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink, A: AppOpener> Engine<C, H, L, A> 
             let messages = None;
             st.checking = self.call(st, job, HttpCall::GetConversation { id, messages }, None);
         }
+    }
+
+    /// The ones that got no answer, now.
+    fn check_again(&self, st: &mut State) {
+        st.check_at = None;
+        let mut again = std::mem::take(&mut st.check_again);
+        st.checks.append(&mut again);
+        self.next_check(st);
     }
 
     /// The tray as the app draws it; `can_approve_high` follows `/auth/me` (interface only:
@@ -2058,7 +2090,7 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink, A: AppOpener> Engine<C, H, L, A> 
             self.read_system_state(st);
         }
         if st.check_at.is_some_and(|t| t.0 <= now.0) {
-            self.next_check(st);
+            self.check_again(st);
         }
         if st.appr_retry.due(now) {
             self.read_approvals(st);
@@ -2974,7 +3006,7 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink, A: AppOpener> Engine<C, H, L, A> 
                     // change (§14): both lists are read again on every reconnect.
                     st.list_missing = false;
                     self.refresh_list(st);
-                    self.next_check(st);
+                    self.check_again(st);
                     // The stream does not repeat an event it delivered: a read it asked for and
                     // that never came is still owed.
                     if st.alerts.notices.owed() {
@@ -3065,6 +3097,9 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink, A: AppOpener> Engine<C, H, L, A> 
                 // Missed `turn_end`s would leave marks for good: each one is asked.
                 st.check_seq += 1;
                 st.checks = self.chat.borrow().running();
+                st.check_again.clear();
+                st.check_at = None;
+                st.check_wait = CHECK_RETRY_AFTER;
                 self.next_check(st);
                 // A scope granted meanwhile shows on `/auth/me` (once per resync, only then); an
                 // administrator asks too: a role taken away cuts `/events` and must stop the
@@ -3498,16 +3533,10 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink, A: AppOpener> Engine<C, H, L, A> 
                     Some(state) => self.store(|c| ((), c.on_check(&conv, &state))),
                     // Only a running turn (its text and steps) makes a state that long.
                     None if too_large => {}
-                    // No answer: what was last known stays, and it is asked again.
-                    None if class == HttpClass::Retry => {
-                        if self.chat.borrow().unsure(&conv, last) {
-                            st.checks.push_back((conv, last));
-                            if st.online {
-                                st.check_at =
-                                    Some(self.clock.now().saturating_add(CHECK_RETRY_AFTER));
-                                return;
-                            }
-                        }
+                    // No answer, or not one we can read: what was last known stays, and it is
+                    // asked again after the others.
+                    None if ok || class == HttpClass::Retry => {
+                        st.check_again.push_back((conv, last));
                     }
                     None => self.store(|c| ((), c.check_refused(&conv, last))),
                 }

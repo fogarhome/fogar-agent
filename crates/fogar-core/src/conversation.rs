@@ -1134,6 +1134,11 @@ impl Chat {
         self.activity_rev
     }
 
+    /// No turn runs anywhere.
+    pub fn idle(&self) -> bool {
+        self.running.is_empty()
+    }
+
     /// Every running turn, the one that started last at the end.
     pub fn activity(&self) -> Vec<RunningTurn> {
         self.running.iter().map(Live::view).collect()
@@ -1190,6 +1195,10 @@ impl Chat {
     /// The running turn of `id` as its state of `as_of` has it. `true` = the list changed.
     fn settle(&mut self, id: &str, as_of: u64, turn: Option<&TurnStartEv>) -> bool {
         let live = self.live(id);
+        // One that ended since: then nothing runs, not even the one held (it came before).
+        let turn = turn.filter(|t| {
+            live.is_none_or(|i| self.running[i].ended.as_deref() != Some(bounded(&t.turn_id)))
+        });
         match (live, turn) {
             (Some(i), Some(t)) if self.running[i].turn_id == bounded(&t.turn_id) => {
                 self.activity_rev += u64::from(self.running[i].merge(&t.steps));
@@ -1214,13 +1223,29 @@ impl Chat {
         let live = self.live(conv);
         let same = live.is_some_and(|i| self.running[i].turn_id == turn);
         let last = id.unwrap_or(0);
-        match ev {
-            Event::TurnStart(_) => {
-                let new = !same && self.start_running(Live::new(conv, turn, Some(now_ms), last));
-                return new | self.raise(conv);
+        let held = live.and_then(|i| self.running.get_mut(i));
+        match (ev, held) {
+            (Event::TurnStart(_), Some(l)) if same => {
+                l.last = l.last.max(last);
+                self.activity_rev += u64::from(l.started(now_ms));
+                return self.raise(conv);
             }
-            // The end of an older turn may come after the next one started (its voice).
-            Event::TurnEnd(_) => return (same || live.is_none()) && self.stop_running(conv),
+            (Event::TurnStart(_), _) => {
+                return self.start_running(Live::new(conv, turn, Some(now_ms), last))
+                    | self.raise(conv);
+            }
+            // Of an older turn (its voice ends after the next one started), or of a newer one
+            // whose start a resync lost.
+            (Event::TurnEnd(_), Some(l)) if !same => {
+                l.ended = Some(turn.to_owned());
+                return false;
+            }
+            (Event::TurnEnd(_), _) => return self.stop_running(conv),
+            // Late: that turn is over.
+            (_, Some(l)) if l.ended.as_deref() == Some(turn) => return false,
+            _ => {}
+        }
+        match ev {
             Event::Token(_) | Event::TurnProgress(_) | Event::TurnStep(_) => {}
             _ => return false,
         }
@@ -2937,6 +2962,39 @@ mod tests {
         c.check_refused("c-4", 1); // an event came since
         c.check_refused("c-1", 3);
         assert_eq!(activity(&c).len(), 1);
+    }
+
+    /// The resync lost the end of t-1 and the start of t-2, and t-2's end came before the state
+    /// that still has it running: neither runs, and no late event brings t-2 back.
+    #[test]
+    fn a_turn_that_ended_during_the_check_is_no_ghost() {
+        let mut c = Chat::default();
+        c.set_list(&[conv("c-1")]);
+        c.on_event(Some(1), start("c-1", "t-1"));
+        c.on_event(Some(20), end_ev("c-1", "t-2"));
+        c.on_event(Some(21), step("c-1", "t-2", 1, "done"));
+        assert_eq!(c.activity()[0].turn_id, "t-1");
+        let t2 = json!({"type":"turn_start","turn_id":"t-2"});
+        c.on_check("c-1", &state_of(15, t2));
+        assert!(c.activity().is_empty() && !c.list[0].running);
+        // An older turn's end does not take away the one that started after the state.
+        c.on_event(Some(30), start("c-1", "t-4"));
+        c.on_event(Some(31), end_ev("c-1", "t-3"));
+        let t3 = json!({"type":"turn_start","turn_id":"t-3"});
+        c.on_check("c-1", &state_of(29, t3));
+        assert_eq!(c.activity()[0].turn_id, "t-4");
+    }
+
+    /// Something of the turn came first: its start still dates it, once.
+    #[test]
+    fn a_late_start_dates_the_turn() {
+        let mut c = Chat::default();
+        c.on_event_sized(Some(1), step("c-1", "t-1", 1, "running"), 9, 1_000);
+        let rev = c.activity_rev();
+        c.on_event_sized(Some(2), start("c-1", "t-1"), 9, 2_000);
+        c.on_event_sized(Some(3), start("c-1", "t-1"), 9, 3_000);
+        assert_eq!(activity(&c), [running("c-1", "t-1", Some(2_000), 1)]);
+        assert_eq!(c.activity_rev(), rev + 1);
     }
 
     /// Opening: the end that came before the (older) state wins.

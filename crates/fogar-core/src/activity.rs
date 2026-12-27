@@ -30,6 +30,9 @@ pub(crate) struct Live {
     left_out_to: u32,
     /// The SSE id of its latest event: a state read before it says nothing new.
     pub(crate) last: u64,
+    /// Another turn of this conversation that ended while this one was held: a state read before
+    /// may still have it running.
+    pub(crate) ended: Option<String>,
 }
 
 impl Live {
@@ -44,7 +47,15 @@ impl Live {
             left_out: 0,
             left_out_to: 0,
             last,
+            ended: None,
         }
+    }
+
+    /// Its `turn_start`, seen after something else of it. `true` = changed.
+    pub(crate) fn started(&mut self, now_ms: u64) -> bool {
+        let new = self.since_ms.is_none();
+        self.since_ms.get_or_insert(now_ms);
+        new
     }
 
     /// `true` = changed.
