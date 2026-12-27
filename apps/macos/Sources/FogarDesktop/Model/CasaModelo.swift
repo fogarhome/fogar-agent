@@ -13,6 +13,8 @@ final class Aparato: Identifiable {
         /// Nobody answered in time: it may have happened.
         case duda
     }
+    /// How an order ended; `sustituida`: a newer one took its place before it left.
+    enum Fin { case hecha, fallo, duda, sustituida }
 
     nonisolated let id: String
     nonisolated let esLuz: Bool
@@ -37,7 +39,7 @@ final class Aparato: Identifiable {
     /// What was asked before the drag, to go back to if it is cancelled.
     @ObservationIgnored fileprivate var previo: Entidad?
     @ObservationIgnored fileprivate var enviando = false
-    @ObservationIgnored fileprivate var cola: [(orden: Orden, confirmada: Bool, fin: (Bool) -> Void)] = []
+    @ObservationIgnored fileprivate var cola: [(orden: Orden, confirmada: Bool, fin: (Fin) -> Void)] = []
     @ObservationIgnored fileprivate var ultima: Orden?
     @ObservationIgnored fileprivate var espera: Task<Void, Never>?
 
@@ -419,15 +421,15 @@ final class Casa {
     // MARK: Orders
 
     /// One order at a time for each entity; a newer one of the same kind takes the place of the one
-    /// that waits. `fin`: whether the house took it.
-    func mandar(_ a: Aparato, _ o: Orden, confirmada: Bool = false, fin: @escaping (Bool) -> Void = { _ in }) {
-        guard aparatos[a.id] === a else { return fin(false) } // of another account, or gone from the house
+    /// that waits.
+    func mandar(_ a: Aparato, _ o: Orden, confirmada: Bool = false, fin: @escaping (Aparato.Fin) -> Void = { _ in }) {
+        guard aparatos[a.id] === a else { return fin(.fallo) } // of another account, or gone from the house
         a.pregunta = nil
         let decision = a.control(o.accion)?.decision
         guard manda, !vieja, a.real.responde, decision == .allow || (decision == .confirm && confirmada) else {
             if decision == .confirm, manda, !vieja, a.real.responde { a.pregunta = o }
             if a.arrastra { a.suelta() } else if !a.enviando { a.asienta() }
-            return fin(false)
+            return fin(.fallo)
         }
         a.arrastra = false
         a.previo = nil
@@ -436,7 +438,7 @@ final class Casa {
         a.pon(\.aviso, nil)
         a.ultima = o
         a.pon(\.pedido, o.aplicada(a: a.e))
-        for vieja in a.cola where vieja.orden.mismaClase(o) { vieja.fin(false) }
+        for vieja in a.cola where vieja.orden.mismaClase(o) { vieja.fin(.sustituida) }
         a.cola.removeAll { $0.orden.mismaClase(o) }
         a.cola.append((o, confirmada, fin))
         resumir()
@@ -458,17 +460,17 @@ final class Casa {
             var fallo: FalloPasarela?
             do throws(FalloPasarela) { try await pasarela.ordenCasa(a.id, o.cuerpo(confirmado: confirmada)) } catch { fallo = error }
             lento.cancel()
-            guard aparatos[a.id] === a else { return fin(false) } // another account, or gone from the house
+            guard aparatos[a.id] === a else { return fin(.fallo) } // another account, or gone from the house
             a.pon(\.aviso, nil)
             if let fallo {
                 // The newer ones still go, and only the last one is worth a word.
                 a.fija(a.cola.isEmpty ? nil : a.cola.reduce(a.real) { $1.orden.aplicada(a: $0) })
                 falla(a, o, fallo, confirmada, ultima: a.cola.isEmpty)
                 resumir()
-                fin(false)
+                fin(Self.dudoso(fallo) ? .duda : .fallo)
                 continue
             }
-            fin(true)
+            fin(.hecha)
         }
         guard let p = a.arrastra ? a.previo : a.pedido else { return }
         if a.real.cumple(p) { a.fija(nil); resumir() } else { esperar(a) }
@@ -497,10 +499,14 @@ final class Casa {
         switch f {
         case .rechazado(409, "confirmation_required") where !confirmada:
             a.pregunta = o // marked as delicate since the last look
-        case .rechazado(504, _): a.pon(\.aviso, .duda)
-        case _ where f.incierta: a.pon(\.aviso, .duda)
+        case _ where Self.dudoso(f): a.pon(\.aviso, .duda)
         default: a.pon(\.aviso, .fallo(Self.texto(f)))
         }
+    }
+
+    /// It may have happened all the same.
+    private static func dudoso(_ f: FalloPasarela) -> Bool {
+        if case .rechazado(504, _) = f { true } else { f.incierta }
     }
 
     static func texto(_ f: FalloPasarela) -> String {
@@ -529,7 +535,7 @@ final class Casa {
     }
 
     func brillo(_ luces: [Aparato], _ pct: Double) {
-        tanda(luces.map { ($0, .brillo(pct)) }) { bien, total in "\(bien == total ? "\(bien)" : "\(bien) de \(total)") luces al \(Int(pct)) %." }
+        tanda(luces.map { ($0, .brillo(pct)) }) { bien, total in "\(bien == total ? "\(bien)" : "\(bien) de \(total)") \(total == 1 ? "luz" : "luces") al \(Int(pct)) %." }
     }
 
     private func tanda(_ ordenes: [(Aparato, Orden)], _ dice: @escaping (Int, Int) -> String) {
@@ -537,16 +543,22 @@ final class Casa {
         guard !ordenes.isEmpty else { return }
         let antes = ordenes.map { ($0.0, $0.0.real) }
         var quedan = ordenes.count
-        var bien: Set<String> = []
+        var como: [String: Aparato.Fin] = [:]
         for (a, o) in ordenes {
-            mandar(a, o) { [weak self] si in
-                if si { bien.insert(a.id) }
+            mandar(a, o) { [weak self] f in
+                como[a.id] = f
                 quedan -= 1
                 guard quedan == 0, let self, cuenta == de else { return }
-                let mal = ordenes.map(\.0).filter { !bien.contains($0.id) }.map(\.real.nombre)
-                let vuelven = antes.filter { bien.contains($0.0.id) }
-                aviso = Aviso(texto: dice(bien.count, ordenes.count),
-                              fallo: mal.isEmpty ? nil : "\(TextosCasa.lista(mal)): sin cambiar.",
+                let las = { (f: Aparato.Fin) -> [String] in ordenes.map(\.0).filter { como[$0.id] == f }.map { $0.real.nombre } }
+                let bien = las(.hecha).count, mal = las(.fallo), dudas = las(.duda)
+                // All replaced: the newer order speaks for itself.
+                guard bien + mal.count + dudas.count > 0 else { return }
+                let peros = (mal.isEmpty ? [] : ["\(TextosCasa.lista(mal)): sin cambiar."])
+                    + (dudas.isEmpty ? [] : ["\(TextosCasa.lista(dudas)): no sabemos si \(dudas.count == 1 ? "ha" : "han") cambiado."])
+                // Putting back one that did not change does no harm.
+                let vuelven = antes.filter { como[$0.0.id] == .hecha || como[$0.0.id] == .duda }
+                aviso = Aviso(texto: bien + mal.count == 0 ? "La casa no ha contestado." : dice(bien, bien + mal.count),
+                              fallo: peros.isEmpty ? nil : peros.joined(separator: " "),
                               boton: vuelven.isEmpty ? nil : "Deshacer") { [weak self] in
                     for (a, e) in vuelven { self?.mandar(a, .volverA(e)) }
                 }
@@ -556,15 +568,15 @@ final class Casa {
 
     func lanzar(_ escena: Aparato, confirmada: Bool = false) {
         let de = cuenta
-        mandar(escena, Orden(accion: "turn_on"), confirmada: confirmada) { [weak self] si in
-            guard let self, cuenta == de else { return }
+        mandar(escena, Orden(accion: "turn_on"), confirmada: confirmada) { [weak self] f in
+            guard let self, cuenta == de, f != .sustituida else { return }
             // Known beforehand or said by the gateway (409): its cell has no room to ask.
             if escena.pregunta != nil {
                 escena.pregunta = nil
                 aviso = Aviso(texto: "¿Poner «\(escena.real.nombre)»?", boton: "Sí, ponerla") { [weak self] in self?.lanzar(escena, confirmada: true) }
             } else {
-                aviso = si ? Aviso(texto: "«\(escena.real.nombre)», en marcha.")
-                    : Aviso(texto: "«\(escena.real.nombre)»:", fallo: escena.aviso == .duda ? "no sabemos si se ha puesto." : "no se ha puesto.")
+                aviso = f == .hecha ? Aviso(texto: "«\(escena.real.nombre)», en marcha.")
+                    : Aviso(texto: "«\(escena.real.nombre)»:", fallo: f == .duda ? "no sabemos si se ha puesto." : "no se ha puesto.")
             }
         }
     }
