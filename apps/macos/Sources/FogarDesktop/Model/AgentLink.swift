@@ -99,6 +99,12 @@ final class AgentLink {
     /// What the account's role allows from this Mac (the gateway's `permissions`), never its role's name.
     func puede(_ permiso: String) -> Bool { state.status?.account?.permissions.contains(permiso) == true }
 
+    /// Whose a page is: "" with nobody signed in, nil while the agent cannot say (it is starting).
+    static func duena(_ s: AgentState) -> String? {
+        if sinSesion(s) { return "" }
+        return s.status?.gateway.flatMap { $0.user.isEmpty ? nil : "\($0.address) \($0.user)" }
+    }
+
     // MARK: Subscription
 
     func start() {

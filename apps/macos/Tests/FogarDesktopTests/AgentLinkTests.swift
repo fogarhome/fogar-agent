@@ -155,7 +155,7 @@ func waitFor(_ link: AgentLink, _ ok: (AgentState) -> Bool) async -> Bool {
         let alcanzado = try await link.logout()
         #expect(!alcanzado)
         #expect(Textos.sesionCerrada(gatewayAlcanzado: alcanzado)
-                == "Sesión cerrada en este Mac. El gateway no contestó: retira este aparato desde la web si hace falta.")
+                == "Sesión cerrada en este Mac. El gateway no contestó: quita este dispositivo desde la web si hace falta.")
     }
 
     /// The signed agent could not delete the Keychain item: say that, not the signer sentence.

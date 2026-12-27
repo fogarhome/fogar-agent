@@ -43,9 +43,9 @@ struct AjustesDictado: View {
                 if dictado.atajos[.hastaCallar] != nil {
                     Grupo(titulo: "Al terminar") {
                         FilaAjuste(titulo: "Silencio para terminar", detalle: "Solo en «Hasta que te calles».") {
-                            Desplegable(etiqueta: "Silencio para terminar",
-                                        valor: Binding(get: { dictado.silencio }, set: { dictado.esperarSilencio($0) }),
-                                        opciones: DictadoSistema.silencios.map { ($0, "\((Double($0) / 1000).formatted(.number.locale(Locale(identifier: "es")))) s") })
+                            SelectorPildora(titulo: "Silencio para terminar",
+                                            opciones: DictadoSistema.silencios.map { ($0, "\((Double($0) / 1000).formatted(.number.locale(Locale(identifier: "es")))) s") },
+                                            elegida: dictado.silencio) { dictado.esperarSilencio($0) }
                         }
                     }
                 }

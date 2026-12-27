@@ -70,7 +70,7 @@ struct PorCuenta<Contenido: View>: View {
     @State private var ultima: String?
 
     var body: some View {
-        let actual = link.state.status.map { "\($0.gateway?.address ?? "") \($0.gateway?.user ?? "")" }
+        let actual = AgentLink.duena(link.state)
         contenido.id(actual ?? ultima)
             .onChange(of: actual, initial: true) { _, a in if let a { ultima = a } }
     }
@@ -142,7 +142,7 @@ struct FilaForma<Control: View>: View {
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 16) {
-            Text(titulo).font(Tipo.texto(15, peso: 550)).foregroundStyle(Color.hueso)
+            Text(titulo).font(Tipo.texto(15, peso: 450)).foregroundStyle(Color.hueso)
                 .frame(width: 198, alignment: .leading)
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityHidden(true)
@@ -180,6 +180,8 @@ struct Caja: View {
     var error: String?
     var secreto = false
     var alAceptar: () -> Void = {}
+    /// Ready to type in as soon as it appears.
+    var enfocada = false
     @FocusState private var foco: Bool
 
     var body: some View {
@@ -192,6 +194,7 @@ struct Caja: View {
         .overlay { RoundedRectangle(cornerRadius: 9).strokeBorder(error != nil ? Color.error : .bordeControl, lineWidth: 1) }
         .overlay { RoundedRectangle(cornerRadius: 11).strokeBorder(Color.huesoSuave, lineWidth: 2).padding(-2.5).opacity(foco ? 1 : 0) }
         .focused($foco)
+        .onAppear { if enfocada { foco = true } }
         .onSubmit(alAceptar)
         .onChange(of: error) { _, e in if let e { AccessibilityNotification.Announcement(e).post() } }
         .accessibilityLabel(titulo)
@@ -200,13 +203,13 @@ struct Caja: View {
 }
 
 /// One choice of a list, as a pill with its menu.
-struct SelectorPildora: View {
+struct SelectorPildora<ID: Hashable>: View {
     let titulo: String
-    let opciones: [(id: String, nombre: String)]
+    let opciones: [(id: ID, nombre: String)]
     /// What the pill says while nothing of the list is chosen.
     var vacio = "Elige…"
-    let elegida: String?
-    let elegir: (String) -> Void
+    let elegida: ID?
+    let elegir: (ID) -> Void
 
     var body: some View {
         let nombre = opciones.first { $0.id == elegida }?.nombre ?? vacio
@@ -215,10 +218,7 @@ struct SelectorPildora: View {
                 Toggle(o.nombre, isOn: Binding(get: { o.id == elegida }, set: { _ in elegir(o.id) }))
             }
         } label: {
-            HStack(spacing: 8) {
-                Text(nombre).lineLimit(1).truncationMode(.middle).frame(maxWidth: 230, alignment: .leading).fixedSize(horizontal: nombre.count < 28, vertical: false)
-                Image(systemName: "chevron.down").font(.system(size: 10, weight: .semibold))
-            }
+            EtiquetaDesplegable(texto: nombre)
         }
         .menuStyle(.button).buttonStyle(Pildora(pequena: true)).menuIndicator(.hidden)
         .help(nombre)
@@ -298,8 +298,8 @@ struct Casilla: View {
 /// What few people need, folded.
 struct Plegable<Contenido: View>: View {
     let titulo: String
+    @State var abierto = false
     @ViewBuilder let contenido: Contenido
-    @State private var abierto = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -314,38 +314,7 @@ struct Plegable<Contenido: View>: View {
             .accessibilityValue(abierto ? "Desplegado" : "Plegado")
             if abierto { contenido }
         }
-    }
-}
-
-/// «Cambios sin guardar», at the foot of the page while there are some.
-struct BarraCambios: View {
-    var texto = "Cambios sin guardar"
-    var boton = "Guardar"
-    var fallo: String?
-    var guardando = false
-    var puede = true
-    let descartar: () -> Void
-    let guardar: () -> Void
-
-    var body: some View {
-        HStack(spacing: 8) {
-            if let fallo { FraseFallo(texto: fallo) } else {
-                Text(texto).font(Tipo.texto(15)).foregroundStyle(Color.huesoSuave)
-            }
-            Spacer(minLength: 12)
-            Button(boton == "Guardar" ? "Descartar" : "Cancelar", action: descartar).buttonStyle(Pildora(pequena: true)).disabled(guardando)
-            Button(boton, action: guardar).buttonStyle(Pildora(variante: .principal, pequena: true, ocupado: guardando))
-                .disabled(guardando || !puede)
-                .keyboardShortcut("s", modifiers: .command)
-        }
-        .padding(.leading, 16).padding(.trailing, 10).padding(.vertical, 9)
-        .background(RoundedRectangle(cornerRadius: Medida.radioBloque).fill(Color.piedraAlta))
-        .overlay(RoundedRectangle(cornerRadius: Medida.radioBloque).strokeBorder(Color.veta, lineWidth: 1))
-        .shadow(color: .black.opacity(0.25), radius: 14, y: 6)
-        .frame(maxWidth: 760, alignment: .leading)
-        .padding(.horizontal, 28).padding(.bottom, 16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .onChange(of: fallo) { _, f in if let f { AccessibilityNotification.Announcement(f).post() } }
     }
 }
 
@@ -428,7 +397,7 @@ struct HojaClave: View {
 
     var body: some View {
         Hoja(titulo: "La clave de «\(clave.name)»",
-             texto: "Cópiala ahora: no se volverá a ver. El aparato la necesita para entrar; si la pierdes, rótala.") {
+             texto: "Cópiala ahora: no se volverá a ver. El dispositivo la necesita para entrar; si la pierdes, cámbiala.") {
             Text(clave.client_key).font(.system(size: 13, design: .monospaced)).foregroundStyle(Color.hueso)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(12).frame(maxWidth: .infinity, alignment: .leading)
@@ -453,13 +422,13 @@ struct HojaClave: View {
     }
 }
 
-/// Devices strung on one line: whole and bone, connected; dashed and faint, not.
+/// Devices strung on one line: whole and bone, there; dashed and faint, not.
 struct LineaAparatos: View {
     struct Uno: Identifiable { let id, nombre: String; let tipo: String?; let conectado: Bool }
     let aparatos: [Uno]
 
     var body: some View {
-        HStack(alignment: .bottom, spacing: 0) {
+        HStack(alignment: .top, spacing: 0) {
             ForEach(aparatos.prefix(7)) { a in
                 VStack(spacing: 6) {
                     DibujoDispositivo(tipo: a.nombre.localizedCaseInsensitiveContains("teléfono") ? "tel" : a.tipo)
@@ -468,7 +437,7 @@ struct LineaAparatos: View {
                         .frame(height: 60)
                         .clipped()
                     Text(a.nombre).font(Tipo.texto(12, peso: 550)).foregroundStyle(a.conectado ? Color.hueso : .huesoTenue)
-                        .lineLimit(1).padding(.horizontal, 6).help(a.nombre)
+                        .lineLimit(2).multilineTextAlignment(.center).padding(.horizontal, 6).help(a.nombre)
                 }
                 .frame(maxWidth: .infinity)
             }

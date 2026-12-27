@@ -259,7 +259,7 @@ enum Textos {
     static func sesionCerrada(gatewayAlcanzado: Bool) -> String {
         gatewayAlcanzado
             ? "Sesión cerrada."
-            : "Sesión cerrada en este Mac. El gateway no contestó: retira este aparato desde la web si hace falta."
+            : "Sesión cerrada en este Mac. El gateway no contestó: quita este dispositivo desde la web si hace falta."
     }
 
     static func fallo(_ e: CommandError) -> String {

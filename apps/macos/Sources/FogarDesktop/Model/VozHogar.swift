@@ -73,7 +73,7 @@ nonisolated struct FormVoz: Equatable, Sendable {
             p[.pausa] = "Tiene que ser 0 o un número de 200 a 10000."
         }
         if elevenVoz.limpio.isEmpty, c.elevenlabs?.tts_voice?.isEmpty == false {
-            p[.elevenVoz] = "Escribe el identificador de la voz."
+            p[.elevenVoz] = "Escribe el código de la voz."
         }
         return p
     }
@@ -130,6 +130,8 @@ nonisolated struct FormVoz: Equatable, Sendable {
         return f
     }
 
+    var llevaClave: Bool { [sttClave, ttsClave, elevenClave].contains { !$0.limpio.isEmpty } }
+
     mutating func vaciarClaves() { sttClave = ""; ttsClave = ""; elevenClave = "" }
 }
 
@@ -155,6 +157,7 @@ final class VozHogar {
     @ObservationIgnored private let pausaReinicio: Duration
     @ObservationIgnored private var cerrada = false
 
+    private static let noSeSabe = "Se ha cortado y no se sabe si se ha guardado. Se mirará al volver la conexión."
     static let vuelto = "Fogar ha vuelto y ya usa lo guardado."
 
     init(_ pasarela: Pasarela, pausaReinicio: Duration = .seconds(1)) {
@@ -173,7 +176,10 @@ final class VozHogar {
     func cargar() async {
         cerrada = false
         falloCarga = nil
-        do { try await leer() } catch { falloCarga = Textos.voz(error) }
+        do {
+            try await leer()
+            if error == Self.noSeSabe { error = nil } // now it is: what is still unsaved is on the page
+        } catch { falloCarga = Textos.voz(error) }
     }
 
     /// Reads again under what is being edited.
@@ -231,14 +237,15 @@ final class VozHogar {
             switch f {
             case .rechazado(409, _):
                 try? await leer() // somebody saved first: theirs, with this person's edits on top
-            case .sinRespuesta, .sinConexion, .ilegible:
+            case _ where f.incierta:
                 // It may have been saved: look, never send it again alone.
-                guard (try? await leer()) != nil, let guardada, guardada.etag != etag else { return }
+                guard (try? await leer()) != nil, let guardada else { self.error = Self.noSeSabe; return }
+                guard guardada.etag != etag else { self.error = "Fogar no ha contestado y no se ha guardado nada. Prueba otra vez."; return }
                 form?.vaciarClaves() // the file changed after sending them
-                if form?.cambios(guardada).isEmpty == true {
-                    self.error = nil
-                    aviso = "Guardado."
-                }
+                guard form?.cambios(guardada).isEmpty == true else { return }
+                // Nothing that is read tells whether a key arrived, nor whether that change was this one.
+                self.error = mio.llevaClave ? "Se ha cortado y no se sabe si la clave se ha guardado. Pulsa Comprobar y, si la rechaza, ponla otra vez." : nil
+                if !mio.llevaClave { aviso = "Guardado." }
             default: break
             }
         }
@@ -252,7 +259,7 @@ final class VozHogar {
         limpiar()
         do { try await pasarela.pedir(.systemRestart) } catch {
             // No answer: it may be restarting already, so it is looked at, not asked again.
-            guard error == .sinRespuesta || error == .sinConexion else {
+            guard error.incierta else {
                 self.error = Textos.voz(error, reinicio: true)
                 return
             }

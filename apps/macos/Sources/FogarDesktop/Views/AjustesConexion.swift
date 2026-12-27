@@ -23,7 +23,7 @@ struct AjustesConexion: View {
             if link.state.status?.boot_mode == "safe" { ModoSeguro() }
             DibujoConexion(state: link.state, voz: c?.voz, casa: casa, desde: Textos.fecha(conv.link.casa?.home_assistant?.since))
             EsteMac()
-            Plegado(titulo: "Detalles técnicos") {
+            Plegable(titulo: "Detalles técnicos") {
                 DetallesTecnicos(rechazo: rechazo)
             }
         }
