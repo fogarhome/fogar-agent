@@ -42,9 +42,12 @@ private struct PaginaPersonas: View {
         .carga(modelo, link)
         // An agent being made goes on by itself: looked at only while it is on screen.
         .task(id: visible && modelo.personas.contains { $0.own_agent?.enMarcha == true }) {
+            var fallos = 0
             while !Task.isCancelled, visible, modelo.personas.contains(where: { $0.own_agent?.enMarcha == true }) {
-                try? await Task.sleep(for: .seconds(2))
-                if !Task.isCancelled { await modelo.releer([.personas]) }
+                // Waiting for someone to give OpenClaw's permission is not a matter of seconds.
+                let prisa = modelo.personas.contains { $0.own_agent?.enMarcha == true && $0.own_agent?.reason == nil }
+                try? await Task.sleep(for: prisa ? Pasarela.espera(fallos: fallos) : .seconds(30))
+                if !Task.isCancelled { fallos = await modelo.releer([.personas]) == nil ? 0 : fallos + 1 }
             }
         }
     }
@@ -113,17 +116,17 @@ private struct AvisosHogar: View {
     var body: some View {
         let elegido = modelo.hogar?.notify_client_id
         Grupo(titulo: "Avisos del hogar", pie: modelo.hogar?.agent.map { "Lo común lo atiende «\($0)»." }) {
-            FilaAjuste(titulo: "Avisos del hogar en…",
+            FilaAjuste(titulo: "Suenan en",
                        detalle: elegido == nil ? "Sin uno elegido, los recordatorios no suenan en ningún sitio: solo se leen."
                            : "Ahí suenan los recordatorios y lo que Fogar dice por su cuenta.", fallo: fallo) {
                 if link.puede("settings"), !modelo.aparatos.isEmpty {
-                    SelectorPildora(titulo: "Avisos del hogar en", opciones: [("", "Ninguno")] + opciones, vacio: "Un aparato que ya no está", elegida: elegido ?? "") { id in
+                    SelectorPildora(titulo: "Los avisos del hogar suenan en", opciones: [("", "Ninguno")] + opciones, vacio: "Un dispositivo que ya no está", elegida: elegido ?? "") { id in
                         guard id != elegido ?? "" else { return }
                         guardando = true
                         Task {
                             let f = await modelo.escribir(.homeUpdate, cuerpo: ["notify_client_id": id.isEmpty ? NSNull() : id as Any], releer: [.hogar, .aparatos])
                             // Without an answer, what was read again tells whether it was done.
-                            fallo = f.flatMap { modelo.hogar?.notify_client_id ?? "" == id ? nil : Textos.motivoGente($0) }
+                            fallo = f.flatMap { modelo.hogar?.notify_client_id ?? "" == id ? nil : modelo.motivo($0) }
                             guardando = false
                         }
                     }
@@ -158,7 +161,7 @@ private struct EditorAgentes: View {
         // What they already have stays on the list, even if this account cannot give it.
         let lista = modelo.repartibles + actuales.filter { !modelo.repartibles.contains($0) }
         VStack(alignment: .leading, spacing: 8) {
-            Text("Agentes que puede usar").font(Tipo.texto(15, peso: 550)).foregroundStyle(Color.hueso).padding(.horizontal, 16)
+            Text("Agentes que puede usar").font(Tipo.texto(15, peso: 450)).foregroundStyle(Color.hueso).padding(.horizontal, 16)
             Segmentado(titulo: "Agentes que puede usar",
                        opciones: (alcance.agentes == nil ? [(Modo.todos, "Todos")] : []) + [(.solo, "Solo estos")] + (nueva ? [(.propio, "Uno propio")] : []),
                        elegida: modo) { m in
@@ -171,7 +174,11 @@ private struct EditorAgentes: View {
             .padding(.horizontal, 16)
             if modo == .solo {
                 VStack(spacing: 0) {
-                    if lista.isEmpty { Text("No hay agentes que puedas dar.").meta().modifier(EnFila()) }
+                    if lista.isEmpty {
+                        if modelo.sinLeer[.agentes] != nil { Reintento(texto: "No se han podido leer los agentes.") { await modelo.releer([.agentes]) }.modifier(EnFila()) } else {
+                            Text("No hay agentes que puedas dar.").meta().modifier(EnFila())
+                        }
+                    }
                     ForEach(lista, id: \.self) { a in
                         Casilla(titulo: a, marcada: actuales.contains(a)) { borrador.marcar(a, $0, orden: lista) }
                     }
@@ -218,7 +225,7 @@ private struct PersonaNueva: View {
     var body: some View {
         let e = errores
         Pagina(titulo: "Añadir una persona", volver: ("Personas", { if vacia { ir(.lista) } else { saliendo = true } })) {
-            Text("Entrará con este usuario y esta contraseña.").meta().padding(.horizontal, 16).padding(.bottom, -14)
+            Text("Entrará con este usuario y esta contraseña.").entrada()
             Grupo {
                 VStack(spacing: 0) {
                     CampoForma(titulo: "Nombre", texto: $b.nombre, error: intentado ? e.nombre : nil)
@@ -242,9 +249,7 @@ private struct PersonaNueva: View {
                 }
             }
         }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            BarraCambios(texto: "", boton: "Añadir", fallo: fallo, guardando: guardando, descartar: { if vacia { ir(.lista) } else { saliendo = true } }, guardar: anadir)
-        }
+        .barraGuardar(true, boton: "Añadir", guardando: guardando, fallo: fallo, guardar: anadir, descartar: { if vacia { ir(.lista) } else { saliendo = true } })
         .declaraSinGuardar(!vacia)
         .confirmationDialog("¿Dejarlo sin añadir a nadie?", isPresented: $saliendo) {
             Button("Dejarlo", role: .destructive) { ir(.lista) }
@@ -290,11 +295,11 @@ private struct PersonaNueva: View {
             let f = await modelo.escribir(.userCreate, cuerpo: cuerpo, releer: [.personas, .roles])
             guardando = false
             // Not there before (checked above): without an answer, being on the list is being added.
-            if f == nil || f == .sinRespuesta, let p = modelo.personas.first(where: { $0.username.caseInsensitiveCompare(quien) == .orderedSame }) {
+            if f == nil || f?.incierta == true, let p = modelo.personas.first(where: { $0.username.caseInsensitiveCompare(quien) == .orderedSame }) {
                 clave = ""
                 AccessibilityNotification.Announcement("\(p.display_name) ya puede entrar").post()
                 ir(.persona(p.id))
-            } else { fallo = f.map(Textos.motivoGente) ?? "Se ha añadido, pero la lista no se ha podido leer. Vuelve a abrir Personas." }
+            } else { fallo = f.map(modelo.motivo) ?? "Se ha añadido, pero la lista no se ha podido leer. Vuelve a abrir Personas." }
         }
     }
 }
@@ -310,7 +315,10 @@ private struct FichaPersona: View {
     @State private var b: BorradorPersona
     @State private var guardando = false
     @State private var fallo: String?
-    @State private var falloCuenta: String?
+    /// What failed apart from the form, in the group where it was pressed.
+    private enum Donde { case agente, aparatos, cuenta }
+    @State private var falloAparte: (en: Donde, texto: String)?
+    @State private var desactiva = false
     @State private var saliendo = false
     @State private var saleAlGuardar = false
     @State private var cambiaRol = false
@@ -334,8 +342,7 @@ private struct FichaPersona: View {
     var body: some View {
         let toca = alcance.toca(persona) && alcance.tiene("people")
         Pagina(titulo: persona.display_name, volver: ("Personas", { if cambios.isEmpty { ir(.lista) } else { saliendo = true } })) {
-            Text("Entra como «\(persona.username)»\(persona.is_active ? "" : ". No puede entrar: está sin acceso")").meta()
-                .padding(.horizontal, 16).padding(.bottom, -14)
+            Text("Entra como «\(persona.username)»\(persona.is_active ? "" : ". No puede entrar: está sin acceso")").entrada()
             Grupo {
                 if toca { CampoForma(titulo: "Nombre", texto: $b.nombre, error: errorNombre).padding(.vertical, 6) } else {
                     Text("Puede algo que tú no, así que solo la cambia un dueño o alguien que pueda lo mismo.").meta()
@@ -347,11 +354,7 @@ private struct FichaPersona: View {
             aparatos
             if toca, !yo { cuenta }
         }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            if !cambios.isEmpty {
-                BarraCambios(fallo: fallo, guardando: guardando, puede: puedeGuardar, descartar: { (b, fallo) = (base, nil) }, guardar: guardar)
-            }
-        }
+        .barraGuardar(!cambios.isEmpty, puede: puedeGuardar, guardando: guardando, fallo: fallo, guardar: guardar, descartar: { (b, fallo) = (base, nil) })
         // What the gateway has now, with my unsaved changes on top.
         .onChange(of: persona) { _, p in
             let nueva = BorradorPersona(p)
@@ -364,23 +367,27 @@ private struct FichaPersona: View {
             Button("Cancelar", role: .cancel) { saleAlGuardar = false }
         } message: { Text(modelo.roles.diferencia(modelo.roles[base.rol]?.permissions ?? [], modelo.roles[b.rol]?.permissions ?? [])) }
         .sheet(isPresented: $cambiaClave) {
-            HojaTexto(titulo: "Contraseña nueva para \(persona.display_name)", texto: "Los aparatos donde ya entró siguen dentro.",
+            HojaTexto(titulo: "Contraseña nueva para \(persona.display_name)", texto: "Los dispositivos donde ya entró siguen dentro.",
                       etiqueta: "Contraseña nueva", pista: "8 caracteres o más.", secreto: true, boton: "Cambiarla", vale: BorradorPersona.claveVale) { clave in
                 let f = await modelo.escribir(.userPassword, id: persona.id, cuerpo: ["password": clave], releer: [])
                 claveCambiada = f == nil
-                return f == .sinRespuesta ? "Fogar no ha contestado y no se sabe si la contraseña cambió. Vuelve a ponerla." : f.map(Textos.motivoGente)
+                return f?.incierta == true ? "Fogar no ha contestado y no se sabe si la contraseña cambió. Vuelve a ponerla." : f.map(modelo.motivo)
             }
         }
+        .confirmationDialog("¿Quitarle el acceso a \(persona.display_name)?", isPresented: $desactiva) {
+            Button("Quitar el acceso", role: .destructive) { hacer(.userUpdate, activa: false) }
+            Button("Cancelar", role: .cancel) {}
+        } message: { Text("Sus dispositivos se desconectan ya y no podrá entrar hasta que se lo devuelvas. No se borra nada.") }
         .confirmationDialog("¿Borrar a \(persona.display_name)?", isPresented: $borra) {
             Button("Borrar", role: .destructive, action: borrar)
             Button("Cancelar", role: .cancel) {}
         } message: {
-            Text("Se van su cuenta, sus aparatos y sus conversaciones privadas\(persona.own_agent == nil ? "" : ", y su agente propio"). No se puede deshacer.")
+            Text("Se van su cuenta, sus dispositivos y sus conversaciones privadas\(persona.own_agent == nil ? "" : ", y su agente propio"). No se puede deshacer.")
         }
         .confirmationDialog("¿Quitar «\(retira?.name ?? "")»?", isPresented: Binding(get: { retira != nil }, set: { if !$0 { retira = nil } }), presenting: retira) { a in
             Button("Quitar", role: .destructive) { quitar(a) }
             Button("Cancelar", role: .cancel) {}
-        } message: { _ in Text("Se desconecta ya. Para volver, tendrá que entrar otra vez con su contraseña.") }
+        } message: { _ in Text(Textos.quitarDispositivo) }
     }
 
     @ViewBuilder private func permisos(_ toca: Bool) -> some View {
@@ -419,13 +426,19 @@ private struct FichaPersona: View {
                     .buttonStyle(Pildora(pequena: true, ocupado: guardando)).disabled(guardando)
                 }
             }
+            falloEn(.agente)
         }
     }
 
     @ViewBuilder private var aparatos: some View {
         let suyos = modelo.aparatos.filter { $0.user_id == persona.id }
-        Grupo(titulo: "Sus aparatos") {
-            if suyos.isEmpty { Text("Todavía no ha entrado desde ninguno.").meta().modifier(EnFila()) }
+        // Who may not read the devices is not told anything about them.
+        if !modelo.sinPermiso(.aparatos) { Grupo(titulo: "Sus dispositivos") {
+            if suyos.isEmpty {
+                if modelo.sinLeer[.aparatos] != nil { Reintento(texto: "No se han podido leer.") { await modelo.releer([.aparatos]) }.modifier(EnFila()) } else {
+                    Text("Todavía no ha entrado desde ninguno.").meta().modifier(EnFila())
+                }
+            }
             Filas(datos: suyos) { a in
                 FilaAjuste(titulo: a.name, detalle: "\(a.tipo) · Última vez: \(Textos.ultimaVez(a.last_seen_at))") {
                     // This Mac's session is closed in Cuenta: taken away from here, the agent would be left without it.
@@ -434,27 +447,32 @@ private struct FichaPersona: View {
                     }
                 }
             }
-        }
+            falloEn(.aparatos)
+        } }
+    }
+
+    @ViewBuilder private func falloEn(_ g: Donde) -> some View {
+        if let f = falloAparte, f.en == g { Separador(); FraseFallo(texto: f.texto).modifier(EnFila()) }
     }
 
     private var cuenta: some View {
         Grupo(titulo: "Cuenta") {
-            FilaAjuste(titulo: "Contraseña", detalle: claveCambiada ? "Cambiada. Los aparatos donde ya entró siguen dentro." : "Los aparatos donde ya entró siguen dentro.") {
+            FilaAjuste(titulo: "Contraseña", detalle: claveCambiada ? "Cambiada. Los dispositivos donde ya entró siguen dentro." : "Los dispositivos donde ya entró siguen dentro.") {
                 Button("Cambiar…") { cambiaClave = true }.buttonStyle(Pildora(pequena: true)).accessibilityLabel("Cambiar su contraseña")
             }
             if alcance.quita(persona) {
                 Separador()
                 FilaAjuste(titulo: persona.is_active ? "Quitarle el acceso" : "Devolverle el acceso",
                            detalle: persona.is_active ? "No podrá entrar. Se puede volver a dar." : "Vuelve a entrar con su contraseña de siempre.") {
-                    Button(persona.is_active ? "Desactivar" : "Activar") { hacer(.userUpdate, activa: !persona.is_active) }
+                    Button(persona.is_active ? "Desactivar…" : "Activar") { if persona.is_active { desactiva = true } else { hacer(.userUpdate, activa: true) } }
                         .buttonStyle(Pildora(pequena: true, ocupado: guardando)).disabled(guardando)
                 }
                 Separador()
-                FilaAjuste(titulo: "Borrar", detalle: "Se van su cuenta, sus aparatos y sus conversaciones privadas.") {
+                FilaAjuste(titulo: "Borrar", detalle: "Se van su cuenta, sus dispositivos y sus conversaciones privadas.") {
                     Button("Borrar…") { borra = true }.buttonStyle(Pildora(pequena: true)).disabled(guardando).accessibilityLabel("Borrar a \(persona.display_name)")
                 }
             }
-            if let falloCuenta { Separador(); FraseFallo(texto: falloCuenta).modifier(EnFila()) }
+            falloEn(.cuenta)
         }
     }
 
@@ -470,40 +488,44 @@ private struct FichaPersona: View {
             let f = await modelo.escribir(.userUpdate, id: persona.id, cuerpo: cuerpo, releer: [.personas, .roles])
             guardando = false
             let leida = BorradorPersona(modelo.persona(persona.id) ?? persona)
-            if f == nil || f == .sinRespuesta && enviado.cambios(desde: leida, modelo.roles).isEmpty {
+            if f == nil || f?.incierta == true && enviado.cambios(desde: leida, modelo.roles).isEmpty {
                 // Even if the re-read failed, what was sent is what there is.
                 let nueva = enviado.sobre(leida, desde: vieja)
                 // What was typed while it was being saved stays, unsaved.
                 (b, base) = (b == enviado ? nueva : b.sobre(nueva, desde: enviado), nueva)
                 AccessibilityNotification.Announcement("Guardado").post()
                 if saleAlGuardar { ir(.lista) }
-            } else { fallo = f.map(Textos.motivoGente) }
+            } else { fallo = f.map(modelo.motivo) }
             saleAlGuardar = false
         }
     }
 
     private func hacer(_ op: WireGatewayOp, activa: Bool? = nil) {
-        (guardando, falloCuenta) = (true, nil)
+        (guardando, falloAparte) = (true, nil)
+        let antes = persona.own_agent
         Task {
             let f = await modelo.escribir(op, id: persona.id, cuerpo: activa.map { ["is_active": $0] }, releer: [.personas, .aparatos])
-            let hecho = activa != nil && modelo.persona(persona.id)?.is_active == activa
-            falloCuenta = hecho ? nil : f.map(Textos.motivoGente)
+            let hecho = activa != nil ? modelo.persona(persona.id)?.is_active == activa : f?.incierta == true && modelo.persona(persona.id)?.own_agent != antes
+            falloAparte = hecho ? nil : f.map { (activa == nil ? .agente : .cuenta, modelo.motivo($0)) }
             guardando = false
         }
     }
 
     private func borrar() {
-        (guardando, falloCuenta) = (true, nil)
+        (guardando, falloAparte) = (true, nil)
         Task {
             let f = await modelo.quitar(.userDelete, id: persona.id, releer: [.personas, .roles, .aparatos, .hogar]) { modelo.persona(persona.id) != nil }
             guardando = false
-            if let f { falloCuenta = f } else { ir(.lista) }
+            if let f { falloAparte = (.cuenta, f) } else { ir(.lista) }
         }
     }
 
     private func quitar(_ a: AparatoHogar) {
-        falloCuenta = nil
-        Task { falloCuenta = await modelo.quitar(.deviceDelete, id: a.id, releer: [.aparatos, .hogar]) { modelo.aparato(a.id) != nil } }
+        falloAparte = nil
+        Task {
+            let f = await modelo.quitar(.deviceDelete, id: a.id, releer: [.aparatos, .hogar]) { modelo.aparato(a.id) != nil }
+            falloAparte = f.map { (.aparatos, $0) }
+        }
     }
 }
 
@@ -522,6 +544,8 @@ private struct FichaRol: View {
     @State private var falloRol: String?
     @State private var saliendo = false
     @State private var saleAlGuardar = false
+    /// Where the person was going when asked about what is not saved.
+    @State private var destino = PaginaPersonas.Sitio.lista
     @State private var confirma = false
     @State private var quita = false
     @State private var pasa: Persona?
@@ -537,6 +561,10 @@ private struct FichaRol: View {
         } ?? inicial)
     }
 
+    private func salir(a s: PaginaPersonas.Sitio) {
+        if cambios.isEmpty { ir(s) } else { (destino, saliendo) = (s, true) }
+    }
+
     private var gente: [Persona] { rol.map { r in modelo.personas.filter { $0.rol == r.id } } ?? [] }
     private var cambios: [String: Any] { b.cambios(desde: base) }
     private var errorNombre: String? {
@@ -549,9 +577,9 @@ private struct FichaRol: View {
     var body: some View {
         let mio = modelo.persona(alcance.yo)?.rol
         let edita = rol.map { alcance.edita($0, mio: mio) } ?? alcance.tiene("roles")
-        Pagina(titulo: rol?.name ?? "Crear un rol", volver: ("Personas", { if cambios.isEmpty { ir(.lista) } else { saliendo = true } })) {
+        Pagina(titulo: rol?.name ?? "Crear un rol", volver: ("Personas", { salir(a: .lista) })) {
             let conNombre = rol?.builtin != true && edita
-            Text(nota(mio, edita)).meta().fixedSize(horizontal: false, vertical: true).padding(.horizontal, 16).padding(.bottom, conNombre ? -14 : 0)
+            Text(nota(mio, edita)).entrada()
             if conNombre {
                 Grupo { CampoForma(titulo: "Nombre del rol", texto: $b.nombre, error: cambios.isEmpty ? nil : errorNombre).padding(.vertical, 6) }
             }
@@ -571,19 +599,15 @@ private struct FichaRol: View {
             }
             if let rol, alcance.tiene("roles") { este(rol, edita) }
         }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            if rol == nil || !cambios.isEmpty {
-                BarraCambios(texto: rol == nil ? "" : "Cambios sin guardar", boton: rol == nil ? "Crear" : "Guardar", fallo: fallo, guardando: guardando,
-                             puede: errorNombre == nil, descartar: { if rol == nil { ir(.lista) } else { (b, fallo) = (base, nil) } }, guardar: guardar)
-            }
-        }
+        .barraGuardar(rol == nil || !cambios.isEmpty, boton: rol == nil ? "Crear" : "Guardar", puede: errorNombre == nil, guardando: guardando, fallo: fallo,
+                      guardar: guardar, descartar: { if rol == nil { salir(a: .lista) } else { (b, fallo) = (base, nil) } })
         .onChange(of: rol) { _, r in
             guard let r else { return }
             let nuevo = BorradorRol(nombre: r.name, permisos: r.permissions)
             (b, base) = (b.sobre(nuevo, desde: base, modelo.roles), nuevo)
         }
         .declaraSinGuardar(!cambios.isEmpty)
-        .preguntaSinGuardar($saliendo, puede: errorNombre == nil, guardar: { saleAlGuardar = true; guardar() }) { ir(.lista) }
+        .preguntaSinGuardar($saliendo, puede: errorNombre == nil, guardar: { saleAlGuardar = true; guardar() }) { ir(destino) }
         .confirmationDialog("¿Cambiar lo que puede hacer «\(rol?.name ?? "")»?", isPresented: $confirma) {
             Button("Guardar", action: enviar)
             Button("Cancelar", role: .cancel) { saleAlGuardar = false }
@@ -620,7 +644,7 @@ private struct FichaRol: View {
             ? modelo.personas.filter { $0.rol != rol.id && $0.role != "owner" && alcance.quita($0) && (rol.id != "owner" || $0.own_agent == nil) } : []
         Grupo(titulo: "Quién lo tiene") {
             if gente.isEmpty { Text("Nadie todavía").meta().modifier(EnFila()) }
-            Filas(datos: gente) { p in FilaAbrir(titulo: p.display_name) { if cambios.isEmpty { ir(.persona(p.id)) } else { saliendo = true } } }
+            Filas(datos: gente) { p in FilaAbrir(titulo: p.display_name) { salir(a: .persona(p.id)) } }
             if !otras.isEmpty {
                 Separador()
                 FilaAjuste(titulo: "Pasar a alguien a este rol") {
@@ -668,18 +692,19 @@ private struct FichaRol: View {
             let f = await modelo.escribir(rol == nil ? .roleCreate : .roleUpdate, id: rol?.id, cuerpo: cuerpo, releer: [.roles])
             guardando = false
             if rol == nil {
-                if f == nil || f == .sinRespuesta, let r = modelo.roles.roles.first(where: { $0.name == nombre }) { ir(.rol(r.id)) } else {
-                    fallo = f.map(Textos.motivoGente) ?? "Se ha creado, pero la lista no se ha podido leer. Vuelve a abrir Personas."
+                if f == nil || f?.incierta == true, let r = modelo.roles.roles.first(where: { $0.name == nombre }) { ir(saleAlGuardar ? destino : .rol(r.id)) } else {
+                    saleAlGuardar = false
+                    fallo = f.map(modelo.motivo) ?? "Se ha creado, pero la lista no se ha podido leer. Vuelve a abrir Personas."
                 }
                 return
             }
             let leido = rol.flatMap { modelo.roles[$0.id] }.map { BorradorRol(nombre: $0.name, permisos: $0.permissions) } ?? viejo
-            if f == nil || f == .sinRespuesta && enviado.cambios(desde: leido).isEmpty {
+            if f == nil || f?.incierta == true && enviado.cambios(desde: leido).isEmpty {
                 let r = enviado.sobre(leido, desde: viejo, modelo.roles)
                 (b, base) = (b == enviado ? r : b.sobre(r, desde: enviado, modelo.roles), r)
                 AccessibilityNotification.Announcement("Guardado").post()
-                if saleAlGuardar { ir(.lista) }
-            } else { fallo = f.map(Textos.motivoGente) }
+                if saleAlGuardar { ir(destino) }
+            } else { fallo = f.map(modelo.motivo) }
             saleAlGuardar = false
         }
     }
@@ -701,7 +726,7 @@ private struct FichaRol: View {
         (guardando, falloRol) = (true, nil)
         Task {
             let f = await modelo.escribir(.userUpdate, id: p.id, cuerpo: BorradorPersona.comoRol(rol), releer: [.personas, .roles])
-            falloRol = modelo.persona(p.id)?.rol == rol.id ? nil : f.map(Textos.motivoGente)
+            falloRol = modelo.persona(p.id)?.rol == rol.id ? nil : f.map(modelo.motivo)
             guardando = false
         }
     }

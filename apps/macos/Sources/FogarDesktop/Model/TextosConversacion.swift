@@ -94,7 +94,7 @@ extension Textos {
     /// `suenan`: this gateway has reminders. They ring on the notification device; a timer, where it was asked.
     static func avisosDetalle(suenan: Bool) -> String {
         "Cuando Fogar te escriba por su cuenta, lo verás en la conversación."
-            + (suenan ? " Tus recordatorios suenan aquí; un temporizador, en el aparato donde lo pides." : "")
+            + (suenan ? " Tus recordatorios suenan aquí; un temporizador, en el dispositivo donde lo pides." : "")
     }
     static let avisosSinSaber = "Sin conexión con Fogar no se sabe si este Mac recibe los avisos."
 

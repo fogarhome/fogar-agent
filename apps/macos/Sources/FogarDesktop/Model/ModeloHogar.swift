@@ -16,6 +16,8 @@ import Foundation
     private(set) var agentes: AgentesConversacion?
     private(set) var hogar: Hogar?
     private(set) var familias: [FamiliaHogar] = []
+    /// What could not be read the last time: empty is not «there is none».
+    private(set) var sinLeer: [Dato: FalloPasarela] = [:]
 
     @ObservationIgnored let pasarela: Pasarela
     @ObservationIgnored private let esencial: [Dato]
@@ -62,9 +64,15 @@ import Foundation
             case .hogar: poner(\.hogar, try await pasarela.leer(Hogar.self, .home))
             case .familias: poner(\.familias, try await pasarela.leer([FamiliaHogar].self, .toolFamilies))
             }
+            if sinLeer[d] != nil { sinLeer[d] = nil }
             return nil
-        } catch { return error }
+        } catch {
+            sinLeer[d] = error
+            return error
+        }
     }
+
+    func sinPermiso(_ d: Dato) -> Bool { if case .rechazado(403, _) = sinLeer[d] { true } else { false } }
 
     private func poner<V: Equatable>(_ k: ReferenceWritableKeyPath<ModeloHogar, V>, _ v: V) {
         if self[keyPath: k] != v { self[keyPath: k] = v }
@@ -83,9 +91,17 @@ import Foundation
         let f = await escribir(op, id: id, cuerpo: cuerpo, releer: datos)
         switch f {
         case nil, .rechazado(404, _): return nil
-        case .sinRespuesta where !sigue(): return nil
-        case let f?: return Textos.motivoGente(f)
+        case let f? where f.incierta && !sigue(): return nil
+        case let f?: return motivo(f)
         }
+    }
+
+    /// Why a write that is not seen done failed, once everything was read again.
+    func motivo(_ f: FalloPasarela) -> String {
+        guard f.incierta else { return Textos.motivoGente(f) }
+        let ciegas = sinLeer.values.contains { if case .rechazado = $0 { false } else { true } }
+        return ciegas ? "Se ha cortado y no se sabe si se ha hecho. Cuando vuelva la conexión, mira cómo ha quedado."
+            : "Fogar no ha contestado y el cambio no está hecho. Prueba otra vez."
     }
 
     // MARK: Who may do what
@@ -119,11 +135,11 @@ import Foundation
             return .success(c)
         } catch {
             let relectura = await releer([.aparatos])
-            guard error == .sinRespuesta || error == .ilegible else { return .failure(AvisoGente(Textos.motivoGente(error))) }
-            if relectura != nil { return .failure(AvisoGente("Fogar no ha contestado y no se sabe si la clave cambió. Si el aparato deja de entrar, rótala otra vez.")) }
+            guard error.incierta else { return .failure(AvisoGente(Textos.motivoGente(error))) }
+            if relectura != nil { return .failure(AvisoGente("Fogar no ha contestado y no se sabe si la clave cambió. Si el dispositivo deja de entrar, cámbiala otra vez.")) }
             return .failure(AvisoGente(aparato(a.id)?.key_fp == a.key_fp
                 ? "Fogar no ha contestado a tiempo y la clave sigue siendo la de antes."
-                : "La clave sí cambió, pero la nueva no ha llegado. Rótala otra vez para verla."))
+                : "La clave sí cambió, pero la nueva no ha llegado. Cámbiala otra vez para verla."))
         }
     }
 
@@ -134,12 +150,13 @@ import Foundation
             await releer([.aparatos])
             return .success(c)
         } catch {
-            await releer([.aparatos])
+            let relectura = await releer([.aparatos])
+            if error.incierta, relectura != nil { return .failure(AvisoGente("Se ha cortado y no se sabe si se ha creado. Mira la lista antes de crearlo otra vez.")) }
             // By id, not by name: names repeat.
-            if error == .sinRespuesta || error == .ilegible, aparatos.contains(where: { !antes.contains($0.id) && $0.name == nombre }) {
-                return .failure(AvisoGente("El aparato se ha creado, pero su clave no ha llegado. Ábrelo en la lista y rótala para verla."))
+            if error.incierta, aparatos.contains(where: { !antes.contains($0.id) && $0.name == nombre }) {
+                return .failure(AvisoGente("El dispositivo se ha creado, pero su clave no ha llegado. Ábrelo en la lista y cámbiala para verla."))
             }
-            return .failure(AvisoGente(Textos.motivoGente(error)))
+            return .failure(AvisoGente(motivo(error)))
         }
     }
 }
@@ -216,14 +233,14 @@ struct AvisoGente: Error, Equatable {
         let mia = vuelta
         let anterior = id
         (id, codigo, estado) = (nil, nil, .abriendo)
-        if let anterior, let usado = await anular(anterior) {
-            if mia == vuelta { estado = usado }
+        if let anterior, let otro = await anular(anterior) {
+            if mia == vuelta { (id, estado) = (otro == Self.sigueAbierto ? anterior : nil, otro) }
             return
         }
         guard mia == vuelta else { return }
         do throws(FalloPasarela) {
             let e = try await pasarela.leer(Emparejamiento.self, .pairingOpen, cuerpo: permisos.plantilla)
-            // Closed, or changed, while it was opening: nobody will see this code.
+            // Closed, or changed, while it was opening: nobody has seen this code, nor will.
             guard mia == vuelta else { _ = await anular(e.id); return }
             (id, codigo, fin, estado) = (e.id, e.code, .now + dura, .abierto)
         } catch {
@@ -235,25 +252,41 @@ struct AvisoGente: Error, Equatable {
     /// The sheet closes: the code must not outlive it.
     func cerrar() async {
         vuelta += 1
-        let abierto = id
-        (id, codigo) = (nil, nil)
-        if estado == .abierto || estado == .abriendo { estado = .anulado }
-        if let abierto { _ = await anular(abierto) }
+        let mia = vuelta
+        guard let abierto = id else {
+            if estado == .abriendo { estado = .anulado }
+            return
+        }
+        (id, codigo, estado) = (nil, nil, .abriendo)
+        let otro = await anular(abierto)
+        if mia == vuelta { (id, estado) = (otro == Self.sigueAbierto ? abierto : nil, otro ?? .anulado) }
     }
 
-    /// Cancels it; if someone had already used it, says so.
+    /// A code nobody could confirm as cancelled is never said to be: it still lets a device in.
+    private static let sigueAbierto = Estado.fallo("No se ha podido confirmar que el código esté anulado: puede valer hasta que caduque, a los diez minutos. Prueba otra vez.")
+
+    /// Cancels it. Nil, it no longer opens; if not, what there is to say: someone had used it, or it may still be open.
     private func anular(_ id: String) async -> Estado? {
         do throws(FalloPasarela) { try await pasarela.pedir(.pairingCancel, id: id) } catch {
-            guard case .rechazado(404, _) = error, let e = try? await pasarela.leer(Emparejamiento.self, .pairing, id: id) else { return nil }
-            return e.state == "used" ? .usado(id: e.client_id, nombre: e.client_name ?? "El aparato") : nil
+            do throws(FalloPasarela) {
+                let e = try await pasarela.leer(Emparejamiento.self, .pairing, id: id)
+                if e.state == "used" { return .usado(id: e.client_id, nombre: e.client_name ?? "El dispositivo") }
+                return e.state == "open" ? Self.sigueAbierto : nil
+            } catch {
+                if case .rechazado(404, _) = error { return nil }
+                return Self.sigueAbierto
+            }
         }
         return nil
     }
 
     func anularAbiertos() async {
         estado = .abriendo
-        let abiertos = (try? await pasarela.leer([Emparejamiento].self, .pairings))?.filter { $0.state == "open" } ?? []
-        for a in abiertos { _ = try? await pasarela.pedir(.pairingCancel, id: a.id) }
+        do throws(FalloPasarela) {
+            for a in try await pasarela.leer([Emparejamiento].self, .pairings) where a.state == "open" {
+                if await anular(a.id) == Self.sigueAbierto { estado = Self.sigueAbierto; return }
+            }
+        } catch { estado = .fallo(Textos.motivoGente(error)); return }
         await abrir()
     }
 
@@ -265,7 +298,7 @@ struct AvisoGente: Error, Equatable {
             let e = try? await pasarela.leer(Emparejamiento.self, .pairing, id: id)
             guard !Task.isCancelled, self.id == id else { continue }
             let nuevo: Estado? = switch e?.state {
-            case "used": .usado(id: e?.client_id, nombre: e?.client_name ?? "El aparato")
+            case "used": .usado(id: e?.client_id, nombre: e?.client_name ?? "El dispositivo")
             case "expired": .caducado
             case "cancelled": e?.burned == true ? .quemado : .anulado
             default: quedan() == 0 ? .caducado : nil

@@ -16,6 +16,8 @@ private struct PaginaAparatos: View {
     @State private var busca = ""
     @State private var empareja = false
     @State private var crea = false
+    /// A key is changing: the new one is on its way, and only comes once.
+    @State private var rotando = false
     @State private var clave: ClaveNueva?
     @State private var creada: ClaveNueva?
 
@@ -26,9 +28,9 @@ private struct PaginaAparatos: View {
     var body: some View {
         Group {
             if let abierto {
-                if let a = modelo.aparato(abierto) { FichaDispositivo(modelo: modelo, aparato: a, clave: $clave) { self.abierto = nil }.id(abierto) } else {
+                if let a = modelo.aparato(abierto) { FichaDispositivo(modelo: modelo, aparato: a, clave: $clave, rotando: $rotando) { self.abierto = nil }.id(abierto) } else {
                     Pagina(titulo: "Dispositivos de todos", volver: ("Dispositivos de todos", { self.abierto = nil })) {
-                        Grupo { FilaAjuste(titulo: "Ese aparato ya no está") {} }
+                        Grupo { FilaAjuste(titulo: "Ese dispositivo ya no está") {} }
                     }
                 }
             } else { lista }
@@ -37,7 +39,7 @@ private struct PaginaAparatos: View {
         .carga(modelo, link)
         // Here, so that no change of page takes the key away before it is copied.
         .sheet(item: $clave) { HojaClave(clave: $0) }
-        .declaraSinGuardar(clave != nil || creada != nil)
+        .declaraSinGuardar(rotando || crea || clave != nil || creada != nil)
         .sheet(isPresented: $empareja, onDismiss: { Task { await modelo.releer([.aparatos]) } }) {
             HojaEmparejar(modelo.pasarela, mios: Set(modelo.yo?.permissions ?? [])) { id in
                 await modelo.releer([.aparatos])
@@ -50,7 +52,7 @@ private struct PaginaAparatos: View {
 
     @ViewBuilder private var acciones: some View {
         Button("Crear a mano") { crea = true }.buttonStyle(Pildora(pequena: true))
-        Button("Emparejar un aparato") { empareja = true }.buttonStyle(Pildora(variante: .principal, pequena: true))
+        Button("Emparejar un dispositivo") { empareja = true }.buttonStyle(Pildora(variante: .principal, pequena: true))
     }
 
     private var lista: some View {
@@ -64,19 +66,18 @@ private struct PaginaAparatos: View {
                 let vistos = (desactivados ? quietos : activos).filter { a in
                     busca.isEmpty || [a.name, a.tipo, modelo.duena(a) ?? ""].contains { $0.localizedStandardContains(busca) }
                 }
-                Text("Cada uno entra con su propia clave. Para añadir otro, empareja con un código; no hace falta copiar claves.").meta()
-                    .fixedSize(horizontal: false, vertical: true).padding(.horizontal, 16).padding(.bottom, -14)
+                Text("Cada uno entra con su propia clave. Para añadir otro, empareja con un código; no hace falta copiar claves.").entrada()
                 if !activos.isEmpty {
                     // The connected ones first: only seven fit.
                     let orden = activos.filter { $0.connected == true } + activos.filter { $0.connected != true }
                     LineaAparatos(aparatos: orden.prefix(7).map { .init(id: $0.id, nombre: $0.name, tipo: $0.client_type, conectado: $0.connected == true) })
                 }
                 HStack(spacing: 12) {
-                    Segmentado(titulo: "Qué aparatos", opciones: [
+                    Segmentado(titulo: "Qué dispositivos", opciones: [
                         (false, "Activos \(activos.count) · \(dentro) \(dentro == 1 ? "conectado" : "conectados")"), (true, "Desactivados \(quietos.count)"),
                     ], elegida: desactivados) { desactivados = $0 }
                     Spacer(minLength: 0)
-                    Caja(titulo: "Buscar aparatos", texto: $busca, ejemplo: "Buscar").frame(maxWidth: 210)
+                    Caja(titulo: "Buscar dispositivos", texto: $busca, ejemplo: "Buscar").frame(maxWidth: 210)
                 }
                 Grupo {
                     if vistos.isEmpty {
@@ -103,7 +104,7 @@ private struct RegistroHerramientas: View {
         VStack(alignment: .leading, spacing: 10) {
             Grupo {
                 if let filas = registro.filas {
-                    if filas.isEmpty { Text("Todavía ningún agente ha usado una herramienta de un aparato.").meta().modifier(EnFila()) }
+                    if filas.isEmpty { Text("Todavía ningún agente ha usado una herramienta de un dispositivo.").meta().modifier(EnFila()) }
                     Filas(datos: filas) { f in
                         FilaAjuste(titulo: f.tool, detalle: f.donde) {
                             Text([f.resultado, f.ms.map { "\($0) ms" }, Textos.fechaGateway(f.at).map { TextosCasa.cuando($0) }].compactMap(\.self).joined(separator: " · "))
@@ -129,6 +130,7 @@ private struct FichaDispositivo: View {
     let modelo: ModeloHogar
     let aparato: AparatoHogar
     @Binding var clave: ClaveNueva?
+    @Binding var rotando: Bool
     let volver: () -> Void
     @State private var base: BorradorAparato
     @State private var b: BorradorAparato
@@ -145,9 +147,10 @@ private struct FichaDispositivo: View {
     @State private var saleAlGuardar = false
     @State private var rota = false
     @State private var borra = false
+    @State private var desactiva = false
 
-    init(modelo: ModeloHogar, aparato: AparatoHogar, clave: Binding<ClaveNueva?>, volver: @escaping () -> Void) {
-        (self.modelo, self.aparato, _clave, self.volver) = (modelo, aparato, clave, volver)
+    init(modelo: ModeloHogar, aparato: AparatoHogar, clave: Binding<ClaveNueva?>, rotando: Binding<Bool>, volver: @escaping () -> Void) {
+        (self.modelo, self.aparato, _clave, _rotando, self.volver) = (modelo, aparato, clave, rotando, volver)
         _base = State(initialValue: BorradorAparato(aparato))
         _b = State(initialValue: BorradorAparato(aparato))
     }
@@ -159,14 +162,13 @@ private struct FichaDispositivo: View {
         let cambios = b.cambios(desde: base), errores = b.errores(desde: base)
         Pagina(titulo: aparato.name, volver: ("Dispositivos de todos", { if cambios.isEmpty { volver() } else { saliendo = true } })) {
             VStack(alignment: .leading, spacing: 4) {
-                Text("\(aparato.tipo) · \(Textos.conectado(aparato)) · Identificador \(aparato.id.count > 10 ? "\(aparato.id.prefix(4))…\(aparato.id.suffix(2))" : aparato.id)")
-                    .help(aparato.id)
+                Text("\(aparato.tipo) · \(Textos.conectado(aparato))")
                 if aparato.user_id != nil, aparato.user_id != modelo.yo?.user.id {
                     let quien = modelo.persona(aparato.user_id)?.display_name ?? "otra persona"
                     Text("Es de \(quien): lo que cambies aquí le cambia a \(quien).")
                 }
             }
-            .meta().fixedSize(horizontal: false, vertical: true).padding(.horizontal, 16).padding(.bottom, -14)
+            .entrada()
             Grupo {
                 VStack(spacing: 0) {
                     CampoForma(titulo: "Nombre", texto: $b.nombre, error: errores[.nombre])
@@ -195,17 +197,13 @@ private struct FichaDispositivo: View {
                         .disabled(!b.scopes.contains(BorradorAparato.controlaCasa) && !PermisosCodigo.puedeControlar(Set(modelo.yo?.permissions ?? [])))
                 }
                 Separador()
-                FilaInterruptor(titulo: "Ofrece herramientas", detalle: "Los agentes pueden usar lo que este aparato sabe hacer.", encendido: permiso(BorradorAparato.ofreceHerramientas))
+                FilaInterruptor(titulo: "Ofrece herramientas", detalle: "Los agentes pueden usar lo que este dispositivo sabe hacer.", encendido: permiso(BorradorAparato.ofreceHerramientas))
             }
             Plegable(titulo: "Conversación y voz") { avanzado(errores) }
             herramientas
             acceso
         }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            if !cambios.isEmpty {
-                BarraCambios(fallo: fallo, guardando: guardando, puede: errores.isEmpty, descartar: { (b, fallo) = (base, nil) }, guardar: guardar)
-            }
-        }
+        .barraGuardar(!cambios.isEmpty, puede: errores.isEmpty, guardando: guardando, fallo: fallo, guardar: guardar, descartar: { (b, fallo) = (base, nil) })
         .onChange(of: aparato) { _, a in
             let nuevo = BorradorAparato(a)
             (b, base) = (b.sobre(nuevo, desde: base), nuevo)
@@ -215,20 +213,18 @@ private struct FichaDispositivo: View {
         }
         .declaraSinGuardar(!cambios.isEmpty)
         .preguntaSinGuardar($saliendo, puede: errores.isEmpty, guardar: { saleAlGuardar = true; guardar() }, descartar: volver)
-        .confirmationDialog("¿Rotar la clave de «\(aparato.name)»?", isPresented: $rota) {
-            Button("Rotar la clave", role: .destructive, action: rotar)
+        .confirmationDialog("¿Cambiar la clave de «\(aparato.name)»?", isPresented: $rota) {
+            Button("Cambiar la clave", role: .destructive, action: rotar)
             Button("Cancelar", role: .cancel) {}
-        } message: { Text("La de ahora deja de valer y el aparato se desconecta hasta que le pongas la nueva.") }
-        .sheet(isPresented: $borra) {
-            HojaTexto(titulo: "¿Borrar «\(aparato.name)»?",
-                      texto: "Se desconecta y se pierden sus ajustes. Para volver, tendrá que emparejarse otra vez. No se puede deshacer.",
-                      etiqueta: "Escribe su nombre para confirmarlo", boton: "Borrar para siempre",
-                      vale: { $0.trimmingCharacters(in: .whitespaces) == aparato.name.trimmingCharacters(in: .whitespaces) }) { _ in
-                let f = await modelo.quitar(.deviceDelete, id: aparato.id, releer: [.aparatos, .familias]) { modelo.aparato(aparato.id) != nil }
-                if f == nil { volver() }
-                return f
-            }
-        }
+        } message: { Text("La de ahora deja de valer y el dispositivo se desconecta hasta que le pongas la nueva.") }
+        .confirmationDialog("¿Desactivar «\(aparato.name)»?", isPresented: $desactiva) {
+            Button("Desactivar", role: .destructive, action: activar)
+            Button("Cancelar", role: .cancel) {}
+        } message: { Text("Se desconecta ya y no podrá entrar hasta que lo actives. Conserva sus ajustes y su clave.") }
+        .confirmationDialog("¿Quitar «\(aparato.name)»?", isPresented: $borra) {
+            Button("Quitar", role: .destructive, action: quitar)
+            Button("Cancelar", role: .cancel) {}
+        } message: { Text(Textos.quitarDispositivo) }
     }
 
     private func permiso(_ s: String) -> Binding<Bool> {
@@ -251,6 +247,8 @@ private struct FichaDispositivo: View {
             FilaInterruptor(titulo: "Fogar puede hablarle sin que pregunte", encendido: $b.push)
             Separador()
             FilaInterruptor(titulo: "Ve las herramientas que usa Fogar", encendido: $b.veHerramientas)
+            Separador()
+            FilaDato(titulo: "Identificador", valor: aparato.id)
         }
     }
 
@@ -265,17 +263,22 @@ private struct FichaDispositivo: View {
                     if !suyas.isEmpty {
                         Grupo(pie: "Desactivada, ningún agente la usa.") {
                             Filas(datos: suyas) { t in
-                                FilaInterruptor(titulo: t.name, detalle: t.confirm == true ? "Pide confirmación: Fogar no la ofrece a los agentes." : nil, fallo: motivo("h" + t.name),
+                                // Whatever is saved for it, it is never offered: no switch that says otherwise.
+                                if t.confirm == true {
+                                    FilaAjuste(titulo: t.name, detalle: "Pide confirmación, y Fogar no ofrece a los agentes las que la piden.") {
+                                        Text("No se ofrece").font(Tipo.texto(14)).foregroundStyle(Color.huesoSuave)
+                                    }
+                                } else { FilaInterruptor(titulo: t.name, fallo: motivo("h" + t.name),
                                                 encendido: Binding { t.enabled != false } set: { si in
                                     ajustar("h" + t.name, .deviceToolSet, id: aparato.id, sub: t.name, ["enabled": si]) {
                                         detalle?.tools?.tools.first { $0.name == t.name }.map { $0.enabled != false } == si
                                     }
-                                })
+                                }) }
                             }
                         }
                     }
                     if !familias.isEmpty {
-                        Grupo(titulo: "Familias del hogar", pie: "Cada una la ofrece un solo aparato.") {
+                        Grupo(titulo: "Familias del hogar", pie: "Cada una la ofrece un solo dispositivo.") {
                             ForEach(familias, id: \.family) { f in
                                 if f.family != familias.first?.family { Separador() }
                                 familia(f)
@@ -298,23 +301,23 @@ private struct FichaDispositivo: View {
 
     private func familia(_ f: FamiliaHogar) -> some View {
         let mia = f.device_id == aparato.id
-        let quien = f.device_id.map { modelo.aparato($0)?.name ?? "otro aparato" }
-        return FilaAjuste(titulo: f.nombre, detalle: mia ? "La ofrece este aparato. Si la dejas libre, no la ofrece ninguno."
-            : quien.map { "La ofrece «\($0)». Si se la das a este, la pierde." } ?? "Ningún aparato la ofrece ahora.", fallo: motivo("f" + f.family)) {
+        let quien = f.device_id.map { modelo.aparato($0)?.name ?? "otro dispositivo" }
+        return FilaAjuste(titulo: f.nombre, detalle: mia ? "La ofrece este dispositivo. Si la dejas libre, no la ofrece ninguno."
+            : quien.map { "La ofrece «\($0)». Si se la das a este, la pierde." } ?? "Ningún dispositivo la ofrece ahora.", fallo: motivo("f" + f.family)) {
             Button(mia ? "Dejarla libre" : "Dársela a este") {
                 let nuevo = mia ? nil : aparato.id
                 ajustar("f" + f.family, .toolFamilySet, id: f.family, ["device_id": nuevo ?? NSNull() as Any]) {
                     modelo.familias.first { $0.family == f.family }?.device_id == nuevo
                 }
             }
-            .buttonStyle(Pildora(pequena: true)).accessibilityLabel(mia ? "Dejar libre \(f.nombre)" : "Dar \(f.nombre) a este aparato")
+            .buttonStyle(Pildora(pequena: true)).accessibilityLabel(mia ? "Dejar libre \(f.nombre)" : "Dar \(f.nombre) a este dispositivo")
         }
     }
 
     private func perfil(_ p: PerfilAparato) -> some View {
         let nombre = p.label ?? p.id
         let gente = modelo.personas.filter { $0.is_active || $0.id == p.user?.id }.map { ($0.id, $0.display_name) }
-        return FilaAjuste(titulo: "Perfil «\(nombre)»", detalle: p.present == false ? "El aparato ya no lo tiene." : nil, fallo: motivo("p" + p.id)) {
+        return FilaAjuste(titulo: "Perfil «\(nombre)»", detalle: p.present == false ? "El dispositivo ya no lo tiene." : nil, fallo: motivo("p" + p.id)) {
             HStack(spacing: 8) {
                 SelectorPildora(titulo: "De quién es el perfil \(nombre)", opciones: [("", "Sin enlazar")] + gente, vacio: p.user?.name ?? "Otra persona", elegida: p.user?.id ?? "") { id in
                     guard id != p.user?.id ?? "" else { return }
@@ -347,7 +350,7 @@ private struct FichaDispositivo: View {
         Task { [cuerpo] in
             let f = await modelo.escribir(op, id: id, sub: sub, cuerpo: cuerpo, releer: [.familias])
             await releerDetalle()
-            if let f, !hecho() { falloAjuste = (fila, Textos.motivoGente(f)) }
+            if let f, !hecho() { falloAjuste = (fila, modelo.motivo(f)) }
             ajustando = false
         }
     }
@@ -355,17 +358,17 @@ private struct FichaDispositivo: View {
     @ViewBuilder private var acceso: some View {
         Grupo(titulo: "Acceso") {
             if !esteMac {
-                FilaAjuste(titulo: "Rotar la clave", detalle: "La de ahora deja de valer y se enseña una nueva, una sola vez.") {
-                    Button("Rotar…") { rota = true }.buttonStyle(Pildora(pequena: true, ocupado: guardando)).disabled(guardando)
+                FilaAjuste(titulo: "Cambiar la clave", detalle: "La de ahora deja de valer y se enseña una nueva, una sola vez.") {
+                    Button("Cambiar…") { rota = true }.buttonStyle(Pildora(pequena: true, ocupado: guardando)).disabled(guardando)
                 }
                 Separador()
                 FilaAjuste(titulo: aparato.is_active ? "Desactivar" : "Activar",
                            detalle: aparato.is_active ? "No podrá entrar. Conserva sus ajustes y su clave." : "Vuelve a entrar con su clave de siempre.") {
-                    Button(aparato.is_active ? "Desactivar" : "Activar", action: activar).buttonStyle(Pildora(pequena: true)).disabled(guardando)
+                    Button(aparato.is_active ? "Desactivar…" : "Activar") { if aparato.is_active { desactiva = true } else { activar() } }.buttonStyle(Pildora(pequena: true)).disabled(guardando)
                 }
                 Separador()
-                FilaAjuste(titulo: "Borrar", detalle: "Tendrá que emparejarse otra vez.") {
-                    Button("Borrar…") { borra = true }.buttonStyle(Pildora(pequena: true)).disabled(guardando).accessibilityLabel("Borrar \(aparato.name)")
+                FilaAjuste(titulo: "Quitar", detalle: "Se pierden sus ajustes y tendrá que entrar o emparejarse otra vez.") {
+                    Button("Quitar…") { borra = true }.buttonStyle(Pildora(pequena: true)).disabled(guardando).accessibilityLabel("Quitar \(aparato.name)")
                 }
             } else {
                 // The agent holds this one's key: taken away from here, it would be left without it.
@@ -385,12 +388,12 @@ private struct FichaDispositivo: View {
             let f = await modelo.escribir(.deviceUpdate, id: aparato.id, cuerpo: cuerpo, releer: [.aparatos])
             guardando = false
             let leido = BorradorAparato(modelo.aparato(aparato.id) ?? aparato)
-            if f == nil || f == .sinRespuesta && enviado.cambios(desde: leido).isEmpty {
+            if f == nil || f?.incierta == true && enviado.cambios(desde: leido).isEmpty {
                 let nuevo = enviado.sobre(leido, desde: viejo)
                 (b, base) = (b == enviado ? nuevo : b.sobre(nuevo, desde: enviado), nuevo)
                 AccessibilityNotification.Announcement("Guardado").post()
                 if saleAlGuardar { volver() }
-            } else { fallo = f.map(Textos.motivoGente) }
+            } else { fallo = f.map(modelo.motivo) }
             saleAlGuardar = false
         }
     }
@@ -400,19 +403,30 @@ private struct FichaDispositivo: View {
         let activa = !aparato.is_active
         Task {
             let f = await modelo.escribir(.deviceUpdate, id: aparato.id, cuerpo: ["is_active": activa], releer: [.aparatos])
-            falloAcceso = modelo.aparato(aparato.id)?.is_active == activa ? nil : f.map(Textos.motivoGente)
+            falloAcceso = modelo.aparato(aparato.id)?.is_active == activa ? nil : f.map(modelo.motivo)
             guardando = false
         }
     }
 
-    private func rotar() {
+    private func quitar() {
         (guardando, falloAcceso) = (true, nil)
+        Task {
+            falloAcceso = await modelo.quitar(.deviceDelete, id: aparato.id, releer: [.aparatos, .familias]) { modelo.aparato(aparato.id) != nil }
+            guardando = false
+            if falloAcceso == nil { volver() }
+        }
+    }
+
+    private func rotar() {
+        (guardando, rotando, falloAcceso) = (true, true, nil)
         Task {
             switch await modelo.rotar(aparato) {
             case .success(let c): clave = c
-            case .failure(let f): falloAcceso = f.texto
+            case .failure(let f):
+                falloAcceso = f.texto
+                nav.quedarse() // it has to be read: the old key may no longer work
             }
-            guardando = false
+            (guardando, rotando) = (false, false)
         }
     }
 }
@@ -431,7 +445,7 @@ private struct HojaCrear: View {
 
     var body: some View {
         let limpio = nombre.trimmingCharacters(in: .whitespacesAndNewlines)
-        Hoja(titulo: "Crear un aparato a mano", texto: "Para uno que no sabe pedir un código. Al crearlo verás su clave una sola vez.", fallo: fallo) {
+        Hoja(titulo: "Crear un dispositivo a mano", texto: "Para uno que no sabe pedir un código. Al crearlo verás su clave una sola vez.", fallo: fallo) {
             VStack(alignment: .leading, spacing: 6) {
                 Text("Nombre").font(Tipo.etiqueta).foregroundStyle(Color.hueso).accessibilityHidden(true)
                 Caja(titulo: "Nombre", texto: $nombre, alAceptar: crear)
@@ -476,7 +490,7 @@ private struct HojaEmparejar: View {
     }
 
     var body: some View {
-        Hoja(titulo: "Emparejar un aparato", texto: texto) {
+        Hoja(titulo: "Emparejar un dispositivo", texto: texto) {
             switch m.estado {
             case .abriendo, .abierto:
                 Text(m.codigo.map { "\($0.prefix(3)) \($0.dropFirst(3))" } ?? "··· ···")
@@ -490,11 +504,11 @@ private struct HojaEmparejar: View {
                     Separador()
                     interruptor("Ofrece herramientas a los agentes", \.herramientas, !m.permisos.puente)
                     Separador()
-                    interruptor("Es el puente de Home Assistant", \.puente, PermisosCodigo.puedePuente(mios))
+                    interruptor("Conecta la casa: es Home Assistant", \.puente, PermisosCodigo.puedePuente(mios))
                 }
                 if m.estado == .abierto {
                     TimelineView(.periodic(from: .now, by: 1)) { _ in
-                        Text("Esperando al aparato… Caduca en \(Textos.reloj(m.quedan())). Vale una sola vez.").monospacedDigit()
+                        Text("Esperando al dispositivo… Caduca en \(Textos.reloj(m.quedan())). Vale una sola vez.").monospacedDigit()
                     }
                     .font(Tipo.meta).foregroundStyle(Color.huesoSuave)
                     .accessibilityElement(children: .combine)
@@ -505,7 +519,12 @@ private struct HojaEmparejar: View {
         } botones: {
             switch m.estado {
             case .abriendo, .abierto:
-                Button("Anular el código", role: .cancel) { cerrar() }.buttonStyle(Pildora(pequena: true)).keyboardShortcut(.cancelAction)
+                Button("Anular el código", role: .cancel) {
+                    Task {
+                        await m.cerrar()
+                        if m.estado == .anulado { cerrar() } // if not, it says why
+                    }
+                }.buttonStyle(Pildora(pequena: true)).keyboardShortcut(.cancelAction)
             case .usado(let id, _):
                 Button("Listo") { Task { await usado(id) }; cerrar() }.buttonStyle(Pildora(variante: .principal, pequena: true)).keyboardShortcut(.defaultAction)
             case .lleno:
@@ -540,9 +559,9 @@ private struct HojaEmparejar: View {
 
     private var texto: String {
         switch m.estado {
-        case .abriendo, .abierto: "Escribe este código en el aparato nuevo, o díselo en voz alta."
+        case .abriendo, .abierto: "Escribe este código en el dispositivo nuevo, o díselo en voz alta."
         case .usado(_, let n): "«\(n)» ya está dentro. Puedes ponerle nombre y elegir su voz en su ficha."
-        case .caducado: "El código ha caducado sin que ningún aparato lo usara."
+        case .caducado: "El código ha caducado sin que ningún dispositivo lo usara."
         case .quemado: "Alguien falló el código varias veces y se anularon todos los abiertos. Si no has sido tú, mira en el servidor de dónde vino."
         case .anulado: "El código se ha anulado."
         case .lleno: "Ya hay varios códigos esperando y no caben más. Anúlalos para pedir otro."

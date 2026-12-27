@@ -64,6 +64,18 @@ enum ApartadoAjustes: String, CaseIterable, Identifiable {
         }
     }
 
+    /// The page above (-1) or below (1) in the list; nil at its ends.
+    static func vecino(de a: Self, _ paso: Int, en visibles: [Self]) -> Self? {
+        visibles.firstIndex(of: a).flatMap { visibles.indices.contains($0 + paso) ? visibles[$0 + paso] : nil }
+    }
+
+    /// The page to show: General instead of one that a known account may not use, or with nobody
+    /// signed in. While the account is not known it stays, with what was being typed.
+    func mostrado(permisos: [String]?, sinSesion: Bool) -> Self {
+        guard let permiso else { return self }
+        return !sinSesion && permisos?.contains(permiso) != false ? self : .general
+    }
+
     static func visibles(_ puede: (String) -> Bool) -> [Self] { allCases.filter { $0.permiso.map(puede) ?? true } }
 }
 
@@ -72,11 +84,12 @@ enum ApartadoAjustes: String, CaseIterable, Identifiable {
 struct AjustesView: View {
     @Environment(Navegacion.self) private var nav
     @Environment(AgentLink.self) private var link
+    @FocusState private var enLista: Bool
 
     var body: some View {
-        let visibles = ApartadoAjustes.visibles(link.puede)
-        // A page the account may no longer use: General, without forgetting where the person was.
-        let apartado = visibles.contains(nav.apartado) ? nav.apartado : .general
+        // Another one shown does not forget where the person was.
+        let apartado = nav.apartado.mostrado(permisos: link.state.status?.account?.permissions, sinSesion: AgentLink.sinSesion(link.state))
+        let visibles = ApartadoAjustes.visibles { link.puede($0) || $0 == apartado.permiso }
         MarcoSeccion(titulo: "Ajustes") {
             ScrollView {
                 VStack(alignment: .leading, spacing: 2) {
@@ -87,12 +100,21 @@ struct AjustesView: View {
                                 .accessibilityAddTraits(.isHeader)
                                 .padding(.leading, 10).padding(.top, g == .tu ? 4 : 18).padding(.bottom, 4)
                             ForEach(suyos) { a in
-                                FilaLista(titulo: a.titulo, icono: a.icono, activa: a == apartado) { nav.ir(.ajustes, a) }
+                                FilaLista(titulo: a.titulo, icono: a.icono, activa: a == apartado, foco: enLista) {
+                                    enLista = true
+                                    nav.ir(.ajustes, a)
+                                }
                             }
                         }
                     }
                 }
                 .padding(.horizontal, 10).padding(.bottom, 16)
+                // ↑ and ↓ as in a native list, without the system's keyboard navigation turned on.
+                .focusable(interactions: .edit).focusEffectDisabled().focused($enLista)
+                .onMoveCommand { d in
+                    guard d == .up || d == .down, let a = ApartadoAjustes.vecino(de: apartado, d == .up ? -1 : 1, en: visibles) else { return }
+                    nav.ir(.ajustes, a)
+                }
             }
         } contenido: {
             pagina(apartado).id(apartado)
@@ -123,6 +145,8 @@ struct FilaLista: View {
     let titulo: String
     let icono: String
     let activa: Bool
+    /// The keyboard is in the list: shown on its active row.
+    var foco = false
     let abrir: () -> Void
     @State private var hover = false
 
@@ -136,6 +160,7 @@ struct FilaLista: View {
             .foregroundStyle(activa || hover ? Color.hueso : .huesoSuave)
             .padding(.horizontal, 10).frame(height: 32)
             .background(RoundedRectangle(cornerRadius: Medida.radioNodo).fill(activa ? Color.veloAlto : hover ? .velo : .clear))
+            .overlay { if activa, foco { RoundedRectangle(cornerRadius: Medida.radioNodo).strokeBorder(Color.huesoSuave, lineWidth: 2) } }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

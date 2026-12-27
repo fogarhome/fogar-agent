@@ -43,7 +43,6 @@ nonisolated struct AparatoHogar: Decodable, Equatable, Identifiable, Sendable {
     }
 
     var tipo: String { Self.tipos.first { $0.id == client_type }?.nombre ?? "Sin tipo" }
-    var puente: Bool { client_type == "ha" && user_id == nil && scopes?.contains("homeassistant:bridge") == true }
 
     static let tipos: [(id: String, nombre: String)] = [
         ("ha", "Home Assistant"), ("esp32", "Altavoz"), ("web", "Web"), ("app", "App"), ("screen", "Pantalla"),
@@ -93,17 +92,17 @@ nonisolated struct LlamadaHerramienta: Decodable, Equatable, Identifiable, Senda
     let user: Quien?
 
     /// «Tele del salón, para Marta».
-    var donde: String { (device?.name ?? "Un aparato que ya no está") + (user?.name.map { ", para \($0)" } ?? "") }
+    var donde: String { (device?.name ?? "Un dispositivo que ya no está") + (user?.name.map { ", para \($0)" } ?? "") }
 
     var resultado: String {
         switch outcome {
         case "ok": "Hecho"
         case "not_allowed": "No permitido"
-        case "device_offline": "Aparato sin conexión"
+        case "device_offline": "Dispositivo sin conexión"
         case "timeout": "Sin respuesta a tiempo"
         case "invalid_args": "Petición no válida"
-        case "device_error": "Error del aparato"
-        case "device_busy": "Aparato ocupado"
+        case "device_error": "Error del dispositivo"
+        case "device_busy": "Dispositivo ocupado"
         case "fogar_unavailable": "Fogar no disponible"
         case "orchestrator_disconnected": "OpenClaw se cayó"
         default: "No salió bien"
@@ -251,6 +250,9 @@ nonisolated struct Emparejamiento: Decodable, Sendable {
 }
 
 extension Textos {
+    /// The same wherever a device is taken away.
+    static let quitarDispositivo = "Se desconecta ya y se pierden sus ajustes. Para volver, tendrá que entrar o emparejarse otra vez. No se puede deshacer."
+
     /// The gateway's date; an old row comes without its zone, and is UTC.
     static func fechaGateway(_ s: String?) -> Date? { s.flatMap { fecha($0) ?? fecha($0 + "Z") } }
 
@@ -273,7 +275,7 @@ extension Textos {
     static func conectado(_ a: AparatoHogar, ahora: Date = Date(), zona: TimeZone = .current) -> String {
         guard a.is_active else { return "Desactivado" }
         guard a.connected == true else { return "Sin sesión" }
-        let que = a.puente ? "Puente conectado" : "Conectado"
+        let que = "Conectado"
         guard let d = fechaGateway(a.connected_since) else { return que }
         let (dias, semana) = diasAtras(d, ahora: ahora, zona: zona)
         switch dias {

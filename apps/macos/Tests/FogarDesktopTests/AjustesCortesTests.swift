@@ -1,0 +1,137 @@
+import FogarWire
+import Foundation
+import Testing
+@testable import FogarDesktop
+
+/// A gateway that loses answers: what was sent may have been done.
+private nonisolated final class Cortes: @unchecked Sendable {
+    private let candado = NSLock()
+    private var cola: [WireGatewayOp: [String?]] = [:]
+
+    /// The bodies of each operation, in order (the last one stays); nil is a cut.
+    init(_ c: [WireGatewayOp: [String?]]) { cola = c }
+
+    func responder() -> @Sendable (WireRequest) -> [WireResponse] {
+        { [self] req in
+            if case .hello = req { return [.hello(WireHello(version: ipcVersion))] }
+            guard case .gatewayCall(let g) = req else { return [.refused(WireRefused(reason: "not here"))] }
+            let r: String?? = candado.withLock {
+                guard let q = cola[g.op], let primero = q.first else { return .none }
+                if q.count > 1 { cola[g.op] = Array(q.dropFirst()) }
+                return .some(primero)
+            }
+            return switch r {
+            case .none: [.gatewayPart(WireGatewayPart(status: 403, text: "{}", last: true))]
+            case .some(nil): [.gatewayFailed(WireGatewayFailed(reason: .offline))]
+            case .some(let t?): [.gatewayPart(WireGatewayPart(status: 200, text: t, last: true))]
+            }
+        }
+    }
+}
+
+@Suite struct AjustesCortesTests {
+    private func pasarela(_ a: FakeAgent) async -> Pasarela {
+        for _ in 0..<100 where !FileManager.default.fileExists(atPath: a.path) { try? await Task.sleep(for: .milliseconds(20)) }
+        return Pasarela(socketPath: a.path, verificacion: .rutaYUsuario)
+    }
+
+    @Test func soloEsInciertoLoQuePudoSalir() {
+        #expect([FalloPasarela.sinRespuesta, .sinConexion, .ilegible].allSatisfy { $0.incierta })
+        #expect(![FalloPasarela.sinProteger, .sinAgente, .ocupado, .rechazado(500, codigo: nil)].contains { $0.incierta })
+    }
+
+    /// With the account unknown the page and its draft stay; General only when it is known, or signed out.
+    @Test func laPaginaEsperaALaCuenta() {
+        #expect(ApartadoAjustes.voz.mostrado(permisos: nil, sinSesion: false) == .voz)
+        #expect(ApartadoAjustes.voz.mostrado(permisos: ["settings"], sinSesion: false) == .voz)
+        #expect(ApartadoAjustes.voz.mostrado(permisos: ["chat"], sinSesion: false) == .general)
+        #expect(ApartadoAjustes.voz.mostrado(permisos: nil, sinSesion: true) == .general)
+        #expect(ApartadoAjustes.dictado.mostrado(permisos: nil, sinSesion: true) == .dictado)
+        #expect(AgentLink.duena(.notRunning) == nil)
+        #expect(AgentLink.duena(.live(TextosDeServicios.status(phase: .notPaired))) == "")
+    }
+
+    @Test func lasFlechasNoSalenDeLaLista() {
+        let v = ApartadoAjustes.visibles { _ in false }
+        #expect(ApartadoAjustes.vecino(de: .dispositivos, 1, en: v) == .general) // over a heading
+        #expect(ApartadoAjustes.vecino(de: .cuenta, -1, en: v) == nil && ApartadoAjustes.vecino(de: .conexion, 1, en: v) == nil)
+    }
+
+    @Test func loQueFallaSePreguntaMenos() {
+        #expect([0, 1, 2, 9].map { Pasarela.espera(fallos: $0) } == [.seconds(2), .seconds(4), .seconds(8), .seconds(60)])
+    }
+
+    @Test func vacioNoEsNoHay() async throws {
+        let a = try FakeAgent(Cortes([.devices: [nil, "[]"]]).responder())
+        let m = ModeloHogar(await pasarela(a), esencial: [])
+        await m.releer([.aparatos, .agentes])
+        #expect(m.sinLeer[.aparatos] == .sinConexion && !m.sinPermiso(.aparatos) && m.sinPermiso(.agentes))
+        #expect(m.motivo(.sinConexion).contains("no se sabe"))
+        await m.releer([.aparatos])
+        #expect(m.sinLeer[.aparatos] == nil && m.motivo(.sinConexion).contains("no está hecho"))
+        #expect(m.motivo(.sinProteger) == FalloPasarela.sinProteger.texto)
+    }
+
+    /// Cut half way, but gone from the list: done.
+    @Test func quitarConLaConexionCortada() async throws {
+        let a = try FakeAgent(Cortes([.devices: [#"[{"id":"d","name":"Altavoz","key_fp":"aaaa","is_active":true}]"#, "[]"], .deviceDelete: [nil]]).responder())
+        let m = ModeloHogar(await pasarela(a), esencial: [.aparatos])
+        await m.cargar()
+        #expect(m.aparato("d") != nil)
+        let f = await m.quitar(.deviceDelete, id: "d", releer: [.aparatos]) { m.aparato("d") != nil }
+        #expect(f == nil)
+    }
+
+    @Test func unCodigoSinConfirmarNoEstaAnulado() async throws {
+        let abierto = #"{"id":"p","state":"open","code":"000001"}"#
+        let a = try FakeAgent(Cortes([.pairingOpen: [abierto], .pairingCancel: [nil, nil, "{}"],
+                                      .pairing: [nil, abierto]]).responder())
+        let m = ModeloCodigo(await pasarela(a))
+        await m.abrir()
+        // Neither the cut nor «still open» opens another one or says «anulado».
+        for _ in 0..<2 {
+            await m.cerrar()
+            guard case .fallo = m.estado else { Issue.record("\(m.estado)"); return }
+            #expect(m.codigo == nil)
+        }
+        await m.cerrar()
+        #expect(m.estado == .anulado)
+    }
+
+    @Test func laHoraElegidaSobreviveAReleer() async throws {
+        let a = try FakeAgent(Cortes([.home: [#"{"timezone":"Europe/Madrid"}"#, #"{"timezone":"Europe/Paris"}"#, #"{"timezone":"Asia/Tokyo"}"#],
+                                      .homeUpdate: [nil]]).responder())
+        let h = HoraHogar(await pasarela(a))
+        await h.cargar()
+        h.elegida = "Asia/Tokyo"
+        await h.cargar()
+        #expect(h.elegida == "Asia/Tokyo" && h.guardada == "Europe/Paris" && h.hayCambios)
+        // Cut, and saved all the same.
+        await h.guardar()
+        #expect(h.hecho && h.error == nil && !h.hayCambios)
+    }
+
+    /// No reading tells whether a key arrived.
+    @Test func unaClaveSinRespuestaNoSeDaPorGuardada() async throws {
+        func voz(_ etag: String, _ pausa: Int) -> String {
+            #"{"stt":{"provider":"fogar","url":"h:1","token_set":true},"tts":{"provider":"off"},"stt_endpointing_ms":\#(pausa),"etag":"\#(etag)"}"#
+        }
+        for conClave in [true, false] {
+            let a = try FakeAgent(Cortes([.voice: [voz("e1", 800), voz("e2", 500)], .voiceUpdate: [nil]]).responder())
+            let v = VozHogar(await pasarela(a))
+            await v.cargar()
+            v.form?.pausa = "500"
+            if conClave { v.form?.sttClave = "inventada" }
+            await v.guardar()
+            #expect((v.aviso == "Guardado.") == !conClave && (v.error != nil) == conClave)
+            #expect(v.form?.sttClave == "")
+        }
+        // Nothing changed there: not saved, and what was typed stays.
+        let b = try FakeAgent(Cortes([.voice: [voz("e1", 800)], .voiceUpdate: [nil]]).responder())
+        let v = VozHogar(await pasarela(b))
+        await v.cargar()
+        v.form?.sttClave = "inventada"
+        await v.guardar()
+        #expect(v.error?.contains("no se ha guardado") == true && v.form?.sttClave == "inventada")
+    }
+}

@@ -151,10 +151,12 @@ final class Orquestador {
 
     /// While an install runs, its progress; called by the page, so it stops when the page goes.
     func seguirInstalacion() async {
+        var fallos = 0
         while plugin.valor?.instalando == true, !Task.isCancelled {
-            try? await Task.sleep(for: .seconds(2))
+            try? await Task.sleep(for: Pasarela.espera(fallos: fallos))
             if Task.isCancelled { return }
             await leerPlugin()
+            fallos = plugin.fallo == nil ? 0 : fallos + 1
         }
     }
 
@@ -180,6 +182,7 @@ final class Orquestador {
         do { poner(\.aislamiento, try await pasarela.leer(Aislamiento.self, .isolationSet, cuerpo: ["confirm": true])) } catch {
             falloAislar = Textos.orquestador(error)
             await leerAislamiento() // it may have been saved
+            if error.incierta, aislamiento.fallo == nil, aislamiento.valor?.cerrado == true { falloAislar = nil }
         }
     }
 
@@ -200,8 +203,10 @@ final class Orquestador {
         permisosRechazados = false
         var c: [String: Any] = ["version": version, "confirm": true]
         if aceptando { c["accept_capabilities"] = true }
-        do { try await pasarela.pedir(.pluginInstall, cuerpo: c) } catch { falloPlugin = Textos.orquestador(error) }
+        var dudoso = false
+        do { try await pasarela.pedir(.pluginInstall, cuerpo: c) } catch { (falloPlugin, dudoso) = (Textos.orquestador(error), error.incierta) }
         await leerPlugin() // done or not, what counts is what the gateway says now
+        if dudoso, plugin.fallo == nil, plugin.valor?.instalando == true || plugin.valor?.installed == version { falloPlugin = nil }
     }
 }
 
@@ -221,8 +226,8 @@ extension Textos {
     /// Where an agent runs things.
     static func ejecuta(_ a: AgenteEjecuta) -> String {
         let donde = switch a.terminal {
-        case "server": "En el servidor, sin caja"
-        case "sandbox": "En una caja"
+        case "server": "Directamente en el servidor"
+        case "sandbox": "En un espacio aparte"
         case "node": "En otro equipo"
         case "none": "Sin terminal"
         default: "No se sabe"
@@ -234,7 +239,7 @@ extension Textos {
         switch clave {
         case "tools.sessions.visibility": "Leer otras conversaciones"
         case "tools.agentToAgent.enabled": "Hablar con otros agentes"
-        case "tools.elevated.enabled": "Salir de su caja"
+        case "tools.elevated.enabled": "Salir de su espacio aparte"
         default: clave
         }
     }

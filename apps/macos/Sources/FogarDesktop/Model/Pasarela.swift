@@ -5,9 +5,9 @@ import Foundation
 nonisolated enum FalloPasarela: Error, Equatable {
     /// No agent, or not provably ours.
     case sinAgente
-    /// The agent has no gateway now.
+    /// The agent has no gateway now, or lost it half way.
     case sinConexion
-    /// No answer in time: a write may have gone through, so read again, never repeat it alone.
+    /// No answer in time.
     case sinRespuesta
     case ocupado
     /// It carried a password or a key and Tailscale does not vouch for the address: nothing was sent.
@@ -15,6 +15,10 @@ nonisolated enum FalloPasarela: Error, Equatable {
     /// The gateway said no: its HTTP status and its `detail` code (`last_owner`, `missing_scope`…).
     case rechazado(Int, codigo: String?)
     case ilegible
+
+    /// A write may have gone through: the relay says `offline` for any cut, also after sending.
+    /// Read again and say what is known; never repeat it alone.
+    var incierta: Bool { self == .sinRespuesta || self == .sinConexion || self == .ilegible }
 
     /// For the person when the screen has nothing more precise for that code.
     var texto: String {
@@ -47,6 +51,9 @@ nonisolated struct Pasarela: Sendable {
         self.socketPath = socketPath
         self.verificacion = verificacion
     }
+
+    /// Between one look and the next at something under way: 2 s, and more and more while it fails.
+    static func espera(fallos: Int) -> Duration { .seconds(min(2 << min(fallos, 5), 60)) }
 
     /// `cuerpo`: `NSNull()` for a JSON null. Returns the body of a 2xx.
     @discardableResult

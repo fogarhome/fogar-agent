@@ -110,7 +110,7 @@ import Testing
     private func leer<T: Decodable>(_ t: T.Type, _ s: String) throws -> T { try JSONDecoder().decode(t, from: Data(s.utf8)) }
 
     @Test func dondeEjecuta() {
-        #expect(Textos.ejecuta(AgenteEjecuta(agent: "a", terminal: "server", files: "server")) == "En el servidor, sin caja")
+        #expect(Textos.ejecuta(AgenteEjecuta(agent: "a", terminal: "server", files: "server")) == "Directamente en el servidor")
         #expect(Textos.ejecuta(AgenteEjecuta(agent: "a", terminal: "none", files: "server")) == "Sin terminal, pero abre archivos del servidor")
         #expect(Textos.ejecuta(AgenteEjecuta(agent: "a", terminal: "luna", files: nil)) == "No se sabe")
     }

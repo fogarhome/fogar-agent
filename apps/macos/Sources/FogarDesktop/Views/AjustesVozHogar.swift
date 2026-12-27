@@ -22,7 +22,7 @@ struct AjustesVozHogar: View {
                 Text("Leyendo la configuración…").meta()
             }
         }
-        .barraGuardar(voz.map { $0.hayCambios && !$0.soloLectura && $0.tarea != .reiniciar } ?? false,
+        .barraGuardar(barra,
                       puede: voz?.puedeGuardar ?? false, guardando: voz?.tarea == .guardar, fallo: fallo) {
             guard let voz, let g = voz.guardada, let a = voz.form?.apaga(g) else { return }
             if a.stt || a.tts { pregunta = .apagar } else { Task { await voz.guardar() } }
@@ -32,6 +32,10 @@ struct AjustesVozHogar: View {
             let v = VozHogar(link.pasarela)
             voz = v
             await v.cargar()
+        }
+        // Back from an outage; a restart asked here already waits for it by itself.
+        .onChange(of: link.state.status?.phase == .ready) { _, si in
+            if si, let voz, voz.tarea == nil { Task { await voz.cargar() } }
         }
         .onDisappear { voz?.cerrar() }
         .confirmationDialog(pregunta == .reiniciar ? "¿Reiniciar Fogar?" : "¿Apagar la voz?",
@@ -47,9 +51,11 @@ struct AjustesVozHogar: View {
             case .apagar: Text(apagado)
             }
         }
-        .onChange(of: voz?.error) { _, e in if let e { AccessibilityNotification.Announcement(e).post() } }
+        .onChange(of: voz?.error) { _, e in if let e, !barra { AccessibilityNotification.Announcement(e).post() } } // the bar says its own
         .onChange(of: voz?.aviso) { _, a in if let a { AccessibilityNotification.Announcement(a).post() } }
     }
+
+    private var barra: Bool { voz.map { $0.hayCambios && !$0.soloLectura && $0.tarea != .reiniciar } ?? false }
 
     private var fallo: String? {
         guard let voz, let e = voz.error else { return nil }
@@ -79,8 +85,8 @@ struct AjustesVozHogar: View {
         if let e = voz.error, !voz.hayCambios { FraseFallo(texto: e) }
         Group {
             Grupo(titulo: "Transcripción") {
-                FilaCampo(titulo: "Servicio", pista: f.stt == "elevenlabs" ? "El audio sale de casa y lo factura tu cuenta de ElevenLabs." : nil) {
-                    Desplegable(etiqueta: "Servicio de transcripción", valor: form.stt, opciones: Self.servicios)
+                FilaForma(titulo: "Servicio", pista: f.stt == "elevenlabs" ? "El audio sale de casa y lo factura tu cuenta de ElevenLabs." : nil) {
+                    SelectorPildora(titulo: "Servicio de transcripción", opciones: Self.servicios, elegida: f.stt) { form.wrappedValue.stt = $0 }
                 }
                 if f.stt == "fogar" {
                     Separador()
@@ -90,9 +96,9 @@ struct AjustesVozHogar: View {
                 }
                 if f.stt != "off" {
                     Separador()
-                    FilaCampo(titulo: "Pausa para cortar (milésimas de segundo)",
-                              pista: "Cuánto silencio cierra una frase: 0 lo apaga, o de 200 a 10000.", fallo: mal[.pausa]) {
-                        TextField("", text: form.pausa).modifier(AspectoCampo(mal: mal[.pausa] != nil)).accessibilityLabel("Pausa para cortar, en milésimas de segundo")
+                    FilaForma(titulo: "Pausa para cortar (milésimas de segundo)",
+                              pista: "Cuánto silencio cierra una frase: 0 lo apaga, o de 200 a 10000.", error: mal[.pausa]) {
+                        Caja(titulo: "Pausa para cortar, en milésimas de segundo", texto: form.pausa, error: mal[.pausa]).frame(maxWidth: 300)
                     }
                 }
                 if f.stt == "fogar" {
@@ -104,8 +110,8 @@ struct AjustesVozHogar: View {
                 }
             }
             Grupo(titulo: "Voz de Fogar") {
-                FilaCampo(titulo: "Servicio", pista: f.tts == "elevenlabs" ? "Lo que Fogar dice sale de casa y lo factura tu cuenta de ElevenLabs." : nil) {
-                    Desplegable(etiqueta: "Servicio de la voz", valor: form.tts, opciones: Self.servicios)
+                FilaForma(titulo: "Servicio", pista: f.tts == "elevenlabs" ? "Lo que Fogar dice sale de casa y lo factura tu cuenta de ElevenLabs." : nil) {
+                    SelectorPildora(titulo: "Servicio de la voz", opciones: Self.servicios, elegida: f.tts) { form.wrappedValue.tts = $0 }
                 }
                 if f.tts == "fogar" {
                     Separador()
@@ -117,8 +123,8 @@ struct AjustesVozHogar: View {
             Grupo(titulo: "ElevenLabs", pie: "Una sola clave sirve para transcribir, para la voz y para la reserva.") {
                 FilaClave(titulo: "Clave de ElevenLabs", puesta: g.elevenlabs?.api_key_set == true, clave: form.elevenClave)
                 Separador()
-                FilaCampo(titulo: "Voz por defecto", pista: "El identificador de la voz que usa Fogar para hablar.", fallo: mal[.elevenVoz]) {
-                    TextField("", text: form.elevenVoz).modifier(AspectoCampo(mal: mal[.elevenVoz] != nil)).accessibilityLabel("Voz por defecto de ElevenLabs")
+                FilaForma(titulo: "Voz por defecto", pista: "El código de la voz en ElevenLabs con la que habla Fogar.", error: mal[.elevenVoz]) {
+                    Caja(titulo: "Voz por defecto de ElevenLabs", texto: form.elevenVoz, error: mal[.elevenVoz]).frame(maxWidth: 300)
                 }
             }
         }
@@ -135,8 +141,8 @@ struct AjustesVozHogar: View {
     }
 
     private func direccion(_ etiqueta: String, _ texto: Binding<String>, ejemplo: String, fallo: String?) -> some View {
-        FilaCampo(titulo: "Dirección", pista: "Dirección y puerto, como \(ejemplo)", fallo: fallo) {
-            TextField("", text: texto).modifier(AspectoCampo(mal: fallo != nil)).accessibilityLabel(etiqueta)
+        FilaForma(titulo: "Dirección", pista: "Dirección y puerto, como \(ejemplo)", error: fallo) {
+            Caja(titulo: etiqueta, texto: texto, error: fallo).frame(maxWidth: 300)
         }
     }
 
@@ -155,20 +161,19 @@ private struct FilaClave: View {
     var fallo: String?
     @Binding var clave: String
     @State private var abierta = false
-    @FocusState private var foco: Bool
 
     var body: some View {
         // A problem with it opens it: there is nowhere else to solve it.
         if abierta || fallo != nil || !clave.isEmpty {
-            FilaCampo(titulo: titulo, pista: puesta ? "Sustituye a la que hay al guardar." : "Se pone al guardar.", fallo: fallo) {
+            FilaForma(titulo: titulo, pista: puesta ? "Sustituye a la que hay al guardar." : "Se pone al guardar.", error: fallo) {
                 HStack(spacing: 6) {
-                    SecureField("", text: $clave).focused($foco).modifier(AspectoCampo(mal: fallo != nil)).accessibilityLabel(titulo)
+                    Caja(titulo: titulo, texto: $clave, error: fallo, secreto: true, enfocada: abierta).frame(maxWidth: 300)
                     BotonQuitar(etiqueta: "No cambiar la clave") { clave = ""; abierta = false }
                 }
             }
         } else {
             FilaAjuste(titulo: titulo, detalle: puesta ? "Puesta" : "Sin poner") {
-                Button(puesta ? "Cambiar" : "Poner") { abierta = true; foco = true }
+                Button(puesta ? "Cambiar" : "Poner") { abierta = true }
                     .buttonStyle(Pildora(pequena: true))
                     .accessibilityLabel("\(puesta ? "Cambiar" : "Poner") \(titulo)")
             }

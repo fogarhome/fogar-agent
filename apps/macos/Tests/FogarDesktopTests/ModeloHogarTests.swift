@@ -111,7 +111,7 @@ private nonisolated final class Codigos: @unchecked Sendable {
         let r = ActividadHerramientas(await pasarela(a))
         await r.leer()
         #expect(r.filas?.map(\.id) == Array((11...40).reversed()) && r.hayMas)
-        #expect(r.filas?.first?.donde == "Un aparato que ya no está, para Leo")
+        #expect(r.filas?.first?.donde == "Un dispositivo que ya no está, para Leo")
         await r.leer()
         #expect(r.filas?.map(\.id) == Array((1...40).reversed()) && !r.hayMas)
     }

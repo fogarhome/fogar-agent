@@ -23,11 +23,14 @@ final class HoraHogar {
     var esPropuesta: Bool { guardada == .some(nil) && elegida == TimeZone.current.identifier }
 
     func cargar() async {
+        guard !guardando else { return }
         falloCarga = nil
         do {
             let z = try await pasarela.leer(Hogar.self, .home).timezone
+            // Read again under a choice not saved yet, that choice stays.
+            let mia = hayCambios && !esPropuesta
             guardada = .some(z)
-            elegida = z ?? TimeZone.current.identifier
+            if !mia { elegida = z ?? TimeZone.current.identifier }
         } catch { falloCarga = error.texto }
     }
 
@@ -49,6 +52,10 @@ final class HoraHogar {
             hecho = true
         } catch {
             if case .rechazado(_, "invalid_timezone") = error { self.error = "Fogar no conoce esa zona horaria. Elige otra." } else { self.error = error.texto }
+            // Without an answer it may be saved all the same: look.
+            if error.incierta, let ahora = try? await pasarela.leer(Hogar.self, .home).timezone, ahora == z {
+                (guardada, hecho, self.error) = (z, true, nil)
+            }
         }
     }
 }
@@ -105,8 +112,7 @@ struct AjustesHora: View {
 
     var body: some View {
         Pagina(titulo: "Zona horaria") {
-            Text("Con esta hora suenan los recordatorios y empieza el día de las conversaciones.").meta()
-                .fixedSize(horizontal: false, vertical: true)
+            Text("Con esta hora suenan los recordatorios y empieza el día de las conversaciones.").entrada()
             if let hora, hora.guardada != nil {
                 Grupo {
                     TimelineView(.everyMinute) { t in
@@ -137,6 +143,7 @@ struct AjustesHora: View {
             hora = h
             await h.cargar()
         }
+        .onChange(of: link.state.status?.phase == .ready) { _, si in if si { Task { await hora?.cargar() } } }
     }
 
     private func detalle(_ id: String, sinGuardar: Bool, _ ahora: Date) -> String {
@@ -153,8 +160,7 @@ private struct BuscaZona: View {
     var body: some View {
         let zonas = ZonaHoraria.buscar(texto, con: elegida)
         VStack(spacing: 8) {
-            TextField("Buscar una ciudad o un país", text: $texto).modifier(AspectoCampo())
-                .onSubmit { if let z = zonas.first { elegir(z) } }
+            Caja(titulo: "Buscar una ciudad o un país", texto: $texto, ejemplo: "Buscar una ciudad o un país") { if let z = zonas.first { elegir(z) } }
             ScrollViewReader { lector in
                 ScrollView {
                     LazyVStack(spacing: 1) {
