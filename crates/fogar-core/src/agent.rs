@@ -327,6 +327,7 @@ impl<C: Clock> Agent<C> {
                 reconnect: reconnect_tx,
                 watching: watching_tx,
                 lock: Arc::new(Semaphore::new(queues::ACCOUNT)),
+                relay: Arc::new(Semaphore::new(queues::RELAY_IN_FLIGHT)),
             };
             edge.spawn(crate::ipc::run(
                 server,

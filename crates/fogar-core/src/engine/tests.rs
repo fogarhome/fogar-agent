@@ -3931,3 +3931,20 @@ async fn a_github_link_state_comes_from_the_gateway() {
     assert_eq!(r.health.snapshot().stats.rest_failures, failures);
     r.stop().await;
 }
+
+/// Permissions as the gateway says them: none from an older one, odd or endless ones left out.
+#[test]
+fn permissions_are_read_leniently_and_bounded() {
+    let read = |permissions: serde_json::Value| {
+        let mut me: serde_json::Value = serde_json::from_str(OWNER_ME).unwrap();
+        me["permissions"] = permissions;
+        account_info(&serde_json::from_value(me).unwrap()).permissions
+    };
+    let me: Me = serde_json::from_str(OWNER_ME).unwrap();
+    assert!(account_info(&me).permissions.is_empty());
+    assert!(read(serde_json::Value::Null).is_empty());
+    let odd = serde_json::json!(["people", 7, null, "", "x".repeat(65), "chat"]);
+    assert_eq!(read(odd), ["people", "chat"]);
+    let many: Vec<String> = (0..500).map(|i| format!("p{i}")).collect();
+    assert_eq!(read(serde_json::json!(many)).len(), PERMISSIONS_MAX);
+}

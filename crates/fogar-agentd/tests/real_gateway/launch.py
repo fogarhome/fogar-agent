@@ -6,6 +6,7 @@ OpenClaw and no STT/TTS. Run from the gateway checkout (its `tests.fakes` must i
 Line protocol. stdout: `ready <port>` once the gateway answers, then one line per command.
 stdin commands:
   user     -> `user <username> <password>` (creates a member account over the admin API, once)
+  admin    -> `admin <username> <password>` (the same with role `admin`, once)
   devices  -> `devices <n>` (devices not retired: personal ones are what a login creates)
   revoke   -> `revoked <n>` (retires every device: live sessions close with 4200)
   restart  -> `restarted` (SIGTERM, i.e. close 1012, then the same port again, once the last
@@ -133,6 +134,13 @@ async def main() -> None:
                                 "allowed_agents": None})  # all; older gateways ignore it
                             r.raise_for_status()
                             print(f"user sito {password}", flush=True)
+                        elif cmd == "admin":
+                            pw = secrets.token_hex(16)
+                            r = await c.post("/home/users", json={
+                                "username": "jefa", "display_name": "Jefa",
+                                "password": pw, "role": "admin", "allowed_agents": None})
+                            r.raise_for_status()
+                            print(f"admin jefa {pw}", flush=True)
                         elif cmd == "devices":
                             devices = await c.get("/home/devices")
                             devices.raise_for_status()
