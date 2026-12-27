@@ -10,7 +10,10 @@ use fogar_core::queues::RELAY_IN_FLIGHT;
 use fogar_ports::{
     gateway::GatewayAddr,
     gateway_http::{GatewayOp as Op, MAX_LIST_BODY_BYTES},
-    ipc::{GATEWAY_PART_MAX_BYTES, GatewayFailure as F, GatewayText, IpcRequest, IpcResponse},
+    ipc::{
+        GATEWAY_PART_MAX_BYTES, GatewayFailure as F, GatewayText, IpcRequest, IpcResponse,
+        LoginForm, Password,
+    },
     secrets::{SecretKey, SecretStore},
 };
 use fogar_testkit::{FakeIpcClient, FakeTailnet, MockConfig, StreamStep};
@@ -229,6 +232,85 @@ async fn a_tool_or_a_profile_of_a_device_goes_by_its_two_ids() {
         assert_eq!((sent.method.as_str(), sent.path.as_str()), (method, path));
         assert_eq!(sent.body, body.unwrap_or_default().as_bytes(), "{op:?}");
     }
+}
+
+fn me(device: &str) -> String {
+    format!(
+        r#"{{"user":{{"id":"u-1","username":"sito","display_name":"Sito","role":"member"}},
+        "scopes":["conversations:read","conversations:write"],"notify_client_id":"{device}"}}"#
+    )
+}
+
+/// `me_update` moves the notification device: the agent follows at once (the view, and the push
+/// audio of its own stream), without asking `/auth/me` again; a refusal changes nothing.
+#[tokio::test(start_paused = true)]
+async fn choosing_the_notification_device_reaches_the_engine() {
+    let rig = rig().await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let shown = || rig.health.conversation().notify_device;
+    let reads = seen(&rig, "GET", "/auth/me");
+    let choose = async |status, device| {
+        rig.routes.set("PATCH", "/auth/me", status, me(device));
+        let body = format!(r#"{{"notify_client_id":"{device}"}}"#);
+        let got = ask(&rig, call(Op::MeUpdate, None, Some(&body))).await;
+        assert_eq!(got, Ok((status, me(device))));
+    };
+    let streams = || {
+        let all = rig.routes.seen().into_iter();
+        all.filter(|r| r.path.starts_with("/events"))
+            .map(|r| r.path)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(shown(), Some(false));
+    choose(422, "client-1").await;
+    assert_eq!(shown(), Some(false));
+    choose(200, "client-1").await;
+    assert_eq!(shown(), Some(true));
+    eventually(Duration::from_secs(60), || {
+        streams().last().is_some_and(|p| p == "/events?audio=1")
+    })
+    .await;
+    choose(422, "otro-mac").await;
+    assert_eq!(shown(), Some(true));
+    choose(200, "otro-mac").await;
+    assert_eq!(shown(), Some(false));
+    eventually(Duration::from_secs(60), || {
+        streams().last().is_some_and(|p| p == "/events")
+    })
+    .await;
+    assert_eq!(seen(&rig, "GET", "/auth/me"), reads);
+}
+
+/// Somebody else signs in while it is on its way: their notification device is not touched.
+#[tokio::test(start_paused = true)]
+async fn choosing_the_notification_device_is_not_for_the_next_account() {
+    let rig = rig().await;
+    let slow = Duration::from_secs(5);
+    rig.routes
+        .set_delayed("PATCH", "/auth/me", 200, me("client-2"), slow);
+    let mut c = app(&rig).await;
+    send(&mut c, call(Op::MeUpdate, None, Some("{}"))).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(seen(&rig, "PATCH", "/auth/me"), 1);
+    let out = app(&rig).await.request(IpcRequest::Logout).await;
+    assert!(matches!(out, Some(IpcResponse::LoggedOut { .. })));
+    rig.routes.set(
+        "POST",
+        "/auth/login",
+        201,
+        r#"{"client_id":"client-2","token":"clave-2","user":{"id":"u-2","username":"berta","display_name":"Berta","role":"member"}}"#,
+    );
+    let form = LoginForm {
+        address: "127.0.0.1:8004".into(),
+        username: "berta".into(),
+        password: Password::parse("inventada-1"),
+    };
+    let req = IpcRequest::Login(Box::new(form));
+    let into = app(&rig).await.request(req).await;
+    assert!(matches!(into, Some(IpcResponse::LoggedIn(_))), "{into:?}");
+    assert_eq!(answer(&mut c).await, Err(F::Offline));
+    tokio::time::sleep(2 * slow).await;
+    assert_eq!(rig.health.conversation().notify_device, Some(false));
 }
 
 /// Each operation has its own deadline, and a write that got no answer is not sent again.

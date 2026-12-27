@@ -1986,6 +1986,50 @@ async fn a_patch_reply_that_does_not_match_is_refused() {
     r.stop().await;
 }
 
+/// The relay's `me_update`: applied at once, over a `/auth/me` asked before it, and only for the
+/// account (and its version) that asked.
+#[tokio::test(start_paused = true)]
+async fn what_the_relay_updated_counts_only_for_its_account() {
+    let me = |device: Option<&str>| {
+        serde_json::json!({
+            "user": {"id": "u-1", "username": "sito", "display_name": "Sito", "role": "member"},
+            "scopes": ["conversations:read", "conversations:write"],
+            "notify_client_id": device,
+        })
+        .to_string()
+    };
+    let slow = Duration::from_secs(5);
+    let mut r = rig_with(|_, routes| {
+        routes.set_delayed("GET", "/auth/me", 200, me(None), slow);
+    });
+    r.ready().await;
+    let signed_in = |token: &str| {
+        let addr = GatewayAddr::parse(GW).unwrap();
+        watch::channel(Some((addr, token.to_owned().into())))
+    };
+    let told = async |device, account| {
+        let new = Box::new(serde_json::from_str(&me(device)).unwrap());
+        r.cmd(|tx| Command::MeUpdated(new, account, tx)).await;
+        r.health.conversation().notify_device
+    };
+    let (tx, rx) = signed_in("k");
+    let (_other, stranger) = signed_in("k-2");
+    assert_eq!(told(Some("dev-mac"), stranger).await, None);
+    assert_eq!(told(Some("dev-mac"), rx.clone()).await, Some(true));
+    // The answer on its way is from before: not used, and asked again.
+    r.routes.set("GET", "/auth/me", 200, me(Some("dev-mac")));
+    tokio::time::sleep(slow).await;
+    assert_eq!(r.calls("GET", "/auth/me").len(), 2);
+    assert_eq!(r.health.conversation().notify_device, Some(true));
+    // The same account signed in again is another version.
+    tx.send_modify(|_| ());
+    assert_eq!(told(Some("otro-mac"), rx.clone()).await, Some(true));
+    let mut seen = rx;
+    seen.mark_unchanged();
+    assert_eq!(told(Some("otro-mac"), seen).await, Some(false));
+    r.stop().await;
+}
+
 /// The gap of T2: a fresh link's `/auth/me` or agents list that fails is asked once more after
 /// a short delay; never more than that one retry.
 #[tokio::test(start_paused = true)]
