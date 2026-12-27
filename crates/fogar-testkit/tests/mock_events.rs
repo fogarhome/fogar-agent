@@ -1265,6 +1265,35 @@ async fn the_vocabulary_routes_and_the_learned_event() {
     assert_eq!(call_json(&http, HttpCall::ListTerms, None).await.0, 404);
 }
 
+#[tokio::test(start_paused = true)]
+async fn an_order_that_waits_goes_on_once() {
+    let (hub, http) = rig();
+    let order = hub.add_automation(&Planted {
+        text: Some("Correo"),
+        order: Some("waiting"),
+        ..Planted::default()
+    });
+    let notice = hub.fire(&order, Duration::ZERO).unwrap();
+    let (_, l) = call_json(&http, HttpCall::ListNotices, None).await;
+    let n = &l["notices"][0];
+    assert_eq!(
+        (&n["id"], &n["automation_id"]),
+        (&json!(notice), &json!(order))
+    );
+    assert_eq!(
+        (&n["kind"], &n["outcome"], &n["card"]),
+        (&json!("order"), &json!("waiting"), &json!("auto"))
+    );
+    let go = |o: &str| HttpCall::ContinueOrder { id: id(o) };
+    assert_eq!(call_json(&http, go(&order), None).await.0, 200);
+    let (_, l) = call_json(&http, HttpCall::ListNotices, None).await;
+    assert_eq!(l["notices"], json!([]));
+    let (st, b) = call_json(&http, go(&order), None).await;
+    assert_eq!((st, error_code(&b)), (409, Some("order_not_waiting")));
+    let (st, b) = call_json(&http, go("x"), None).await;
+    assert_eq!((st, error_code(&b)), (404, Some("automation_not_found")));
+}
+
 /// The code of an error body, in either of its forms.
 fn error_code(b: &Value) -> Option<&str> {
     let d = &b["detail"];

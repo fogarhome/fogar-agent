@@ -343,6 +343,11 @@ pub enum IpcRequest {
     SnoozeAlert { id: String },
     /// Cancel an active timer or reminder. Answered like `AlertSeen`.
     CancelAutomation { id: String },
+    /// «Continuar» (v22) an order that waits for a permission, by its alert: the agent goes on in
+    /// the same chat and asks for the permission again, so the person must be there. Nothing is
+    /// authorized here. Answered with `AlertDone` (the alert goes) or `ActionRefused`
+    /// (`NotWaiting`: it had ended, or somebody else went on with it).
+    ContinueOrder { id: String },
 }
 
 /// Where a GitHub pull request or issue is (v17), as the gateway says it.
@@ -911,7 +916,7 @@ pub enum IpcResponse {
     Alerts(Option<Vec<AlertView>>),
     /// Pushed like `Alerts`: the active timers and reminders.
     Automations(Option<Vec<AutomationView>>),
-    /// `AlertShown`, `AlertSeen`, `SnoozeAlert` or `CancelAutomation` done.
+    /// `AlertShown`, `AlertSeen`, `SnoozeAlert`, `CancelAutomation` or `ContinueOrder` done.
     AlertDone,
 }
 
@@ -939,8 +944,10 @@ pub enum IpcResponse {
 /// (`ConversationView::state`); 19 = why a take's text is incomplete (`Notice::Incomplete` instead
 /// of `PhraseLost`, `Dictation::incomplete`); 20 = timers, reminders and their alerts
 /// (`WatchAlerts`, `AlertShown`, `ListenAlert`, `AlertSeen`, `SnoozeAlert`, `CancelAutomation`,
-/// `AlertsSubscribed`, `Alerts`, `Automations`, `AlertDone`, `ActionRefusal::LimitReached`).
-pub const IPC_VERSION: u32 = 20;
+/// `AlertsSubscribed`, `Alerts`, `Automations`, `AlertDone`, `ActionRefusal::LimitReached`);
+/// 22 = the alerts of scheduled orders (`AlertKind::Order`, `AlertView::outcome` and `sticky`,
+/// `ContinueOrder`, `ActionRefusal::NotWaiting`). 21 is taken by another change under way.
+pub const IPC_VERSION: u32 = 22;
 
 /// The most `CaptureLevel` pushes a second (v11): enough for a wave, cheap for the app.
 pub const CAPTURE_LEVEL_HZ: u32 = 15;
@@ -966,6 +973,24 @@ pub enum AlertKind {
     Timer,
     #[default]
     Reminder,
+    /// Something the agent did by itself, or could not (v22). Never in `AutomationView`.
+    Order,
+}
+
+/// How an order's run ended, or what holds it (v22).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum OrderOutcome {
+    Done,
+    Failed,
+    /// Cut half way: nobody knows whether it was done.
+    Unconfirmed,
+    /// It needs a permission: offer `ContinueOrder`. Seen or snoozed, that run is given up.
+    Waiting,
+    /// It can no longer run.
+    Paused,
+    /// No runs left today.
+    Limit,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -997,10 +1022,14 @@ pub struct AlertView {
     pub ring_until_ms: Option<u64>,
     /// The home's, not the person's.
     pub home: bool,
-    /// The conversation it was asked in.
+    /// The conversation it was asked in; an order's, the one with its result.
     pub conversation: Option<String>,
     /// What its voice is doing; `None`: nothing (not asked, or it ended).
     pub voice: Option<ListenState>,
+    /// An order's (v22). `None`: not an order, or one that ended in a way this agent does not know.
+    pub outcome: Option<OrderOutcome>,
+    /// It stays on screen until the person dismisses it (v22).
+    pub sticky: bool,
 }
 
 impl std::fmt::Debug for AlertView {
@@ -1015,6 +1044,8 @@ impl std::fmt::Debug for AlertView {
             .field("ring_until_ms", &self.ring_until_ms)
             .field("home", &self.home)
             .field("voice", &self.voice)
+            .field("outcome", &self.outcome)
+            .field("sticky", &self.sticky)
             .finish_non_exhaustive()
     }
 }
@@ -1218,6 +1249,8 @@ pub enum ActionRefusal {
     NoHistoryId,
     /// The person or the home has as many timers and reminders as the gateway allows (v20).
     LimitReached,
+    /// The order no longer waits for a permission (v22).
+    NotWaiting,
 }
 
 /// Where the reply being listened to is (`ConversationView::listen`).

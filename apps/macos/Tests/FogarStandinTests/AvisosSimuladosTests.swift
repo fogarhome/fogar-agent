@@ -63,6 +63,18 @@ import Testing
         #expect(c.avisos.automatizaciones.isEmpty)
     }
 
+    @Test func soloContinuaElEncargoQueEspera() {
+        var c = ConversacionSimulada(mic: .granted)
+        c.avisos.encargar("Correo", .waiting, fijo: true, ahora: t0)
+        c.avisos.encargar("Noticias", .done, fijo: false, ahora: t0)
+        let (hecho, espera) = (c.avisos.alertas[0], c.avisos.alertas[1])
+        #expect(espera.kind == .order && espera.sticky && !espera.ring)
+        let no = c.zanjarAviso(.continueOrder(WireAlertId(id: hecho.id)), ahora: t0)
+        #expect(no == .actionRefused(WireActionRefused(reason: .notWaiting)))
+        #expect(c.zanjarAviso(.continueOrder(WireAlertId(id: espera.id)), ahora: t0) == .alertDone)
+        #expect(c.avisos.alertas.map(\.id) == [hecho.id])
+    }
+
     @Test func unGatewaySinEllosDaNulo() {
         var a = AvisosSimulados(ejemplosEn: t0)
         a.disponible = false

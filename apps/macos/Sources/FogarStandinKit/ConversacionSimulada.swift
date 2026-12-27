@@ -341,7 +341,7 @@ public struct ConversacionSimulada: Sendable {
         return .listenStarted
     }
 
-    /// `alert_seen`, `snooze_alert`, `cancel_automation`: writes on the gateway.
+    /// `alert_seen`, `snooze_alert`, `cancel_automation`, `continue_order`: writes on the gateway.
     public mutating func zanjarAviso(_ r: WireRequest, ahora: Date) -> WireResponse {
         guard listo else { return .actionRefused(WireActionRefused(reason: .notReady)) }
         if soloLectura { return .actionRefused(WireActionRefused(reason: .missingScope)) }
@@ -350,6 +350,8 @@ public struct ConversacionSimulada: Sendable {
         case .snoozeAlert(let a):
             guard avisos.posponer(a.id, ahora: ahora) else { return .actionRefused(WireActionRefused(reason: .limitReached)) }
         case .cancelAutomation(let a): avisos.cancelar(a.id)
+        case .continueOrder(let a):
+            guard avisos.continuar(a.id) else { return .actionRefused(WireActionRefused(reason: .notWaiting)) }
         default: return .refused(WireRefused(reason: "unsupported request"))
         }
         return .alertDone

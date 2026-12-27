@@ -63,10 +63,11 @@ pub const MAX_LAST_EVENT_ID: usize = 128;
 pub const MAX_LIST_BODY_BYTES: usize = 256 * 1024;
 
 /// Largest `GET /automations` and `GET /notices` body: 200 rows (the gateway's active limit, 100 of
-/// the person and 100 of the home) of a 500-character text, at 4 bytes each, and its other fields.
+/// the person and 100 of the home) of a 500-character text, at 4 bytes each, 20 orders of 2000, and
+/// their other fields.
 /// shortcut: `GET /notices` has no cap of its own; over this the list stops updating. Page it if
 /// unseen notices ever pile up that far.
-pub const MAX_AUTOMATIONS_BODY_BYTES: usize = 512 * 1024;
+pub const MAX_AUTOMATIONS_BODY_BYTES: usize = 768 * 1024;
 
 /// Room kept in an IPC frame for the JSON envelope around a `/system/state` text.
 const SYSTEM_STATE_ENVELOPE_BYTES: usize = 1024;
@@ -262,6 +263,9 @@ pub enum HttpCall {
     ListAutomations,
     /// `DELETE /automations/{id}`: `204`.
     DeleteAutomation { id: PathId },
+    /// `POST /automations/{id}/continue`: an order that waits for a permission goes on. `200`;
+    /// `409 order_not_waiting`, `404 automation_not_found`. CERTAIN (gateway 5.32).
+    ContinueOrder { id: PathId },
     /// `GET /notices`: the ones nobody has seen.
     ListNotices,
     /// `POST /notices/{id}/seen`: `204`, also when repeated.
@@ -310,6 +314,7 @@ impl HttpCall {
             | AddTerm
             | AddRule
             | AnswerApproval { .. }
+            | ContinueOrder { .. }
             | SnoozeNotice { .. }
             | NoticeSeen { .. }
             | NoticeSpeech { .. }
@@ -377,6 +382,7 @@ impl HttpCall {
             SetGroup { id } => format!("/conversations/{}/group", id.as_str()),
             ListAutomations => "/automations".into(),
             DeleteAutomation { id } => format!("/automations/{}", id.as_str()),
+            ContinueOrder { id } => format!("/automations/{}/continue", id.as_str()),
             ListNotices => "/notices".into(),
             NoticeSeen { id } => format!("/notices/{}/seen", id.as_str()),
             SnoozeNotice { id } => format!("/notices/{}/snooze", id.as_str()),
@@ -900,6 +906,13 @@ mod tests {
                 HttpCall::DeleteAutomation { id: id() },
                 "DELETE",
                 "/automations/c1",
+                true,
+                false,
+            ),
+            (
+                HttpCall::ContinueOrder { id: id() },
+                "POST",
+                "/automations/c1/continue",
                 true,
                 false,
             ),

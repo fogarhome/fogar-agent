@@ -6,6 +6,9 @@ import Observation
 /// Timers, reminders and the alerts they leave when their time comes (IPC v20): what the menu bar
 /// and the window list, and which alert is brought forward in the floating panel (`PanelAviso`).
 ///
+/// An order's (IPC v22) comes forward in silence too, on the Mac that gets the person's notices; one
+/// that stays (`sticky`) waits there for the person, but gives way to any that does not.
+///
 /// One alert on the panel at a time. Its voice is the agent's: it only starts once this model says
 /// the alert is on screen (`alert_shown`). Nothing runs at rest: the one timer here is the wait
 /// before an alert in view closes by itself.
@@ -13,6 +16,8 @@ import Observation
 final class Avisos {
     /// An alert closes by itself this long after its voice and its text end.
     static let espera = Duration.seconds(8)
+    /// The orders' alerts already put away, so that opening the app again does not repeat them.
+    static let claveRecogidos = "avisosRecogidos"
 
     @ObservationIgnored let link: ConversationLink
     /// The alert the panel draws; it outlives `abierto` while the panel fades.
@@ -28,8 +33,11 @@ final class Avisos {
     /// The panel has the keyboard, because the person asked for it.
     private(set) var conTeclado = false
 
-    /// Alerts already seen on the panel: never brought forward again, also after a reconnection.
-    @ObservationIgnored private var mostrados: Set<String> = []
+    /// Never brought forward again, also after a reconnection: already seen on the panel or, if it
+    /// stays, dismissed.
+    @ObservationIgnored private var mostrados: Set<String>
+    /// Said to VoiceOver and to the agent: one that stays may come back to the panel.
+    @ObservationIgnored private var anunciados: Set<String> = []
     /// The panel is really on screen (not covered, locked or asleep).
     @ObservationIgnored private var visible = false
     /// Locked, asleep or another user's.
@@ -50,16 +58,19 @@ final class Avisos {
     /// The connection was lost since the last push of alerts.
     @ObservationIgnored private var caida = false
     @ObservationIgnored private var cierre: Task<Void, Never>?
+    @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let ahora: () -> Date
     @ObservationIgnored private let dormir: (Duration) async -> Void
     /// Off in the tests: they must not draw over whoever is using the Mac.
     @ObservationIgnored private let enPantalla: Bool
     @ObservationIgnored private lazy var panel = enPantalla ? PanelAviso(modelo: self) : nil
 
-    init(link: ConversationLink, enPantalla: Bool = true, ahora: @escaping () -> Date = Date.init,
+    init(link: ConversationLink, enPantalla: Bool = true, defaults: UserDefaults = .standard, ahora: @escaping () -> Date = Date.init,
          dormir: @escaping (Duration) async -> Void = { try? await Task.sleep(for: $0) }) {
         self.link = link
         self.enPantalla = enPantalla
+        self.defaults = defaults
+        mostrados = Set(defaults.stringArray(forKey: Self.claveRecogidos) ?? [])
         self.ahora = ahora
         self.dormir = dormir
         link.alCambiarAlertas = { [weak self] in self?.alLlegar() }
@@ -84,13 +95,21 @@ final class Avisos {
         link.enlace == .viva && (a.voice == .loading || a.voice == .playing)
     }
 
-    /// It is brought forward: it rings on this Mac, and still does.
-    static func llama(_ a: WireAlert, ahora: Date) -> Bool {
-        a.ring && (a.ring_until_ms.map { Date(ms: $0) > ahora } ?? true)
+    /// It is brought forward: it rings on this Mac, and still does, or it is an order's and this is
+    /// the Mac that gets the person's notices («Recibir avisos en este Mac»).
+    private func llama(_ a: WireAlert) -> Bool {
+        suena(a) || a.kind == .order && link.vista?.notify_device == true
     }
 
+    private func suena(_ a: WireAlert) -> Bool {
+        a.ring && (a.ring_until_ms.map { Date(ms: $0) > ahora() } ?? true)
+    }
+
+    /// It rings and was never on the panel: its voice waits for that.
+    private func porSonar(_ a: WireAlert) -> Bool { suena(a) && !anunciados.contains(a.id) }
+
     private var porMostrar: [WireAlert] {
-        alertas.filter { !mostrados.contains($0.id) && Self.llama($0, ahora: ahora()) }
+        alertas.filter { !mostrados.contains($0.id) && llama($0) }
     }
 
     // MARK: The panel
@@ -100,11 +119,14 @@ final class Avisos {
         seguirPedida()
         if pedida.map(ocupados.contains) != true { cambiando = false }
         if let a = flotante {
-            if let nuevo = alertas.first(where: { $0.id == a.id }) {
+            // `notify_device` not known yet does not take it away; turned off here, it does.
+            if let nuevo = alertas.first(where: { $0.id == a.id }),
+               nuevo.kind != .order || link.vista?.notify_device != false || llama(nuevo) {
                 dibujado = nuevo
                 if nuevo.voice == .playing { sonado = true; porOir = false }
                 // Only a voice that starts or ends moves the wait; any other push leaves it running.
-                if nuevo.voice != a.voice || !viva { recontar() }
+                // One that stays, or that is held, looks whether it must give way.
+                if nuevo.voice != a.voice || !viva || nuevo.sticky || encima || leyendo { recontar() }
                 // Said to a connection that went away, it may never have been heard.
                 if viva, caida, visible, porOir { avisarALaVista(a.id) }
             } else {
@@ -128,9 +150,11 @@ final class Avisos {
         Task { _ = try? await link.pedir(.alertShown(WireAlertId(id: id))) }
     }
 
-    /// The one due first, if none is on the panel.
+    /// If none is on the panel: first what rings, then the silent ones, the ones that stay last; of
+    /// each, the one due first.
     private func siguiente() {
-        guard !abierto, let a = porMostrar.min(by: { ($0.due_ms, $0.id) < ($1.due_ms, $1.id) }) else { return }
+        func turno(_ a: WireAlert) -> (Int, Int, String) { (porSonar(a) ? 0 : a.sticky ? 2 : 1, a.due_ms, a.id) }
+        guard !abierto, let a = porMostrar.min(by: { turno($0) < turno($1) }) else { return }
         dibujado = a
         abierto = true
         sonado = a.voice == .playing
@@ -144,14 +168,15 @@ final class Avisos {
         guard let a = flotante else { return }
         visible = v
         if v { apagada = false }
-        if v, !mostrados.contains(a.id) {
-            guard Self.llama(a, ahora: ahora()) else {
+        if v, !anunciados.contains(a.id) {
+            guard llama(a) else {
                 // It stopped ringing behind a locked screen: it waits in the list.
                 cerrar()
                 siguiente()
                 return
             }
-            mostrados.insert(a.id)
+            anunciados.insert(a.id)
+            if !a.sticky { recoger(a.id) }
             AccessibilityNotification.Announcement(Textos.anuncio(a, ahora: ahora())).post()
             porOir = !sonado
             avisarALaVista(a.id)
@@ -195,6 +220,15 @@ final class Avisos {
         recontar()
     }
 
+    /// It is not brought forward again.
+    private func recoger(_ id: String) {
+        mostrados.insert(id)
+        guard alertas.contains(where: { $0.id == id && $0.kind == .order }) else { return }
+        // More than the gateway keeps unseen, also with another account in between.
+        let otros = (defaults.stringArray(forKey: Self.claveRecogidos) ?? []).filter { $0 != id }
+        defaults.set(Array((otros + [id]).suffix(200)), forKey: Self.claveRecogidos)
+    }
+
     /// Closing is not «seen»: the alert stays in the list.
     func cerrar() {
         cierre?.cancel()
@@ -207,7 +241,7 @@ final class Avisos {
     /// Esc: closed by the person, with the voice nobody asked for; then the next one.
     func descartar() {
         // Also before it was fully in view: it does not come back.
-        if let a = flotante { mostrados.insert(a.id) }
+        if let a = flotante { recoger(a.id) }
         cerrar()
         callarSiNadieMira()
         siguiente()
@@ -222,11 +256,19 @@ final class Avisos {
     }
 
     /// How long the alert stays from now; `nil` while something holds it. Eight seconds once heard;
-    /// in silence, as long as its text takes to read if that is longer.
+    /// in silence, as long as its text takes to read if that is longer. One that stays only leaves to
+    /// give way to one that does not, or that has yet to ring. A pointer left there does not hold what is silent, or stays, when
+    /// another rings: that one would go unheard.
     var plazo: Duration? {
-        guard let a = flotante, visible, !encima, !leyendo, !conTeclado, !hablando(a), !ocupados.contains(a.id)
-        else { return nil }
-        return sonado ? Self.espera : max(Self.espera, .seconds(Double(a.text?.count ?? 0) / 18))
+        guard let a = flotante, visible, !conTeclado, !hablando(a), !ocupados.contains(a.id) else { return nil }
+        let otraSuena = (a.sticky || !suena(a)) && porMostrar.contains { $0.id != a.id && porSonar($0) }
+        guard otraSuena || (!encima && !leyendo) else { return nil }
+        if a.sticky {
+            guard otraSuena || porMostrar.contains(where: { !$0.sticky }) else { return nil }
+            return suena(a) && !sonado ? Self.espera : .zero // Its voice may be about to start.
+        }
+        let letras = (a.text?.count ?? 0) + (Textos.estado(a)?.count ?? 0)
+        return sonado ? Self.espera : max(Self.espera, .seconds(Double(letras) / 18))
     }
 
     private func recontar() {
@@ -242,10 +284,16 @@ final class Avisos {
 
     // MARK: What the person does
 
-    /// A click on the alert: its conversation.
-    func abrir(_ conversacion: String) {
+    /// A click on the alert: its conversation. One that stays has been dealt with then: it is put
+    /// away, still unseen.
+    func abrir(_ a: WireAlert) {
+        guard let c = a.conversation else { return }
+        if a.sticky {
+            recoger(a.id)
+            if flotante?.id == a.id { descartar() }
+        }
         mostrar = false
-        alAbrir(conversacion)
+        alAbrir(c)
     }
 
     /// «Hecho»: seen on every device.
@@ -254,16 +302,26 @@ final class Avisos {
     /// «Posponer 10 minutos»: the agent makes the new one first; if it cannot, this one stays.
     func posponer(_ id: String) async { await zanjar(id, .snoozeAlert(WireAlertId(id: id))) }
 
+    /// «Continuar» an order that waits for a permission. The agent asks for it again in its chat: it
+    /// opens for the person to answer.
+    func continuar(_ a: WireAlert) async {
+        if await zanjar(a.id, .continueOrder(WireAlertId(id: a.id))) { abrir(a) }
+    }
+
     /// Cancels an active timer or reminder.
     func cancelar(_ id: String) async { await zanjar(id, .cancelAutomation(WireAlertId(id: id))) }
 
-    private func zanjar(_ id: String, _ r: WireRequest) async {
+    @discardableResult
+    private func zanjar(_ id: String, _ r: WireRequest) async -> Bool {
         // Apart: the agent waits on the gateway for it, and a take must not wait behind.
         let bien = await pedir(id) { try await self.link.pedirAparte(r, plazo: Conversacion.plazoAccion) }
-        guard bien, flotante?.id == id else { return }
+        guard bien else { return false }
         mostrados.insert(id) // The push that takes it away may still be coming.
-        cerrar()
-        siguiente()
+        if flotante?.id == id {
+            cerrar()
+            siguiente()
+        }
+        return true
     }
 
     /// «Escuchar»: on the subscribed connection, which owns the voice.

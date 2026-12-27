@@ -1,5 +1,5 @@
 use fogar_proto::automations::{
-    AUTOMATIONS_MAX, AutomationKind, NOTICES_MAX, Snooze, TEXT_MAX_CHARS, Weekday,
+    AUTOMATIONS_MAX, AutomationKind, NOTICES_MAX, Outcome, Snooze, TEXT_MAX_CHARS, Weekday,
     decode_automations, decode_notices, parse_utc_ms,
 };
 use fogar_proto::events::{Event, decode_event};
@@ -83,6 +83,69 @@ fn notices_reply() {
         "an unreadable limit does not ring for ever"
     );
     assert!(!format!("{l:?}").contains("pasta"));
+}
+
+#[test]
+fn an_orders_notice() {
+    let row = |id: &str, more: &str| {
+        format!(
+            r#"{{"id":"{id}","kind":"order","text":"Correo","due_at":"2026-12-25T18:00:00Z",
+            "ring":false,"ring_until":"2026-12-25T18:10:00Z","owner":"person",
+            "conversation":"c-9","automation_id":"au-1"{more}}}"#
+        )
+    };
+    let rows = [
+        row("a", r#","outcome":"waiting","card":"sticky""#),
+        row("b", r#","outcome":"exploded","card":"poster""#),
+        row("c", ""),
+        r#"{"id":"d","kind":"timer","due_at":"2026-12-25T18:00:00Z","outcome":"done","card":"sticky"}"#
+            .into(),
+    ];
+    let body = format!(r#"{{"notices":[{}]}}"#, rows.join(","));
+    let l = decode_notices(body.as_bytes()).unwrap();
+    let n = &l.rows[0];
+    assert_eq!(
+        (n.kind, n.outcome),
+        (AutomationKind::Order, Some(Outcome::Waiting))
+    );
+    assert_eq!(n.automation.as_deref(), Some("au-1"));
+    assert!(n.sticky && !n.ring);
+    for n in &l.rows[1..] {
+        assert!(n.outcome.is_none() && !n.sticky, "{n:?}");
+    }
+    assert_eq!(
+        l.rows.len(),
+        4,
+        "one that ended in a way we do not know still shows"
+    );
+    for (s, o) in [
+        ("done", Outcome::Done),
+        ("failed", Outcome::Failed),
+        ("unconfirmed", Outcome::Unconfirmed),
+        ("paused", Outcome::Paused),
+        ("limit", Outcome::Limit),
+    ] {
+        let body = format!(
+            r#"{{"notices":[{}]}}"#,
+            row("a", &format!(r#","outcome":"{s}""#))
+        );
+        assert_eq!(
+            decode_notices(body.as_bytes()).unwrap().rows[0].outcome,
+            Some(o)
+        );
+    }
+}
+
+/// The list the person cancels from has only timers and reminders.
+#[test]
+fn orders_are_not_listed_as_automations() {
+    let l = decode_automations(
+        br#"{"automations":[{"id":"o","kind":"order","name":"Correo","next_at":"2026-12-25T18:00:00Z"},
+        {"id":"t","kind":"timer","next_at":"2026-12-25T18:00:00Z"}]}"#,
+    )
+    .unwrap();
+    let ids: Vec<_> = l.rows.iter().map(|a| a.id.as_str()).collect();
+    assert_eq!(ids, ["t"]);
 }
 
 #[test]
@@ -202,4 +265,18 @@ fn junk_in_days_ring_until_and_conversation() {
         "days":[{"":0},"mon","mon",7,"xxx","sun"]}]}"#;
     let days = decode_automations(b).unwrap().rows.remove(0).days;
     assert_eq!(days, [Weekday::Mon, Weekday::Sun]);
+}
+
+#[test]
+fn orders_push_no_timer_out_of_the_list() {
+    let row = |id: usize, kind| {
+        format!(
+            r#"{{"id":"a{id}","kind":"{kind}","next_at":"2026-12-25T18:00:00Z","owner":"person"}}"#
+        )
+    };
+    let mut rows: Vec<String> = (0..20).map(|i| row(i, "order")).collect();
+    rows.extend((20..20 + AUTOMATIONS_MAX).map(|i| row(i, "timer")));
+    let body = format!(r#"{{"automations":[{}]}}"#, rows.join(","));
+    let l = decode_automations(body.as_bytes()).unwrap();
+    assert_eq!(l.rows.len(), AUTOMATIONS_MAX);
 }

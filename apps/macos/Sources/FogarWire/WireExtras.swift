@@ -18,8 +18,10 @@ import Foundation
 /// 18 = whether the open conversation's history came (`WireConversation.state`);
 /// 19 = why a take's text is incomplete (`WireNotice.incomplete`, `WireDictated.incomplete`);
 /// 20 = timers, reminders and their alerts (`watch_alerts`, `alert_shown`, `listen_alert`,
-/// `alert_seen`, `snooze_alert`, `cancel_automation`, `alerts`, `automations`, `alert_done`).
-public let ipcVersion: UInt32 = 20
+/// `alert_seen`, `snooze_alert`, `cancel_automation`, `alerts`, `automations`, `alert_done`);
+/// 22 = the alerts of scheduled orders (`order`, `WireAlert.outcome` and `sticky`, `continue_order`,
+/// `not_waiting`). 21 is taken by another change under way.
+public let ipcVersion: UInt32 = 22
 
 public enum WireCodec {
     public static func encode(_ value: some Encodable) throws -> Data {

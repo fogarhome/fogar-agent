@@ -54,8 +54,8 @@ struct ContenidoAviso: View {
     @ViewBuilder
     private func abrible<V: View>(_ a: WireAlert, @ViewBuilder _ que: () -> V) -> some View {
         let v = que().contentShape(Rectangle()).accessibilityElement(children: .combine)
-        if let c = a.conversation {
-            Button { modelo.abrir(c) } label: { v }
+        if a.conversation != nil {
+            Button { modelo.abrir(a) } label: { v }
                 .buttonStyle(.plain)
                 .help("Abrir la conversación")
                 .accessibilityHint("Abre la conversación")
@@ -84,22 +84,31 @@ struct ContenidoAviso: View {
     }
 
     private func texto(_ a: WireAlert) -> some View {
-        Text(Textos.texto(a))
-            .font(Tipo.texto(16, peso: 550)).foregroundStyle(Color.hueso)
-            .lineSpacing(3)
-            .multilineTextAlignment(.leading)
-            .frame(maxWidth: .infinity, alignment: .leading)
+        VStack(alignment: .leading, spacing: 4) {
+            Text(Textos.texto(a)).font(Tipo.texto(16, peso: 550)).foregroundStyle(Color.hueso)
+            if let e = Textos.estado(a) { Text(e).font(Tipo.texto(14)).foregroundStyle(Color.huesoSuave) }
+        }
+        .lineSpacing(3)
+        .multilineTextAlignment(.leading)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func botones(_ a: WireAlert) -> some View {
         let ocupado = modelo.ocupados.contains(a.id)
         return HStack(spacing: 8) {
-            Button("Hecho") { Task { await modelo.hecho(a.id) } }
-                // Return only while the person has the keyboard here.
-                .keyboardShortcut(modelo.conTeclado ? .defaultAction : nil)
-                .accessibilityFocused($lector, equals: .hecho)
-            Button(Textos.posponer) { Task { await modelo.posponer(a.id) } }
-                .accessibilityFocused($lector, equals: .posponer)
+            // «Seen» gives up an order that waits, and so would putting it off: it says so.
+            let espera = a.outcome == .waiting
+            Button(espera ? Textos.continuar : Textos.visto(a)) {
+                Task { if espera { await modelo.continuar(a) } else { await modelo.hecho(a.id) } }
+            }
+            // Return only while the person has the keyboard here.
+            .keyboardShortcut(modelo.conTeclado ? .defaultAction : nil)
+            .buttonStyle(Pildora(variante: espera ? .principal : .discreto, pequena: true))
+            .accessibilityFocused($lector, equals: .hecho)
+            Button(espera ? Textos.noContinuar : Textos.posponer) {
+                Task { if espera { await modelo.hecho(a.id) } else { await modelo.posponer(a.id) } }
+            }
+            .accessibilityFocused($lector, equals: .posponer)
             Spacer(minLength: 0)
             BotonVozAviso(aviso: a, modelo: modelo)
                 .accessibilityFocused($lector, equals: .voz)
@@ -187,8 +196,8 @@ private struct FilaAviso: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            if let c = aviso.conversation {
-                Button { avisos.abrir(c) } label: { texto }
+            if aviso.conversation != nil {
+                Button { avisos.abrir(aviso) } label: { texto }
                     .buttonStyle(.plain)
                     .help("Abrir la conversación")
                     .accessibilityHint("Abre la conversación")
@@ -196,8 +205,13 @@ private struct FilaAviso: View {
                 texto
             }
             HStack(spacing: 6) {
-                Button("Hecho") { Task { await avisos.hecho(aviso.id) } }
-                Button(Textos.posponer) { Task { await avisos.posponer(aviso.id) } }
+                if aviso.outcome == .waiting {
+                    Button(Textos.continuar) { Task { await avisos.continuar(aviso) } }
+                    Button(Textos.noContinuar) { Task { await avisos.hecho(aviso.id) } }
+                } else {
+                    Button(Textos.visto(aviso)) { Task { await avisos.hecho(aviso.id) } }
+                    Button(Textos.posponer) { Task { await avisos.posponer(aviso.id) } }
+                }
                 BotonVozAviso(aviso: aviso, modelo: avisos)
             }
             .buttonStyle(AccionTexto())
@@ -218,6 +232,9 @@ private struct FilaAviso: View {
             Text(Textos.texto(aviso)).font(Tipo.texto(14, peso: 550)).foregroundStyle(Color.hueso)
                 .lineLimit(4)
                 .help(Textos.texto(aviso))
+            if let e = Textos.estado(aviso) {
+                Text(e).font(Tipo.texto(13)).foregroundStyle(Color.huesoSuave).fixedSize(horizontal: false, vertical: true)
+            }
             Text(Textos.detalle(aviso, ahora: Date())).meta()
         }
         .multilineTextAlignment(.leading)

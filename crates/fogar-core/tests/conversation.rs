@@ -173,6 +173,7 @@ async fn uid_only_peers_are_refused_even_with_the_pairing_opt_in() {
         IpcRequest::AlertSeen { id: "n-1".into() },
         IpcRequest::SnoozeAlert { id: "n-1".into() },
         IpcRequest::CancelAutomation { id: "a-1".into() },
+        IpcRequest::ContinueOrder { id: "n-1".into() },
     ] {
         assert_eq!(
             c.request(req).await,

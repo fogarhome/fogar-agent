@@ -62,6 +62,7 @@ extension Textos {
         case .missingScope: soloLectura
         case .noHistoryId: "No se pueden cargar mensajes más antiguos de esta conversación."
         case .limitReached: "Ya hay demasiados temporizadores y recordatorios. Cancela alguno y vuelve a probar."
+        case .notWaiting: "Este encargo ya no espera tu permiso."
         }
     }
 

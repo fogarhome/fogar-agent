@@ -20,8 +20,8 @@ use fogar_ports::{
         ConversationList, ConversationSummary, ConversationView, Dictation, GatewayCandidate,
         GatewayInfo, GithubState, GroupFailure, GroupNames, IncompleteReason, IpcError, IpcRequest,
         IpcResponse, LearnedView, LinkPhase, ListState, ListenState, ListenView, LoginFailure,
-        LoginForm, MAX_FRAME_BYTES, MessageState, MessageView, Notice, OlderPage, Password,
-        PeerCheck, ProgressKind, ServiceState, StatusReport, StepIo, StepState, StepView,
+        LoginForm, MAX_FRAME_BYTES, MessageState, MessageView, Notice, OlderPage, OrderOutcome,
+        Password, PeerCheck, ProgressKind, ServiceState, StatusReport, StepIo, StepState, StepView,
         SystemStateError, SystemStateUpdate, TextRefusal, TurnOutcome, TurnSource, TurnView,
         UserActivity, UserText, ViewEntry, VocabularyEntry, VocabularyFailure, VocabularyKind,
         VocabularyList, Weekday,
@@ -121,6 +121,7 @@ pub enum WireRequest {
     AlertSeen(WireAlertId),
     SnoozeAlert(WireAlertId),
     CancelAutomation(WireAlertId),
+    ContinueOrder(WireAlertId),
 }
 
 // ---- a GitHub link's state (v17). Owner and repo are what the person reads: `Debug` hides them.
@@ -177,6 +178,20 @@ pub struct WireAlertId {
 pub enum WireAlertKind {
     Timer,
     Reminder,
+    Order,
+}
+
+/// How an order's run ended, or what holds it (v22).
+#[cfg_attr(typeshare, typeshare)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WireOrderOutcome {
+    Done,
+    Failed,
+    Unconfirmed,
+    Waiting,
+    Paused,
+    Limit,
 }
 
 #[cfg_attr(typeshare, typeshare)]
@@ -194,7 +209,8 @@ pub enum WireWeekday {
 
 /// Something whose time came and nobody has seen. `ring`: it rings on this Mac (bring it forward)
 /// until `ring_until_ms` (`null`: until seen); else it only waits in the list. `voice`: what its
-/// voice is doing, `null` = nothing.
+/// voice is doing, `null` = nothing. `outcome`: an order's, `null` = not one, or not known.
+/// `sticky`: it stays on screen until dismissed.
 #[cfg_attr(typeshare, typeshare)]
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -211,6 +227,8 @@ pub struct WireAlert {
     pub home: bool,
     pub conversation: Option<String>,
     pub voice: Option<WireListenState>,
+    pub outcome: Option<WireOrderOutcome>,
+    pub sticky: bool,
 }
 
 impl std::fmt::Debug for WireAlert {
@@ -992,6 +1010,7 @@ pub enum WireActionRefusal {
     MissingScope,
     NoHistoryId,
     LimitReached,
+    NotWaiting,
 }
 
 #[cfg_attr(typeshare, typeshare)]
@@ -1621,6 +1640,7 @@ pub fn decode_request(body: &[u8]) -> Result<IpcRequest, IpcError> {
             WireRequest::AlertSeen(a) => IpcRequest::AlertSeen { id: a.id },
             WireRequest::SnoozeAlert(a) => IpcRequest::SnoozeAlert { id: a.id },
             WireRequest::CancelAutomation(a) => IpcRequest::CancelAutomation { id: a.id },
+            WireRequest::ContinueOrder(a) => IpcRequest::ContinueOrder { id: a.id },
             WireRequest::WatchApprovals => IpcRequest::WatchApprovals,
             WireRequest::AnswerApproval(a) => IpcRequest::AnswerApproval {
                 id: a.id,
@@ -1757,6 +1777,9 @@ pub fn encode_request(r: &IpcRequest) -> Result<Zeroizing<Vec<u8>>, IpcError> {
         IpcRequest::SnoozeAlert { id } => WireRequest::SnoozeAlert(WireAlertId { id: id.clone() }),
         IpcRequest::CancelAutomation { id } => {
             WireRequest::CancelAutomation(WireAlertId { id: id.clone() })
+        }
+        IpcRequest::ContinueOrder { id } => {
+            WireRequest::ContinueOrder(WireAlertId { id: id.clone() })
         }
         IpcRequest::WatchApprovals => WireRequest::WatchApprovals,
         IpcRequest::AnswerApproval { id, approve } => {
@@ -2009,6 +2032,7 @@ fn action_refusal_to_wire(r: ActionRefusal) -> WireActionRefusal {
         ActionRefusal::MissingScope => WireActionRefusal::MissingScope,
         ActionRefusal::NoHistoryId => WireActionRefusal::NoHistoryId,
         ActionRefusal::LimitReached => WireActionRefusal::LimitReached,
+        ActionRefusal::NotWaiting => WireActionRefusal::NotWaiting,
         // NotReady and any future reason: "not now".
         _ => WireActionRefusal::NotReady,
     }
@@ -2022,6 +2046,7 @@ fn action_refusal_from_wire(r: WireActionRefusal) -> ActionRefusal {
         WireActionRefusal::MissingScope => ActionRefusal::MissingScope,
         WireActionRefusal::NoHistoryId => ActionRefusal::NoHistoryId,
         WireActionRefusal::LimitReached => ActionRefusal::LimitReached,
+        WireActionRefusal::NotWaiting => ActionRefusal::NotWaiting,
     }
 }
 
@@ -2905,6 +2930,7 @@ fn encode_approvals(mut v: WireApprovals) -> Result<Vec<u8>, IpcError> {
 fn alert_kind_to_wire(k: AlertKind) -> WireAlertKind {
     match k {
         AlertKind::Timer => WireAlertKind::Timer,
+        AlertKind::Order => WireAlertKind::Order,
         _ => WireAlertKind::Reminder,
     }
 }
@@ -2913,6 +2939,31 @@ fn alert_kind_from_wire(k: WireAlertKind) -> AlertKind {
     match k {
         WireAlertKind::Timer => AlertKind::Timer,
         WireAlertKind::Reminder => AlertKind::Reminder,
+        WireAlertKind::Order => AlertKind::Order,
+    }
+}
+
+/// An outcome with no wire form is said as unknown: the alert still shows.
+fn order_outcome_to_wire(o: OrderOutcome) -> Option<WireOrderOutcome> {
+    Some(match o {
+        OrderOutcome::Done => WireOrderOutcome::Done,
+        OrderOutcome::Failed => WireOrderOutcome::Failed,
+        OrderOutcome::Unconfirmed => WireOrderOutcome::Unconfirmed,
+        OrderOutcome::Waiting => WireOrderOutcome::Waiting,
+        OrderOutcome::Paused => WireOrderOutcome::Paused,
+        OrderOutcome::Limit => WireOrderOutcome::Limit,
+        _ => return None,
+    })
+}
+
+fn order_outcome_from_wire(o: WireOrderOutcome) -> OrderOutcome {
+    match o {
+        WireOrderOutcome::Done => OrderOutcome::Done,
+        WireOrderOutcome::Failed => OrderOutcome::Failed,
+        WireOrderOutcome::Unconfirmed => OrderOutcome::Unconfirmed,
+        WireOrderOutcome::Waiting => OrderOutcome::Waiting,
+        WireOrderOutcome::Paused => OrderOutcome::Paused,
+        WireOrderOutcome::Limit => OrderOutcome::Limit,
     }
 }
 
@@ -2928,6 +2979,8 @@ fn alert_to_wire(a: AlertView) -> WireAlert {
         home: a.home,
         conversation: a.conversation,
         voice: a.voice.map(listen_state_to_wire),
+        outcome: a.outcome.and_then(order_outcome_to_wire),
+        sticky: a.sticky,
     }
 }
 
@@ -2943,6 +2996,8 @@ fn alert_from_wire(w: WireAlert) -> AlertView {
     a.home = w.home;
     a.conversation = w.conversation;
     a.voice = w.voice.map(listen_state_from_wire);
+    a.outcome = w.outcome.map(order_outcome_from_wire);
+    a.sticky = w.sticky;
     a
 }
 
@@ -3655,7 +3710,29 @@ mod tests {
             IpcRequest::AlertSeen { id: id() },
             IpcRequest::SnoozeAlert { id: id() },
             IpcRequest::CancelAutomation { id: id() },
+            IpcRequest::ContinueOrder { id: id() },
         ]
+    }
+
+    /// v22: one alert for each way an order ends, all different on the wire.
+    fn orders() -> Vec<AlertView> {
+        let all = [
+            None,
+            Some(OrderOutcome::Done),
+            Some(OrderOutcome::Failed),
+            Some(OrderOutcome::Unconfirmed),
+            Some(OrderOutcome::Waiting),
+            Some(OrderOutcome::Paused),
+            Some(OrderOutcome::Limit),
+        ];
+        let order = |outcome| {
+            let mut a = AlertView::default();
+            a.kind = AlertKind::Order;
+            a.outcome = outcome;
+            a.sticky = outcome.is_none();
+            a
+        };
+        all.map(order).into()
     }
 
     fn alert() -> AlertView {
@@ -3703,6 +3780,8 @@ mod tests {
             IpcResponse::Automations(Some(vec![timer, automation()])),
             IpcResponse::AlertDone,
             IpcResponse::ActionRefused(ActionRefusal::LimitReached),
+            IpcResponse::ActionRefused(ActionRefusal::NotWaiting),
+            IpcResponse::Alerts(Some(orders())),
         ]
     }
 
@@ -3943,6 +4022,7 @@ mod tests {
             br#"{"type":"alert_seen","data":{}}"#,
             br#"{"type":"snooze_alert","data":{"id":"a","minutes":600}}"#,
             br#"{"type":"cancel_automation","data":{"id":7}}"#,
+            br#"{"type":"continue_order","data":{"id":"a","approve":true}}"#,
         ] {
             assert!(
                 decode_request(bad).is_err(),
@@ -5032,6 +5112,7 @@ mod tests {
             r#"{"type":"alert_seen","data":{"id":"a-1"}}"#,
             r#"{"type":"snooze_alert","data":{"id":"a-1"}}"#,
             r#"{"type":"cancel_automation","data":{"id":"a-1"}}"#,
+            r#"{"type":"continue_order","data":{"id":"a-1"}}"#,
         ]) {
             assert_eq!(
                 std::str::from_utf8(&encode_request(req).unwrap()).unwrap(),
@@ -5041,11 +5122,12 @@ mod tests {
         for (resp, json) in v20_responses().into_iter().zip([
             r#"{"type":"alerts_subscribed"}"#,
             r#"{"type":"alerts","data":{"alerts":null}}"#,
-            r#"{"type":"alerts","data":{"alerts":[{"id":"a-1","kind":"timer","text":"la \"pasta\"","due_ms":1798221600000,"late":true,"ring":true,"ring_until_ms":1798222200000,"home":false,"conversation":"0b9d","voice":"playing"},{"id":"","kind":"reminder","text":null,"due_ms":0,"late":false,"ring":false,"ring_until_ms":null,"home":false,"conversation":null,"voice":null}]}}"#,
+            r#"{"type":"alerts","data":{"alerts":[{"id":"a-1","kind":"timer","text":"la \"pasta\"","due_ms":1798221600000,"late":true,"ring":true,"ring_until_ms":1798222200000,"home":false,"conversation":"0b9d","voice":"playing","outcome":null,"sticky":false},{"id":"","kind":"reminder","text":null,"due_ms":0,"late":false,"ring":false,"ring_until_ms":null,"home":false,"conversation":null,"voice":null,"outcome":null,"sticky":false}]}}"#,
             r#"{"type":"automations","data":{"automations":null}}"#,
             r#"{"type":"automations","data":{"automations":[{"id":"a-3","kind":"timer","text":null,"next_ms":0,"duration_s":600,"days":[],"home":false},{"id":"a-2","kind":"reminder","text":"Sacar la basura","next_ms":1798221600000,"duration_s":null,"days":["mon","tue","wed","thu","fri","sat","sun"],"home":true}]}}"#,
             r#"{"type":"alert_done"}"#,
             r#"{"type":"action_refused","data":{"reason":"limit_reached"}}"#,
+            r#"{"type":"action_refused","data":{"reason":"not_waiting"}}"#,
         ]) {
             let debug = format!("{resp:?}");
             assert!(!debug.contains("pasta") && !debug.contains("basura"));
@@ -5054,6 +5136,24 @@ mod tests {
             let debug = format!("{wire:?}");
             assert!(!debug.contains("pasta") && !debug.contains("basura"));
             assert_eq!(String::from_utf8(body).unwrap(), json);
+        }
+        // v22: how an order ended.
+        for (a, outcome) in orders().into_iter().zip([
+            r#"null,"sticky":true"#,
+            r#""done","sticky":false"#,
+            r#""failed","sticky":false"#,
+            r#""unconfirmed","sticky":false"#,
+            r#""waiting","sticky":false"#,
+            r#""paused","sticky":false"#,
+            r#""limit","sticky":false"#,
+        ]) {
+            let body = encode_response(IpcResponse::Alerts(Some(vec![a]))).unwrap();
+            assert_eq!(
+                String::from_utf8(body).unwrap(),
+                format!(
+                    r#"{{"type":"alerts","data":{{"alerts":[{{"id":"","kind":"order","text":null,"due_ms":0,"late":false,"ring":false,"ring_until_ms":null,"home":false,"conversation":null,"voice":null,"outcome":{outcome}}}]}}}}"#
+                )
+            );
         }
         // v15: the conversation groups.
         for (req, json) in v15_requests().iter().zip([
