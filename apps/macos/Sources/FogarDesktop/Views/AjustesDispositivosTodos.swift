@@ -17,6 +17,7 @@ private struct PaginaAparatos: View {
     @State private var empareja = false
     @State private var crea = false
     @State private var clave: ClaveNueva?
+    @State private var creada: ClaveNueva?
 
     init(_ p: Pasarela) {
         _modelo = State(initialValue: ModeloHogar(p, esencial: [.yo, .aparatos], extra: [.personas, .agentes, .familias]))
@@ -42,7 +43,8 @@ private struct PaginaAparatos: View {
                 if let id, modelo.aparato(id) != nil { abierto = id }
             }
         }
-        .sheet(isPresented: $crea) { HojaCrear(modelo: modelo) { c in Task { try? await Task.sleep(for: .milliseconds(400)); clave = c } } }
+        // One sheet at a time: the key waits until the one that asked for it is gone.
+        .sheet(isPresented: $crea, onDismiss: { (clave, creada) = (creada, nil) }) { HojaCrear(modelo: modelo) { creada = $0 } }
     }
 
     @ViewBuilder private var acciones: some View {
@@ -93,13 +95,13 @@ private struct PaginaAparatos: View {
 
 private struct FichaAparato: View {
     let modelo: ModeloHogar
-    let aparato: Aparato
+    let aparato: AparatoHogar
     @Binding var clave: ClaveNueva?
     let volver: () -> Void
     @State private var base: BorradorAparato
     @State private var b: BorradorAparato
     /// What only comes when it is read alone.
-    @State private var detalle: Aparato?
+    @State private var detalle: AparatoHogar?
     @State private var perfiles: [PerfilAparato] = []
     @State private var guardando = false
     @State private var fallo: String?
@@ -109,7 +111,7 @@ private struct FichaAparato: View {
     @State private var rota = false
     @State private var borra = false
 
-    init(modelo: ModeloHogar, aparato: Aparato, clave: Binding<ClaveNueva?>, volver: @escaping () -> Void) {
+    init(modelo: ModeloHogar, aparato: AparatoHogar, clave: Binding<ClaveNueva?>, volver: @escaping () -> Void) {
         (self.modelo, self.aparato, _clave, self.volver) = (modelo, aparato, clave, volver)
         _base = State(initialValue: BorradorAparato(aparato))
         _b = State(initialValue: BorradorAparato(aparato))
@@ -134,11 +136,11 @@ private struct FichaAparato: View {
                 VStack(spacing: 0) {
                     CampoForma(titulo: "Nombre", texto: $b.nombre, error: errores[.nombre])
                     FilaForma(titulo: "Tipo", pista: "Solo cambia cómo se ve aquí.") {
-                        Selector(titulo: "Tipo", opciones: [("", "Sin tipo")] + Aparato.tipos.map { ($0.id, $0.nombre) }, elegida: b.tipo) { b.tipo = $0 }
+                        SelectorPildora(titulo: "Tipo", opciones: [("", "Sin tipo")] + AparatoHogar.tipos.map { ($0.id, $0.nombre) }, elegida: b.tipo) { b.tipo = $0 }
                     }
                     FilaForma(titulo: "Sabe reproducir") {
                         VStack(alignment: .leading, spacing: 0) {
-                            ForEach(Aparato.salidas, id: \.id) { s in
+                            ForEach(AparatoHogar.salidas, id: \.id) { s in
                                 Casilla(titulo: s.nombre, marcada: b.salidas.contains(s.id)) { if $0 { b.salidas.insert(s.id) } else { b.salidas.remove(s.id) } }
                             }
                         }
@@ -146,7 +148,7 @@ private struct FichaAparato: View {
                     }
                     FilaForma(titulo: "Agente por defecto", error: errores[.agente]) {
                         let lista = modelo.repartibles + (b.agente.isEmpty || modelo.repartibles.contains(b.agente) ? [] : [b.agente])
-                        Selector(titulo: "Agente por defecto", opciones: [("", "El de OpenClaw")] + lista.map { ($0, $0) }, elegida: b.agente) { b.agente = $0 }
+                        SelectorPildora(titulo: "Agente por defecto", opciones: [("", "El de OpenClaw")] + lista.map { ($0, $0) }, elegida: b.agente) { b.agente = $0 }
                     }
                     CampoForma(titulo: "Voz", texto: $b.voz, error: errores[.voz])
                 }
@@ -174,7 +176,7 @@ private struct FichaAparato: View {
             (b, base) = (b.sobre(nuevo, desde: base), nuevo)
         }
         .task {
-            detalle = try? await modelo.pasarela.leer(Aparato.self, .device, id: aparato.id)
+            detalle = try? await modelo.pasarela.leer(AparatoHogar.self, .device, id: aparato.id)
             perfiles = (try? await modelo.pasarela.leer([PerfilAparato].self, .deviceProfiles, id: aparato.id)) ?? []
         }
         .preguntaSinGuardar($saliendo, puede: errores.isEmpty, guardar: { saleAlGuardar = true; guardar() }, descartar: volver)
@@ -187,8 +189,8 @@ private struct FichaAparato: View {
                       texto: "Se desconecta y se pierden sus ajustes. Para volver, tendrá que emparejarse otra vez. No se puede deshacer.",
                       etiqueta: "Escribe su nombre para confirmarlo", boton: "Borrar para siempre",
                       vale: { $0.trimmingCharacters(in: .whitespaces) == aparato.name.trimmingCharacters(in: .whitespaces) }) { _ in
-                let f = await modelo.quitar(.deviceDelete, id: aparato.id, releer: []) { true }
-                if f == nil { Task { volver(); await modelo.releer([.aparatos, .familias]) } }
+                let f = await modelo.quitar(.deviceDelete, id: aparato.id, releer: [.aparatos, .familias]) { modelo.aparato(aparato.id) != nil }
+                if f == nil { volver() }
                 return f
             }
         }
@@ -218,7 +220,7 @@ private struct FichaAparato: View {
     }
 
     /// Read only: turning one off or giving a family to another device is done in the web.
-    private func herramientas(_ h: Aparato.Herramientas) -> some View {
+    private func herramientas(_ h: AparatoHogar.Herramientas) -> some View {
         let suyas = modelo.familias.filter { $0.device_id == aparato.id }.map { $0.family == "tv" ? "la tele" : $0.family }
         return Plegable(titulo: "Lo que ofrece a los agentes") {
             Grupo(pie: suyas.isEmpty ? nil : "Es quien maneja \(Textos.enumerar(suyas)) de la casa.") {
@@ -261,12 +263,13 @@ private struct FichaAparato: View {
     private func guardar() {
         guard !guardando, b.errores(desde: base).isEmpty else { return }
         (guardando, fallo) = (true, nil)
-        let enviado = b, cuerpo = b.cambios(desde: base)
+        let enviado = b, viejo = base, cuerpo = b.cambios(desde: base)
         Task {
             let f = await modelo.escribir(.deviceUpdate, id: aparato.id, cuerpo: cuerpo, releer: [.aparatos])
             guardando = false
-            if f == nil {
-                let nuevo = BorradorAparato(modelo.aparato(aparato.id) ?? aparato)
+            let leido = BorradorAparato(modelo.aparato(aparato.id) ?? aparato)
+            if f == nil || f == .sinRespuesta && enviado.cambios(desde: leido).isEmpty {
+                let nuevo = enviado.sobre(leido, desde: viejo)
                 (b, base) = (b == enviado ? nuevo : b.sobre(nuevo, desde: enviado), nuevo)
                 AccessibilityNotification.Announcement("Guardado").post()
                 if saleAlGuardar { volver() }
@@ -318,7 +321,7 @@ private struct HojaCrear: View {
             }
             HStack(spacing: 12) {
                 Text("Tipo").font(Tipo.etiqueta).foregroundStyle(Color.hueso).accessibilityHidden(true)
-                Selector(titulo: "Tipo", opciones: [("", "Sin tipo")] + Aparato.tipos.map { ($0.id, $0.nombre) }, elegida: tipo) { tipo = $0 }
+                SelectorPildora(titulo: "Tipo", opciones: [("", "Sin tipo")] + AparatoHogar.tipos.map { ($0.id, $0.nombre) }, elegida: tipo) { tipo = $0 }
             }
         } botones: {
             Button("Cancelar", role: .cancel) { cerrar() }.buttonStyle(Pildora(pequena: true)).keyboardShortcut(.cancelAction).disabled(trabajando)
@@ -334,7 +337,7 @@ private struct HojaCrear: View {
         (trabajando, fallo) = (true, nil)
         Task {
             switch await modelo.crearAparato(nombre: limpio, tipo: tipo) {
-            case .success(let c): cerrar(); lista(c)
+            case .success(let c): lista(c); cerrar()
             case .failure(let f): fallo = f.texto
             }
             trabajando = false

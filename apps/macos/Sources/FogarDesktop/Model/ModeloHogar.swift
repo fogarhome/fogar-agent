@@ -11,7 +11,7 @@ import Foundation
     private(set) var yo: Yo?
     private(set) var personas: [Persona] = []
     private(set) var roles = Roles()
-    private(set) var aparatos: [Aparato] = []
+    private(set) var aparatos: [AparatoHogar] = []
     private(set) var mios: [MiAparato] = []
     private(set) var agentes: AgentesConversacion?
     private(set) var hogar: Hogar?
@@ -56,7 +56,7 @@ import Foundation
             case .yo: poner(\.yo, try await pasarela.leer(Yo.self, .me))
             case .personas: poner(\.personas, try await pasarela.leer([Persona].self, .users))
             case .roles: poner(\.roles, try await pasarela.leer(Roles.self, .roles))
-            case .aparatos: poner(\.aparatos, try await pasarela.leer([Aparato].self, .devices))
+            case .aparatos: poner(\.aparatos, try await pasarela.leer([AparatoHogar].self, .devices))
             case .mios: poner(\.mios, try await pasarela.leer([MiAparato].self, .myDevices))
             case .agentes: poner(\.agentes, try await pasarela.leer(AgentesConversacion.self, .conversationAgents))
             case .hogar: poner(\.hogar, try await pasarela.leer(Hogar.self, .home))
@@ -103,16 +103,16 @@ import Foundation
         return (agentes?.agents ?? []).filter { !suyos.contains($0) }
     }
 
-    func aparato(_ id: String) -> Aparato? { aparatos.first { $0.id == id } }
+    func aparato(_ id: String) -> AparatoHogar? { aparatos.first { $0.id == id } }
 
     func persona(_ id: String?) -> Persona? { personas.first { $0.id == id } }
 
     /// «de Marta», or «de una persona» when this account may not read who.
-    func duena(_ a: Aparato) -> String? { a.user_id.map { persona($0).map { "de \($0.display_name)" } ?? "de una persona" } }
+    func duena(_ a: AparatoHogar) -> String? { a.user_id.map { persona($0).map { "de \($0.display_name)" } ?? "de una persona" } }
 
     // MARK: Device keys (they are returned, never kept)
 
-    func rotar(_ a: Aparato) async -> Result<ClaveNueva, AvisoGente> {
+    func rotar(_ a: AparatoHogar) async -> Result<ClaveNueva, AvisoGente> {
         do throws(FalloPasarela) {
             let c = try await pasarela.leer(ClaveNueva.self, .deviceRotateKey, id: a.id)
             await releer([.aparatos])

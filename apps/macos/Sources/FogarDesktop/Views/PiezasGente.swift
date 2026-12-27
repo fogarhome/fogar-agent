@@ -185,7 +185,7 @@ struct Caja: View {
 }
 
 /// One choice of a list, as a pill with its menu.
-struct Selector: View {
+struct SelectorPildora: View {
     let titulo: String
     let opciones: [(id: String, nombre: String)]
     /// What the pill says while nothing of the list is chosen.

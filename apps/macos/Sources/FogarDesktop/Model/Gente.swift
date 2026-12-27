@@ -265,7 +265,9 @@ nonisolated struct BorradorPersona: Equatable, Sendable {
     }
 
     static func comoRol(_ r: Rol) -> [String: Any] {
-        r.builtin ? ["role": r.id, "role_id": NSNull()] : ["role": "member", "role_id": r.id]
+        // An owner has them all, and the gateway refuses one who keeps a limit.
+        r.id == "owner" ? ["role": r.id, "role_id": NSNull(), "allowed_agents": NSNull()]
+            : r.builtin ? ["role": r.id, "role_id": NSNull()] : ["role": "member", "role_id": r.id]
     }
 
     static func usuarioVale(_ u: String) -> Bool { u.wholeMatch(of: /[A-Za-z0-9][A-Za-z0-9._\-]{0,63}/) != nil }

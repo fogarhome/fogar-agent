@@ -2,9 +2,9 @@ import Foundation
 import Testing
 @testable import FogarDesktop
 
-private func aparato(_ mas: String = "") throws -> Aparato {
+private func aparato(_ mas: String = "") throws -> AparatoHogar {
     let campos = #"{"id":"d","name":"Altavoz","key_fp":"aabbccdd","is_active":true,"client_type":"esp32","scopes":["conversations:write"],"stt_language":"es","stt_vad_thold":0.5,"tts_voice":"clara","tts_speed":1.0,"output_mode":["audio","text"],"silence_timeout_s":30.0,"push_enabled":true,"tool_calls_enabled":false"#
-    return try JSONDecoder().decode(Aparato.self, from: Data((campos + mas + "}").utf8))
+    return try JSONDecoder().decode(AparatoHogar.self, from: Data((campos + mas + "}").utf8))
 }
 
 private func json(_ c: [String: Any]) -> String {

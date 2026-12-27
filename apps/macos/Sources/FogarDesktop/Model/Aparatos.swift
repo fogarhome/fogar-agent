@@ -4,7 +4,7 @@ import Foundation
 // The devices of the home: what the gateway sends, the form of one and what a change sends, and
 // what a pairing code grants.
 
-nonisolated struct Aparato: Decodable, Equatable, Identifiable, Sendable {
+nonisolated struct AparatoHogar: Decodable, Equatable, Identifiable, Sendable {
     let id: String
     let name: String
     /// The first characters of its key's hash: tells one key from another without showing it.
@@ -55,7 +55,7 @@ nonisolated struct Aparato: Decodable, Equatable, Identifiable, Sendable {
     }
 }
 
-/// The answer that carries a new key, the only time it exists: apart from `Aparato`, so a key never
+/// The answer that carries a new key, the only time it exists: apart from `AparatoHogar`, so a key never
 /// lands in the list that stays in memory.
 nonisolated struct ClaveNueva: Decodable, Identifiable, Sendable {
     let id: String
@@ -94,7 +94,7 @@ nonisolated struct BorradorAparato: Equatable, Sendable {
     static let controlaCasa = "home:control", ofreceHerramientas = "tools:provide"
     private static let soloHA: Set<String> = ["homeassistant:bridge", "home:announce"]
 
-    init(_ a: Aparato) {
+    init(_ a: AparatoHogar) {
         nombre = a.name
         tipo = a.client_type ?? ""
         agente = a.default_agent ?? ""
@@ -161,7 +161,7 @@ nonisolated struct BorradorAparato: Equatable, Sendable {
         numero("tts_speed", \.velocidad)
         numero("silence_timeout_s", \.silencio)
         if listaPermitidos != b.listaPermitidos { c["allowed_agents"] = listaPermitidos ?? NSNull() as Any }
-        if salidas != b.salidas { c["output_mode"] = salidas.isEmpty ? NSNull() : Aparato.salidas.map(\.id).filter(salidas.contains) as Any }
+        if salidas != b.salidas { c["output_mode"] = salidas.isEmpty ? NSNull() : AparatoHogar.salidas.map(\.id).filter(salidas.contains) as Any }
         if push != b.push { c["push_enabled"] = push }
         if veHerramientas != b.veHerramientas { c["tool_calls_enabled"] = veHerramientas }
         // The Home Assistant ones fall by themselves with another type, and the gateway refuses them there.
@@ -234,7 +234,7 @@ extension Textos {
     }
 
     /// «Conectado desde las 8:12», «desde ayer», «desde el lunes».
-    static func conectado(_ a: Aparato, ahora: Date = Date(), zona: TimeZone = .current) -> String {
+    static func conectado(_ a: AparatoHogar, ahora: Date = Date(), zona: TimeZone = .current) -> String {
         guard a.is_active else { return "Desactivado" }
         guard a.connected == true else { return "Sin sesión" }
         let que = a.puente ? "Puente conectado" : "Conectado"

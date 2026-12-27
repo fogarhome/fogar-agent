@@ -20,7 +20,8 @@ private struct PaginaMios: View {
                 Text("Donde has entrado con tu cuenta. Lo que hablas desde ellos es tuyo: no aparece en la tele ni en los aparatos del hogar.").meta()
                     .fixedSize(horizontal: false, vertical: true).padding(.horizontal, 16).padding(.bottom, -14)
                 if !modelo.mios.isEmpty {
-                    LineaAparatos(aparatos: modelo.mios.prefix(7).map { .init(id: $0.id, nombre: $0.name, tipo: $0.client_type, conectado: $0.current == true) })
+                    // The gateway does not say here which are connected: none is drawn as away.
+                    LineaAparatos(aparatos: modelo.mios.prefix(7).map { .init(id: $0.id, nombre: $0.name, tipo: $0.client_type, conectado: true) })
                 }
                 Grupo {
                     if modelo.mios.isEmpty { Text("No hay ninguno.").meta().modifier(EnFila()) }
