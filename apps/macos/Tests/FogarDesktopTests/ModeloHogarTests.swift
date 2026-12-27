@@ -78,7 +78,7 @@ private nonisolated final class Codigos: @unchecked Sendable {
         #expect(m.codigo == "000002" && c.abiertos == 1)
         // Closed while another one was on its way.
         async let otro: Void = m.abrir()
-        await Task.yield()
+        while m.estado != .abriendo { await Task.yield() }
         await m.cerrar()
         await otro
         #expect(m.estado == .anulado && c.abiertos == 0)
