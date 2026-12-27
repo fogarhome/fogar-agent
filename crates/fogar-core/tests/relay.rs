@@ -34,6 +34,13 @@ fn call(op: Op, id: Option<&str>, body: Option<&str>) -> IpcRequest {
     }
 }
 
+fn with_sub(mut req: IpcRequest, to: Option<&str>) -> IpcRequest {
+    if let IpcRequest::GatewayCall { sub, .. } = &mut req {
+        *sub = to.map(Into::into);
+    }
+    req
+}
+
 async fn app(rig: &Rig) -> FakeIpcClient {
     rig.ipc.as_ref().unwrap().client().await
 }
@@ -172,11 +179,56 @@ async fn what_the_gateway_could_not_take_never_leaves() {
     ] {
         assert_eq!(ask(&rig, req.clone()).await, Err(F::Invalid), "{req:?}");
     }
+    for (op, id, sub) in [
+        (Op::DeviceToolSet, Some("d-1"), None),
+        (Op::DeviceToolSet, Some("d-1"), Some("../../users/u-1")),
+        (Op::DeviceToolSet, None, Some("tv.on")),
+        (Op::DeviceProfileDelete, Some("d-1"), None),
+        (Op::DeviceDelete, Some("d-1"), Some("p-1")),
+        (Op::Users, None, Some("u-1")),
+        (Op::ToolCalls, Some("x"), None),
+    ] {
+        let req = with_sub(call(op, id, None), sub);
+        assert_eq!(ask(&rig, req.clone()).await, Err(F::Invalid), "{req:?}");
+    }
     let sent = rig.routes.seen();
     let sent = sent
         .iter()
         .find(|r| r.path.starts_with("/home") || r.path.starts_with("/system"));
     assert!(sent.is_none(), "{sent:?}");
+}
+
+/// The second id reaches its place in the route, with the body.
+#[tokio::test(start_paused = true)]
+async fn a_tool_or_a_profile_of_a_device_goes_by_its_two_ids() {
+    let rig = rig().await;
+    for (op, method, path, body) in [
+        (
+            Op::DeviceToolSet,
+            "PUT",
+            "/home/devices/d-1/tools/k:1",
+            Some(r#"{"enabled":false}"#),
+        ),
+        (
+            Op::DeviceProfileSet,
+            "PUT",
+            "/home/devices/d-1/profiles/k:1",
+            Some(r#"{"user_id":null}"#),
+        ),
+        (
+            Op::DeviceProfileDelete,
+            "DELETE",
+            "/home/devices/d-1/profiles/k:1",
+            None,
+        ),
+    ] {
+        rig.routes.set(method, path, 204, "");
+        let req = with_sub(call(op, Some("d-1"), body), Some("k:1"));
+        assert_eq!(ask(&rig, req).await, Ok((204, String::new())), "{op:?}");
+        let sent = rig.routes.seen().pop().unwrap();
+        assert_eq!((sent.method.as_str(), sent.path.as_str()), (method, path));
+        assert_eq!(sent.body, body.unwrap_or_default().as_bytes(), "{op:?}");
+    }
 }
 
 /// Each operation has its own deadline, and a write that got no answer is not sent again.
