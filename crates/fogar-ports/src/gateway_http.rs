@@ -63,10 +63,11 @@ pub const MAX_LAST_EVENT_ID: usize = 128;
 pub const MAX_LIST_BODY_BYTES: usize = 256 * 1024;
 
 /// Largest `GET /automations` and `GET /notices` body: 200 rows (the gateway's active limit, 100 of
-/// the person and 100 of the home) of a 500-character text, at 4 bytes each, and its other fields.
+/// the person and 100 of the home) of a 500-character text, at 4 bytes each, 20 orders of 2000, and
+/// their other fields.
 /// shortcut: `GET /notices` has no cap of its own; over this the list stops updating. Page it if
 /// unseen notices ever pile up that far.
-pub const MAX_AUTOMATIONS_BODY_BYTES: usize = 512 * 1024;
+pub const MAX_AUTOMATIONS_BODY_BYTES: usize = 768 * 1024;
 
 /// Room kept in an IPC frame for the JSON envelope around a `/system/state` text.
 const SYSTEM_STATE_ENVELOPE_BYTES: usize = 1024;

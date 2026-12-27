@@ -916,7 +916,7 @@ pub enum IpcResponse {
     Alerts(Option<Vec<AlertView>>),
     /// Pushed like `Alerts`: the active timers and reminders.
     Automations(Option<Vec<AutomationView>>),
-    /// `AlertShown`, `AlertSeen`, `SnoozeAlert` or `CancelAutomation` done.
+    /// `AlertShown`, `AlertSeen`, `SnoozeAlert`, `CancelAutomation` or `ContinueOrder` done.
     AlertDone,
 }
 

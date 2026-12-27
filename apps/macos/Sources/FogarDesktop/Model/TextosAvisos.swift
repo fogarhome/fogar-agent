@@ -4,6 +4,8 @@ import Foundation
 /// Timers, reminders, and their alerts and the orders'.
 extension Textos {
     static let posponer = "Posponer 10 minutos"
+    /// «Hecho» under an order that failed would say that it was done.
+    static func visto(_ a: WireAlert) -> String { a.kind == .order ? "Visto" : "Hecho" }
     static let continuar = "Continuar"
     static let noContinuar = "No continuar"
     static let avisosVacio = "No hay avisos, temporizadores ni recordatorios."
@@ -24,12 +26,12 @@ extension Textos {
         guard a.kind == .order else { return nil }
         return switch a.outcome {
         case .done: "Ya está. El resultado está en su chat."
-        case .failed: "No se ha podido terminar. Mira en su chat hasta dónde llegó."
+        case .failed: "No se ha podido terminar." + (a.conversation == nil ? "" : " Mira en su chat hasta dónde llegó.")
         case .unconfirmed: "Se cortó a medias y no se sabe si llegó a hacerlo. Compruébalo en su chat."
-        case .waiting: "Necesita tu permiso. Si continúas, te lo volverá a pedir en su chat."
+        case .waiting: "Necesita tu permiso. Si continúas, te lo pedirá en su chat; si no, esta vez no se hará."
         case .paused: "Está en pausa: ha perdido un permiso o un acceso que necesita."
         case .limit: "Hoy no se ha hecho: tus encargos ya han llegado al máximo del día."
-        case nil: "Mira en su chat cómo ha ido."
+        case nil: a.conversation == nil ? "Ha terminado." : "Mira en su chat cómo ha ido."
         }
     }
 

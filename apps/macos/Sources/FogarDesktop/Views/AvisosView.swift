@@ -98,7 +98,7 @@ struct ContenidoAviso: View {
         return HStack(spacing: 8) {
             // «Seen» gives up an order that waits, and so would putting it off: it says so.
             let espera = a.outcome == .waiting
-            Button(espera ? Textos.continuar : "Hecho") {
+            Button(espera ? Textos.continuar : Textos.visto(a)) {
                 Task { if espera { await modelo.continuar(a) } else { await modelo.hecho(a.id) } }
             }
             // Return only while the person has the keyboard here.
@@ -209,7 +209,7 @@ private struct FilaAviso: View {
                     Button(Textos.continuar) { Task { await avisos.continuar(aviso) } }
                     Button(Textos.noContinuar) { Task { await avisos.hecho(aviso.id) } }
                 } else {
-                    Button("Hecho") { Task { await avisos.hecho(aviso.id) } }
+                    Button(Textos.visto(aviso)) { Task { await avisos.hecho(aviso.id) } }
                     Button(Textos.posponer) { Task { await avisos.posponer(aviso.id) } }
                 }
                 BotonVozAviso(aviso: aviso, modelo: avisos)

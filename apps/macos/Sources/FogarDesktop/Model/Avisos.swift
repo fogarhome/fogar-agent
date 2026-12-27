@@ -98,8 +98,11 @@ final class Avisos {
     /// It is brought forward: it rings on this Mac, and still does, or it is an order's and this is
     /// the Mac that gets the person's notices («Recibir avisos en este Mac»).
     private func llama(_ a: WireAlert) -> Bool {
+        suena(a) || a.kind == .order && link.vista?.notify_device == true
+    }
+
+    private func suena(_ a: WireAlert) -> Bool {
         a.ring && (a.ring_until_ms.map { Date(ms: $0) > ahora() } ?? true)
-            || a.kind == .order && link.vista?.notify_device == true
     }
 
     private var porMostrar: [WireAlert] {
@@ -113,7 +116,9 @@ final class Avisos {
         seguirPedida()
         if pedida.map(ocupados.contains) != true { cambiando = false }
         if let a = flotante {
-            if let nuevo = alertas.first(where: { $0.id == a.id }) {
+            // `notify_device` not known yet does not take it away; turned off here, it does.
+            if let nuevo = alertas.first(where: { $0.id == a.id }),
+               nuevo.kind != .order || link.vista?.notify_device != false || llama(nuevo) {
                 dibujado = nuevo
                 if nuevo.voice == .playing { sonado = true; porOir = false }
                 // Only a voice that starts or ends moves the wait; any other push leaves it running.
@@ -142,9 +147,10 @@ final class Avisos {
         Task { _ = try? await link.pedir(.alertShown(WireAlertId(id: id))) }
     }
 
-    /// The one due first, if none is on the panel; the ones that stay, after the rest.
+    /// If none is on the panel: first what rings, then the silent ones, the ones that stay last; of
+    /// each, the one due first.
     private func siguiente() {
-        func turno(_ a: WireAlert) -> (Int, Int, String) { (a.sticky ? 1 : 0, a.due_ms, a.id) }
+        func turno(_ a: WireAlert) -> (Int, Int, String) { (a.sticky ? 2 : suena(a) ? 0 : 1, a.due_ms, a.id) }
         guard !abierto, let a = porMostrar.min(by: { turno($0) < turno($1) }) else { return }
         dibujado = a
         abierto = true
@@ -214,9 +220,10 @@ final class Avisos {
     /// It is not brought forward again.
     private func recoger(_ id: String) {
         mostrados.insert(id)
-        // Only what is still listed, so it never grows.
-        let encargos = alertas.filter { $0.kind == .order && mostrados.contains($0.id) }.map(\.id)
-        if encargos.contains(id) { defaults.set(encargos, forKey: Self.claveRecogidos) }
+        guard alertas.contains(where: { $0.id == id && $0.kind == .order }) else { return }
+        // More than the gateway keeps unseen, also with another account in between.
+        let otros = (defaults.stringArray(forKey: Self.claveRecogidos) ?? []).filter { $0 != id }
+        defaults.set(Array((otros + [id]).suffix(200)), forKey: Self.claveRecogidos)
     }
 
     /// Closing is not «seen»: the alert stays in the list.
@@ -247,12 +254,13 @@ final class Avisos {
 
     /// How long the alert stays from now; `nil` while something holds it. Eight seconds once heard;
     /// in silence, as long as its text takes to read if that is longer. One that stays only leaves to
-    /// give way to one that does not.
+    /// give way to one that does not, also from under a pointer left there: a timer would ring unheard.
     var plazo: Duration? {
-        guard let a = flotante, visible, !encima, !leyendo, !conTeclado, !hablando(a), !ocupados.contains(a.id)
-        else { return nil }
+        guard let a = flotante, visible, !conTeclado, !hablando(a), !ocupados.contains(a.id) else { return nil }
         if a.sticky { return porMostrar.contains { !$0.sticky } ? .zero : nil }
-        return sonado ? Self.espera : max(Self.espera, .seconds(Double(a.text?.count ?? 0) / 18))
+        guard !encima, !leyendo else { return nil }
+        let letras = (a.text?.count ?? 0) + (Textos.estado(a)?.count ?? 0)
+        return sonado ? Self.espera : max(Self.espera, .seconds(Double(letras) / 18))
     }
 
     private func recontar() {

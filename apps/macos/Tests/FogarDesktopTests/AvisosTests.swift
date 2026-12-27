@@ -246,10 +246,42 @@ nonisolated private func encargo(_ id: String = "e", _ resultado: WireOrderOutco
         recibeAvisos(tercera, true)
         llegan(tercera, [encargo(hace: 3600), encargo("nuevo")])
         #expect(!tercera.abierto, "the first one is not forgotten")
-        // What is gone from the list is not kept.
+        // Another account's list in between does not bring them back either.
         llegan(tercera, [encargo("tres")])
         tercera.enVista(true)
-        #expect(d.stringArray(forKey: Avisos.claveRecogidos) == ["tres"])
+        #expect(d.stringArray(forKey: Avisos.claveRecogidos) == ["e", "nuevo", "tres"])
+        r.vencer()
+    }
+
+    /// Orders piled up behind a locked screen do not go before a timer that rings.
+    @Test func loQueSuenaVaDelanteDeLosCallados() {
+        let r = Reloj(), m = modelo(r)
+        recibeAvisos(m, true)
+        llegan(m, [encargo("viejo", hace: 7200), encargo("otro", hace: 3600), aviso("t", kind: .timer, hasta: 600)])
+        #expect(m.flotante?.id == "t")
+        m.enVista(true)
+        m.descartar()
+        #expect(m.flotante?.id == "viejo")
+    }
+
+    @Test func dejarDeRecibirlosLosRetira() {
+        let r = Reloj(), m = modelo(r)
+        recibeAvisos(m, true)
+        llegan(m, [encargo(fijo: true)])
+        m.enVista(true)
+        recibeAvisos(m, nil)
+        #expect(m.abierto, "not known: it stays")
+        recibeAvisos(m, false)
+        #expect(!m.abierto && m.alertas.count == 1)
+    }
+
+    @Test func daTiempoALeerElEstado() {
+        let r = Reloj(), m = modelo(r)
+        recibeAvisos(m, true)
+        let largo = aviso("e", String(repeating: "a", count: 140), kind: .order, ring: false, resultado: .unconfirmed)
+        llegan(m, [largo])
+        m.enVista(true)
+        #expect(m.plazo == .seconds(Double(140 + Textos.estado(largo)!.count) / 18))
         r.vencer()
     }
 
@@ -284,8 +316,7 @@ nonisolated private func encargo(_ id: String = "e", _ resultado: WireOrderOutco
         m.enVista(true)
         m.puntero(encima: true)
         llegan(m, [encargo(hace: 60, fijo: true), aviso("t", kind: .timer, hasta: 600)])
-        #expect(m.flotante?.id == "e" && m.enCola == 1 && m.plazo == nil, "not from under the pointer")
-        m.puntero(encima: false)
+        // The pointer may have been left there: it does not keep the timer waiting, unheard.
         #expect(await esperar { r.plazos == [.zero] })
         r.vencer()
         #expect(await esperar { m.flotante?.id == "t" })
@@ -322,6 +353,10 @@ nonisolated private func encargo(_ id: String = "e", _ resultado: WireOrderOutco
         let frases = todos.map { Textos.estado(encargo("e", $0)) }
         #expect(Set(frases).count == todos.count && !frases.contains(nil))
         #expect(Textos.estado(aviso()) == nil)
+        // One that never started has no chat to look at.
+        let sinChat = WireAlert(id: "e", kind: .order, text: "Correo", due_ms: 0, late: false, ring: false, ring_until_ms: nil,
+                                home: false, conversation: nil, voice: nil, outcome: .failed, sticky: false)
+        #expect(Textos.estado(sinChat)?.contains("chat") == false)
         #expect(Textos.cabecera(encargo(), ahora: t0, zona: utc) == "Encargo")
         let tarde = aviso("e", "Correo", kind: .order, hace: 86_400, late: true)
         #expect(Textos.cabecera(tarde, ahora: t0, zona: utc) == "Encargo · ayer a las 8:00")
@@ -544,6 +579,28 @@ nonisolated private func encargo(_ id: String = "e", _ resultado: WireOrderOutco
         #expect(abiertas == (sigue ? ["c1"] : []))
         #expect(m.abierto == !sigue)
         #expect(m.fallos["e"] == (sigue ? nil : Textos.rechazoAccion(.notWaiting)))
+    }
+
+    /// One that stays, back on the panel, is not announced again.
+    @Test func elQueVuelveNoSeAnunciaDosVeces() async throws {
+        let registro = Registro()
+        let (agent, m, r) = try await montar(registro, [encargo("e", ring: true, fijo: true)]) { req in
+            if case .alertShown = req { [.alertDone] } else { nil }
+        }
+        defer { m.link.stop(); r.vencer(); _ = agent }
+        #expect(await esperar { m.abierto })
+        m.enVista(true)
+        #expect(await esperar { registro.cuantos(.alertShown(WireAlertId(id: "e"))) == 1 })
+        llegan(m, [encargo("e", ring: true, fijo: true), aviso("t", kind: .timer, hasta: 600)])
+        #expect(await esperar { !r.plazos.isEmpty })
+        r.vencer()
+        #expect(await esperar { m.flotante?.id == "t" })
+        m.enVista(true)
+        m.descartar()
+        #expect(m.flotante?.id == "e")
+        m.enVista(true)
+        #expect(await esperar { registro.cuantos(.alertShown(WireAlertId(id: "t"))) == 1 })
+        #expect(registro.cuantos(.alertShown(WireAlertId(id: "e"))) == 1)
     }
 
     @Test func unAgenteQueNoLosDaNoEnsenaNada() async throws {

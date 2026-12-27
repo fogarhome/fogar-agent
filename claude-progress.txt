@@ -771,3 +771,9 @@ ws:// LAN + wss:// rustls, macOS UDS IPC with peer check, SwiftUI menu-bar app i
   (fogar-gateway#604). An older gateway ignores it.
 - The first sign-in after this still makes one new device: the current one has no id yet.
 - Verified / NOT verified: see features.json same-device-on-sign-in.
+
+## 2026-12-27 · The orders' alerts on the Mac (IPC v22)
+- 1.27.2 skipped them: the gateway's rows of kind `order` were unknown, and nothing broke.
+- The same card and list as the timers', with how it ended, its chat, and «Continuar» if it waits.
+- v21 is the speed change's (PR #143): whichever merges second keeps both and the higher number.
+- Verified / NOT verified: see features.json alerts-orders.

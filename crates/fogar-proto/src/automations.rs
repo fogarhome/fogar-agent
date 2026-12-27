@@ -32,6 +32,9 @@ pub const AUTOMATIONS_MAX: usize = 200;
 pub const NOTICES_MAX: usize = 200;
 /// Notices read of one reply before keeping the latest; more than fit in a body the size allowed.
 const NOTICES_READ_MAX: usize = 4096;
+/// The orders come in the same list, also the paused ones, and are taken out: they must not push
+/// a timer out of it.
+const AUTOMATIONS_READ_MAX: usize = 2 * AUTOMATIONS_MAX;
 /// Longest `text`, in characters.
 pub const TEXT_MAX_CHARS: usize = 500;
 /// Longest id kept, in bytes.
@@ -364,7 +367,7 @@ pub fn decode_automations(body: &[u8]) -> Option<Listing<Automation>> {
     struct Body {
         #[serde(default, deserialize_with = "lenient_opt_string")]
         now: Option<String>,
-        #[serde(deserialize_with = "rows::<_, _, AUTOMATIONS_MAX>")]
+        #[serde(deserialize_with = "rows::<_, _, AUTOMATIONS_READ_MAX>")]
         automations: Vec<Raw>,
     }
     let b: Body = serde_json::from_slice(body).ok()?;
@@ -374,6 +377,7 @@ pub fn decode_automations(body: &[u8]) -> Option<Listing<Automation>> {
             .automations
             .into_iter()
             .filter_map(Raw::automation)
+            .take(AUTOMATIONS_MAX)
             .collect(),
     })
 }

@@ -179,10 +179,11 @@ Three kinds, one look each:
 - **An order's** (what the agent did by itself) says how it ended under its name: words, never only
   a colour [WCAG 1.4.1]. It comes in silence too, only on the Mac with «Recibir avisos en este Mac» on,
   and does not come back when the app opens again. One that waits for a permission offers «Continuar», the
-  one highlighted button here, and «No continuar» instead of «Hecho» and «Posponer», which would give it
-  up without saying so [NN/g, error prevention]. «Continuar» opens its chat, where the permission is asked.
+  one highlighted button here, and «No continuar» instead of «Visto» and «Posponer», which would give it
+  up without saying so [NN/g, error prevention]. «Visto», not «Hecho»: it may have failed. «Continuar» opens its chat, where the permission is asked.
 - **One that stays** (the person chose so for that order) waits until a button, Esc or its chat takes it
-  away, still unseen. It gives way to any alert that does not stay, and comes back.
+  away, still unseen. It gives way to any alert that does not stay, also under a pointer left there, and comes back.
+- **What rings goes first**, then the silent ones, then the ones that stay.
 - **The flame dot** is «happening now» and breathes while it speaks. The other buttons weigh the
   same. A fade only, so Reduce Motion takes nothing away.
 - **It takes clicks and keys half a second after it is in**, so what was meant for the alert before

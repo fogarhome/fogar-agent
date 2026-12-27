@@ -783,6 +783,23 @@ async fn an_order_that_waits_goes_on_when_the_person_says() {
     // Twice is not «it goes on».
     assert_eq!(app.ask(go(&id)).await, refused(ActionRefusal::NotWaiting));
     assert_eq!(calls(&rig, "POST", &path), 2);
+
+    // Seen gives the run up; put off, it comes back as a reminder.
+    let (o, id) = order(&rig.hub, "waiting");
+    app.settle(SOON).await;
+    let seen = IpcRequest::AlertSeen { id: id.clone() };
+    assert_eq!(app.ask(seen).await, IpcResponse::AlertDone);
+    assert_eq!(app.ask(go(&id)).await, refused(ActionRefusal::NotWaiting));
+    let path = format!("/automations/{o}/continue");
+    assert_eq!(calls(&rig, "POST", &path), 0);
+    let (_, id) = order(&rig.hub, "done");
+    app.settle(SOON).await;
+    let later = IpcRequest::SnoozeAlert { id: id.clone() };
+    assert_eq!(app.ask(later).await, IpcResponse::AlertDone);
+    app.settle(SOON).await;
+    assert!(app.alert(&id).is_none());
+    let kinds: Vec<_> = app.automations.iter().flatten().map(|a| a.kind).collect();
+    assert_eq!(kinds, [AlertKind::Reminder]);
     stop(rig).await;
 }
 
@@ -906,6 +923,7 @@ async fn a_closed_app_is_opened_once_per_alert() {
     drop(app);
     rig.hub.set_config(|c| c.ring_here = false);
     ring(&rig.hub);
+    order(&rig.hub, "waiting");
     // (With that, this Mac no longer rings for the others either.)
     tokio::time::sleep(5 * MIN).await;
     assert_eq!(opens(), 2);

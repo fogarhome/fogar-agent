@@ -266,3 +266,17 @@ fn junk_in_days_ring_until_and_conversation() {
     let days = decode_automations(b).unwrap().rows.remove(0).days;
     assert_eq!(days, [Weekday::Mon, Weekday::Sun]);
 }
+
+#[test]
+fn orders_push_no_timer_out_of_the_list() {
+    let row = |id: usize, kind| {
+        format!(
+            r#"{{"id":"a{id}","kind":"{kind}","next_at":"2026-12-25T18:00:00Z","owner":"person"}}"#
+        )
+    };
+    let mut rows: Vec<String> = (0..20).map(|i| row(i, "order")).collect();
+    rows.extend((20..20 + AUTOMATIONS_MAX).map(|i| row(i, "timer")));
+    let body = format!(r#"{{"automations":[{}]}}"#, rows.join(","));
+    let l = decode_automations(body.as_bytes()).unwrap();
+    assert_eq!(l.rows.len(), AUTOMATIONS_MAX);
+}
