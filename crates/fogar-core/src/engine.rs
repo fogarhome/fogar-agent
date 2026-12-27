@@ -76,6 +76,7 @@
 //! (`playback.rs`), the single output point.
 
 use crate::{
+    account::SignedIn,
     alerts::{self, Alerts},
     approvals::{self, Added, Change, Tray},
     capture::{CaptureGate, Cut, Dictated, GateEvent, Outlet, Owner, Readiness, Reply, Start},
@@ -117,7 +118,7 @@ use fogar_proto::{
     encode_upload_f32le,
     events::Event,
 };
-use secrecy::zeroize::Zeroizing;
+use secrecy::{ExposeSecret, zeroize::Zeroizing};
 use std::{borrow::Cow, convert::Infallible, sync::Arc, time::Duration};
 use tokio::{
     sync::{mpsc, oneshot, watch},
@@ -259,6 +260,9 @@ pub(crate) enum Command {
     LoadOlder(Option<String>, OlderReply),
     /// Make this Mac the person's notification device (or clear it); answered after the call.
     SetNotify(bool, oneshot::Sender<Result<(), ActionRefusal>>),
+    /// The relay's own `PATCH /auth/me` went well: what the gateway answered, and the account it
+    /// was asked with (seen: any later change of it discards this).
+    MeUpdated(Box<Me>, watch::Receiver<SignedIn>, oneshot::Sender<()>),
     /// The person pressed the microphone button (only `ipc.rs` can build the `Start`). `owner`
     /// closes when the connection that asked goes away.
     CaptureStart {
@@ -351,6 +355,7 @@ impl std::fmt::Debug for Command {
                 write!(f, "LoadOlder({before:?})")
             }
             Command::SetNotify(on, _) => write!(f, "SetNotify({on})"),
+            Command::MeUpdated(..) => f.write_str("MeUpdated"),
             Command::CaptureStart { start, .. } => write!(f, "CaptureStart({start:?})"),
             Command::SetCaptureMode(mode, _) => write!(f, "SetCaptureMode({mode:?})"),
             Command::CaptureEnd(then, _) => write!(f, "CaptureEnd({then:?})"),
@@ -650,6 +655,8 @@ struct State {
     /// One `/auth/me` at a time (`queues`); one asked meanwhile runs after it.
     me_in_flight: bool,
     me_again: bool,
+    /// The one in flight may bring what was before a `MeUpdated`: it is asked again instead.
+    me_stale: bool,
     /// One `GET /conversations/agents` at a time; one asked meanwhile runs after it.
     agents_in_flight: bool,
     agents_again: bool,
@@ -809,6 +816,7 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink, A: AppOpener> Engine<C, H, L, A> 
             list_missing: false,
             me_in_flight: false,
             me_again: false,
+            me_stale: false,
             agents_in_flight: false,
             agents_again: false,
             me_retry: Retry::Unused,
@@ -1053,6 +1061,20 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink, A: AppOpener> Engine<C, H, L, A> 
             st.notify_waiters.push(reply);
         } else {
             let _ = reply.send(Err(ActionRefusal::Busy));
+        }
+    }
+
+    /// `MeUpdated`: only for the account (and its version) this engine works with.
+    fn me_updated(&self, st: &mut State, me: &Me, account: &watch::Receiver<SignedIn>) {
+        let same = !account.has_changed().unwrap_or(true)
+            && st.api.as_ref().is_some_and(|api| {
+                account.borrow().as_ref().is_some_and(|(addr, token)| {
+                    *addr == api.addr && token.expose_secret() == api.token.expose_secret()
+                })
+            });
+        if same {
+            st.me_stale = st.me_in_flight;
+            self.on_me(st, me);
         }
     }
 
@@ -2284,6 +2306,10 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink, A: AppOpener> Engine<C, H, L, A> 
                     self.set_notify(st, on, reply);
                 }
             }
+            Command::MeUpdated(me, account, reply) => {
+                self.me_updated(st, &me, &account);
+                let _ = reply.send(());
+            }
             Command::New(agent, reply) => {
                 if reply.is_closed() {
                     return;
@@ -2851,6 +2877,7 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink, A: AppOpener> Engine<C, H, L, A> 
                     st.groups_retry = Retry::Unused;
                     st.me_in_flight = false;
                     st.me_again = false;
+                    st.me_stale = false;
                     st.agents_in_flight = false;
                     st.agents_again = false;
                     st.me_retry = Retry::Unused;
@@ -2946,6 +2973,7 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink, A: AppOpener> Engine<C, H, L, A> 
                 self.groups.send_if_modified(|g| g.take().is_some());
                 st.me_in_flight = false;
                 st.me_again = false;
+                st.me_stale = false;
                 st.agents_in_flight = false;
                 st.agents_again = false;
                 st.me_retry = Retry::Unused;
@@ -3292,6 +3320,10 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink, A: AppOpener> Engine<C, H, L, A> 
             }
             Job::Me => {
                 st.me_in_flight = false;
+                if std::mem::take(&mut st.me_stale) {
+                    self.refresh_me(st);
+                    return;
+                }
                 // Unknown scopes (an old gateway, an odd body) deny nothing.
                 if let Some(me) = reply.as_ref().and_then(decode::<Me>) {
                     if !me.scopes.is_empty() {

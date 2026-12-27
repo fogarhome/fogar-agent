@@ -9,8 +9,8 @@ connection's task (`fogar-core/src/ipc/relay.rs`), not in the engine, with its o
 person's `permissions`. IPC_MAX_CONNS 5 -> 8, of which RELAY_IN_FLIGHT = 3 (House's stream and two
 calls). 23 is taken by next/rendimiento.
 `sub` is the second id (a device's tool or profile); missing or extra, `invalid`. `insecure`: a secret
-Tailscale does not vouch for, never sent. Known gap: `me_update` does not tell the engine, which goes
-on with the old notification device until its next `/auth/me` (`set_notify_device` does tell it).
+Tailscale does not vouch for, never sent. A `me_update` that went
+well is told to the engine, which keeps the notification device it names (same account only).
 Decisions: `voice_update` takes the `etag` of the last `voice` as its `id` (the gateway answers 428
 without If-Match); nothing is repeated; a 401 goes to the app and the link signs out by itself when
 its `/events` is refused; what was asked before a sign-out or a revocation never arrives after it.

@@ -1,8 +1,9 @@
 //! The relay (IPC v24, `GatewayCall`): one operation of a closed list, asked by the signed app and
 //! answered with the gateway's own status and body, uninterpreted.
 //!
-//! It runs in the connection's own task and never touches the engine: a slow gateway delays only
-//! the connection that asked. Nothing is ever repeated here: a write that got no answer may have
+//! It runs in the connection's own task, not in the engine: a slow gateway delays only the
+//! connection that asked. The engine is told of one answer, that of `MeUpdate`, because it keeps
+//! whether this Mac is the notification device. Nothing is ever repeated here: a write that got no answer may have
 //! happened. A `401` goes to the app like any other answer; as with the engine's calls, it is the
 //! link that signs out, when its own `/events` is refused.
 //!
@@ -69,7 +70,17 @@ impl<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers> Conn<K, C, H, T> {
             let ask = http.request(&addr, &call, Some(&token), body);
             let ask = deadline(&*clock, within, ask);
             return match self.unless_cut(&mut changed, &mut queue, ask).await {
-                Ok(Some(Ok(r))) => self.whole(&changed, r.status, &r.body).await,
+                Ok(Some(Ok(r))) => {
+                    if matches!(call, HttpCall::UpdateMe)
+                        && (200..300).contains(&r.status)
+                        && let Ok(me) = serde_json::from_slice(&r.body)
+                    {
+                        let account = changed.clone();
+                        let told = |tx| Command::MeUpdated(Box::new(me), account, tx);
+                        self.ask(told).await;
+                    }
+                    self.whole(&changed, r.status, &r.body).await
+                }
                 Ok(Some(Err(e))) => failed(failure(&e)),
                 Ok(None) => failed(GatewayFailure::Timeout),
                 Err(cut) => cut.answer(),
