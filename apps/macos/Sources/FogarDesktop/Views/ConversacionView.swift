@@ -110,7 +110,7 @@ struct ConversacionView: View {
     }
 }
 
-/// The open chat's name, level with the window's buttons. With the list hidden, also how to bring
+/// The open chat's name, in the band at the top. With the list hidden, also how to bring
 /// it back and start another chat.
 private struct CabeceraChat: View {
     @Environment(Conversacion.self) private var conv
@@ -123,13 +123,19 @@ private struct CabeceraChat: View {
                 BotonColumna()
                 BotonNueva()
             }
-            if let c = conv.lista.first(where: { $0.id == id }) {
-                Text(Textos.tituloConversacion(c, primerMensaje: conv.primerMensaje))
+            if let id {
+                // Not in the list: it is still loading, or this chat is older than what it brings.
+                let c = conv.lista.first { $0.id == id }
+                let titulo = c.map { Textos.tituloConversacion($0, primerMensaje: conv.primerMensaje) }
+                    ?? conv.primerMensaje.map { Textos.recorte($0) } ?? "Conversación"
+                Text(titulo)
                     .font(Tipo.texto(15, peso: 650)).foregroundStyle(Color.hueso)
                     .lineLimit(1)
                     .padding(.leading, nav.columna ? 0 : 8)
+                    .layoutPriority(1)
+                    .help(titulo)
                     .accessibilityAddTraits(.isHeader)
-                if let grupo = c.group { Text(grupo).meta().lineLimit(1).padding(.leading, 4) }
+                if let grupo = c?.group { Text(grupo).meta().lineLimit(1).padding(.leading, 4) }
             }
             Spacer(minLength: 12)
             PildorasVentana()
@@ -137,6 +143,7 @@ private struct CabeceraChat: View {
         .padding(.leading, nav.columna ? 32 : 14)
         .padding(.trailing, 20)
         .frame(height: RootView.cabecera)
+        .background(ArrastraVentana())
     }
 }
 

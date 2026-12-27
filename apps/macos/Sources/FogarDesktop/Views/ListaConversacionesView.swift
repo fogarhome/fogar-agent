@@ -23,8 +23,6 @@ struct ListaConversaciones: View {
 
     var body: some View {
         let abierta = conv.vista?.id
-        let agentes = conv.agentes
-        let predeterminado = conv.vista?.default_agent
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 2) {
                 Text("Chats").titularFogar(18)
@@ -32,29 +30,6 @@ struct ListaConversaciones: View {
                     .fixedSize()
                 Spacer(minLength: 8)
                 BotonNueva()
-                if !agentes.isEmpty {
-                    // Also while already new: choosing another agent is the point.
-                    Menu {
-                        ForEach(agentes, id: \.self) { a in
-                            Button { conv.nuevaAhora(agente: a) } label: {
-                                if a == predeterminado {
-                                    Label("\(a) (predeterminado)", systemImage: "checkmark")
-                                } else {
-                                    Text(a)
-                                }
-                            }
-                        }
-                    } label: {
-                        Label("Nueva con un agente", systemImage: "chevron.down")
-                    }
-                    .menuStyle(.button)
-                    .buttonStyle(BotonIcono())
-                    .menuIndicator(.hidden)
-                    .fixedSize()
-                    .disabled(!conv.vivo)
-                    .help("Empezar una conversación nueva con otro agente")
-                    .accessibilityLabel("Nueva con un agente")
-                }
                 if conv.grupos != nil && escribe {
                     Button { pedirNombre(.crear(mover: nil)) } label: {
                         Label("Nuevo grupo", systemImage: "folder.badge.plus")
@@ -97,7 +72,7 @@ struct ListaConversaciones: View {
             .scrollContentBackground(.hidden)
         }
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("Conversaciones")
+        .accessibilityLabel("Chats")
         .alert(dialogo?.titulo ?? "", isPresented: abierto($dialogo)) {
             // Read now: the alert clears `dialogo` as it closes.
             let d = dialogo
@@ -224,18 +199,46 @@ struct ListaConversaciones: View {
     }
 }
 
-/// «Nueva conversación», with the default agent.
+/// «Nueva conversación» with the default agent and, when the gateway offers agents, the menu to
+/// choose another. Together wherever they are: without a default, only the menu can start one.
 struct BotonNueva: View {
     @Environment(Conversacion.self) private var conv
 
     var body: some View {
-        Button { conv.nuevaAhora() } label: { Label("Nueva conversación", systemImage: "square.and.pencil") }
-            .buttonStyle(BotonIcono())
-            // Already new: nothing open and nothing shown (a failed create still can be cleared).
-            // With agents but no default this device may use, one has to be chosen (the menu).
-            .disabled(!conv.vivo || conv.vista?.id == nil && (conv.vista?.entries.isEmpty ?? true)
-                      || !conv.agentes.isEmpty && conv.vista?.default_agent == nil)
-            .help("Empezar una conversación nueva")
+        let agentes = conv.agentes
+        let predeterminado = conv.vista?.default_agent
+        HStack(spacing: 2) {
+            Button { conv.nuevaAhora() } label: { Label("Nueva conversación", systemImage: "square.and.pencil") }
+                .buttonStyle(BotonIcono())
+                // Already new: nothing open and nothing shown (a failed create still can be cleared).
+                // With agents but no default this device may use, one has to be chosen (the menu).
+                .disabled(!conv.vivo || conv.vista?.id == nil && (conv.vista?.entries.isEmpty ?? true)
+                          || !agentes.isEmpty && predeterminado == nil)
+                .help("Empezar una conversación nueva")
+            if !agentes.isEmpty {
+                // Also while already new: choosing another agent is the point.
+                Menu {
+                    ForEach(agentes, id: \.self) { a in
+                        Button { conv.nuevaAhora(agente: a) } label: {
+                            if a == predeterminado {
+                                Label("\(a) (predeterminado)", systemImage: "checkmark")
+                            } else {
+                                Text(a)
+                            }
+                        }
+                    }
+                } label: {
+                    Label("Nueva con un agente", systemImage: "chevron.down")
+                }
+                .menuStyle(.button)
+                .buttonStyle(BotonIcono())
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .disabled(!conv.vivo)
+                .help("Empezar una conversación nueva con otro agente")
+                .accessibilityLabel("Nueva con un agente")
+            }
+        }
     }
 }
 

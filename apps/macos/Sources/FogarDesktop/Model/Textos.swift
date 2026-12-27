@@ -185,13 +185,13 @@ enum Textos {
         }
     }
 
-    /// The account block's name: the person's name, else their user, else a plain «Tu cuenta».
+    /// The account's name: the person's name, else their user, else a plain «Tu cuenta».
     static func nombreCuenta(_ s: WireStatus) -> String {
         [s.account?.display_name, s.account?.username, s.gateway?.user]
             .compactMap { $0 }.first { !$0.isEmpty } ?? "Tu cuenta"
     }
 
-    /// The account block's second line: the home (or the gateway) and the role.
+    /// The account's second line: the home (or the gateway) and the role.
     static func detalleCuenta(_ s: WireStatus) -> String {
         let casa = s.account.flatMap { $0.home.isEmpty ? nil : $0.home } ?? s.gateway?.name
         let papel = s.account.map { Textos.rol($0.role) }

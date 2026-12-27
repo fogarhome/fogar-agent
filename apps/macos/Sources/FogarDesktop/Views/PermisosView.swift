@@ -234,7 +234,7 @@ private struct CuentaAtras: View {
     }
 }
 
-/// The toolbar's «N permisos»: opens the tray in a popover (also ⌘⇧P).
+/// The top band's «N permisos»: opens the tray in a popover (also ⌘⇧P).
 struct PildoraPermisos: View {
     @Environment(Bandeja.self) private var bandeja
 

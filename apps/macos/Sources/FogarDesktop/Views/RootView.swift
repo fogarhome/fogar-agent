@@ -3,7 +3,7 @@ import SwiftUI
 
 /// The main window: the main strip (never hidden) and the selected section, on the room's green.
 struct RootView: View {
-    /// The band at the top, level with the window's buttons: the chat's title and what waits.
+    /// The band at the top, beside the window's buttons: the chat's title and what waits.
     static let cabecera: CGFloat = 52
 
     @Environment(AgentLink.self) private var link
@@ -67,9 +67,20 @@ struct RootView: View {
         PildorasVentana()
             .padding(.horizontal, 20)
             .frame(maxWidth: .infinity, minHeight: Self.cabecera, maxHeight: Self.cabecera, alignment: .trailing)
+            .background(ArrastraVentana())
     }
 
     private func saleDeIniciarSesion() {
         if let s = Navegacion.salidaDeIniciarSesion(en: nav.seccion, fase: link.state.status?.phase) { nav.seccion = s }
     }
+}
+
+/// Moves the window from the top band, which is taller than the system's title bar.
+struct ArrastraVentana: NSViewRepresentable {
+    final class Vista: NSView {
+        override func mouseDown(with event: NSEvent) { window?.performDrag(with: event) }
+    }
+
+    func makeNSView(context: Context) -> Vista { Vista() }
+    func updateNSView(_ v: Vista, context: Context) {}
 }

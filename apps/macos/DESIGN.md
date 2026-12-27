@@ -21,14 +21,14 @@ not yet voted in fogar-brand.
 
 | Token | Dark | Light | Use |
 |---|---|---|---|
-| `noche` | #0B1012 | #F1ECE3 | the thread |
+| `noche` | #0B1012 | #F1ECE3 | the strip, popovers, the bottom of the room |
 | `piedra` | #12191B | #E7E1D6 | box, code, table header |
 | `piedraAlta` | #1A2325 | #DDD6C9 | keys and samples in Ajustes |
 | `burbuja` | #34403D | #DDD6C9 | person's bubble |
 | `salaAlta` / `salaMedia` / `salaBaja` | #20332C / #16231F / #0F1818 | #DFE8D9 / #E8EADD / #EEEBE0 | the room's green behind every section (`FondoSala`), still |
 | `columna` | #0D1314 | #EAE5DA | the chat list |
-| `veta` | #252F32 | #CBC3B4 | decorative lines |
-| `bordeControl` | #5E6A70 | #7D776C | outline of a control whose outline identifies it (≥3:1) |
+| `veta` | #2F3B3A | #CBC3B4 | decorative lines |
+| `bordeControl` | #6E7B81 | #7D776C | outline of a control whose outline identifies it (≥3:1) |
 | `hueso` / `huesoSuave` / `huesoTenue` | #ECE6DC / #C2C9C8 / #A3AEB1 | #0B1012 / #353F43 / #4E5961 | text, secondary, meta |
 | `enlace` | #78B8F0 | #1A5C96 | links, and only links |
 | `error` | #FF8DB4 | #A51F55 | only what failed |
@@ -206,7 +206,7 @@ Three kinds, one look each:
   usual, and the window opens as always.
 - ⌃⌘A gives it the keyboard (Return is «Hecho», Esc closes it), only with Fogar in front: there is
   no global shortcut. From another app, the menu bar list has the same actions.
-- **The list** (`ListaAvisos`) is the same in the menu bar panel and in the window (toolbar pill
+- **The list** (`ListaAvisos`) is the same in the menu bar panel and in the window (the top band's pill
   while there is something, or ⌘⇧A): pending alerts, timers, reminders. A gateway without
   timers: none of it shows.
 

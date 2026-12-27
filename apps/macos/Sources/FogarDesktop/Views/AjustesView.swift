@@ -16,7 +16,7 @@ enum ApartadoAjustes: String, CaseIterable, Identifiable {
 }
 
 /// Ajustes: four parts with their selector always in sight (HIG Settings), in the main window only
-/// (account menu or ⌘,). It opens where the person left it. «Mi vocabulario» is a page inside Voz.
+/// (the strip or ⌘,). It opens where the person left it. «Mi vocabulario» is a page inside Voz.
 struct AjustesView: View {
     @Environment(Navegacion.self) private var nav
     @Environment(ServicioAgente.self) private var servicio

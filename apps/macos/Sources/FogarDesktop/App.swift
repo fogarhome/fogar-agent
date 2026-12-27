@@ -2,8 +2,8 @@ import AppKit
 import FogarWire
 import SwiftUI
 
-/// Fogar Desktop: the main window (sidebar + sections; Ajustes opens in it with ⌘, from the account
-/// menu, one place only) and the menu bar quick view.
+/// Fogar Desktop: the main window (main strip + sections; Ajustes opens in it, also with ⌘,,
+/// one place only) and the menu bar quick view.
 /// One `AgentLink` for all of them: one subscription to the agent, no polling. One
 /// `ConversationLink` too, alive as long as the app (the menu bar icon): closing the window does
 /// not end the conversation, and my own turns are still confirmed visible (the icon says «hablando»).
@@ -125,8 +125,8 @@ enum Seccion: String, CaseIterable, Identifiable {
     case conversacion, estado, iniciarSesion, ajustes
     var id: Self { self }
 
-    /// The sidebar's sections with their ⌘ key, in order (the sign-in screen has none: the
-    /// account block opens it). The one list the sidebar, the menu and `atajo` read.
+    /// The strip's sections with their ⌘ key, in order (the sign-in screen has none: «Entrar»
+    /// opens it). The one list the strip, the menu and `atajo` read.
     struct Atajo: Identifiable {
         let seccion: Seccion
         let tecla: KeyEquivalent
@@ -172,7 +172,7 @@ final class Navegacion {
         didSet { UserDefaults.standard.set(columna, forKey: "columnaChats") }
     }
 
-    /// «Cerrar sesión…» from the account block: Ajustes opens its own confirmation (and keeps
+    /// «Cerrar sesión…» from the strip's account menu: Ajustes opens its own confirmation (and keeps
     /// its notice of how it went), then clears this. Not restored at launch.
     var pedirCierre = false
 
@@ -200,8 +200,8 @@ final class Navegacion {
         return seccion != .ajustes || retirado
     }
 
-    /// The sign-in screen is not a row of the sidebar: with a session already there (restored at
-    /// launch, or just opened) the person goes to Estado, so the bar always marks a row.
+    /// The sign-in screen is not a place of the strip: with a session already there (restored at
+    /// launch, or just opened) the person goes to Estado, so the strip always marks one.
     static func salidaDeIniciarSesion(en seccion: Seccion, fase: WirePhase?) -> Seccion? {
         guard seccion == .iniciarSesion, let fase, fase != .notPaired else { return nil }
         return .estado

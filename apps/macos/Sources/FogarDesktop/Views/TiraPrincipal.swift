@@ -20,7 +20,7 @@ struct TiraPrincipal: View {
                               fallo: s == .estado && estado.tono == .bad)
                 }
                 .buttonStyle(.plain)
-                .help(s.atajo.map { "\(s.titulo) (⌘\(String($0.character)))" } ?? s.titulo)
+                .help((s == .estado ? estado.texto : s.titulo) + (s.atajo.map { " (⌘\($0.character))" } ?? ""))
                 .accessibilityLabel(Self.leido(s, permisos: bandeja.pendientes.count, estado: estado))
                 .accessibilityAddTraits(nav.seccion == s ? .isSelected : [])
             }
@@ -30,6 +30,7 @@ struct TiraPrincipal: View {
             }
             .buttonStyle(.plain)
             .help("Ajustes (⌘,)")
+            .accessibilityLabel(Seccion.ajustes.titulo)
             .accessibilityAddTraits(nav.seccion == .ajustes ? .isSelected : [])
             cuenta(estado)
         }
@@ -103,6 +104,10 @@ private struct BotonTira: View {
         .padding(.horizontal, 3)
         .frame(maxWidth: .infinity, minHeight: 50, maxHeight: 50)
         .background(RoundedRectangle(cornerRadius: Medida.radioNodo).fill(activo ? Color.veloAlto : hover ? Color.velo : .clear))
+        // Selected is more than a fill: hover has one too.
+        .overlay(alignment: .leading) {
+            if activo { Capsule().fill(Color.hueso).frame(width: 3, height: 20) }
+        }
         .contentShape(RoundedRectangle(cornerRadius: Medida.radioNodo))
         .onHover { hover = $0 }
     }

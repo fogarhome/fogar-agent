@@ -29,6 +29,9 @@ import Testing
                     #expect(contraste(texto, fondo, tema) >= 4.5)
                 }
             }
+            // WCAG 1.4.11: the outline that identifies a control.
+            #expect(contraste(.bordeControl, .salaMedia, tema) >= 3)
+            #expect(contraste(.bordeControl, .salaAlta, tema) >= 3)
             for texto in [Color.hueso, .huesoSuave, .huesoTenue, .enlace] {
                 #expect(contraste(texto, .burbuja, tema) >= 4.5)
             }

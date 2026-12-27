@@ -37,7 +37,7 @@ struct AjustesCuenta: View {
                 .padding(.horizontal, 16)
             }
         }
-        // «Cerrar sesión…» from the sidebar's account block: the same confirmation as the button.
+        // «Cerrar sesión…» from the strip's account menu: the same confirmation as the button.
         .onChange(of: nav.pedirCierre, initial: true) { _, pedido in
             guard pedido else { return }
             nav.pedirCierre = false

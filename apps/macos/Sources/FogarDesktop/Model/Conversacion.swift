@@ -686,7 +686,7 @@ final class Conversacion {
     }
 
     /// A reply the person asked to hear loads or plays, in any conversation: «Parar» is offered
-    /// wherever they are (toolbar, menu bar). Only their Parar, a take, another reply, sign-out or
+    /// wherever they are (top band, menu bar). Only their Parar, a take, another reply, sign-out or
     /// quitting stop it; hiding or switching never does.
     var sonando: Bool {
         guard vivo, let e = vista?.listen?.state else { return false }
