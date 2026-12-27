@@ -5,7 +5,11 @@
 use fogar_core::{Agent, AgentPorts, Config, HealthProbe, LinkState, crashloop::BootMode};
 use fogar_host::{HttpConfig, HttpGateway, TokioClock, WsConfig, WsGatewayLink};
 use fogar_ports::{
-    ipc::{GatewayInfo, IpcRequest, IpcResponse, LinkPhase, LoginForm, Password},
+    gateway_http::GatewayOp,
+    ipc::{
+        GatewayFailure, GatewayInfo, GatewayText, IpcRequest, IpcResponse, LinkPhase, LoginForm,
+        Password,
+    },
     secrets::{SecretCaps, SecretError, SecretKey, SecretStore, SecretString},
 };
 use fogar_testkit::{
@@ -158,6 +162,40 @@ fn start_agent_on(
     };
     let agent = Agent::start(ports, cfg, BootMode::Normal);
     (agent, secrets, ipc)
+}
+
+pub(crate) fn gateway_call(op: GatewayOp, id: Option<&str>, body: Option<&str>) -> IpcRequest {
+    IpcRequest::GatewayCall {
+        op,
+        id: id.map(Into::into),
+        body: body.map(|b| GatewayText::new(b.into())),
+    }
+}
+
+/// One relay call on its own connection, its parts joined until `last`.
+pub(crate) async fn relay(
+    ipc: &FakeIpc,
+    op: GatewayOp,
+    id: Option<&str>,
+    body: Option<&str>,
+) -> Result<(u16, String), GatewayFailure> {
+    let mut c = ipc.client().await;
+    let wait = Duration::from_secs(40);
+    let mut next = within(wait, c.request(gateway_call(op, id, body))).await;
+    let mut joined = String::new();
+    loop {
+        match next {
+            Some(IpcResponse::GatewayPart { status, text, last }) => {
+                joined.push_str(text.as_str());
+                if last {
+                    return Ok((status, joined));
+                }
+            }
+            Some(IpcResponse::GatewayFailed(f)) => return Err(f),
+            other => panic!("{other:?}"),
+        }
+        next = within(wait, c.next()).await;
+    }
 }
 
 /// What the app does with its conversation window open: one connection subscribed to the

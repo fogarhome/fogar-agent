@@ -44,6 +44,8 @@ pub struct SeenRequest {
     pub last_event_id: Option<String>,
     /// The `Accept` header. The in-memory fake sees no headers: always `None` there.
     pub accept: Option<String>,
+    /// The `If-Match` header.
+    pub if_match: Option<String>,
     pub body: Vec<u8>,
 }
 
@@ -318,6 +320,7 @@ impl GatewayHttp for FakeGatewayHttp {
             authorization: token.map(|t| format!("Bearer {}", t.expose_secret())),
             last_event_id: None,
             accept: None,
+            if_match: call.if_match().map(|e| format!("\"{}\"", e.as_str())),
             body: body.map(|b| b.to_vec()).unwrap_or_default(),
         }) {
             Answered::Reply(r) => r,
@@ -363,6 +366,7 @@ impl GatewayHttp for FakeGatewayHttp {
             authorization: Some(format!("Bearer {}", token.expose_secret())),
             last_event_id: last_event_id.map(Into::into),
             accept: None,
+            if_match: call.if_match().map(|e| format!("\"{}\"", e.as_str())),
             body: body.map(|b| b.to_vec()).unwrap_or_default(),
         }) {
             Answered::Reply(r) => r,
@@ -600,6 +604,7 @@ async fn read_request(sock: &mut TcpStream) -> Option<SeenRequest> {
     let mut authorization = None;
     let mut last_event_id = None;
     let mut accept = None;
+    let mut if_match = None;
     for l in lines {
         if let Some((k, v)) = l.split_once(':') {
             match k.trim().to_ascii_lowercase().as_str() {
@@ -608,6 +613,7 @@ async fn read_request(sock: &mut TcpStream) -> Option<SeenRequest> {
                 "authorization" => authorization = Some(v.trim().to_owned()),
                 "last-event-id" => last_event_id = Some(v.trim().to_owned()),
                 "accept" => accept = Some(v.trim().to_owned()),
+                "if-match" => if_match = Some(v.trim().to_owned()),
                 _ => {}
             }
         }
@@ -626,6 +632,7 @@ async fn read_request(sock: &mut TcpStream) -> Option<SeenRequest> {
         authorization,
         last_event_id,
         accept,
+        if_match,
         body,
     })
 }

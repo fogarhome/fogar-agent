@@ -42,7 +42,8 @@ const MAX_HEAD_BYTES: usize = 8 * 1024;
 pub struct HttpConfig {
     /// For the name lookup, the last resolved address and the TLS handshake, each (see `dial`).
     pub connect_timeout: Duration,
-    /// Whole call: resolve + connect + request + response.
+    /// Whole call: resolve + connect + request + response (unless the call has its own,
+    /// `HttpCall::deadline`).
     pub call_timeout: Duration,
 }
 
@@ -101,7 +102,8 @@ impl<R: Resolver> HttpGateway<R> {
                 .await?;
             read_response(&mut s, call.max_body()).await
         };
-        tokio::time::timeout(self.cfg.call_timeout, exchange)
+        let within = call.deadline().unwrap_or(self.cfg.call_timeout);
+        tokio::time::timeout(within, exchange)
             .await
             .map_err(|_| transport(io::ErrorKind::TimedOut.into()))?
     }
@@ -140,6 +142,10 @@ impl<R: Resolver> HttpGateway<R> {
         // Not a secret; checked printable ASCII by `stream_allowed`.
         if let Some(id) = last_event_id {
             head.push_str(&format!("Last-Event-ID: {id}\r\n"));
+        }
+        // A `PathId`: nothing in it can leave the header.
+        if let Some(etag) = call.if_match() {
+            head.push_str(&format!("If-Match: \"{}\"\r\n", etag.as_str()));
         }
         if let Some(b) = &body {
             head.push_str(&format!(
@@ -207,7 +213,7 @@ impl<R: Resolver> GatewayHttp for HttpGateway<R> {
             return Err(HttpError::Refused);
         }
         let accept = match call {
-            HttpCall::Events { .. } => "text/event-stream",
+            HttpCall::Events { .. } | HttpCall::HouseStream => "text/event-stream",
             _ => "application/octet-stream",
         };
         let open = async {

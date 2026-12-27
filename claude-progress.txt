@@ -1,5 +1,20 @@
 fogar-agent — progress log (honest status; update at the end of every agent session)
 ================================================================================
+2026-12-27  The app's own screens ask the gateway through the agent (IPC v24, branch marco/rust)
+------------------------------------------------------------------------------------------
+`gateway_call` names one of 48 operations (never a route) and gets the gateway's own status and body
+in parts of up to 24 KiB; `house_stream` passes the SSE bytes as they come. It runs in the IPC
+connection's task (`fogar-core/src/ipc/relay.rs`), not in the engine, with its own limit
+(`RELAY_IN_FLIGHT`). Only for the signed app, without the development opt-in. The status carries the
+person's `permissions`. IPC_MAX_CONNS 5 -> 8. 23 is taken by next/rendimiento.
+Decisions: `voice_update` takes the `etag` of the last `voice` as its `id` (the gateway answers 428
+without If-Match); nothing is repeated; a 401 goes to the app and the link signs out by itself when
+its `/events` is refused; what was asked before a sign-out never arrives after it.
+Known: a sign-in now asks for `home:control` too, which a gateway before 5.2 refuses; a member signed
+in before this does not have it until they sign in again. serde_json's scratch keeps one unwiped copy
+of a body going up (JSON inside JSON), as it did for a password with escapes.
+Verified / NOT verified: see features.json gateway-relay.
+
 2026-12-25  Timers, reminders and alerts on the Mac (IPC v20, branch feature/avisos: PRs #135-#139)
 ------------------------------------------------------------------------------------------
 Built against the contract agreed with the gateway (vault, 2026-12-25) and the mock, then run against
