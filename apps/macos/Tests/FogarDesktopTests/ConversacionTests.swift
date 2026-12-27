@@ -337,7 +337,8 @@ nonisolated func agenteConversacion(_ registro: Registro, inicial: WireConversat
         #expect(C.avisoLista(vivo: true, listo: false, estado: .loading, vacia: true) == .sinGateway)
         #expect(C.avisoLista(vivo: true, listo: false, estado: .failed, vacia: true) == .sinGateway)
         #expect(C.avisoLista(vivo: false, listo: true, estado: .loading, vacia: true) == .sinAgente)
-        #expect(C.avisoLista(vivo: false, listo: true, estado: .loading, vacia: false) == nil)
+        #expect(C.avisoLista(vivo: false, listo: true, estado: .loading, vacia: false) == .sinAgente)
+        #expect(C.avisoLista(vivo: true, listo: false, estado: .ready, vacia: false) == .sinGateway)
     }
 
     /// A refused open leaves nothing pending: the list goes back to what is open.
@@ -1601,6 +1602,50 @@ nonisolated func agenteConversacion(_ registro: Registro, inicial: WireConversat
         #expect(s[4].conversaciones.map(\.id) == ["a"])
         // All grouped: no «Sin grupo».
         #expect(Conversacion.secciones([c("b", "Casa")], catalogo: ["Casa"]).map(\.grupo) == ["Casa"])
+    }
+
+    @Test func loQueEsperaYLoQueMarchaArribaYUnaSolaVez() {
+        func m(_ id: String, _ g: String?, _ corre: Bool) -> WireSummary {
+            WireSummary(id: id, title: id, private: true, last_turn_at: "t", running: corre, group: g)
+        }
+        let l = [m("a", nil, true), m("b", "Casa", true), m("c", "Casa", false), m("d", "Trabajo", false)]
+        let s = Conversacion.seccionesChats(l, catalogo: ["Casa", "Trabajo", "Vacío"], piden: ["b": 1, "d": 2, "fuera": 1], enLinea: true)
+        // «b» runs and asks: it waits. «Trabajo» only has a chat above, so it is not «empty».
+        #expect(s.map(\.tipo) == [.espera, .marcha, .grupo("Casa"), .grupo("Vacío")])
+        #expect(s.map { $0.conversaciones.map(\.id) } == [["b", "d"], ["a"], ["c"], []])
+        // Offline neither is known.
+        let sin = Conversacion.seccionesChats(l, catalogo: ["Casa", "Trabajo"], piden: ["b": 1], enLinea: false)
+        #expect(sin.map(\.tipo) == [.grupo("Casa"), .grupo("Trabajo"), .grupo(nil)])
+        // Nothing on: the list as always, and no gateway groups, no header.
+        #expect(Conversacion.seccionesChats([m("a", nil, false)], catalogo: nil, piden: [:], enLinea: true).map(\.tipo) == [.grupo(nil)])
+    }
+
+    @Test func laLineaArdeSoloSiTrabajaYNoSiEsperaPermiso() async throws {
+        let agent = try FakeAgent(agenteConversacion(Registro(), inicial: vista([turno("t1")])))
+        let (link, conv) = try await conectar(agent)
+        defer { link.stop() }
+        #expect(await esperar { conv.vista != nil })
+        func pide(_ c: String) -> WireApproval {
+            WireApproval(id: "p", conversation: c, kind: .exec, title: "x", summary: "ls", risk: .normal,
+                         expires_at: nil, resolved: nil, cut: false)
+        }
+        #expect(conv.trabajando(permisos: []) && conv.trabajando(permisos: [pide("otra")]))
+        #expect(!conv.trabajando(permisos: [pide("c1")]))
+        #expect(!conv.sinEmpezar)
+    }
+
+    @Test func cuandoSeMovioUnChat() throws {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = try #require(TimeZone(identifier: "Europe/Madrid"))
+        let ahora = try #require(Textos.fecha("2026-12-22T09:00:00Z")) // a Tuesday
+        func t(_ s: String) -> String? { Textos.cuando(s, ahora: ahora, calendario: cal) }
+        #expect(t("2026-12-22T07:05:00.123456789Z") == "8:05")
+        // By the calendar day, not by 24 hours.
+        #expect(t("2026-12-21T22:59:00Z") == "ayer")
+        #expect(t("2026-12-18T10:00:00Z") == "vie")
+        #expect(t("2026-11-20T10:00:00Z") == "20 nov")
+        #expect(t("2025-11-20T10:00:00Z") == "nov 2025")
+        #expect(t("x") == nil)
     }
 
     @Test func nombres() {
