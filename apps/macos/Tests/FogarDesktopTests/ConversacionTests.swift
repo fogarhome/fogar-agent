@@ -1620,6 +1620,20 @@ nonisolated func agenteConversacion(_ registro: Registro, inicial: WireConversat
         #expect(Conversacion.seccionesChats([m("a", nil, false)], catalogo: nil, piden: [:], enLinea: true).map(\.tipo) == [.grupo(nil)])
     }
 
+    @Test func laLineaArdeSoloSiTrabajaYNoSiEsperaPermiso() async throws {
+        let agent = try FakeAgent(agenteConversacion(Registro(), inicial: vista([turno("t1")])))
+        let (link, conv) = try await conectar(agent)
+        defer { link.stop() }
+        #expect(await esperar { conv.vista != nil })
+        func pide(_ c: String) -> WireApproval {
+            WireApproval(id: "p", conversation: c, kind: .exec, title: "x", summary: "ls", risk: .normal,
+                         expires_at: nil, resolved: nil, cut: false)
+        }
+        #expect(conv.trabajando(permisos: []) && conv.trabajando(permisos: [pide("otra")]))
+        #expect(!conv.trabajando(permisos: [pide("c1")]))
+        #expect(!conv.sinEmpezar)
+    }
+
     @Test func cuandoSeMovioUnChat() throws {
         var cal = Calendar(identifier: .gregorian)
         cal.timeZone = try #require(TimeZone(identifier: "Europe/Madrid"))

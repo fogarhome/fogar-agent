@@ -332,7 +332,7 @@ private struct FilaConversacion: View {
                 }
             }
         }
-        .padding(.vertical, 4)
+        .padding(.vertical, 2)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel([titulo, pasa ?? fecha, conversacion.private ? nil : "de toda la casa"]
             .compactMap { $0 }.joined(separator: ", "))

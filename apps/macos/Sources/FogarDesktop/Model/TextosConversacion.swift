@@ -260,7 +260,9 @@ extension Textos {
     }()
 
     /// Over the pending messages, above the box.
-    static let pendientesCabecera = "En cola: van cuando Fogar termine"
+    static func pendientesCabecera(_ n: Int) -> String {
+        "En cola: \(n == 1 ? "va" : "van") cuando Fogar termine"
+    }
 
     /// The open conversation went away (deleted elsewhere, or the agent started again) with text in
     /// the box.

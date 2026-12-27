@@ -98,6 +98,8 @@ final class Conversacion {
     /// bring back the text of the one before.
     private(set) var caja = 0
     private(set) var toma: Toma = .ninguna
+    /// The agent chosen for the next new conversation; `nil`: the default one. Empty: not known.
+    private(set) var agenteNuevo: String?
     /// The take the agent works on is this chat's, not a dictation for another app.
     @ObservationIgnored private var tomaPropia = false
     /// The chat this app's last take was dictated in (`.some(nil)`: a new one): its draft goes to
@@ -184,6 +186,19 @@ final class Conversacion {
             case .message(let m): m.state == .pending
             }
         }
+    }
+
+    /// Nothing written yet: a new chat, or one with no messages (never one still loading).
+    var sinEmpezar: Bool {
+        guard let v = vista else { return true }
+        return v.state == .ready && v.entries.isEmpty && anteriores.isEmpty && !hayMasAntiguos
+            && !Self.cancelable(v) && abriendo == nil
+    }
+
+    /// Fogar is on this chat now. Stopped at a permission of it, it is the person's turn.
+    func trabajando(permisos: [WireApproval]) -> Bool {
+        guard let v = vista, Self.cancelable(v) else { return false }
+        return !permisos.contains { $0.conversation == v.id }
     }
 
     func avisoLista(listo: Bool) -> AvisoLista? {
@@ -367,6 +382,7 @@ final class Conversacion {
         tomaPropia = false
         abriendo = nil
         abriendoNueva = false
+        if agenteNuevo != nil { agenteNuevo = "" }
         reenviosACaja()
     }
 
@@ -794,17 +810,18 @@ final class Conversacion {
         aviso = nil
         abriendo = nil
         abriendoNueva = true
-        await cambiar(.newConversation(WireNewConversation(agent: agente)), a: nil)
+        await cambiar(.newConversation(WireNewConversation(agent: agente)), a: nil, agente: agente)
     }
 
     /// Asks the agent to move to `id`; settled here when it says no or no new view is due.
-    private func cambiar(_ r: WireRequest, a id: String?) async {
+    private func cambiar(_ r: WireRequest, a id: String?, agente: String? = nil) async {
         peticion += 1
         let esta = peticion
         confirmada = false
         creando = false
         let ok = await pedirSimple(r)
         guard esta == peticion else { return }
+        if ok { agenteNuevo = agente }
         if !ok || vista?.id == id {
             abriendo = nil
             abriendoNueva = false
