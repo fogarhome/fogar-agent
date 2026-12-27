@@ -369,8 +369,15 @@ actor StandIn {
         return pasarela.contestar(g)
     }
 
-    func aperturaCasa() -> String { pasarela.apertura() }
-    func latidoCasa() -> String? { pasarela.latido() }
+    /// What each open house stream has yet to be sent: every one gets every change, like the gateway's.
+    private var porMandar: [UUID: String] = [:]
+    func aperturaCasa(_ id: UUID) -> String { porMandar[id] = ""; return pasarela.apertura() }
+    func latidoCasa(_ id: UUID) -> String? {
+        if let t = pasarela.latido() { for k in porMandar.keys { porMandar[k]! += t } }
+        defer { porMandar[id] = "" }
+        return porMandar[id].flatMap { $0.isEmpty ? nil : $0 }
+    }
+    func cierraCasa(_ id: UUID) { porMandar[id] = nil }
 
     func subscribe(_ c: FramedConnection) { subscribers[ObjectIdentifier(c)] = c }
     func drop(_ c: FramedConnection) { subscribers[ObjectIdentifier(c)] = nil }
@@ -994,10 +1001,17 @@ func serve(_ c: FramedConnection, _ agent: StandIn) async {
             if case .gatewayCall(let g) = request {
                 if g.op == .houseStream, await agent.puedePasar {
                     // Like the gateway: the whole house, its changes, and the end after 25 s.
-                    try await enviar(c, .gatewayPart(WireGatewayPart(status: 200, text: await agent.aperturaCasa(), last: false)))
+                    // In parts: a frame holds 64 KiB and a big house does not fit.
+                    let id = UUID()
+                    defer { Task { await agent.cierraCasa(id) } }
+                    var queda = Substring(await agent.aperturaCasa(id))
+                    while !queda.isEmpty {
+                        try await enviar(c, .gatewayPart(WireGatewayPart(status: 200, text: String(queda.prefix(6000)), last: false)))
+                        queda = queda.dropFirst(6000)
+                    }
                     for _ in 0..<25 {
                         try await Task.sleep(for: .seconds(1))
-                        if let t = await agent.latidoCasa() { try await enviar(c, .gatewayPart(WireGatewayPart(status: 200, text: t, last: false))) }
+                        if let t = await agent.latidoCasa(id) { try await enviar(c, .gatewayPart(WireGatewayPart(status: 200, text: t, last: false))) }
                     }
                     try await enviar(c, .gatewayPart(WireGatewayPart(status: 200, text: "", last: true)))
                 } else {
