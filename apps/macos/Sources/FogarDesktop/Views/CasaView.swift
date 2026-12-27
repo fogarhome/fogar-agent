@@ -244,7 +244,7 @@ private struct LineaAparato: View {
             }
             .padding(.leading, 14).frame(height: 36)
             .marcada(id, casa)
-            .overlay(alignment: .bottom) { Rectangle().fill(Color.vidrioBorde).frame(height: 1) }
+            .overlay(alignment: .bottom) { Rectangle().fill(Color.veta).frame(height: 1) }
         }
     }
 }

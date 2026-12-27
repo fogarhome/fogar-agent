@@ -242,7 +242,7 @@ private struct DibujoConexion: View {
     private func color(_ t: Tramo) -> Color { t == .vivo ? .hueso : t == .caido ? .error : .huesoTenue }
 
     private func trazo(_ d: String, _ t: Tramo) -> some View {
-        Trazo(d: d, caja: Self.caja)
+        FormaTrazo(d: d, caja: Self.caja)
             .stroke(color(t), style: StrokeStyle(lineWidth: 2.4, lineCap: .round, lineJoin: .round, dash: t == .vivo ? [] : [4, 5]))
     }
 
@@ -252,12 +252,12 @@ private struct DibujoConexion: View {
     }
 
     private func corte(_ x: Int) -> some View {
-        Trazo(d: "M\(x) 154L\(x + 8) 142M\(x + 8) 154L\(x + 16) 142", caja: Self.caja)
+        FormaTrazo(d: "M\(x) 154L\(x + 8) 142M\(x + 8) 154L\(x + 16) 142", caja: Self.caja)
             .stroke(Color.error, style: StrokeStyle(lineWidth: 2.4, lineCap: .round))
     }
 }
 
-/// A ready path, placed like a `Trazo`.
+/// A ready path, placed like a `FormaTrazo`.
 private nonisolated struct EnCaja: Shape {
     let trazado: Path
     let caja: CGRect

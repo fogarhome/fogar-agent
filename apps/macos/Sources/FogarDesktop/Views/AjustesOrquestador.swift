@@ -82,7 +82,7 @@ struct AjustesOrquestador: View {
 
     private func celda(_ d: String, _ nombre: String, _ trazo: Color = .hueso) -> some View {
         VStack(spacing: 8) {
-            Trazo(d: d, caja: CGRect(x: 0, y: 0, width: 90, height: 66))
+            FormaTrazo(d: d, caja: CGRect(x: 0, y: 0, width: 90, height: 66))
                 .stroke(trazo, style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round, dash: trazo == .hueso ? [] : [4, 5]))
                 .frame(height: 66)
                 .clipped()

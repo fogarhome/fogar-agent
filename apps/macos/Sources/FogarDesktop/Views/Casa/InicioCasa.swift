@@ -196,7 +196,7 @@ private struct AvisoFlotante: ViewModifier {
                 .padding(.leading, 16).padding(.trailing, a.boton == nil ? 16 : 10).padding(.vertical, 9)
                 .frame(minHeight: 46)
                 .background(RoundedRectangle(cornerRadius: Medida.radioBloque).fill(Color.piedraAlta).shadow(color: .black.opacity(0.35), radius: 14, y: 8))
-                .overlay { RoundedRectangle(cornerRadius: Medida.radioBloque).strokeBorder(Color.vidrioBorde) }
+                .overlay { RoundedRectangle(cornerRadius: Medida.radioBloque).strokeBorder(Color.veta) }
                 .frame(maxWidth: 560)
                 .padding(.bottom, 18).padding(.horizontal, 28)
                 .transition(reduce ? .opacity : .opacity.combined(with: .offset(y: 8)))

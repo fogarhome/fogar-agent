@@ -310,12 +310,12 @@ struct FilaAparatos: View {
                 FichaAparato(a: a, forma: l.count == 1 ? .sola : .enFila(alto: alto))
                     .frame(width: bordes[i + 1] - bordes[i])
                     // Drawn over the card, not between two: the line is never cut.
-                    .background(alignment: .leading) { if i > 0 { Rectangle().fill(Color.vidrioBorde).frame(width: 1) } }
+                    .background(alignment: .leading) { if i > 0 { Rectangle().fill(Color.veta).frame(width: 1) } }
             }
         }
         .fixedSize(horizontal: false, vertical: true)
         .background(RoundedRectangle(cornerRadius: Medida.radioBloque).fill(Color.vidrioFino))
         .clipShape(RoundedRectangle(cornerRadius: Medida.radioBloque))
-        .overlay { RoundedRectangle(cornerRadius: Medida.radioBloque).strokeBorder(Color.vidrioBorde).allowsHitTesting(false) }
+        .overlay { RoundedRectangle(cornerRadius: Medida.radioBloque).strokeBorder(Color.veta).allowsHitTesting(false) }
     }
 }

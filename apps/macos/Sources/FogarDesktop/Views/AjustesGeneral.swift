@@ -53,7 +53,7 @@ private struct CeldaTema: View {
                     .frame(width: 104 * e, height: 84 * e)
                     .clipShape(UnevenRoundedRectangle(topLeadingRadius: 7, topTrailingRadius: 7))
                     .padding(.bottom, 2 * e)
-                    Trazo(d: Self.marco, caja: Self.caja)
+                    FormaTrazo(d: Self.marco, caja: Self.caja)
                         .stroke(viva ? Color.hueso : .huesoTenue, style: StrokeStyle(lineWidth: 2, lineJoin: .round))
                 }
                 .frame(height: Self.alto)

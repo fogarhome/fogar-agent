@@ -31,7 +31,7 @@ struct FichaLuz: View {
                     Pano(pano: pano, ancho: g.size.width, alto: g.size.height, foco: lugar(g.size)).equatable().transition(.opacity)
                 }
                 Canvas { ctx, t in dibuja(ctx, t, pano, tinta, toca, regula) }.accessibilityHidden(true)
-                if !on { Rectangle().strokeBorder(Color.vidrioBorde, lineWidth: 0.5) }
+                if !on { Rectangle().strokeBorder(Color.veta, lineWidth: 0.5) }
                 if toca { gesto(g.size, regula) }
                 textos(tinta, on).frame(width: g.size.width, height: Self.pie, alignment: .topLeading).offset(y: g.size.height - Self.pie)
                     .allowsHitTesting(a.pregunta != nil)
@@ -196,7 +196,7 @@ struct ParedLuces: View {
         }
         .frame(width: ancho, height: marcos.map(\.maxY).max() ?? 0, alignment: .topLeading)
         .clipShape(RoundedRectangle(cornerRadius: Medida.radioBloque))
-        .overlay { RoundedRectangle(cornerRadius: Medida.radioBloque).strokeBorder(Color.vidrioBorde).allowsHitTesting(false) }
+        .overlay { RoundedRectangle(cornerRadius: Medida.radioBloque).strokeBorder(Color.veta).allowsHitTesting(false) }
         .background { Derrame(luces: luces, marcos: marcos).padding(-150) }
     }
 
