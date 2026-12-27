@@ -25,25 +25,13 @@ struct ListaConversaciones: View {
         let abierta = conv.vista?.id
         let agentes = conv.agentes
         let predeterminado = conv.vista?.default_agent
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 6) {
-                // The title never wraps nor gives way: «Nueva» is an icon (named for VoiceOver and
-                // in its tooltip), so they all fit the list's fixed width (280).
-                Text("Conversaciones").font(Tipo.etiqueta).suave()
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 2) {
+                Text("Chats").titularFogar(18)
                     .lineLimit(1)
                     .fixedSize()
-                    .accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 8)
-                Button { conv.nuevaAhora() } label: {
-                    Label("Nueva conversación", systemImage: "square.and.pencil")
-                        .labelStyle(.iconOnly)
-                }
-                .buttonStyle(Pildora(pequena: true))
-                // Already new: nothing open and nothing shown (a failed create still can be cleared).
-                // With agents but no default this device may use, one has to be chosen (the menu).
-                .disabled(!conv.vivo || abierta == nil && (conv.vista?.entries.isEmpty ?? true)
-                          || !agentes.isEmpty && predeterminado == nil)
-                .help("Empezar una conversación nueva")
+                BotonNueva()
                 if !agentes.isEmpty {
                     // Also while already new: choosing another agent is the point.
                     Menu {
@@ -57,9 +45,10 @@ struct ListaConversaciones: View {
                             }
                         }
                     } label: {
-                        Image(systemName: "chevron.down")
+                        Label("Nueva con un agente", systemImage: "chevron.down")
                     }
-                    .menuStyle(.borderlessButton)
+                    .menuStyle(.button)
+                    .buttonStyle(BotonIcono())
                     .menuIndicator(.hidden)
                     .fixedSize()
                     .disabled(!conv.vivo)
@@ -69,14 +58,16 @@ struct ListaConversaciones: View {
                 if conv.grupos != nil && escribe {
                     Button { pedirNombre(.crear(mover: nil)) } label: {
                         Label("Nuevo grupo", systemImage: "folder.badge.plus")
-                            .labelStyle(.iconOnly)
                     }
-                    .buttonStyle(Pildora(pequena: true))
+                    .buttonStyle(BotonIcono())
                     .disabled(!conv.vivo)
-                    .help("Crear un grupo de conversaciones")
+                    .help("Crear un grupo de chats")
                 }
+                BotonColumna()
             }
-            .padding(.horizontal, 14)
+            .padding(.leading, 20)
+            .padding(.trailing, 10)
+            .frame(height: RootView.cabecera)
             List(selection: seleccion) {
                 if let aviso = conv.avisoLista(listo: agente.state.status?.phase == .ready) {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -105,7 +96,6 @@ struct ListaConversaciones: View {
             .listStyle(.sidebar)
             .scrollContentBackground(.hidden)
         }
-        .padding(.top, 20)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Conversaciones")
         .alert(dialogo?.titulo ?? "", isPresented: abierto($dialogo)) {
@@ -231,6 +221,21 @@ struct ListaConversaciones: View {
     /// A sheet bound to an optional: shown while it holds something, cleared when dismissed.
     private func abierto<T>(_ b: Binding<T?>) -> Binding<Bool> {
         Binding(get: { b.wrappedValue != nil }, set: { if !$0 { b.wrappedValue = nil } })
+    }
+}
+
+/// «Nueva conversación», with the default agent.
+struct BotonNueva: View {
+    @Environment(Conversacion.self) private var conv
+
+    var body: some View {
+        Button { conv.nuevaAhora() } label: { Label("Nueva conversación", systemImage: "square.and.pencil") }
+            .buttonStyle(BotonIcono())
+            // Already new: nothing open and nothing shown (a failed create still can be cleared).
+            // With agents but no default this device may use, one has to be chosen (the menu).
+            .disabled(!conv.vivo || conv.vista?.id == nil && (conv.vista?.entries.isEmpty ?? true)
+                      || !conv.agentes.isEmpty && conv.vista?.default_agent == nil)
+            .help("Empezar una conversación nueva")
     }
 }
 

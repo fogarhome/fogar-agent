@@ -12,10 +12,18 @@ extension Color {
     static let noche = dyn(0x0B1012, 0xF1ECE3)
     static let piedra = dyn(0x12191B, 0xE7E1D6)
     static let piedraAlta = dyn(0x1A2325, 0xDDD6C9)
+    /// The person's bubble: it stands out from the room's green.
+    static let burbuja = dyn(0x34403D, 0xDDD6C9)
+    /// The room's green (`FondoSala`), from its brightest to the night.
+    static let salaAlta = dyn(0x20332C, 0xDFE8D9)
+    static let salaMedia = dyn(0x16231F, 0xE8EADD)
+    static let salaBaja = dyn(0x0F1818, 0xEEEBE0)
+    /// The chat list over the room: darker than the chat, so the eye goes to the chat.
+    static let columna = dyn(0x0D1314, 0xEAE5DA)
     static let veta = dyn(0x252F32, 0xCBC3B4, alto: (0x8B969F, 0x4E5961))
     static let hueso = dyn(0xECE6DC, 0x0B1012)
-    static let huesoSuave = dyn(0xB8BEC2, 0x353F43)
-    static let huesoTenue = dyn(0x8B969F, 0x4E5961)
+    static let huesoSuave = dyn(0xC2C9C8, 0x353F43)
+    static let huesoTenue = dyn(0xA3AEB1, 0x4E5961)
 
     // Acción: el botón principal es la tinta invertida.
     static let accion = dyn(0xECE6DC, 0x0B1012)
@@ -37,7 +45,7 @@ extension Color {
     static let hiloCaido = dyn(0x3A4549, 0xA79F90)
 
     // Estados: planos, siempre con su icono y su texto.
-    static let degradado = dyn(0xE6DF7A, 0x7A6C00)
+    static let degradado = dyn(0xE6DF7A, 0x6F6200)
     /// Only what failed (the dashboard's status-marks): the broken arch and its phrase.
     static let error = dyn(0xFF8DB4, 0xA51F55)
 

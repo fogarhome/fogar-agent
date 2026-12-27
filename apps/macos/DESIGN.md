@@ -23,17 +23,20 @@ not yet voted in fogar-brand.
 |---|---|---|---|
 | `noche` | #0B1012 | #F1ECE3 | the thread |
 | `piedra` | #12191B | #E7E1D6 | box, code, table header |
-| `piedraAlta` | #1A2325 | #DDD6C9 | person's bubble, the account block while its screen is open |
+| `piedraAlta` | #1A2325 | #DDD6C9 | keys and samples in Ajustes |
+| `burbuja` | #34403D | #DDD6C9 | person's bubble |
+| `salaAlta` / `salaMedia` / `salaBaja` | #20332C / #16231F / #0F1818 | #DFE8D9 / #E8EADD / #EEEBE0 | the room's green behind every section (`FondoSala`), still |
+| `columna` | #0D1314 | #EAE5DA | the chat list |
 | `veta` | #252F32 | #CBC3B4 | decorative lines |
 | `bordeControl` | #5E6A70 | #7D776C | outline of a control whose outline identifies it (≥3:1) |
-| `hueso` / `huesoSuave` / `huesoTenue` | #ECE6DC / #B8BEC2 / #8B969F | #0B1012 / #353F43 / #4E5961 | text, secondary, meta |
+| `hueso` / `huesoSuave` / `huesoTenue` | #ECE6DC / #C2C9C8 / #A3AEB1 | #0B1012 / #353F43 / #4E5961 | text, secondary, meta |
 | `enlace` | #78B8F0 | #1A5C96 | links, and only links |
 | `error` | #FF8DB4 | #A51F55 | only what failed |
 | `llama` | #EE6A2C | #EE6A2C | light for «happening now»; never text |
 
 Rules:
 
-- **Text contrast.** Text is at least 4.5:1 on `noche`, `piedra` and `piedraAlta` [Norma, WCAG 1.4.3].
+- **Text contrast.** Text is at least 4.5:1 on `noche`, `piedra`, `piedraAlta` and `salaAlta` [Norma, WCAG 1.4.3].
 - **Control contrast.** An outline or state indicator is at least 3:1 [Norma, WCAG 1.4.11].
 - **One colour, one meaning** [Plataforma, HIG Color]:
   - blue is a link;
@@ -42,6 +45,16 @@ Rules:
 - **High contrast.** HIG Color asks for a high-contrast variant of each custom colour. Today
   `dyn(…, alto:)` strengthens `veta`, the veils and `bordeControl` under Increase Contrast
   [Plataforma].
+
+## The window (Sito, 2026-12-27, from the approved prototype)
+
+- **Two levels.** The main strip (76 pt, icon over its name) is always in sight. The chat list
+  beside it (260 pt) hides from its header or with ⌃⌘S, and the app remembers it.
+- **Only what works is in the strip.** No place is announced before it exists.
+- **The strip is buttons, not a sidebar list** [Plataforma, deviation]: a native list has no compact
+  form with names. Each one says its name, whether it is selected and what waits.
+- **The top band** (52 pt) holds the open chat's name and what waits in the whole window. There is
+  no toolbar: its height would come and go with the pills.
 
 ## State marks (`Theme/Components.swift`, the dashboard's status-marks)
 
@@ -107,8 +120,7 @@ Three kinds, one look each:
   - Scale only on discs and pills (`Pildora`), to 0.97, and not under Reduce Motion. Never on rows,
     text actions or links [Oficio; HIG].
 - **Selected.** Selected differs from hover by more than its fill, with 3:1 [Norma, WCAG 1.4.11].
-  Both sidebar lists (sections, conversations) are native `List(selection:)`: the selection, the
-  arrows, focus and VoiceOver are the system's [Plataforma, HIG Sidebars]. Focused, the fill is the
+  The chat list is a native `List(selection:)`: the selection, the arrows, focus and VoiceOver are the system's [Plataforma, HIG Sidebars]. Focused, the fill is the
   app's accent; unfocused (the box usually has the focus), the system's grey,
   which is ~1.3:1 on `noche`: an accepted exception, as the system draws it and the open
   conversation is also on screen. Row text uses

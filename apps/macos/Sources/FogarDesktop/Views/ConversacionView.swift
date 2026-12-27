@@ -13,20 +13,28 @@ struct ConversacionView: View {
     @Environment(AgentLink.self) private var link
     @Environment(\.ventanaVisible) private var ventanaVisible
     @Environment(\.accessibilityReduceMotion) private var reduce
+    @Environment(Navegacion.self) private var nav
     @FocusState private var cajaEnfocada: Bool
     @State private var aparecida = false
 
     var body: some View {
         HStack(spacing: 0) {
-            ListaConversaciones()
-                .id(conv.cuenta) // another account: no group name half typed
-                // 280: the header holds the title, «Nueva», ⌄ and «Nuevo grupo» (IPC v15).
-                .frame(width: 280)
-            Rectangle().fill(Color.veta).frame(width: 1).ignoresSafeArea()
+            if nav.columna {
+                HStack(spacing: 0) {
+                    ListaConversaciones()
+                        .id(conv.cuenta) // another account: no group name half typed
+                        .frame(width: 260)
+                    Rectangle().fill(Color.velo).frame(width: 1)
+                }
+                .background(Color.columna)
+                .transition(.move(edge: .leading))
+            }
             centro
         }
+        .animation(reduce ? nil : .easeOut(duration: Medida.base), value: nav.columna)
+        .clipped()
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .navigationTitle("Conversación")
+        .navigationTitle("Chats")
         .onAppear {
             aparecida = true
             conv.aLaVista = ventanaVisible
@@ -83,6 +91,7 @@ struct ConversacionView: View {
                 .animation(.easeInOut(duration: 1.2), value: conv.grabando && conv.enToma)
                 .ignoresSafeArea()
             VStack(spacing: 0) {
+                CabeceraChat()
                 Hilo(vista: conv.vista)
                 Composicion(listo: listo, cajaEnfocada: $cajaEnfocada)
                     .padding(.horizontal, 32)
@@ -98,6 +107,36 @@ struct ConversacionView: View {
         // While it loads, what is on screen is from before: not news.
         guard conv.vista?.state == .ready, case .turn(let t)? = conv.vista?.entries.last, t.outcome == .done, !t.turn_id.isEmpty else { return nil }
         return t.reply
+    }
+}
+
+/// The open chat's name, level with the window's buttons. With the list hidden, also how to bring
+/// it back and start another chat.
+private struct CabeceraChat: View {
+    @Environment(Conversacion.self) private var conv
+    @Environment(Navegacion.self) private var nav
+
+    var body: some View {
+        let id = conv.vista?.id
+        HStack(spacing: 6) {
+            if !nav.columna {
+                BotonColumna()
+                BotonNueva()
+            }
+            if let c = conv.lista.first(where: { $0.id == id }) {
+                Text(Textos.tituloConversacion(c, primerMensaje: conv.primerMensaje))
+                    .font(Tipo.texto(15, peso: 650)).foregroundStyle(Color.hueso)
+                    .lineLimit(1)
+                    .padding(.leading, nav.columna ? 0 : 8)
+                    .accessibilityAddTraits(.isHeader)
+                if let grupo = c.group { Text(grupo).meta().lineLimit(1).padding(.leading, 4) }
+            }
+            Spacer(minLength: 12)
+            PildorasVentana()
+        }
+        .padding(.leading, nav.columna ? 32 : 14)
+        .padding(.trailing, 20)
+        .frame(height: RootView.cabecera)
     }
 }
 
@@ -338,7 +377,7 @@ private struct MensajeVista: View {
                 .textSelection(.enabled)
                 .padding(.horizontal, 16)
                 .padding(.vertical, 10)
-                .background(RoundedRectangle(cornerRadius: Medida.radioVidrio).fill(Color.piedraAlta))
+                .background(RoundedRectangle(cornerRadius: Medida.radioVidrio).fill(Color.burbuja))
             if let nota {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     if mensaje.state == .failed {

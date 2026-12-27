@@ -119,9 +119,8 @@ struct FogarDesktopApp: App {
     }
 }
 
-/// `iniciarSesion` and `ajustes` are screens, not sections of the sidebar: the account block at its
-/// foot opens them (like Linear, Slack or the web panel); Ajustes is also ⌘,, the macOS convention.
-/// The sidebar and the ⌘ shortcuts list `barra`.
+/// `iniciarSesion` and `ajustes` are screens at the foot of the main strip, not places of the
+/// app; Ajustes is also ⌘,, the macOS convention. The strip and the ⌘ shortcuts list `barra`.
 enum Seccion: String, CaseIterable, Identifiable {
     case conversacion, estado, iniciarSesion, ajustes
     var id: Self { self }
@@ -142,7 +141,7 @@ enum Seccion: String, CaseIterable, Identifiable {
 
     var titulo: String {
         switch self {
-        case .conversacion: "Conversación"
+        case .conversacion: "Chats"
         case .estado: "Estado"
         case .iniciarSesion: "Iniciar sesión"
         case .ajustes: "Ajustes"
@@ -168,6 +167,11 @@ final class Navegacion {
         didSet { UserDefaults.standard.set(seccion.rawValue, forKey: "seccion") }
     }
 
+    /// The chat list beside the chat; the main strip is never hidden. Restored at launch.
+    var columna: Bool {
+        didSet { UserDefaults.standard.set(columna, forKey: "columnaChats") }
+    }
+
     /// «Cerrar sesión…» from the account block: Ajustes opens its own confirmation (and keeps
     /// its notice of how it went), then clears this. Not restored at launch.
     var pedirCierre = false
@@ -185,6 +189,7 @@ final class Navegacion {
 
     init() {
         seccion = UserDefaults.standard.string(forKey: "seccion").flatMap(Seccion.init(rawValue:)) ?? .estado
+        columna = UserDefaults.standard.object(forKey: "columnaChats") as? Bool ?? true
     }
 
     /// The account just went away: go where the person can sign in again. A revocation jumps
@@ -251,6 +256,9 @@ struct FogarCommands: Commands {
                 .keyboardShortcut(a.tecla, modifiers: .command)
             }
             Divider()
+            Button(BotonColumna.titulo(nav.columna)) { nav.columna.toggle() }
+                .keyboardShortcut("s", modifiers: [.command, .control])
+                .disabled(nav.seccion != .conversacion)
             Button("Volver a llamar al agente") { link.retryNow() }
                 .keyboardShortcut("r", modifiers: .command)
             Button("Permisos pendientes") {

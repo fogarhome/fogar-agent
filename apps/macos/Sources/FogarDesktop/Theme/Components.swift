@@ -84,6 +84,25 @@ struct AccionTexto: ButtonStyle {
     }
 }
 
+/// An icon alone (28 pt), quiet until the pointer is on it. Its label is the name VoiceOver reads.
+struct BotonIcono: ButtonStyle {
+    @Environment(\.isEnabled) private var isEnabled
+    @State private var hover = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .labelStyle(.iconOnly)
+            .font(.system(size: 14, weight: .medium))
+            .foregroundStyle(isEnabled && (hover || configuration.isPressed) ? Color.hueso : Color.huesoSuave)
+            .frame(width: 28, height: 28)
+            .background(RoundedRectangle(cornerRadius: 8)
+                .fill(AccionTexto.fondo(hover: hover, pulsado: configuration.isPressed, activo: isEnabled, fondoEnReposo: false)))
+            .contentShape(RoundedRectangle(cornerRadius: 8))
+            .opacity(isEnabled ? 1 : Medida.apagado)
+            .onHover { hover = $0 }
+    }
+}
+
 /// A button that goes somewhere (System Settings, another screen) inside a sentence: drawn as a
 /// link, with the hand.
 struct EnlaceBoton: ButtonStyle {

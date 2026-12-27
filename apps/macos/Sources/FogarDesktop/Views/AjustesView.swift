@@ -50,7 +50,6 @@ struct AjustesView: View {
             // Each part starts at its top.
             .id(vocabulario ? "vocabulario" : apartado.rawValue)
         }
-        .background(Color.noche)
         .tint(.hueso)
         .navigationTitle("Ajustes")
         // Asked before this page existed, or while it is open.
