@@ -18,7 +18,7 @@ import Testing
 //   and read as a stream through one kept `LecturaTurno`.
 // Counts are printed as `REPINTADO batch=d ...` so the CI log can be grepped.
 
-@Suite(.serialized) struct RepintadoHilo {
+@Suite(.serialized, .sinCompetir) struct RepintadoHilo {
     typealias Escena = RepintadoPorToken
 
     // MARK: Mirrors
