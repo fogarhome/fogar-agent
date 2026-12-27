@@ -69,7 +69,50 @@ private nonisolated final class Cortes: @unchecked Sendable {
         #expect(m.motivo(.sinConexion).contains("no se sabe"))
         await m.releer([.aparatos])
         #expect(m.sinLeer[.aparatos] == nil && m.motivo(.sinConexion).contains("no está hecho"))
+        #expect(m.motivo(.sinConexion, leido: false).contains("no se sabe"))
         #expect(m.motivo(.sinProteger) == FalloPasarela.sinProteger.texto)
+    }
+
+    /// A 5xx or a 429 read nothing; only a 403 is no news.
+    @Test func unaRelecturaRechazadaNoDiceComoQuedo() async throws {
+        for (estado, seSabe) in [(500, false), (429, false), (403, true)] as [(UInt16, Bool)] {
+            let a = try FakeAgent { req in
+                if case .hello = req { return [.hello(WireHello(version: ipcVersion))] }
+                return [.gatewayPart(WireGatewayPart(status: estado, text: "{}", last: true))]
+            }
+            let m = ModeloHogar(await pasarela(a), esencial: [])
+            await m.releer([.aparatos])
+            #expect(m.motivo(.sinRespuesta).contains("no se sabe") != seSabe, "\(estado)")
+        }
+    }
+
+    /// Pressed twice, or a permission changed and then Esc: neither takes the code for cancelled.
+    @Test func anularDosVecesALaVezNoLoDaPorAnulado() async throws {
+        let abierto = #"{"id":"p","state":"open","code":"000001"}"#
+        for cambia in [false, true] {
+            let a = try FakeAgent(Cortes([.pairingOpen: [abierto], .pairingCancel: [nil], .pairing: [abierto]]).responder())
+            let m = ModeloCodigo(await pasarela(a))
+            await m.abrir()
+            async let uno: Void = cambia ? m.cambiar(PermisosCodigo(controlar: true)) : m.cerrar()
+            while m.estado == .abierto { await Task.yield() }
+            #expect(m.estado == .abriendo && m.anulando == !cambia) // still on its way
+            await m.cerrar()
+            await uno
+            guard case .fallo = m.estado else { Issue.record("\(m.estado)"); return }
+            #expect(!m.anulando)
+        }
+    }
+
+    /// Back after a cut, but still with what was saved waiting: it is not in use.
+    @Test func volverNoEsUsarLoGuardado() async throws {
+        func voz(_ espera: Bool) -> String { #"{"stt":{"provider":"off"},"tts":{"provider":"off"},"pending_restart":\#(espera),"etag":"e"}"# }
+        for (lecturas, vuelve) in [([voz(true), nil, voz(true)], false), ([voz(true), nil, voz(true), voz(false)], true)] {
+            let a = try FakeAgent(Cortes([.voice: lecturas, .systemRestart: ["{}"]]).responder())
+            let v = VozHogar(await pasarela(a), pausaReinicio: .milliseconds(1))
+            await v.cargar()
+            await v.reiniciar()
+            #expect((v.aviso == VozHogar.vuelto) == vuelve && (v.error == nil) == vuelve)
+        }
     }
 
     /// Cut half way, but gone from the list: done.
@@ -126,6 +169,14 @@ private nonisolated final class Cortes: @unchecked Sendable {
             #expect((v.aviso == "Guardado.") == !conClave && (v.error != nil) == conClave)
             #expect(v.form?.sttClave == "")
         }
+        // Somebody else's change under this one's: the key is still told.
+        let c = try FakeAgent(Cortes([.voice: [voz("e1", 800), voz("e2", 700)], .voiceUpdate: [nil]]).responder())
+        let w = VozHogar(await pasarela(c))
+        await w.cargar()
+        w.form?.pausa = "500"
+        w.form?.sttClave = "inventada"
+        await w.guardar()
+        #expect(w.hayCambios && w.error?.contains("la clave") == true)
         // Nothing changed there: not saved, and what was typed stays.
         let b = try FakeAgent(Cortes([.voice: [voz("e1", 800)], .voiceUpdate: [nil]]).responder())
         let v = VozHogar(await pasarela(b))

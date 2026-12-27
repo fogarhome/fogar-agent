@@ -25,6 +25,9 @@ private struct PaginaPersonas: View {
     }
 
     var body: some View {
+        let aqui = sitio
+        // What a page had under way may end with another already open: only the one on screen moves.
+        let ir: (Sitio) -> Void = { if sitio == aqui { sitio = $0 } }
         Group {
             switch sitio {
             case .lista: lista

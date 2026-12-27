@@ -28,7 +28,10 @@ private struct PaginaAparatos: View {
     var body: some View {
         Group {
             if let abierto {
-                if let a = modelo.aparato(abierto) { FichaDispositivo(modelo: modelo, aparato: a, clave: $clave, rotando: $rotando) { self.abierto = nil }.id(abierto) } else {
+                if let a = modelo.aparato(abierto) { FichaDispositivo(modelo: modelo, aparato: a, clave: $clave, rotando: $rotando) {
+                    // What this one had under way may end with another already open.
+                    if self.abierto == abierto { self.abierto = nil }
+                }.id(abierto) } else {
                     Pagina(titulo: "Dispositivos de todos", volver: ("Dispositivos de todos", { self.abierto = nil })) {
                         Grupo { FilaAjuste(titulo: "Ese dispositivo ya no está") {} }
                     }
@@ -39,7 +42,7 @@ private struct PaginaAparatos: View {
         .carga(modelo, link)
         // Here, so that no change of page takes the key away before it is copied.
         .sheet(item: $clave) { HojaClave(clave: $0) }
-        .declaraSinGuardar(rotando || crea || clave != nil || creada != nil)
+        .declaraSinGuardar(rotando || crea || clave != nil || creada != nil, cambiaClave: rotando)
         .sheet(isPresented: $empareja, onDismiss: { Task { await modelo.releer([.aparatos]) } }) {
             HojaEmparejar(modelo.pasarela, mios: Set(modelo.yo?.permissions ?? [])) { id in
                 await modelo.releer([.aparatos])
@@ -137,6 +140,7 @@ private struct FichaDispositivo: View {
     /// What only comes when it is read alone.
     @State private var detalle: AparatoHogar?
     @State private var perfiles: [PerfilAparato] = []
+    @State private var sinDetalle = false
     @State private var guardando = false
     @State private var fallo: String?
     @State private var falloAcceso: String?
@@ -156,6 +160,7 @@ private struct FichaDispositivo: View {
     }
 
     @Environment(Navegacion.self) private var nav
+    @Environment(AgentLink.self) private var link
     private var esteMac: Bool { aparato.id == modelo.yo?.device?.id }
 
     var body: some View {
@@ -208,9 +213,7 @@ private struct FichaDispositivo: View {
             let nuevo = BorradorAparato(a)
             (b, base) = (b.sobre(nuevo, desde: base), nuevo)
         }
-        .task {
-            await releerDetalle()
-        }
+        .task(id: link.state.status?.phase) { await releerDetalle() }
         .declaraSinGuardar(!cambios.isEmpty)
         .preguntaSinGuardar($saliendo, puede: errores.isEmpty, guardar: { saleAlGuardar = true; guardar() }, descartar: volver)
         .confirmationDialog("¿Cambiar la clave de «\(aparato.name)»?", isPresented: $rota) {
@@ -257,6 +260,9 @@ private struct FichaDispositivo: View {
         let suyas = detalle?.tools?.tools ?? []
         // A family of the home is only for a device of the home that offers tools.
         let familias = aparato.user_id == nil && aparato.scopes?.contains(BorradorAparato.ofreceHerramientas) == true ? modelo.familias : []
+        if sinDetalle {
+            Grupo { Reintento(texto: "No se han podido leer sus herramientas y perfiles.") { await releerDetalle() }.modifier(EnFila()) }
+        }
         if !suyas.isEmpty || !familias.isEmpty || !perfiles.isEmpty {
             Plegable(titulo: "Herramientas, familias y perfiles") {
                 VStack(alignment: .leading, spacing: 18) {
@@ -337,9 +343,15 @@ private struct FichaDispositivo: View {
 
     private func motivo(_ fila: String) -> String? { falloAjuste.flatMap { $0.fila == fila ? $0.texto : nil } }
 
-    private func releerDetalle() async {
-        if let d = try? await modelo.pasarela.leer(AparatoHogar.self, .device, id: aparato.id) { detalle = d }
-        if let p = try? await modelo.pasarela.leer([PerfilAparato].self, .deviceProfiles, id: aparato.id) { perfiles = p }
+    /// Whether both could be read; what this account or this Fogar does not have counts as read.
+    @discardableResult
+    private func releerDetalle() async -> Bool {
+        var fallos: [FalloPasarela] = []
+        do throws(FalloPasarela) { detalle = try await modelo.pasarela.leer(AparatoHogar.self, .device, id: aparato.id) } catch { fallos.append(error) }
+        do throws(FalloPasarela) { perfiles = try await modelo.pasarela.leer([PerfilAparato].self, .deviceProfiles, id: aparato.id) } catch { fallos.append(error) }
+        let leido = fallos.allSatisfy { if case .rechazado(403, _) = $0 { true } else if case .rechazado(404, _) = $0 { true } else { false } }
+        if !Task.isCancelled { sinDetalle = !leido }
+        return leido
     }
 
     /// The controls show what is saved, so they move when the gateway has it. `hecho`: whether what
@@ -349,8 +361,8 @@ private struct FichaDispositivo: View {
         (ajustando, falloAjuste) = (true, nil)
         Task { [cuerpo] in
             let f = await modelo.escribir(op, id: id, sub: sub, cuerpo: cuerpo, releer: [.familias])
-            await releerDetalle()
-            if let f, !hecho() { falloAjuste = (fila, modelo.motivo(f)) }
+            let leido = await releerDetalle()
+            if let f, !hecho() { falloAjuste = (fila, modelo.motivo(f, leido: leido)) }
             ajustando = false
         }
     }
@@ -496,7 +508,7 @@ private struct HojaEmparejar: View {
                 Text(m.codigo.map { "\($0.prefix(3)) \($0.dropFirst(3))" } ?? "··· ···")
                     .font(Tipo.titular(38)).monospacedDigit().foregroundStyle(m.codigo == nil ? Color.huesoTenue : .hueso)
                     .frame(maxWidth: .infinity).padding(.vertical, 6)
-                    .accessibilityLabel(m.codigo.map { "Código: \($0.map(String.init).joined(separator: " "))" } ?? "Pidiendo el código")
+                    .accessibilityLabel(m.codigo.map { "Código: \($0.map(String.init).joined(separator: " "))" } ?? (m.anulando ? "Anulando el código" : "Pidiendo el código"))
                 Grupo {
                     interruptor("Puede ver el estado del hogar", \.verHogar, PermisosCodigo.puedeVerHogar(mios) && !m.permisos.puente)
                     Separador()
@@ -513,7 +525,7 @@ private struct HojaEmparejar: View {
                     .font(Tipo.meta).foregroundStyle(Color.huesoSuave)
                     .accessibilityElement(children: .combine)
                     .accessibilityAddTraits(.updatesFrequently)
-                } else { Text("Pidiendo un código…").meta() }
+                } else { Text(m.anulando ? "Anulando el código…" : "Pidiendo un código…").meta() }
             default: EmptyView()
             }
         } botones: {
@@ -524,7 +536,8 @@ private struct HojaEmparejar: View {
                         await m.cerrar()
                         if m.estado == .anulado { cerrar() } // if not, it says why
                     }
-                }.buttonStyle(Pildora(pequena: true)).keyboardShortcut(.cancelAction)
+                }
+                .disabled(m.anulando).buttonStyle(Pildora(pequena: true)).keyboardShortcut(.cancelAction)
             case .usado(let id, _):
                 Button("Listo") { Task { await usado(id) }; cerrar() }.buttonStyle(Pildora(variante: .principal, pequena: true)).keyboardShortcut(.defaultAction)
             case .lleno:
@@ -554,7 +567,7 @@ private struct HojaEmparejar: View {
             p[keyPath: k] = v
             Task { await m.cambiar(p) }
         })
-        .disabled(!puede)
+        .disabled(!puede || m.anulando)
     }
 
     private var texto: String {

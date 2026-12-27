@@ -76,7 +76,8 @@ import Testing
         // A new page appears before the old one goes; saved meanwhile, the jump goes by itself.
         nav.ir(.ajustes, .personas)
         nav.declarar(pagina, sinGuardar: true)
-        nav.declarar(otra, sinGuardar: true)
+        nav.declarar(otra, sinGuardar: true, cambiaClave: true)
+        #expect(nav.cambiaClave)
         nav.declarar(pagina, sinGuardar: false)
         nav.ir(.casa)
         #expect(nav.seccion == .ajustes)

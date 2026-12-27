@@ -38,7 +38,7 @@ extension View {
     }
 
     /// The page has something that leaving it would lose: a jump elsewhere asks first (`Navegacion.ir`).
-    func declaraSinGuardar(_ hay: Bool) -> some View { modifier(DeclaraSinGuardar(hay: hay)) }
+    func declaraSinGuardar(_ hay: Bool, cambiaClave: Bool = false) -> some View { modifier(DeclaraSinGuardar(hay: hay, cambiaClave: cambiaClave)) }
 
     /// «Volver» with something unsaved.
     func preguntaSinGuardar(_ visible: Binding<Bool>, puede: Bool, guardar: @escaping () -> Void, descartar: @escaping () -> Void) -> some View {
@@ -52,12 +52,13 @@ extension View {
 
 private struct DeclaraSinGuardar: ViewModifier {
     let hay: Bool
+    let cambiaClave: Bool
     @Environment(Navegacion.self) private var nav
     @State private var pagina = UUID()
 
     func body(content: Content) -> some View {
         content
-            .onChange(of: hay, initial: true) { nav.declarar(pagina, sinGuardar: hay) }
+            .onChange(of: [hay, cambiaClave], initial: true) { nav.declarar(pagina, sinGuardar: hay, cambiaClave: cambiaClave) }
             .onDisappear { nav.declarar(pagina, sinGuardar: false) }
     }
 }

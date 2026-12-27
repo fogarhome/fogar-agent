@@ -202,7 +202,9 @@ final class Navegacion {
     /// The jump that waits while the person is asked about what they have not saved.
     private(set) var salto: Salto?
     /// The pages on screen with something unsaved. By identity: a new page appears before the old one goes.
-    @ObservationIgnored private var sinGuardar: Set<UUID> = []
+    /// True, a key is changing there: leaving loses the new one, and the old one may no longer work.
+    @ObservationIgnored private var sinGuardar: [UUID: Bool] = [:]
+    var cambiaClave: Bool { sinGuardar.values.contains(true) }
 
     /// The one way to another section or page of Ajustes. It asks first if the page would lose something.
     func ir(_ s: Seccion, _ a: ApartadoAjustes? = nil, luego: @escaping () -> Void = {}) {
@@ -216,7 +218,7 @@ final class Navegacion {
 
     /// Without asking: «Salir sin guardar», or a session that is already gone.
     func saltar(_ s: Salto) {
-        (salto, sinGuardar) = (nil, [])
+        (salto, sinGuardar) = (nil, [:])
         if let a = s.apartado { apartado = a }
         seccion = s.seccion
         s.luego()
@@ -225,8 +227,8 @@ final class Navegacion {
     func quedarse() { salto = nil }
 
     /// A page says whether it has something unsaved. Saved meanwhile, the jump no longer has to wait.
-    func declarar(_ pagina: UUID, sinGuardar hay: Bool) {
-        if hay { sinGuardar.insert(pagina) } else { sinGuardar.remove(pagina) }
+    func declarar(_ pagina: UUID, sinGuardar hay: Bool, cambiaClave: Bool = false) {
+        sinGuardar[pagina] = hay ? cambiaClave : nil
         if sinGuardar.isEmpty, let salto { saltar(salto) }
     }
 

@@ -97,10 +97,14 @@ import Foundation
     }
 
     /// Why a write that is not seen done failed, once everything was read again.
-    func motivo(_ f: FalloPasarela) -> String {
+    func motivo(_ f: FalloPasarela) -> String { motivo(f, leido: true) }
+
+    /// `leido`: whether what the page reads by itself could be read.
+    func motivo(_ f: FalloPasarela, leido: Bool) -> String {
         guard f.incierta else { return Textos.motivoGente(f) }
-        let ciegas = sinLeer.values.contains { if case .rechazado = $0 { false } else { true } }
-        return ciegas ? "Se ha cortado y no se sabe si se ha hecho. Cuando vuelva la conexión, mira cómo ha quedado."
+        // Not being allowed to read something is no news; any other failure leaves it unknown.
+        let ciegas = sinLeer.values.contains { if case .rechazado(403, _) = $0 { false } else { true } }
+        return ciegas || !leido ? "Se ha cortado y no se sabe si se ha hecho. Cuando vuelva la conexión, mira cómo ha quedado."
             : "Fogar no ha contestado y el cambio no está hecho. Prueba otra vez."
     }
 
@@ -207,6 +211,8 @@ struct AvisoGente: Error, Equatable {
     private(set) var permisos = PermisosCodigo()
     /// By this Mac's own clock, which also runs asleep: the gateway's hour may not be the same.
     private(set) var fin = ContinuousClock.now
+    private(set) var anulando = false
+    /// The code's, until it is known that it no longer opens.
     @ObservationIgnored private var id: String?
     @ObservationIgnored private var vuelta = 0
     @ObservationIgnored private let pasarela: Pasarela
@@ -231,13 +237,14 @@ struct AvisoGente: Error, Equatable {
     func abrir() async {
         vuelta += 1
         let mia = vuelta
-        let anterior = id
-        (id, codigo, estado) = (nil, nil, .abriendo)
-        if let anterior, let otro = await anular(anterior) {
-            if mia == vuelta { (id, estado) = (otro == Self.sigueAbierto ? anterior : nil, otro) }
-            return
+        anulando = false
+        (codigo, estado) = (nil, .abriendo)
+        if let anterior = id {
+            let otro = await anular(anterior)
+            guard mia == vuelta else { return }
+            if otro != Self.sigueAbierto { id = nil }
+            if let otro { estado = otro; return }
         }
-        guard mia == vuelta else { return }
         do throws(FalloPasarela) {
             let e = try await pasarela.leer(Emparejamiento.self, .pairingOpen, cuerpo: permisos.plantilla)
             // Closed, or changed, while it was opening: nobody has seen this code, nor will.
@@ -257,9 +264,11 @@ struct AvisoGente: Error, Equatable {
             if estado == .abriendo { estado = .anulado }
             return
         }
-        (id, codigo, estado) = (nil, nil, .abriendo)
+        (codigo, estado, anulando) = (nil, .abriendo, true)
         let otro = await anular(abierto)
-        if mia == vuelta { (id, estado) = (otro == Self.sigueAbierto ? abierto : nil, otro ?? .anulado) }
+        guard mia == vuelta else { return } // asked again meanwhile: that one says how it ended
+        if otro != Self.sigueAbierto { id = nil }
+        (estado, anulando) = (otro ?? .anulado, false)
     }
 
     /// A code nobody could confirm as cancelled is never said to be: it still lets a device in.
@@ -296,7 +305,7 @@ struct AvisoGente: Error, Equatable {
             try? await Task.sleep(for: ritmo)
             guard !Task.isCancelled, estado == .abierto, let id else { continue }
             let e = try? await pasarela.leer(Emparejamiento.self, .pairing, id: id)
-            guard !Task.isCancelled, self.id == id else { continue }
+            guard !Task.isCancelled, estado == .abierto, self.id == id else { continue }
             let nuevo: Estado? = switch e?.state {
             case "used": .usado(id: e?.client_id, nombre: e?.client_name ?? "El dispositivo")
             case "expired": .caducado

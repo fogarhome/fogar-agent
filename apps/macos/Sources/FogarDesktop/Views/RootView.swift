@@ -50,11 +50,14 @@ struct RootView: View {
         }
         .onChange(of: link.state.status?.phase, initial: true) { saleDeIniciarSesion() }
         .onChange(of: nav.seccion) { saleDeIniciarSesion() }
-        .confirmationDialog("Hay cambios sin guardar", isPresented: Binding(get: { nav.salto != nil }, set: { if !$0 { nav.quedarse() } }),
+        .confirmationDialog(nav.cambiaClave ? "Se está cambiando una clave" : "Hay cambios sin guardar", isPresented: Binding(get: { nav.salto != nil }, set: { if !$0 { nav.quedarse() } }),
                             presenting: nav.salto) { s in
-            Button("Salir sin guardar", role: .destructive) { nav.saltar(s) }
+            Button(nav.cambiaClave ? "Salir sin verla" : "Salir sin guardar", role: .destructive) { nav.saltar(s) }
             Button("Seguir aquí", role: .cancel) {}
-        } message: { _ in Text("Si sales ahora sin guardarlos, se pierden.") }
+        } message: { _ in
+            Text(nav.cambiaClave ? "La clave de antes puede no valer ya, y si sales ahora no verás la nueva: habría que cambiarla otra vez."
+                : "Si sales ahora sin guardarlos, se pierden.")
+        }
         // Announce a new headline, not every counter tick.
         .onChange(of: Textos.titular(link.state, retirado: link.accesoRetirado).titulo) { _, titulo in
             AccessibilityNotification.Announcement(titulo).post()

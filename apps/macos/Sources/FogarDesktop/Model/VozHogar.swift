@@ -242,10 +242,10 @@ final class VozHogar {
                 guard (try? await leer()) != nil, let guardada else { self.error = Self.noSeSabe; return }
                 guard guardada.etag != etag else { self.error = "Fogar no ha contestado y no se ha guardado nada. Prueba otra vez."; return }
                 form?.vaciarClaves() // the file changed after sending them
-                guard form?.cambios(guardada).isEmpty == true else { return }
                 // Nothing that is read tells whether a key arrived, nor whether that change was this one.
-                self.error = mio.llevaClave ? "Se ha cortado y no se sabe si la clave se ha guardado. Pulsa Comprobar y, si la rechaza, ponla otra vez." : nil
-                if !mio.llevaClave { aviso = "Guardado." }
+                if mio.llevaClave {
+                    self.error = "Se ha cortado y no se sabe si la clave se ha guardado. Pulsa Comprobar y, si la rechaza, ponla otra vez."
+                } else if form?.cambios(guardada).isEmpty == true { (self.error, aviso) = (nil, "Guardado.") }
             default: break
             }
         }
@@ -264,16 +264,20 @@ final class VozHogar {
                 return
             }
         }
-        var cayo = false
+        var contesta = false
         for _ in 0..<90 where !cerrada {
             try? await Task.sleep(for: pausaReinicio)
-            guard (try? await leer()) != nil else { cayo = true; continue }
-            if cayo || guardada?.pending_restart != true {
+            contesta = (try? await leer()) != nil
+            // Back after a cut is not enough: only this says that what is saved is in use.
+            if contesta, guardada?.pending_restart != true {
                 aviso = Self.vuelto
                 return
             }
         }
-        if !cerrada { error = "Fogar no ha vuelto todavía. Mira el servidor donde está instalado." }
+        if !cerrada {
+            error = contesta ? "Fogar contesta, pero todavía no usa lo guardado. Prueba a reiniciarlo otra vez."
+                : "Fogar no ha vuelto todavía. Mira el servidor donde está instalado."
+        }
     }
 
     private nonisolated struct Resultados: Decodable {
