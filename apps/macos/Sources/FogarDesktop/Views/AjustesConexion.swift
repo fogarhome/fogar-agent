@@ -186,7 +186,7 @@ private struct DibujoConexion: View {
                 pie("Este Mac", status == nil && state != .looking ? "Fogar no está en marcha aquí" : "", mal: false)
                 TimelineView(.everyMinute) { t in
                     pie(status?.account.flatMap { $0.home.isEmpty ? nil : $0.home } ?? "Tu casa",
-                        Textos.casaConectada(casa, desde: desde, ahora: t.date), mal: tramoCasa == .caido)
+                        status?.phase == .ready && casa == nil ? "Sin noticias de la casa" : Textos.casaConectada(casa, desde: desde, ahora: t.date), mal: tramoCasa == .caido)
                 }
             }
             .padding(.top, 12).padding(.bottom, 14)
@@ -400,7 +400,7 @@ private struct DetallesTecnicos: View {
     }
 
     private var agente: [Dato] {
-        var f = [Dato(id: "Así", valor: Textos.desde(link.since))]
+        var f = [Dato(id: "En este estado", valor: Textos.desde(link.since))]
         if let s = link.state.status {
             f.append(Dato(id: "Cómo se identifica esta app", valor: Textos.autenticacion(s.peer_check)))
             f.append(Dato(id: "Arranque del agente", valor: Textos.arranque(s.boot_mode)))

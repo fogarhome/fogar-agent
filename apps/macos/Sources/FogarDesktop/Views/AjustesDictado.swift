@@ -15,13 +15,13 @@ struct AjustesDictado: View {
                 if dictado.encendido {
                     if !dictado.confiada {
                         permiso("Falta el permiso de Accesibilidad",
-                                dictado.haySueltas ? "Sin él, Fogar solo copia el texto y no oye una tecla sola, como 🌐 fn."
+                                dictado.haySueltas ? "Sin él, Fogar solo copia el texto y no oye una tecla sola, como fn."
                                     : "Sin él, Fogar solo copia el texto: no puede pegarlo.",
                                 boton: "Dar permiso…", variante: .principal,
                                 url: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
                     }
                     if dictado.fnOcupada {
-                        permiso("macOS también usa la tecla 🌐", "En Teclado, pon «Pulsar 🌐 para» en «No hacer nada».",
+                        permiso("macOS también usa la tecla fn", "En Teclado, pon la tecla del globo en «No hacer nada».",
                                 boton: "Abrir Teclado…", variante: .discreto,
                                 url: "x-apple.systempreferences:com.apple.Keyboard-Settings.extension")
                     }
@@ -37,7 +37,7 @@ struct AjustesDictado: View {
                             CeldaAtajo(modo: m)
                         }
                     }
-                    Text("Una tecla sola, como 🌐 fn, también vale con dos toques: púlsala dos veces al elegir el atajo. Esc cancela el dictado. Ninguno dura más de 5 minutos.")
+                    Text("Una tecla sola, como fn, también vale con dos toques: púlsala dos veces al elegir el atajo. Esc cancela el dictado. Ninguno dura más de 5 minutos.")
                         .meta().fixedSize(horizontal: false, vertical: true).padding(.horizontal, 16)
                 }
                 if dictado.atajos[.hastaCallar] != nil {

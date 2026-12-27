@@ -68,18 +68,19 @@ struct AjustesOrquestador: View {
 
     private func dibujo(_ orq: Orquestador) -> some View {
         let version = orq.plugin.valor?.installed
+        let e = estado(orq), roto = e == .down || e == .reconnecting
         return Renglon {
             celda("M-300 58H18Q22 58 22 54V22Q22 18 26 18H64Q68 18 68 22V54Q68 58 72 58H390M33 32C41 30 47 34 54 32C60 29 53 25 49 30C46 34 47 44 41 46C37 47 34 45 33 43M43 39H52", "Fogar")
             celda("M-300 58H22C30 58 30 50 30 46V38H60V46C60 50 60 58 68 58H390M38 38V28M52 38V28", version.map { "Plugin \($0)" } ?? "Plugin Fogar")
-            celda("M-300 58H26C36 58 36 50 31 45C25.2 39.3 23.4 30.7 26.5 23.2C29.6 15.6 36.9 10.7 45 10.7C53.1 10.7 60.4 15.6 63.5 23.2C66.6 30.7 64.8 39.3 59 45C54 50 54 58 64 58H390M38 30V34M52 30V34", "OpenClaw")
+            celda("M-300 58H26C36 58 36 50 31 45C25.2 39.3 23.4 30.7 26.5 23.2C29.6 15.6 36.9 10.7 45 10.7C53.1 10.7 60.4 15.6 63.5 23.2C66.6 30.7 64.8 39.3 59 45C54 50 54 58 64 58H390M38 30V34M52 30V34", "OpenClaw", roto: roto)
         }
         .accessibilityHidden(true) // the groups below say all of it
     }
 
-    private func celda(_ d: String, _ nombre: String) -> some View {
+    private func celda(_ d: String, _ nombre: String, roto: Bool = false) -> some View {
         VStack(spacing: 8) {
             Trazo(d: d, caja: CGRect(x: 0, y: 0, width: 90, height: 66))
-                .stroke(Color.hueso, style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
+                .stroke(roto ? Color.error : .hueso, style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round, dash: roto ? [4, 5] : []))
                 .frame(height: 66)
                 .clipped()
             Text(verbatim: nombre).font(Tipo.texto(13, peso: 550)).foregroundStyle(Color.hueso).lineLimit(1)
@@ -259,7 +260,7 @@ struct AjustesOrquestador: View {
                 Text("El plugin \(v) pide permisos nuevos para el agente").font(Tipo.texto(15, peso: 600)).foregroundStyle(Color.hueso)
                 Text("Afecta a todos los que hablan con Fogar.").meta()
                 VStack(alignment: .leading, spacing: 4) {
-                    ForEach((p.tools ?? []).map { "Herramienta \($0)" } + (p.other ?? []), id: \.self) {
+                    ForEach((p.tools ?? []).map { "Herramienta \($0)" } + (p.other ?? []).map { "Otro permiso: \($0)" }, id: \.self) {
                         Text(verbatim: $0).font(Tipo.texto(14)).foregroundStyle(Color.hueso).textSelection(.enabled)
                     }
                 }

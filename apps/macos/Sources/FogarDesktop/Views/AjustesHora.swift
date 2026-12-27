@@ -20,6 +20,8 @@ final class HoraHogar {
     /// Without one saved, this Mac's is only a proposal: it is saved when the person says so.
     var hayCambios: Bool { guardada.map { $0 != elegida } ?? false }
 
+    var esPropuesta: Bool { guardada == .some(nil) && elegida == TimeZone.current.identifier }
+
     func cargar() async {
         falloCarga = nil
         do {
@@ -105,10 +107,10 @@ struct AjustesHora: View {
         Pagina(titulo: "Zona horaria") {
             Text("Con esta hora suenan los recordatorios y empieza el día de las conversaciones.").meta()
                 .fixedSize(horizontal: false, vertical: true)
-            if let hora, let guardada = hora.guardada {
+            if let hora, hora.guardada != nil {
                 Grupo {
                     TimelineView(.everyMinute) { t in
-                        FilaAjuste(titulo: "Zona horaria de la casa", detalle: detalle(hora.elegida, sinGuardar: guardada == nil, t.date), fallo: hora.error) {
+                        FilaAjuste(titulo: "Zona horaria de la casa", detalle: detalle(hora.elegida, sinGuardar: hora.esPropuesta, t.date)) {
                             Button { eligiendo = true } label: { EtiquetaDesplegable(texto: ZonaHoraria.nombre(hora.elegida)) }
                                 .buttonStyle(Pildora(pequena: true))
                                 .disabled(hora.guardando)
@@ -126,9 +128,8 @@ struct AjustesHora: View {
                 Text("Leyendo la zona horaria…").meta()
             }
         }
-        .barraGuardar(hora?.hayCambios ?? false, guardando: hora?.guardando ?? false) {
-            Task { await hora?.guardar() }
-        } descartar: { hora?.descartar() }
+        .barraGuardar(hora?.hayCambios ?? false, guardando: hora?.guardando ?? false, fallo: hora?.error,
+                      guardar: { Task { await hora?.guardar() } }, descartar: hora?.esPropuesta == true ? nil : { hora?.descartar() })
         .task {
             let h = HoraHogar(link.pasarela)
             hora = h
@@ -138,7 +139,7 @@ struct AjustesHora: View {
 
     private func detalle(_ id: String, sinGuardar: Bool, _ ahora: Date) -> String {
         let alli = ZonaHoraria.hora(id, ahora).map { "Allí son las \($0)." } ?? "Este Mac no conoce esa zona."
-        return sinGuardar && id == TimeZone.current.identifier ? "Aún no hay ninguna guardada: esta es la de tu Mac. \(alli)" : alli
+        return sinGuardar ? "Aún no hay ninguna guardada: esta es la de tu Mac. \(alli)" : alli
     }
 }
 

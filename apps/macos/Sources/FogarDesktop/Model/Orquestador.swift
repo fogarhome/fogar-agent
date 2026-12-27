@@ -242,7 +242,7 @@ extension Textos {
         case "download_failed": "No se pudo descargar. Prueba otra vez en un rato."
         case "too_large": "El paquete pesa más de lo permitido."
         case "checksum_mismatch": "El paquete no es el que se publicó, así que no se ha tocado nada."
-        case "consent_required": "Pide permisos nuevos y hay que aceptarlos. No se ha instalado nada."
+        case "consent_required": "Pide permisos nuevos y hay que aceptarlos."
         case "install_failed": "OpenClaw no ha podido instalarla."
         case "install_timeout": "OpenClaw ha tardado demasiado."
         case "not_applied": "OpenClaw la ha guardado, pero sigue con la anterior hasta que se reinicie."

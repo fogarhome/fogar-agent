@@ -209,17 +209,23 @@ struct AspectoCampo: ViewModifier {
 
 extension View {
     /// The page's unsaved changes, always in sight at its foot.
-    func barraGuardar(_ hay: Bool, puede: Bool = true, guardando: Bool = false, guardar: @escaping () -> Void, descartar: @escaping () -> Void) -> some View {
+    /// `fallo`: why the last save did not go, where the eye is and not up the page.
+    /// `descartar` `nil`: what waits is only a proposal, with nothing to go back to.
+    func barraGuardar(_ hay: Bool, puede: Bool = true, guardando: Bool = false, fallo: String? = nil,
+                      guardar: @escaping () -> Void, descartar: (() -> Void)?) -> some View {
         safeAreaInset(edge: .bottom, spacing: 0) {
             if hay {
-                HStack(spacing: 8) {
-                    Text(guardando ? "Guardando…" : "Cambios sin guardar").font(Tipo.texto(14)).foregroundStyle(Color.huesoSuave)
-                    Spacer(minLength: 12)
-                    Button("Descartar", action: descartar).buttonStyle(Pildora(pequena: true)).disabled(guardando)
-                    Button("Guardar", action: guardar)
-                        .buttonStyle(Pildora(variante: .principal, pequena: true, ocupado: guardando))
-                        .keyboardShortcut("s", modifiers: .command)
-                        .disabled(!puede || guardando)
+                VStack(alignment: .leading, spacing: 8) {
+                    if let fallo { FraseFallo(texto: fallo).padding(.top, 4) }
+                    HStack(spacing: 8) {
+                        Text(guardando ? "Guardando…" : descartar == nil ? "Sin guardar todavía" : "Cambios sin guardar").font(Tipo.texto(14)).foregroundStyle(Color.huesoSuave)
+                        Spacer(minLength: 12)
+                        if let descartar { Button("Descartar", action: descartar).buttonStyle(Pildora(pequena: true)).disabled(guardando) }
+                        Button("Guardar", action: guardar)
+                            .buttonStyle(Pildora(variante: .principal, pequena: true, ocupado: guardando))
+                            .keyboardShortcut("s", modifiers: .command)
+                            .disabled(!puede || guardando)
+                    }
                 }
                 .padding(.leading, 16).padding(.trailing, 10).padding(.vertical, 9)
                 .background(RoundedRectangle(cornerRadius: Medida.radioBloque).fill(Color.piedra))
@@ -227,6 +233,8 @@ extension View {
                 .frame(maxWidth: 760)
                 .padding(.horizontal, 28).padding(.vertical, 12)
                 .frame(maxWidth: .infinity, alignment: .leading)
+                // What scrolls under it fades out instead of showing around it.
+                .background(LinearGradient(colors: [.noche.opacity(0), .noche], startPoint: .top, endPoint: .center))
             }
         }
     }

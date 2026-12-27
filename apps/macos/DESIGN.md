@@ -217,7 +217,7 @@ Three kinds, one look each:
 - **Fixed order**: pending approvals if any, alerts and timers, the state, dictation, the latest dictations, and
   Abrir Fogar, Ajustes… and Salir [Plataforma, HIG Menus: what matters or is used most, first].
 - **One line when all is well.** The state's second sentence only comes when something is off
-  [Plataforma, HIG Menu bar extras: keep it brief]. The row opens Estado.
+  [Plataforma, HIG Menu bar extras: keep it brief]. The row opens Ajustes › Conexión.
 - **Dictation starts and ends in the same row**: «Dictar», «Terminar y pegar», «Transcribiendo…»
   (off, not hidden) [NN/g, visibility of system status]. The name says where the words go: pasted,
   copied (no Accessibility) or left in the chat. The switch and the shortcuts live in Ajustes › Voz.
@@ -258,6 +258,13 @@ A reply is read as blocks (`Model/BloquesMarkdown.swift`, like the dashboard) an
   what it is, what it does, its control on the right; what failed goes under it, in its own row.
 - **`Interruptor`**: ours, because the system's tinted bone looks nearly the same on and off. Fill,
   outline and side change (HIG Toggles: not by colour alone).
-- **Shortcuts** are drawn as keys, and the keys are the button that changes them. The flame's edge
-  only while the keyboard is being read.
+- **`Renglon`** (`Theme/Trazo.swift`): cells side by side whose drawings stand on one line, from the
+  prototype's own SVG paths (`Trazo`): the three appearances, the three shortcuts, Fogar–plugin–OpenClaw.
+- **Shortcuts** are solid keys standing on that line, and the keys are the button that changes them.
+  Their line is the flame's only while the keyboard is being read.
+- **Conexión** answers «does it work?» first and only promises what is known to work. One line goes
+  gateway – this Mac – home: bone, alive; `error`, dashed and with its cut mark, what failed; grey and
+  dashed, what is not connected or not known. The rest is folded in «Detalles técnicos».
+- **Changes to the whole home** wait for «Guardar» in a bar at the foot (`barraGuardar`), and what cuts
+  or turns something off for everybody asks first and says what is lost.
 - A missing permission is a row with its button, right under the switch that needs it.

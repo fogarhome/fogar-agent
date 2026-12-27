@@ -23,7 +23,7 @@ struct AjustesVozHogar: View {
             }
         }
         .barraGuardar(voz.map { $0.hayCambios && !$0.soloLectura && $0.tarea != .reiniciar } ?? false,
-                      puede: voz?.puedeGuardar ?? false, guardando: voz?.tarea == .guardar) {
+                      puede: voz?.puedeGuardar ?? false, guardando: voz?.tarea == .guardar, fallo: fallo) {
             guard let voz, let g = voz.guardada, let a = voz.form?.apaga(g) else { return }
             if a.stt || a.tts { pregunta = .apagar } else { Task { await voz.guardar() } }
         } descartar: { voz?.descartar() }
@@ -50,6 +50,11 @@ struct AjustesVozHogar: View {
         .onChange(of: voz?.aviso) { _, a in if let a { AccessibilityNotification.Announcement(a).post() } }
     }
 
+    private var fallo: String? {
+        guard let voz, let e = voz.error else { return nil }
+        return ([e] + voz.partes.map { "\(Textos.parteVoz($0.part)): \(Textos.resultadoVoz($0))" }).joined(separator: " ")
+    }
+
     private var apagado: String {
         guard let g = voz?.guardada, let a = voz?.form?.apaga(g) else { return "" }
         return [a.stt ? "Nadie en la casa podrá hablarle a Fogar por voz." : nil,
@@ -69,13 +74,14 @@ struct AjustesVozHogar: View {
                 }
             }
         }
-        if let e = voz.error { VStack(alignment: .leading, spacing: 8) { FraseFallo(texto: e); resultados(voz) } }
+        if let e = voz.error, !voz.hayCambios { FraseFallo(texto: e) }
         Group {
             Grupo(titulo: "Transcripción") {
                 FilaCampo(titulo: "Servicio", pista: f.stt == "elevenlabs" ? "El audio sale de casa y lo factura tu cuenta de ElevenLabs." : nil) {
                     Desplegable(etiqueta: "Servicio de transcripción", valor: form.stt, opciones: Self.servicios)
                 }
                 if f.stt == "fogar" {
+                    Separador()
                     direccion("Dirección de la transcripción", form.sttUrl, ejemplo: "127.0.0.1:8003", fallo: mal[.sttUrl])
                     Separador()
                     FilaClave(titulo: "Clave de la transcripción", puesta: g.stt.token_set == true, fallo: mal[.sttClave], clave: form.sttClave)
@@ -100,6 +106,7 @@ struct AjustesVozHogar: View {
                     Desplegable(etiqueta: "Servicio de la voz", valor: form.tts, opciones: Self.servicios)
                 }
                 if f.tts == "fogar" {
+                    Separador()
                     direccion("Dirección de la voz", form.ttsUrl, ejemplo: "127.0.0.1:8005", fallo: mal[.ttsUrl])
                     Separador()
                     FilaClave(titulo: "Clave de la voz", puesta: g.tts.token_set == true, fallo: mal[.ttsClave], clave: form.ttsClave)
