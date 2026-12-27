@@ -128,7 +128,7 @@ enum Textos {
         }
     }
 
-    /// A service behind the gateway, as the lienzo and the headline name it.
+    /// A service behind the gateway, as the headlines name it.
     struct Servicio: Equatable, Identifiable {
         let id: String
         let nombre: String
@@ -216,44 +216,10 @@ enum Textos {
         }
     }
 
-    /// What the gateway node says under its name.
-    static func estadoGateway(_ s: WireStatus) -> String {
-        let v = s.gateway.map { "\($0.version) · " } ?? ""
-        switch s.phase {
-        case .ready: return v + "conectado"
-        case .connecting: return v + "conectando"
-        case .reconnecting: return v + "no responde, reintentando"
-        case .notPaired: return "sin sesión"
-        case .parked: return v + "en pausa"
-        case .stopping: return v + "deteniéndose"
-        }
-    }
-
     static func autenticacion(_ check: WirePeerCheck) -> String {
         switch check {
         case .sameSigner: "Firmada por el mismo firmante que el agente"
         case .uidOnly: "Solo por tu usuario del Mac (sin comprobar la firma)"
-        }
-    }
-
-    /// The short form under the app's node.
-    static func autenticacionCorta(_ check: WirePeerCheck) -> String {
-        switch check {
-        case .sameSigner: "firmada como el agente"
-        case .uidOnly: "solo tu usuario, sin comprobar la firma"
-        }
-    }
-
-    /// What the hub says about the agent itself.
-    static func agente(_ state: AgentState) -> String {
-        switch state {
-        case .live: "Agente · en marcha"
-        case .looking: "Agente · llamando…"
-        case .notRunning: "Agente · sin respuesta"
-        case .versionMismatch: "Agente · otra versión"
-        case .refused: "Agente · rechaza la app"
-        case .noLiveStatus, .unintelligible: "Agente · desactualizado"
-        case .noVerificado: "Agente · sin verificar"
         }
     }
 

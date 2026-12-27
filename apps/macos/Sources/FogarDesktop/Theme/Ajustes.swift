@@ -133,3 +133,124 @@ struct BotonQuitar: View {
             .accessibilityLabel(etiqueta)
     }
 }
+
+/// One of a few values, in a pill that opens a menu.
+struct Desplegable<V: Hashable>: View {
+    let etiqueta: String
+    @Binding var valor: V
+    let opciones: [(V, String)]
+
+    var body: some View {
+        let ahora = opciones.first { $0.0 == valor }?.1 ?? ""
+        Menu {
+            Picker(etiqueta, selection: $valor) {
+                ForEach(opciones, id: \.0) { Text(verbatim: $0.1).tag($0.0) }
+            }
+            .pickerStyle(.inline).labelsHidden()
+        } label: {
+            EtiquetaDesplegable(texto: ahora)
+        }
+        .menuStyle(.button).buttonStyle(Pildora(pequena: true)).menuIndicator(.hidden).fixedSize()
+        .accessibilityLabel(etiqueta).accessibilityValue(ahora)
+    }
+}
+
+/// What a pill that opens something says: the value and its chevron.
+struct EtiquetaDesplegable: View {
+    let texto: String
+    var body: some View {
+        HStack(spacing: 8) {
+            Text(verbatim: texto)
+            Image(systemName: "chevron.down").font(.system(size: 10, weight: .semibold))
+        }
+    }
+}
+
+/// A setting that is written or chosen: its name, and the control beside it with its help or what
+/// is wrong with it underneath.
+struct FilaCampo<Control: View>: View {
+    let titulo: String
+    var pista: String?
+    var fallo: String?
+    @ViewBuilder let control: Control
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 14) {
+            Text(titulo).font(Tipo.texto(15, peso: 450)).foregroundStyle(Color.hueso)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(width: 180, alignment: .leading).padding(.top, 7)
+                .accessibilityHidden(true) // the control carries it
+            VStack(alignment: .leading, spacing: 4) {
+                control
+                if let fallo { FraseFallo(texto: fallo) } else if let pista {
+                    Text(pista).meta().fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .frame(maxWidth: 320, alignment: .leading)
+        }
+        .modifier(EnFila())
+    }
+}
+
+/// The look of a text field in a row.
+struct AspectoCampo: ViewModifier {
+    var mal = false
+    @FocusState private var foco: Bool
+
+    func body(content: Content) -> some View {
+        let forma = RoundedRectangle(cornerRadius: 9)
+        content.textFieldStyle(.plain).font(Tipo.texto(15)).foregroundStyle(Color.hueso)
+            .focused($foco)
+            .padding(.horizontal, 11).frame(height: 34)
+            .background(forma.fill(Color.noche))
+            .overlay(forma.strokeBorder(mal ? Color.error : foco ? .huesoSuave : .bordeControl, lineWidth: foco ? 2 : 1))
+    }
+}
+
+extension View {
+    /// The page's unsaved changes, always in sight at its foot.
+    func barraGuardar(_ hay: Bool, puede: Bool = true, guardando: Bool = false, guardar: @escaping () -> Void, descartar: @escaping () -> Void) -> some View {
+        safeAreaInset(edge: .bottom, spacing: 0) {
+            if hay {
+                HStack(spacing: 8) {
+                    Text(guardando ? "Guardando…" : "Cambios sin guardar").font(Tipo.texto(14)).foregroundStyle(Color.huesoSuave)
+                    Spacer(minLength: 12)
+                    Button("Descartar", action: descartar).buttonStyle(Pildora(pequena: true)).disabled(guardando)
+                    Button("Guardar", action: guardar)
+                        .buttonStyle(Pildora(variante: .principal, pequena: true, ocupado: guardando))
+                        .keyboardShortcut("s", modifiers: .command)
+                        .disabled(!puede || guardando)
+                }
+                .padding(.leading, 16).padding(.trailing, 10).padding(.vertical, 9)
+                .background(RoundedRectangle(cornerRadius: Medida.radioBloque).fill(Color.piedra))
+                .overlay(RoundedRectangle(cornerRadius: Medida.radioBloque).strokeBorder(Color.veta, lineWidth: 1))
+                .frame(maxWidth: 760)
+                .padding(.horizontal, 28).padding(.vertical, 12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+    }
+}
+
+/// What is rarely needed, folded under its name.
+struct Plegado<Content: View>: View {
+    let titulo: String
+    @State var abierto = false
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Button { abierto.toggle() } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: "chevron.right").font(.system(size: 11, weight: .semibold))
+                        .rotationEffect(.degrees(abierto ? 90 : 0))
+                    Text(titulo)
+                }
+            }
+            .buttonStyle(AccionTexto(fondoEnReposo: false))
+            .accessibilityValue(abierto ? "Abierto" : "Plegado")
+            if abierto { content }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}

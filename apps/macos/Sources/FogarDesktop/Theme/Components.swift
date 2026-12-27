@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-// The dashboard's components (FgBoton, FgEstado, FgCampo, the lienzo nodes) as native SwiftUI.
+// The dashboard's components (FgBoton, FgEstado, FgCampo) as native SwiftUI.
 
 /// FgBoton: a pill. `principal` is the inverted ink (one per screen); `discreto`, a bone veil.
 /// Presses to 97 % in 120 ms; disabled at 42 % opacity.
@@ -194,38 +194,7 @@ struct Estado: View {
     }
 }
 
-/// The lienzo node: thin glass over the living background, hairline inner border and top reflection.
-struct Nodo: ViewModifier {
-    var encendido = false
-    var punteado = false
-    func body(content: Content) -> some View {
-        content
-            .padding(.horizontal, 14)
-            .padding(.vertical, 8)
-            .frame(minHeight: 56, alignment: .leading)
-            .background {
-                RoundedRectangle(cornerRadius: Medida.radioNodo)
-                    .fill(punteado ? Color.clear : Color.vidrioFino)
-            }
-            .overlay {
-                RoundedRectangle(cornerRadius: Medida.radioNodo)
-                    .strokeBorder(encendido ? Color.llama.opacity(0.42) : Color.vidrioBorde,
-                                  style: StrokeStyle(lineWidth: 1, dash: punteado ? [5, 6] : []))
-            }
-            .overlay(alignment: .top) {
-                if !punteado {
-                    Rectangle().fill(Color.vidrioReflejo).frame(height: 1)
-                        .padding(.horizontal, Medida.radioNodo / 2)
-                }
-            }
-    }
-}
-
 extension View {
-    func nodo(encendido: Bool = false, punteado: Bool = false) -> some View {
-        modifier(Nodo(encendido: encendido, punteado: punteado))
-    }
-
     /// `fg-meta`
     func meta() -> some View { font(Tipo.meta).foregroundStyle(Color.huesoTenue) }
     /// `fg-suave`

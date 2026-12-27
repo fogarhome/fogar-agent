@@ -40,9 +40,9 @@ extension Color {
     /// underlined (it is under 3:1 against the text around it, WCAG 1.4.1).
     static let enlace = dyn(0x78B8F0, 0x1A5C96)
 
-    // Hilos del lienzo
-    static let hilo = dyn(0x35433F, 0xBDB5A6)
-    static let hiloCaido = dyn(0x46534F, 0xA79F90)
+    // The shortcut's keys in Ajustes, solid and lit from above.
+    static let teclaAlta = dyn(0x53615F, 0xFBF8F2)
+    static let teclaBaja = dyn(0x2C3736, 0xDDD6C9)
 
     // Estados: planos, siempre con su icono y su texto.
     static let degradado = dyn(0xE6DF7A, 0x6F6200)
@@ -73,8 +73,6 @@ extension Color {
 
     /// `vidrio-fino`: the dashboard's node glass, thin enough for the living background to show.
     static let vidrioFino = dyn(0x12191B, 0xFBF8F2, alpha: 0.42, lightAlpha: 0.62)
-    static let vidrioBorde = dyn(0xECE6DC, 0x0B1012, alpha: 0.08, lightAlpha: 0.10)
-    static let vidrioReflejo = dyn(0xECE6DC, 0xFFFFFF, alpha: 0.10, lightAlpha: 0.7)
 
     init(hex: UInt32, alpha: Double = 1) {
         self.init(.sRGB, red: Double(hex >> 16 & 0xFF) / 255, green: Double(hex >> 8 & 0xFF) / 255,
