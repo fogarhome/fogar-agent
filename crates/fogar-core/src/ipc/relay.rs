@@ -36,11 +36,11 @@ impl<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers> Conn<K, C, H, T> {
     pub(super) async fn gateway_call(
         &mut self,
         op: GatewayOp,
-        id: Option<&str>,
+        ids: (Option<&str>, Option<&str>),
         body: Option<GatewayText>,
         pipelined: &mut Option<IpcRequest>,
     ) -> Option<IpcResponse> {
-        let Some(call) = checked(op, id, body.as_ref()) else {
+        let Some(call) = checked(op, ids, body.as_ref()) else {
             return failed(GatewayFailure::Invalid);
         };
         let Ok(_permit) = self.account.relay.clone().try_acquire_owned() else {
@@ -58,7 +58,7 @@ impl<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers> Conn<K, C, H, T> {
             let secure = account.secure_enough(&addr, true);
             match self.unless_cut(&mut changed, &mut queue, secure).await {
                 Ok(true) => {}
-                Ok(false) => return failed(GatewayFailure::Offline),
+                Ok(false) => return failed(GatewayFailure::Insecure),
                 Err(cut) => return cut.answer(),
             }
         }
@@ -205,10 +205,14 @@ fn account_changed(changed: &watch::Receiver<SignedIn>) -> bool {
     changed.has_changed().unwrap_or(true)
 }
 
-/// The call, if the request is one the gateway could take: the right id, and a body only on a
+/// The call, if the request is one the gateway could take: the right ids, and a body only on a
 /// write, bounded, that is JSON.
-fn checked(op: GatewayOp, id: Option<&str>, body: Option<&GatewayText>) -> Option<HttpCall> {
-    let call = op.call(id)?;
+fn checked(
+    op: GatewayOp,
+    (id, sub): (Option<&str>, Option<&str>),
+    body: Option<&GatewayText>,
+) -> Option<HttpCall> {
+    let call = op.call(id, sub)?;
     let body_ok = body.is_none_or(|b| {
         call.method() != "GET"
             && b.as_str().len() <= GATEWAY_BODY_MAX_BYTES
@@ -294,7 +298,7 @@ mod tests {
             (Op::MyDeviceDelete, Some("c-1"), text("{}"), true),
         ] {
             assert_eq!(
-                checked(op, id, body.as_ref()).is_some(),
+                checked(op, (id, None), body.as_ref()).is_some(),
                 ok,
                 "{op:?} {id:?} {body:?}"
             );

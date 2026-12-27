@@ -323,8 +323,19 @@ pub enum HttpCall {
     RotateDeviceKey { id: PathId },
     /// `GET /home/devices/{id}/profiles`.
     DeviceProfiles { id: PathId },
+    /// `PUT /home/devices/{id}/tools/{tool}`.
+    SetDeviceTool { id: PathId, tool: PathId },
+    /// `PUT /home/devices/{id}/profiles/{profile}`.
+    SetDeviceProfile { id: PathId, profile: PathId },
+    /// `DELETE /home/devices/{id}/profiles/{profile}`.
+    DeleteDeviceProfile { id: PathId, profile: PathId },
     /// `GET /home/tools/families`.
     ToolFamilies,
+    /// `PUT /home/tools/families/{family}`.
+    SetToolFamily { family: PathId },
+    /// `GET /home/tools/calls`: a page of the record, the newest first; `before`: older than that
+    /// row's id.
+    ListToolCalls { before: Option<u64> },
     /// `GET /home/pairing`.
     ListPairings,
     /// `POST /home/pairing`.
@@ -407,6 +418,7 @@ impl HttpCall {
             | GetDevice { .. }
             | DeviceProfiles { .. }
             | ToolFamilies
+            | ListToolCalls { .. }
             | ListPairings
             | GetPairing { .. }
             | GetHome
@@ -427,7 +439,12 @@ impl HttpCall {
             | UpdateRole { .. }
             | UpdateDevice { .. }
             | UpdateHome => "PATCH",
-            SetGroup { .. } | SetUserPassword { .. } | UpdateVoice { .. } => "PUT",
+            SetGroup { .. }
+            | SetUserPassword { .. }
+            | SetDeviceTool { .. }
+            | SetDeviceProfile { .. }
+            | SetToolFamily { .. }
+            | UpdateVoice { .. } => "PUT",
             Withdraw { .. }
             | DeleteTerm { .. }
             | DeleteRule { .. }
@@ -437,6 +454,7 @@ impl HttpCall {
             | DeleteUser { .. }
             | DeleteRole { .. }
             | DeleteDevice { .. }
+            | DeleteDeviceProfile { .. }
             | CancelPairing { .. } => "DELETE",
             Login
             | Logout
@@ -548,7 +566,21 @@ impl HttpCall {
             }
             RotateDeviceKey { id } => format!("/home/devices/{}/rotate-key", id.as_str()),
             DeviceProfiles { id } => format!("/home/devices/{}/profiles", id.as_str()),
+            SetDeviceTool { id, tool } => {
+                format!("/home/devices/{}/tools/{}", id.as_str(), tool.as_str())
+            }
+            SetDeviceProfile { id, profile } | DeleteDeviceProfile { id, profile } => {
+                format!(
+                    "/home/devices/{}/profiles/{}",
+                    id.as_str(),
+                    profile.as_str()
+                )
+            }
             ToolFamilies => "/home/tools/families".into(),
+            SetToolFamily { family } => format!("/home/tools/families/{}", family.as_str()),
+            // The page of the gateway's own web.
+            ListToolCalls { before: None } => "/home/tools/calls?limit=30".into(),
+            ListToolCalls { before: Some(b) } => format!("/home/tools/calls?limit=30&before={b}"),
             ListPairings | OpenPairing => "/home/pairing".into(),
             GetPairing { id } | CancelPairing { id } => format!("/home/pairing/{}", id.as_str()),
             GetHome | UpdateHome => "/home".into(),
@@ -595,7 +627,7 @@ impl HttpCall {
             | ListGroups
             | CreateGroup
             | RenameGroup { .. }
-            | DeleteGroup { .. } | ListMyDevices | ListUsers | ListAgentModels | ListRoles | ListDevices | GetDevice { .. } | DeviceProfiles { .. } | ToolFamilies | ListPairings | GetVoice | SpeechServices | OrchestratorAgents | Isolation | SetIsolation | SystemAccess | HousePolicies => MAX_LIST_BODY_BYTES,
+            | DeleteGroup { .. } | ListMyDevices | ListUsers | ListAgentModels | ListRoles | ListDevices | GetDevice { .. } | DeviceProfiles { .. } | ToolFamilies | ListToolCalls { .. } | ListPairings | GetVoice | SpeechServices | OrchestratorAgents | Isolation | SetIsolation | SystemAccess | HousePolicies => MAX_LIST_BODY_BYTES,
             Plugin | CheckPlugin | InstallPlugin | HouseControls => MAX_HOUSE_BODY_BYTES,
             ListAutomations | ListNotices => MAX_AUTOMATIONS_BODY_BYTES,
             SystemState => SYSTEM_STATE_MAX_BODY_BYTES,
@@ -632,21 +664,102 @@ impl HttpCall {
         Some(Duration::from_secs(secs))
     }
 
-    /// A password, a service's key, a device's key or a pairing code goes up or comes down.
+    /// A password, a service's key, a device's key or a pairing code goes up or comes down. Every
+    /// call is named: a new one does not compile until somebody says which it is.
     pub fn carries_secret(&self) -> bool {
         use HttpCall::*;
-        matches!(
-            self,
+        match self {
             Login
-                | DeleteMyDevice { .. }
-                | CreateUser
-                | SetUserPassword { .. }
-                | CreateDevice
-                | RotateDeviceKey { .. }
-                | OpenPairing
-                | UpdateVoice { .. }
-                | VerifyVoice
-        )
+            | DeleteMyDevice { .. }
+            | CreateUser
+            | SetUserPassword { .. }
+            | CreateDevice
+            | RotateDeviceKey { .. }
+            | OpenPairing
+            | UpdateVoice { .. }
+            | VerifyVoice => true,
+            WellKnown
+            | WellKnownLegacy
+            | Logout
+            | Me
+            | UpdateMe
+            | ListConversations
+            | ListAgents
+            | GetConversation { .. }
+            | GetMessages { .. }
+            | CreateConversation
+            | PostMessage { .. }
+            | Withdraw { .. }
+            | Cancel { .. }
+            | Events { .. }
+            | Speech { .. }
+            | SystemState
+            | ListTerms
+            | AddTerm
+            | DeleteTerm { .. }
+            | ListRules
+            | AddRule
+            | DeleteRule { .. }
+            | ListApprovals
+            | ConversationApprovals { .. }
+            | AnswerApproval { .. }
+            | ListGroups
+            | CreateGroup
+            | RenameGroup { .. }
+            | DeleteGroup { .. }
+            | SetGroup { .. }
+            | LinkPreview { .. }
+            | ListAutomations
+            | DeleteAutomation { .. }
+            | ContinueOrder { .. }
+            | ListNotices
+            | NoticeSeen { .. }
+            | SnoozeNotice { .. }
+            | NoticeSpeech { .. }
+            | ListMyDevices
+            | ListUsers
+            | UpdateUser { .. }
+            | DeleteUser { .. }
+            | RetryUserAgent { .. }
+            | ListAgentModels
+            | ListRoles
+            | CreateRole
+            | UpdateRole { .. }
+            | DeleteRole { .. }
+            | ListDevices
+            | GetDevice { .. }
+            | UpdateDevice { .. }
+            | DeleteDevice { .. }
+            | DeviceProfiles { .. }
+            | SetDeviceTool { .. }
+            | SetDeviceProfile { .. }
+            | DeleteDeviceProfile { .. }
+            | ToolFamilies
+            | SetToolFamily { .. }
+            | ListToolCalls { .. }
+            | ListPairings
+            | GetPairing { .. }
+            | CancelPairing { .. }
+            | GetHome
+            | UpdateHome
+            | GetVoice
+            | RestartSystem
+            | SpeechServices
+            | Orchestrator
+            | ReconnectOrchestrator
+            | OrchestratorAgents
+            | Isolation
+            | SetIsolation
+            | Plugin
+            | CheckPlugin
+            | InstallPlugin
+            | SystemAccess
+            | House
+            | HouseStream
+            | HouseControls
+            | HouseAction { .. }
+            | HousePolicies => false,
+        }
     }
 
     /// The value of `If-Match`, for the one write the gateway takes only with it.
@@ -671,6 +784,7 @@ impl HttpCall {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GatewayOp {
     Me,
+    MeUpdate,
     MyDevices,
     MyDeviceDelete,
     Users,
@@ -691,7 +805,12 @@ pub enum GatewayOp {
     DeviceDelete,
     DeviceRotateKey,
     DeviceProfiles,
+    DeviceProfileSet,
+    DeviceProfileDelete,
+    DeviceToolSet,
     ToolFamilies,
+    ToolFamilySet,
+    ToolCalls,
     Pairings,
     PairingOpen,
     Pairing,
@@ -721,17 +840,30 @@ pub enum GatewayOp {
 }
 
 impl GatewayOp {
-    /// The call, with `id` in its place. `None` when the id is missing, is not one, or the
-    /// operation takes none.
-    pub fn call(self, id: Option<&str>) -> Option<HttpCall> {
+    /// The call, with `id` and `sub` (the second id, of a device's tool or profile) in their
+    /// places. `None` when one is missing, is not an id, or the operation takes none. Only
+    /// `ToolCalls` may go with or without its `id` (a row's number).
+    pub fn call(self, id: Option<&str>, sub: Option<&str>) -> Option<HttpCall> {
         use GatewayOp as Op;
         let id = match id {
             Some(id) => Some(PathId::new(id)?),
             None => None,
         };
+        let sub = match sub {
+            Some(sub) => Some(PathId::new(sub)?),
+            None => None,
+        };
+        let takes_sub = matches!(
+            self,
+            Op::DeviceToolSet | Op::DeviceProfileSet | Op::DeviceProfileDelete
+        );
+        if sub.is_some() != takes_sub {
+            return None;
+        }
         let none = id.is_none();
         let call = match self {
             Op::Me => return none.then_some(HttpCall::Me),
+            Op::MeUpdate => return none.then_some(HttpCall::UpdateMe),
             Op::MyDevices => return none.then_some(HttpCall::ListMyDevices),
             Op::MyDeviceDelete => HttpCall::DeleteMyDevice { id: id? },
             Op::Users => return none.then_some(HttpCall::ListUsers),
@@ -752,7 +884,29 @@ impl GatewayOp {
             Op::DeviceDelete => HttpCall::DeleteDevice { id: id? },
             Op::DeviceRotateKey => HttpCall::RotateDeviceKey { id: id? },
             Op::DeviceProfiles => HttpCall::DeviceProfiles { id: id? },
+            Op::DeviceProfileSet => HttpCall::SetDeviceProfile {
+                id: id?,
+                profile: sub?,
+            },
+            Op::DeviceProfileDelete => HttpCall::DeleteDeviceProfile {
+                id: id?,
+                profile: sub?,
+            },
+            Op::DeviceToolSet => HttpCall::SetDeviceTool {
+                id: id?,
+                tool: sub?,
+            },
             Op::ToolFamilies => return none.then_some(HttpCall::ToolFamilies),
+            Op::ToolFamilySet => HttpCall::SetToolFamily { family: id? },
+            Op::ToolCalls => HttpCall::ListToolCalls {
+                before: match id {
+                    Some(n) if n.as_str().bytes().all(|b| b.is_ascii_digit()) => {
+                        Some(n.as_str().parse().ok()?)
+                    }
+                    Some(_) => return None,
+                    None => None,
+                },
+            },
             Op::Pairings => return none.then_some(HttpCall::ListPairings),
             Op::PairingOpen => return none.then_some(HttpCall::OpenPairing),
             Op::Pairing => HttpCall::GetPairing { id: id? },
@@ -1322,6 +1476,7 @@ mod tests {
         // (op, takes an id, method, path, body cap, deadline in s; 0 = the usual)
         let cases = [
             (Op::Me, false, "GET", "/auth/me", 16 * K, 0),
+            (Op::MeUpdate, false, "PATCH", "/auth/me", 16 * K, 0),
             (Op::MyDevices, false, "GET", "/auth/devices", 256 * K, 0),
             (
                 Op::MyDeviceDelete,
@@ -1404,6 +1559,14 @@ mod tests {
                 "GET",
                 "/home/tools/families",
                 256 * K,
+                0,
+            ),
+            (
+                Op::ToolFamilySet,
+                true,
+                "PUT",
+                "/home/tools/families/x.1",
+                16 * K,
                 0,
             ),
             (Op::Pairings, false, "GET", "/home/pairing", 256 * K, 0),
@@ -1546,7 +1709,7 @@ mod tests {
             ),
         ];
         for (op, takes_id, method, path, max, secs) in cases {
-            let call = op.call(takes_id.then_some("x.1")).unwrap();
+            let call = op.call(takes_id.then_some("x.1"), None).unwrap();
             assert_eq!(
                 (call.method(), call.path().as_str(), call.max_body()),
                 (method, path, max),
@@ -1557,11 +1720,59 @@ mod tests {
             assert!(call.authenticated(), "{op:?}");
             assert_eq!(call.if_match().is_some(), op == Op::VoiceUpdate, "{op:?}");
             // A missing or superfluous id, or one that would leave its segment, is no call.
-            assert!(op.call((!takes_id).then_some("x.1")).is_none(), "{op:?}");
+            assert!(
+                op.call((!takes_id).then_some("x.1"), None).is_none(),
+                "{op:?}"
+            );
             for bad in ["", "..", "a/b", "a?b", "a\r\nb"] {
-                assert!(op.call(Some(bad)).is_none(), "{op:?} {bad:?}");
+                assert!(op.call(Some(bad), None).is_none(), "{op:?} {bad:?}");
+            }
+            let id = takes_id.then_some("x.1");
+            assert!(op.call(id, Some("y")).is_none(), "{op:?} takes no sub");
+        }
+        for (op, method, path) in [
+            (Op::DeviceToolSet, "PUT", "/home/devices/x.1/tools/tv.on"),
+            (
+                Op::DeviceProfileSet,
+                "PUT",
+                "/home/devices/x.1/profiles/tv.on",
+            ),
+            (
+                Op::DeviceProfileDelete,
+                "DELETE",
+                "/home/devices/x.1/profiles/tv.on",
+            ),
+        ] {
+            let call = op.call(Some("x.1"), Some("tv.on")).unwrap();
+            assert_eq!((call.method(), call.path().as_str()), (method, path));
+            assert_eq!((call.max_body(), call.deadline()), (16 * K, None));
+            assert!(call.authenticated() && !call.is_stream());
+            for (id, sub) in [
+                (None, None),
+                (Some("x.1"), None),
+                (None, Some("tv.on")),
+                (Some("x.1"), Some("..")),
+                (Some("x.1"), Some("a/b")),
+                (Some("x.1"), Some("")),
+                (Some("a/b"), Some("tv.on")),
+            ] {
+                assert!(op.call(id, sub).is_none(), "{op:?} {id:?} {sub:?}");
             }
         }
+        let page = |id| Op::ToolCalls.call(id, None).map(|c| c.path());
+        assert_eq!(page(None).unwrap(), "/home/tools/calls?limit=30");
+        assert_eq!(
+            page(Some("42")).unwrap(),
+            "/home/tools/calls?limit=30&before=42"
+        );
+        for bad in ["", "x", "-1", "4.2", "99999999999999999999"] {
+            assert!(page(Some(bad)).is_none(), "{bad:?}");
+        }
+        assert!(Op::ToolCalls.call(None, Some("1")).is_none());
+        assert_eq!(
+            Op::ToolCalls.call(None, None).unwrap().max_body(),
+            MAX_LIST_BODY_BYTES
+        );
     }
 
     /// A group name stays inside its one path segment whatever it holds, and never shows in

@@ -739,6 +739,7 @@ public struct WireGateway: Codable, Sendable, Equatable, Hashable {
 /// The closed list of operations (`fogar_ports::gateway_http::GatewayOp`): never a route.
 public enum WireGatewayOp: String, Codable, Sendable, Equatable, Hashable {
 	case me
+	case meUpdate = "me_update"
 	case myDevices = "my_devices"
 	case myDeviceDelete = "my_device_delete"
 	case users
@@ -759,7 +760,12 @@ public enum WireGatewayOp: String, Codable, Sendable, Equatable, Hashable {
 	case deviceDelete = "device_delete"
 	case deviceRotateKey = "device_rotate_key"
 	case deviceProfiles = "device_profiles"
+	case deviceProfileSet = "device_profile_set"
+	case deviceProfileDelete = "device_profile_delete"
+	case deviceToolSet = "device_tool_set"
 	case toolFamilies = "tool_families"
+	case toolFamilySet = "tool_family_set"
+	case toolCalls = "tool_calls"
 	case pairings
 	case pairingOpen = "pairing_open"
 	case pairing
@@ -789,16 +795,20 @@ public enum WireGatewayOp: String, Codable, Sendable, Equatable, Hashable {
 }
 
 /// `gateway_call`. `id` only for the operations on one thing (a person, a device, an entity…);
-/// for `voice_update` it is the `etag` of the last `voice` read. `body` is JSON, at most 16 KiB,
-/// and never goes with a read.
+/// for `voice_update` it is the `etag` of the last `voice` read; for `tool_calls`, optional, the
+/// `id` of the last row (the next page). `sub` is the second id, only for `device_tool_set` (the
+/// tool), `device_profile_set` and `device_profile_delete` (the profile). `body` is JSON, at most
+/// 16 KiB, and never goes with a read.
 public struct WireGatewayCall: Codable, Sendable, Equatable, Hashable {
 	public let op: WireGatewayOp
 	public let id: String?
+	public let sub: String?
 	public let body: WireGatewayText?
 
-	public init(op: WireGatewayOp, id: String?, body: WireGatewayText?) {
+	public init(op: WireGatewayOp, id: String?, sub: String?, body: WireGatewayText?) {
 		self.op = op
 		self.id = id
+		self.sub = sub
 		self.body = body
 	}
 }
@@ -809,10 +819,13 @@ public enum WireGatewayFailure: String, Codable, Sendable, Equatable, Hashable {
 	case tooLarge = "too_large"
 	case invalid
 	case busy
+	case insecure
 }
 
 /// `gateway_failed`: the gateway gave no (whole) answer; throw away any part received. A write
 /// ended by `offline`, `timeout` or `too_large` may have happened: do not repeat it.
+/// With `invalid`, `busy` or `insecure` (a secret, and Tailscale does not vouch for the address)
+/// nothing was sent.
 public struct WireGatewayFailed: Codable, Sendable, Equatable, Hashable {
 	public let reason: WireGatewayFailure
 

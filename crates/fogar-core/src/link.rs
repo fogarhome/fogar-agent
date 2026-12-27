@@ -265,7 +265,9 @@ impl<C: Clock, H: GatewayHttp> LinkCtx<C, H> {
 
     /// Leaves `now` for the relay, unless somebody signed in or out since the link read the
     /// account (what they left stands). Losing the account cuts the relay's calls in flight, and
-    /// that bump does not wake the link itself.
+    /// that bump does not wake the link itself. This supposes one thread (fogar-agentd's runtime)
+    /// between the bump and `mark_unchanged()`: with more, a sign-in right there would wait for one
+    /// backoff.
     fn leave_account(&mut self, now: SignedIn) {
         let seen = &self.account;
         let lost = self.signed_in.send_if_modified(|v| {

@@ -168,6 +168,7 @@ pub(crate) fn gateway_call(op: GatewayOp, id: Option<&str>, body: Option<&str>) 
     IpcRequest::GatewayCall {
         op,
         id: id.map(Into::into),
+        sub: None,
         body: body.map(|b| GatewayText::new(b.into())),
     }
 }

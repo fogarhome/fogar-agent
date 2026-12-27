@@ -156,14 +156,17 @@ impl From<WireGatewayText> for GatewayText {
 }
 
 /// `gateway_call`. `id` only for the operations on one thing (a person, a device, an entity…);
-/// for `voice_update` it is the `etag` of the last `voice` read. `body` is JSON, at most 16 KiB,
-/// and never goes with a read.
+/// for `voice_update` it is the `etag` of the last `voice` read; for `tool_calls`, optional, the
+/// `id` of the last row (the next page). `sub` is the second id, only for `device_tool_set` (the
+/// tool), `device_profile_set` and `device_profile_delete` (the profile). `body` is JSON, at most
+/// 16 KiB, and never goes with a read.
 #[cfg_attr(typeshare, typeshare)]
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WireGatewayCall {
     pub op: WireGatewayOp,
     pub id: Option<String>,
+    pub sub: Option<String>,
     pub body: Option<WireGatewayText>,
 }
 
@@ -173,6 +176,7 @@ pub struct WireGatewayCall {
 #[serde(rename_all = "snake_case")]
 pub enum WireGatewayOp {
     Me,
+    MeUpdate,
     MyDevices,
     MyDeviceDelete,
     Users,
@@ -193,7 +197,12 @@ pub enum WireGatewayOp {
     DeviceDelete,
     DeviceRotateKey,
     DeviceProfiles,
+    DeviceProfileSet,
+    DeviceProfileDelete,
+    DeviceToolSet,
     ToolFamilies,
+    ToolFamilySet,
+    ToolCalls,
     Pairings,
     PairingOpen,
     Pairing,
@@ -237,6 +246,7 @@ macro_rules! gateway_ops {
 }
 gateway_ops! {
     Me
+    MeUpdate
     MyDevices
     MyDeviceDelete
     Users
@@ -257,7 +267,12 @@ gateway_ops! {
     DeviceDelete
     DeviceRotateKey
     DeviceProfiles
+    DeviceProfileSet
+    DeviceProfileDelete
+    DeviceToolSet
     ToolFamilies
+    ToolFamilySet
+    ToolCalls
     Pairings
     PairingOpen
     Pairing
@@ -299,6 +314,8 @@ pub struct WireGatewayPart {
 
 /// `gateway_failed`: the gateway gave no (whole) answer; throw away any part received. A write
 /// ended by `offline`, `timeout` or `too_large` may have happened: do not repeat it.
+/// With `invalid`, `busy` or `insecure` (a secret, and Tailscale does not vouch for the address)
+/// nothing was sent.
 #[cfg_attr(typeshare, typeshare)]
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -315,6 +332,7 @@ pub enum WireGatewayFailure {
     TooLarge,
     Invalid,
     Busy,
+    Insecure,
 }
 
 fn gateway_failure_to_wire(f: GatewayFailure) -> WireGatewayFailure {
@@ -323,6 +341,7 @@ fn gateway_failure_to_wire(f: GatewayFailure) -> WireGatewayFailure {
         GatewayFailure::TooLarge => WireGatewayFailure::TooLarge,
         GatewayFailure::Invalid => WireGatewayFailure::Invalid,
         GatewayFailure::Busy => WireGatewayFailure::Busy,
+        GatewayFailure::Insecure => WireGatewayFailure::Insecure,
         // `Offline`, and any later one: no answer, and the call may have happened.
         _ => WireGatewayFailure::Offline,
     }
@@ -335,6 +354,7 @@ fn gateway_failure_from_wire(f: WireGatewayFailure) -> GatewayFailure {
         WireGatewayFailure::TooLarge => GatewayFailure::TooLarge,
         WireGatewayFailure::Invalid => GatewayFailure::Invalid,
         WireGatewayFailure::Busy => GatewayFailure::Busy,
+        WireGatewayFailure::Insecure => GatewayFailure::Insecure,
     }
 }
 
@@ -1870,6 +1890,7 @@ pub fn decode_request(body: &[u8]) -> Result<IpcRequest, IpcError> {
             WireRequest::GatewayCall(c) => IpcRequest::GatewayCall {
                 op: op_from_wire(c.op),
                 id: c.id,
+                sub: c.sub,
                 body: c.body.map(GatewayText::from),
             },
             WireRequest::WatchApprovals => IpcRequest::WatchApprovals,
@@ -2012,13 +2033,16 @@ pub fn encode_request(r: &IpcRequest) -> Result<Zeroizing<Vec<u8>>, IpcError> {
         IpcRequest::ContinueOrder { id } => {
             WireRequest::ContinueOrder(WireAlertId { id: id.clone() })
         }
-        IpcRequest::GatewayCall { op, id, body } => WireRequest::GatewayCall(WireGatewayCall {
-            op: op_to_wire(*op),
-            id: id.clone(),
-            body: body
-                .as_ref()
-                .map(|b| WireGatewayText(b.as_str().to_owned())),
-        }),
+        IpcRequest::GatewayCall { op, id, sub, body } => {
+            WireRequest::GatewayCall(WireGatewayCall {
+                op: op_to_wire(*op),
+                id: id.clone(),
+                sub: sub.clone(),
+                body: body
+                    .as_ref()
+                    .map(|b| WireGatewayText(b.as_str().to_owned())),
+            })
+        }
         IpcRequest::WatchApprovals => WireRequest::WatchApprovals,
         IpcRequest::AnswerApproval { id, approve } => {
             WireRequest::AnswerApproval(WireAnswerApproval {
@@ -2037,7 +2061,8 @@ pub fn encode_request(r: &IpcRequest) -> Result<Zeroizing<Vec<u8>>, IpcError> {
     let cap = match &w {
         WireRequest::Login(l) => (l.address.len() + l.username.len() + l.password.0.len()) * 6,
         WireRequest::GatewayCall(c) => {
-            (c.id.as_ref().map_or(0, String::len) + c.body.as_ref().map_or(0, |b| b.0.len())) * 6
+            let ids = [&c.id, &c.sub].map(|i| i.as_ref().map_or(0, String::len));
+            (ids[0] + ids[1] + c.body.as_ref().map_or(0, |b| b.0.len())) * 6
         }
         _ => 0,
     } + 256;
@@ -5651,6 +5676,7 @@ mod tests {
     fn gateway_calls_cross_the_wire() {
         let names = [
             "me",
+            "me_update",
             "my_devices",
             "my_device_delete",
             "users",
@@ -5671,7 +5697,12 @@ mod tests {
             "device_delete",
             "device_rotate_key",
             "device_profiles",
+            "device_profile_set",
+            "device_profile_delete",
+            "device_tool_set",
             "tool_families",
+            "tool_family_set",
+            "tool_calls",
             "pairings",
             "pairing_open",
             "pairing",
@@ -5704,20 +5735,22 @@ mod tests {
             let req = IpcRequest::GatewayCall {
                 op: *op,
                 id: None,
+                sub: None,
                 body: None,
             };
             let json = format!(
-                r#"{{"type":"gateway_call","data":{{"op":"{name}","id":null,"body":null}}}}"#
+                r#"{{"type":"gateway_call","data":{{"op":"{name}","id":null,"sub":null,"body":null}}}}"#
             );
             assert_eq!(encode_request(&req).unwrap().as_slice(), json.as_bytes());
             assert_eq!(decode_request(json.as_bytes()).unwrap(), req);
         }
         let req = IpcRequest::GatewayCall {
-            op: GatewayOp::UserPassword,
-            id: Some("u-1".into()),
+            op: GatewayOp::DeviceProfileSet,
+            id: Some("d-1".into()),
+            sub: Some("p-1".into()),
             body: Some(GatewayText::new(r#"{"new_password":"sentinel"}"#.into())),
         };
-        let json = r#"{"type":"gateway_call","data":{"op":"user_password","id":"u-1","body":"{\"new_password\":\"sentinel\"}"}}"#;
+        let json = r#"{"type":"gateway_call","data":{"op":"device_profile_set","id":"d-1","sub":"p-1","body":"{\"new_password\":\"sentinel\"}"}}"#;
         let sent = encode_request(&req).unwrap();
         assert_eq!(std::str::from_utf8(&sent).unwrap(), json);
         assert!(sent.capacity() >= sent.len() + 200, "it was reallocated");
@@ -5728,6 +5761,7 @@ mod tests {
             IpcRequest::GatewayCall {
                 op: GatewayOp::Users,
                 id: None,
+                sub: None,
                 body: None
             }
         );
@@ -5761,6 +5795,7 @@ mod tests {
             (GatewayFailure::TooLarge, "too_large"),
             (GatewayFailure::Invalid, "invalid"),
             (GatewayFailure::Busy, "busy"),
+            (GatewayFailure::Insecure, "insecure"),
         ] {
             let json = format!(r#"{{"type":"gateway_failed","data":{{"reason":"{name}"}}}}"#);
             let r = IpcResponse::GatewayFailed(f);
