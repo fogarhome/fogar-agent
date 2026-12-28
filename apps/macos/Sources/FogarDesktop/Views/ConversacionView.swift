@@ -285,7 +285,7 @@ struct Hilo: View {
                             .padding(.top, previa.map { Self.abre(e, tras: $0) } ?? false ? 22 : 0)
                             .transition(reduce ? .opacity : .opacity.combined(with: .offset(y: 10)))
                     }
-                    ForEach(contestados, id: \.id) { TarjetaPermiso(permiso: $0).transition(.opacity) }
+                    ForEach(contestados, id: \.id) { TarjetaPermiso(permiso: $0) }
                     if estado == .failed {
                         HiloFallido(visto: !vacio).padding(.top, vacio ? 96 : 0)
                     }
