@@ -135,6 +135,10 @@ final class Conversacion {
     /// The open conversation's older entries this app already showed, oldest first: the pages of
     /// older history loaded and what the agent's bounded view left out since. Memory only.
     private(set) var anteriores: [WireEntry] = []
+    /// The permissions seen closed, of every chat, oldest first.
+    private(set) var recibos: [Recibo] = []
+    /// What the tray held when the account changed: a late push of it is not the next person's.
+    @ObservationIgnored private var permisosDeOtro: Set<String> = []
     /// A page is on its way.
     private(set) var cargandoAntiguos = false
     /// After a page lands: the row (`Hilo`'s id) that was on top, to keep it in sight.
@@ -156,6 +160,10 @@ final class Conversacion {
         github = EstadosGithub(link: link)
         link.alCambiar = { [weak self] v in self?.actualizar(v) }
         link.alPerder = { [weak self] in self?.perdido() }
+        link.alCambiarPermisos = { [weak self] items in
+            guard let self else { return }
+            guardarRecibos(Recibo.sumar(items.filter { !self.permisosDeOtro.contains($0.id) }, a: recibos), en: vista)
+        }
     }
 
     var vista: WireConversation? { link.vista }
@@ -297,6 +305,7 @@ final class Conversacion {
     /// Called before `link.vista` moves on to `v` (so `vista` is still the previous view).
     private func actualizar(_ v: WireConversation) {
         cambiarCaja(a: v.id)
+        guardarRecibos(recibos, en: v)
         if v.id != nil, agenteNuevo != nil { agenteNuevo = nil }
         if confirmada || v.id == abriendo { abriendo = nil }
         if confirmada || v.id == nil { abriendoNueva = false }
@@ -346,6 +355,12 @@ final class Conversacion {
         // A view read again carries its history without the gateway's ids: «gone» cannot be told
         // from «delivered» by id, and sending again would cut the reply to that same message.
         if releida || vista?.state != .ready { reenviosACaja(otra: vista?.id != v.id) } else if !reenvios.isEmpty { resolverReenvios(v) }
+    }
+
+    private func guardarRecibos(_ r: [Recibo], en v: WireConversation?) {
+        var r = r
+        if let v { for i in r.indices { r[i].situar(en: v) } }
+        if r != recibos { recibos = r } // most pushes change nothing: the thread is not drawn again
     }
 
     /// The box goes on to conversation `id`: what it held stays with the one before.
@@ -401,6 +416,8 @@ final class Conversacion {
         creando = false
         reenvios = [:]
         aviso = nil
+        recibos = []
+        permisosDeOtro = Set((link.permisos?.items ?? []).map(\.id))
         github.olvidar()
         link.olvidarCuenta()
         if vista == nil { chatDeLaCaja = nil }

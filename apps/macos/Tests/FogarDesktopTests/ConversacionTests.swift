@@ -1397,6 +1397,25 @@ nonisolated func agenteConversacion(_ registro: Registro, inicial: WireConversat
         #expect(conv.texto == "enciende la luz")
     }
 
+    /// How a permission ended outlives the agent's few seconds, and goes with the account; a late
+    /// push of theirs does not bring it back for the next person.
+    @Test func losRecibosNoSobrevivenALaCuenta() async throws {
+        let agent = try FakeAgent(agenteConversacion(Registro(), inicial: vista([turno("t1")])))
+        let (link, conv) = try await conectar(agent)
+        defer { link.stop() }
+        #expect(await esperar { link.vista?.id == "c1" })
+        func llega(_ x: [WireApproval]) { link.recibir(.approvals(WireApprovals(items: x, can_approve_high: nil))) }
+        llega([BandejaReglas.cerrado("a")])
+        llega([])
+        #expect(conv.recibos.map(\.permiso.id) == ["a"] && conv.recibos.first?.turno == "t1")
+
+        llega([BandejaReglas.cerrado("b")])
+        conv.olvidarCuenta()
+        #expect(conv.recibos.isEmpty)
+        llega([BandejaReglas.cerrado("b"), BandejaReglas.cerrado("c")])
+        #expect(conv.recibos.map(\.permiso.id) == ["c"])
+    }
+
     /// With the connection down, the last view, the list and the older entries are the person's
     /// before: they go. Signed in again, the agent brings the conversations back.
     @Test func loUltimoVistoNoSobreviveALaCuentaSinConexion() async throws {

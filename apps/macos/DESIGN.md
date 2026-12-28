@@ -61,7 +61,7 @@ Rules:
 - **The line is the box's edge** (`LineaViva/LineaChat.swift`). It runs along the floor, climbs
   around the box and goes on. Its shape says the state, never only its colour [WCAG 1.4.1]:
   - a door for each permission this chat waits for (five at most), beside its card, one card at a time
-    (answered, one quiet line at the thread's end says what and by whom, while the agent keeps it);
+    (answered, one quiet line under its turn says what and by whom, while the app is open);
   - a cut and dashes with no connection;
   - in a new chat, the F's loop, and then all around the box.
 - **Flame only while Fogar works.** Then a light travels along it and embers show under the box.

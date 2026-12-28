@@ -77,6 +77,9 @@ final class ConversationLink {
     /// Called when the connection drops (any take on it ended with `discard` in the agent).
     @ObservationIgnored var alPerder: () -> Void = {}
 
+    /// Called with each approvals push: the agent keeps a closed one for seconds only.
+    @ObservationIgnored var alCambiarPermisos: ([WireApproval]) -> Void = { _ in }
+
     @ObservationIgnored let socketPath: String
     @ObservationIgnored let verificacion: VerificacionPar
     @ObservationIgnored private var loop: Task<Void, Never>?
@@ -242,6 +245,7 @@ final class ConversationLink {
             grupos = g.groups
         case .approvals(let a):
             permisos = a
+            alCambiarPermisos(a.items)
         case .activity(let a):
             // One on its way when the watch stopped is dropped.
             if mirando, enMarcha != a.turns { enMarcha = a.turns }
