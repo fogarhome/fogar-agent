@@ -203,10 +203,12 @@ struct SiONo: View {
 struct BotonMas: View {
     let a: Aparato
     var tinta: Color = .huesoSuave
+    @Environment(Casa.self) private var casa
     @State private var abierto = false
     @State private var hover = false
 
     var body: some View {
+        let mas = "Más de \(a.real.nombre)" + (casa.sala(a).map { ", \($0)" } ?? "")
         Button { abierto = true } label: {
             Image(systemName: "ellipsis").font(.system(size: 14, weight: .bold)).foregroundStyle(tinta)
                 .frame(width: 32, height: 32)
@@ -215,8 +217,8 @@ struct BotonMas: View {
         }
         .buttonStyle(.plain)
         .onHover { hover = $0 }
-        .help("Más de \(a.real.nombre)")
-        .accessibilityLabel("Más de \(a.real.nombre)")
+        .help(mas)
+        .accessibilityLabel(mas)
         .popover(isPresented: $abierto, arrowEdge: .trailing) { DetalleAparato(a: a) }
     }
 }

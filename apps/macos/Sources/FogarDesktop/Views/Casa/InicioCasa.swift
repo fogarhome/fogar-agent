@@ -4,11 +4,14 @@ import SwiftUI
 struct InicioCasa: View {
     let verTodos: () -> Void
     @Environment(Casa.self) private var casa
+    @Environment(AgentLink.self) private var link
     @Environment(\.accessibilityReduceMotion) private var reduce
 
     var body: some View {
         ScrollViewReader { proxy in
             Pagina(titulo: "Inicio", maximo: .infinity) {
+                if link.puede("house.announce"), let p = casa.pasarela { BotonDecir(puerta: p).id(casa.cuenta) }
+            } contenido: {
                 ConAncho { ancho in
                     let piezas = casa.estancias.filter { !$0.inicio.isEmpty }.flatMap { s in [.cabecera(sala: s.id)] + PiezaCasa.de(s.inicio, casa: casa, ancho: ancho) }
                     VStack(alignment: .leading, spacing: 14) {
