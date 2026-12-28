@@ -101,7 +101,6 @@ struct AjustesCuenta: View {
     }
 }
 
-/// Only for who may manage people: the gateway has no way for the rest to change their own.
 private struct MiContrasena: View {
     @Environment(AgentLink.self) private var link
     @State private var modelo: ModeloHogar
@@ -116,14 +115,64 @@ private struct MiContrasena: View {
     var body: some View {
         // The group is always there: it is what loads.
         ZStack {
-            if let yo = modelo.alcance, yo.tiene("people") {
+            if let yo = modelo.alcance, let via = modelo.viaContrasena {
                 Button("Cambiar contraseña…") { abierta = true }.buttonStyle(Pildora(pequena: true)).fixedSize()
                     .sheet(isPresented: $abierta) {
-                        HojaContrasena(modelo: modelo, id: yo.yo, titulo: "Tu contraseña nueva", texto: "Donde ya has entrado sigues dentro.", alAcabar: cambiada)
+                        switch via {
+                        case .propia: HojaMiContrasena(modelo: modelo, alAcabar: cambiada)
+                        case .comoPersona: HojaContrasena(modelo: modelo, id: yo.yo, titulo: "Tu contraseña nueva", texto: "Donde ya has entrado sigues dentro.", alAcabar: cambiada)
+                        }
                     }
             }
         }
         .carga(modelo, link)
+    }
+}
+
+/// The current password and the new one. Both go when the sheet does.
+private struct HojaMiContrasena: View {
+    let modelo: ModeloHogar
+    let alAcabar: (Bool) -> Void
+    @State private var actual = ""
+    @State private var nueva = ""
+    @State private var fallo: String?
+    @State private var trabajando = false
+    @Environment(\.dismiss) private var cerrar
+
+    private var vale: Bool { !actual.isEmpty && BorradorPersona.claveVale(nueva) }
+
+    var body: some View {
+        Hoja(titulo: "Cambiar tu contraseña", texto: "Donde ya has entrado sigues dentro. Si alguien no debería estarlo, quita su dispositivo en Mis dispositivos.", fallo: fallo) {
+            campo("Contraseña actual", $actual, enfocada: true)
+            campo("Contraseña nueva", $nueva, pista: "8 caracteres o más.")
+        } botones: {
+            Button("Cancelar", role: .cancel) { cerrar() }.buttonStyle(Pildora(pequena: true)).keyboardShortcut(.cancelAction).disabled(trabajando)
+            Button("Cambiarla", action: aceptar).buttonStyle(Pildora(variante: .principal, pequena: true, ocupado: trabajando))
+                .disabled(trabajando || !vale)
+        }
+        .interactiveDismissDisabled(trabajando)
+        .onDisappear { (actual, nueva) = ("", "") }
+    }
+
+    private func campo(_ titulo: String, _ texto: Binding<String>, pista: String? = nil, enfocada: Bool = false) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(titulo).font(Tipo.etiqueta).foregroundStyle(Color.hueso).accessibilityHidden(true)
+            Caja(titulo: titulo, texto: texto, secreto: true, alAceptar: aceptar, enfocada: enfocada)
+            if let pista { Text(pista).meta() }
+        }
+    }
+
+    private func aceptar() {
+        guard vale, !trabajando else { return }
+        let vieja = actual
+        actual = ""
+        (trabajando, fallo) = (true, nil)
+        Task {
+            fallo = await modelo.cambiarMiContrasena(actual: vieja, nueva: nueva)
+            trabajando = false
+            alAcabar(fallo == nil)
+            if fallo == nil { cerrar() }
+        }
     }
 }
 

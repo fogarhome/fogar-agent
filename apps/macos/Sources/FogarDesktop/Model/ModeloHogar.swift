@@ -102,6 +102,12 @@ import Foundation
         }
     }
 
+    /// The reason it failed; nil, changed. Without an answer nothing can be read to know.
+    func cambiarMiContrasena(actual: String, nueva: String) async -> String? {
+        guard let f = await escribir(.myPassword, cuerpo: ["current_password": actual, "new_password": nueva], releer: []) else { return nil }
+        return f.incierta ? "Fogar no ha contestado y no se sabe si la contraseña cambió. Repítelo: si la actual ya no vale, es que cambió." : motivo(f)
+    }
+
     /// Why a write that is not seen done failed, once everything was read again.
     func motivo(_ f: FalloPasarela) -> String { motivo(f, leido: true) }
 
@@ -115,6 +121,14 @@ import Foundation
     }
 
     // MARK: Who may do what
+
+    /// How I can change my password: with the current one, or as one more person of the home (an
+    /// older gateway, with permission over people); nil, no way.
+    enum ViaContrasena { case propia, comoPersona }
+    var viaContrasena: ViaContrasena? {
+        if yo?.features?.contains("own_password") == true { return .propia }
+        return alcance?.tiene("people") == true ? .comoPersona : nil
+    }
 
     var alcance: Alcance? {
         guard let yo else { return nil }

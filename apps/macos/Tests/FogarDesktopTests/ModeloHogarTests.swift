@@ -100,6 +100,33 @@ private nonisolated final class Codigos: @unchecked Sendable {
         #expect(yo.device?.id == "d")
     }
 
+    @Test func miContrasenaConLaActualODeLaFormaAntigua() async throws {
+        func agente(_ extra: String, _ codigo: UInt16 = 204, _ detalle: String = "") throws -> FakeAgent {
+            try FakeAgent { req in
+                if case .hello = req { return [.hello(WireHello(version: ipcVersion))] }
+                guard case .gatewayCall(let g) = req else { return [.refused(WireRefused(reason: "not here"))] }
+                if g.op == .me {
+                    return [.gatewayPart(WireGatewayPart(status: 200, text: #"{"user":{"id":"u","role":"member"}\#(extra)}"#, last: true))]
+                }
+                let bien = g.op == .myPassword && g.id == nil && g.body?.contains(#""current_password":"vieja""#) == true && g.body?.contains(#""new_password":"nueva-123""#) == true
+                return [.gatewayPart(WireGatewayPart(status: bien ? codigo : 500, text: detalle, last: true))]
+            }
+        }
+        func modelo(_ a: FakeAgent) async -> ModeloHogar {
+            let m = ModeloHogar(await pasarela(a), esencial: [.yo])
+            await m.cargar()
+            return m
+        }
+        #expect(await modelo(try agente(#","permissions":[]"#)).viaContrasena == nil)
+        #expect(await modelo(try agente(#","permissions":["people"],"features":["otra"]"#)).viaContrasena == .comoPersona)
+        let nuevo = try agente(#","permissions":["people"],"features":["otra","own_password"]"#)
+        let m = await modelo(nuevo)
+        #expect(m.viaContrasena == .propia)
+        #expect(await m.cambiarMiContrasena(actual: "vieja", nueva: "nueva-123") == nil)
+        let mal = try agente(#","permissions":[],"features":["own_password"]"#, 403, #"{"detail":"invalid_current_password"}"#)
+        #expect(await modelo(mal).cambiarMiContrasena(actual: "vieja", nueva: "nueva-123") == "Esa no es tu contraseña actual.")
+    }
+
     @Test func laActividadVaPorPaginas() async throws {
         let a = try FakeAgent { req in
             if case .hello = req { return [.hello(WireHello(version: ipcVersion))] }

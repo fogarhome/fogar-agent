@@ -286,6 +286,8 @@ pub enum HttpCall {
     ListMyDevices,
     /// `DELETE /auth/devices/{id}`. Optional body `{"current_password"}`.
     DeleteMyDevice { id: PathId },
+    /// `PUT /auth/me/password`. Body `{"current_password", "new_password"}`.
+    SetMyPassword,
     /// `GET /home/users`.
     ListUsers,
     /// `POST /home/users`.
@@ -469,6 +471,7 @@ impl HttpCall {
             | UpdateDevice { .. }
             | UpdateHome => "PATCH",
             SetGroup { .. }
+            | SetMyPassword
             | SetUserPassword { .. }
             | SetDeviceTool { .. }
             | SetDeviceProfile { .. }
@@ -589,6 +592,7 @@ impl HttpCall {
             NoticeSpeech { id } => format!("/notices/{}/speech", id.as_str()),
             ListMyDevices => "/auth/devices".into(),
             DeleteMyDevice { id } => format!("/auth/devices/{}", id.as_str()),
+            SetMyPassword => "/auth/me/password".into(),
             ListUsers | CreateUser => "/home/users".into(),
             UpdateUser { id } | DeleteUser { id } => format!("/home/users/{}", id.as_str()),
             SetUserPassword { id } => format!("/home/users/{}/password", id.as_str()),
@@ -729,6 +733,7 @@ impl HttpCall {
         match self {
             Login
             | DeleteMyDevice { .. }
+            | SetMyPassword
             | CreateUser
             | SetUserPassword { .. }
             | CreateDevice
@@ -857,6 +862,7 @@ pub enum GatewayOp {
     MeUpdate,
     MyDevices,
     MyDeviceDelete,
+    MyPassword,
     Users,
     UserCreate,
     UserUpdate,
@@ -953,6 +959,7 @@ impl GatewayOp {
             Op::MeUpdate => return none.then_some(HttpCall::UpdateMe),
             Op::MyDevices => return none.then_some(HttpCall::ListMyDevices),
             Op::MyDeviceDelete => HttpCall::DeleteMyDevice { id: id? },
+            Op::MyPassword => return none.then_some(HttpCall::SetMyPassword),
             Op::Users => return none.then_some(HttpCall::ListUsers),
             Op::UserCreate => return none.then_some(HttpCall::CreateUser),
             Op::UserUpdate => HttpCall::UpdateUser { id: id? },
@@ -1598,6 +1605,7 @@ mod tests {
                 16 * K,
                 0,
             ),
+            (Op::MyPassword, false, "PUT", "/auth/me/password", 16 * K, 0),
             (Op::Users, false, "GET", "/home/users", 256 * K, 0),
             (Op::UserCreate, false, "POST", "/home/users", 16 * K, 0),
             (Op::UserUpdate, true, "PATCH", "/home/users/x.1", 16 * K, 0),

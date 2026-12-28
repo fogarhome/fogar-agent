@@ -684,6 +684,7 @@ async fn nothing_goes_out_while_tailscale_does_not_list_the_gateway() {
 async fn a_secret_needs_tailscale_to_list_the_gateway() {
     let secrets = [
         call(Op::MyDeviceDelete, Some("c-1"), None),
+        call(Op::MyPassword, None, Some("{}")),
         call(Op::UserCreate, None, Some("{}")),
         call(Op::UserPassword, Some("u-1"), Some("{}")),
         call(Op::DeviceCreate, None, Some("{}")),

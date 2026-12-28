@@ -1070,7 +1070,8 @@ pub enum IpcResponse {
 /// `GatewayFailed`), the person's permissions (`AccountInfo::permissions`) and the turns running
 /// in every conversation (`WatchActivity`, `ActivityWatch`, `Activity`) and the last times
 /// without the gateway (`StatusReport::outages`). 23 is taken by another change under way.
-pub const IPC_VERSION: u32 = 24;
+/// 25 = changing one's own password (`GatewayOp::MyPassword`).
+pub const IPC_VERSION: u32 = 25;
 
 /// The most `CaptureLevel` pushes a second (v11): enough for a wave, cheap for the app.
 pub const CAPTURE_LEVEL_HZ: u32 = 15;

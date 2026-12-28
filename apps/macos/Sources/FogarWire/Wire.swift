@@ -748,6 +748,7 @@ public enum WireGatewayOp: String, Codable, Sendable, Equatable, Hashable {
 	case meUpdate = "me_update"
 	case myDevices = "my_devices"
 	case myDeviceDelete = "my_device_delete"
+	case myPassword = "my_password"
 	case users
 	case userCreate = "user_create"
 	case userUpdate = "user_update"

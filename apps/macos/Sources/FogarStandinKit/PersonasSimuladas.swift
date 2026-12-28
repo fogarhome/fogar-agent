@@ -99,8 +99,12 @@ struct PersonasSimuladas: AreaSimulada {
                 "user": ["id": p.id, "username": p.usuario, "display_name": p.nombre, "role": p.rol, "role_id": p.rolPropio ?? NSNull() as Any],
                 "scopes": ["conversations:read", "conversations:write", "home:admin", "home:announce", "home:control", "home:read", "tools:provide"],
                 "home": ["id": "h-1", "name": "Casa"], "device": ["id": DispositivosSimulados.este, "name": "MacBook Air"],
-                "permissions": permisos(de: p), "notify_client_id": misAvisos ?? NSNull() as Any,
+                "permissions": permisos(de: p), "notify_client_id": misAvisos ?? NSNull() as Any, "features": ["own_password"],
             ])
+        case .myPassword:
+            // The stand-in's only wrong password.
+            if (cuerpo["current_password"] as? String ?? "").count < 8 { return .error(403, "invalid_current_password") }
+            return RespuestaSimulada(204)
         case .home: return RespuestaSimulada(200, hogar)
         case .homeUpdate:
             if let a = cuerpo["notify_client_id"] { avisos = a as? String }

@@ -22,7 +22,7 @@ import Foundation
 /// 22 = the alerts of scheduled orders (`order`, `WireAlert.outcome` and `sticky`, `continue_order`,
 /// `not_waiting`); 24 = the gateway's settings and house (`gateway_call`, `gateway_part`, `gateway_failed`) and
 /// what the account may do (`WireAccount.permissions`). 21 and 23 are taken by other changes.
-public let ipcVersion: UInt32 = 24
+public let ipcVersion: UInt32 = 25
 
 public enum WireCodec {
     public static func encode(_ value: some Encodable) throws -> Data {

@@ -182,6 +182,7 @@ pub enum WireGatewayOp {
     MeUpdate,
     MyDevices,
     MyDeviceDelete,
+    MyPassword,
     Users,
     UserCreate,
     UserUpdate,
@@ -264,6 +265,7 @@ gateway_ops! {
     MeUpdate
     MyDevices
     MyDeviceDelete
+    MyPassword
     Users
     UserCreate
     UserUpdate
@@ -5960,6 +5962,7 @@ mod tests {
             "me_update",
             "my_devices",
             "my_device_delete",
+            "my_password",
             "users",
             "user_create",
             "user_update",
