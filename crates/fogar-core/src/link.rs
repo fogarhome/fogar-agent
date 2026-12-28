@@ -110,6 +110,7 @@ impl LinkView {
 }
 
 /// Shorter ones are not told: a Mac that wakes up loses its stream for a moment every time.
+/// Counted from when the link notices, up to `events_read_timeout` after a silent loss.
 const OUTAGE_MIN: Duration = Duration::from_secs(60);
 
 /// What a REST status means for the caller (the link and, in Task 4, the engine's calls).
@@ -290,6 +291,9 @@ impl<C: Clock, H: GatewayHttp> LinkCtx<C, H> {
                         v.outages.truncate(OUTAGES_MAX);
                     }
                 }
+            } else if matches!(state, LinkState::Parked { .. }) {
+                // The gateway is there and says no: not an outage, however long it takes to fix.
+                v.lost = None;
             } else if up(&v.state) {
                 v.lost = Some((self.clock.now(), self.clock.unix_ms()));
             }
@@ -479,10 +483,12 @@ impl<C: Clock, H: GatewayHttp> LinkCtx<C, H> {
             let record = owner.insert(record);
             let info = record.info();
             self.view.send_modify(|v| {
-                v.state = LinkState::Connecting { attempt };
                 if other {
                     v.forget_outages();
+                } else if matches!(v.state, LinkState::Ready { .. }) {
+                    v.lost = Some((self.clock.now(), self.clock.unix_ms()));
                 }
+                v.state = LinkState::Connecting { attempt };
                 if v.gateway.as_ref() != Some(&info) {
                     v.gateway = Some(info);
                 }
@@ -1194,6 +1200,44 @@ mod tests {
         }
         assert!(last.windows(2).all(|w| w[0].at_ms > w[1].at_ms), "{last:?}");
         stop(r).await;
+    }
+
+    /// Without the scope the gateway is there: an hour like that is not an outage.
+    #[tokio::test(start_paused = true)]
+    async fn being_refused_is_not_an_outage() {
+        let mut r = start(INBOUND, 0, signed_in());
+        ready(&mut r).await;
+        r.hub.missing_scope(fogar_testkit::Scope::Read);
+        r.hub.drop_streams();
+        r.clock.sleep(Duration::from_secs(3600)).await;
+        assert!(matches!(r.view_rx.borrow().state, LinkState::Parked { .. }));
+        r.hub.restore();
+        r.account.send_replace(None); // the same account: it tries again
+        assert!(ready(&mut r).await.is_empty());
+        stop(r).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn signing_out_or_a_revoked_key_forgets_the_outages() {
+        for revoked in [false, true] {
+            let store = Arc::new(paired_store("127.0.0.1:8004", "k"));
+            let mut r = start(INBOUND, 0, store.clone());
+            ready(&mut r).await;
+            cut(&r);
+            r.clock.sleep(Duration::from_secs(120)).await;
+            assert_eq!(back(&mut r).await.len(), 1);
+            if revoked {
+                r.hub.revoke();
+            } else {
+                let mine = account::load(&*store).unwrap().unwrap();
+                account::revoke_if_current(&*store, &mine);
+                r.account.send_replace(None);
+            }
+            let out = |v: &LinkView| v.state == LinkState::NotPaired;
+            let v = r.view_rx.wait_for(out).await.unwrap().outages.clone();
+            assert!(v.is_empty(), "revoked {revoked}: {v:?}");
+            stop(r).await;
+        }
     }
 
     /// Neither the ones told nor one under way pass to the next account.

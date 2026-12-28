@@ -398,7 +398,7 @@ private struct UltimosCortes: View {
 
     var body: some View {
         if let s = link.state.status, !s.outages.isEmpty {
-            Grupo(titulo: "Últimos cortes", pie: "Los de un minuto o más, desde que arrancó el agente.") {
+            Grupo(titulo: "Últimos cortes", pie: "Los de un minuto o más, desde que Fogar arrancó en este Mac.") {
                 ForEach(s.outages, id: \.self) { o in
                     if o != s.outages.first { Separador() }
                     FilaDato(titulo: "Conexión con \(s.gateway?.name ?? "Fogar")", valor: Textos.corte(o))

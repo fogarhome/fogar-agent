@@ -58,7 +58,13 @@ struct FogarDesktopApp: App {
         delegado.abridor = { openWindow(id: "main") }
         delegado.alSalir = {
             // Later: the question is still closing when it is answered.
-            if nav.salir(deVerdad: { DispatchQueue.main.async { NSApp.terminate(nil) } }) { return true }
+            if nav.salir(deVerdad: {
+                DispatchQueue.main.async {
+                    // By default a dialog not yet gone would swallow this.
+                    NSApp.windows.forEach { $0.preventsApplicationTerminationWhenModal = false }
+                    NSApp.terminate(nil)
+                }
+            }) { return true }
             delegado.abrirVentana()
             NSApp.activate()
             return false

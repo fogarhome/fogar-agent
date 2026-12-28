@@ -60,7 +60,7 @@ struct AjustesCuenta: View {
             // Off the line they stand over.
             .padding(.trailing, 16).padding(.bottom, 26)
             Spacer(minLength: 0)
-            PorCuenta { MiContrasena(link.pasarela) { cierre = AvisoCierre(texto: "Contraseña cambiada. Donde ya habías entrado sigues dentro.") } }
+            PorCuenta { MiContrasena(link.pasarela) { cierre = $0 ? AvisoCierre(texto: "Contraseña cambiada. Donde ya habías entrado sigues dentro.") : nil } }
                 .padding(.trailing, 16).padding(.bottom, 26)
         }
         .frame(height: 128)
@@ -106,9 +106,9 @@ private struct MiContrasena: View {
     @Environment(AgentLink.self) private var link
     @State private var modelo: ModeloHogar
     @State private var abierta = false
-    let cambiada: () -> Void
+    let cambiada: (Bool) -> Void
 
-    init(_ p: Pasarela, cambiada: @escaping () -> Void) {
+    init(_ p: Pasarela, cambiada: @escaping (Bool) -> Void) {
         _modelo = State(initialValue: ModeloHogar(p, esencial: [.yo]))
         self.cambiada = cambiada
     }
@@ -119,7 +119,7 @@ private struct MiContrasena: View {
             if let yo = modelo.alcance, yo.tiene("people") {
                 Button("Cambiar contraseña…") { abierta = true }.buttonStyle(Pildora(pequena: true)).fixedSize()
                     .sheet(isPresented: $abierta) {
-                        HojaContrasena(modelo: modelo, id: yo.yo, titulo: "Tu contraseña nueva", texto: "Donde ya has entrado sigues dentro.") { if $0 { cambiada() } }
+                        HojaContrasena(modelo: modelo, id: yo.yo, titulo: "Tu contraseña nueva", texto: "Donde ya has entrado sigues dentro.", alAcabar: cambiada)
                     }
             }
         }
