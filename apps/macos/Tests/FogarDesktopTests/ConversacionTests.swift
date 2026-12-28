@@ -122,6 +122,14 @@ extension WireTurn {
 
 /// What a message says under its bubble.
 @Suite struct Mensajes {
+    @Test func laCabeceraDiceDeDondeEsElChat() {
+        #expect(Textos.datosChat(resumen("c", "La serie")) == "") // only mine, and nothing else known
+        let deTodos = WireSummary(id: "c", title: nil, private: false, last_turn_at: nil, running: false, group: "Casa", agent: nil, device: nil)
+        #expect(Textos.datosChat(deTodos) == "De toda la casa · Casa")
+        #expect(Textos.datosChat(deTodos, aparato: "Cocina", agente: "jota") == "De toda la casa · Casa · desde Cocina · con jota")
+        #expect(Textos.datosChat(resumen("c", nil), aparato: " ", agente: "jota") == "con jota")
+    }
+
     @Test func notas() {
         #expect(Textos.notaMensaje(mensaje("hola")) == nil)
         #expect(Textos.notaMensaje(mensaje("hola", .past, mio: false)) == nil)
@@ -1387,6 +1395,25 @@ nonisolated func agenteConversacion(_ registro: Registro, inicial: WireConversat
         // The next person's own draft still lands, even with the same words.
         link.alCambiar(vista(id: nil, draft: "enciende la luz"))
         #expect(conv.texto == "enciende la luz")
+    }
+
+    /// How a permission ended outlives the agent's few seconds, and goes with the account; a late
+    /// push of theirs does not bring it back for the next person.
+    @Test func losRecibosNoSobrevivenALaCuenta() async throws {
+        let agent = try FakeAgent(agenteConversacion(Registro(), inicial: vista([turno("t1")])))
+        let (link, conv) = try await conectar(agent)
+        defer { link.stop() }
+        #expect(await esperar { link.vista?.id == "c1" })
+        func llega(_ x: [WireApproval]) { link.recibir(.approvals(WireApprovals(items: x, can_approve_high: nil))) }
+        llega([BandejaReglas.cerrado("a")])
+        llega([])
+        #expect(conv.recibos.map(\.permiso.id) == ["a"] && conv.recibos.first?.turno == "t1")
+
+        llega([BandejaReglas.cerrado("b")])
+        conv.olvidarCuenta()
+        #expect(conv.recibos.isEmpty)
+        llega([BandejaReglas.cerrado("b"), BandejaReglas.cerrado("c")])
+        #expect(conv.recibos.map(\.permiso.id) == ["c"])
     }
 
     /// With the connection down, the last view, the list and the older entries are the person's

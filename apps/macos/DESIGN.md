@@ -53,14 +53,15 @@ Rules:
 - **Only what works is in the strip.** No place is announced before it exists.
 - **The strip is buttons, not a sidebar list** [Plataforma, deviation]: a native list has no compact
   form with names. Each one says its name, whether it is selected and what waits.
-- **The top band** (52 pt) holds the open chat's name and what waits in the whole window. There is
+- **The top band** (52 pt) holds the open chat's name, small beside it who sees it, its group, device and agent, and what waits in the whole window. There is
   no toolbar: its height would come and go with the pills.
 
 ## The chat and Fogar's line (Sito, 2026-12-27, from the approved prototype)
 
 - **The line is the box's edge** (`LineaViva/LineaChat.swift`). It runs along the floor, climbs
   around the box and goes on. Its shape says the state, never only its colour [WCAG 1.4.1]:
-  - a door for each permission this chat waits for (five at most), beside its card, one card at a time;
+  - a door for each permission this chat waits for (five at most), beside its card, one card at a time
+    (answered, one quiet line under its turn says what and by whom, while the app is open);
   - a cut and dashes with no connection;
   - in a new chat, the F's loop, and then all around the box.
 - **Flame only while Fogar works.** Then a light travels along it and embers show under the box.

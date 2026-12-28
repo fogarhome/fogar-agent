@@ -175,7 +175,11 @@ private struct CabeceraChat: View {
                     .layoutPriority(1)
                     .help(titulo)
                     .accessibilityAddTraits(.isHeader)
-                if let grupo = c?.group { Text(grupo).meta().lineLimit(1).padding(.leading, 4) }
+                if let c, case let datos = Textos.datosChat(c, aparato: c.device, agente: c.agent), !datos.isEmpty {
+                    Text(datos).meta().lineLimit(1).padding(.leading, 4)
+                        .layoutPriority(1) // a long title shares the room instead of eating it
+                        .help(datos)
+                }
             }
             Spacer(minLength: 12)
             PildorasVentana()
@@ -224,6 +228,8 @@ struct Hilo: View {
         // Pending messages wait over the box (`Pendientes`), not here; each row keeps its index in
         // the view as its id, so one delivered takes its place without renaming the rows after it.
         let visibles = entradas.enumerated().filter { !Conversacion.esPendiente($0.element) }
+        let recibos = Recibo.repartir(conv.recibos.filter { $0.permiso.conversation == vista?.id },
+                                      en: anteriores + visibles.map(\.element))
         // An empty one is not here: it is a new chat (`Conversacion.sinEmpezar`).
         let vacio = visibles.isEmpty && anteriores.isEmpty
         let estado = vista?.state ?? .ready
@@ -268,16 +274,17 @@ struct Hilo: View {
                     // and the thread went to the wrong one.
                     ForEach(Array(zip(-anteriores.count..<0, anteriores)), id: \.0) { n, e in
                         let i = n + anteriores.count
-                        Entrada(entrada: e).id(n)
+                        conRecibos(recibos[i]) { Entrada(entrada: e) }.id(n)
                             .padding(.top, i > 0 && Self.abre(e, tras: anteriores[i - 1]) ? 22 : 0)
                     }
                     ForEach(Array(visibles.enumerated()), id: \.element.offset) { k, par in
                         let (i, e) = par
                         let previa = k > 0 ? visibles[k - 1].element : anteriores.last
-                        fila(e, en: i, de: entradas).id(i)
+                        conRecibos(recibos[anteriores.count + k]) { fila(e, en: i, de: entradas) }.id(i)
                             .padding(.top, previa.map { Self.abre(e, tras: $0) } ?? false ? 22 : 0)
                             .transition(reduce ? .opacity : .opacity.combined(with: .offset(y: 10)))
                     }
+                    ForEach(recibos[anteriores.count + visibles.count] ?? [], id: \.id) { TarjetaPermiso(permiso: $0) }
                     if estado == .failed {
                         HiloFallido(visto: !vacio).padding(.top, vacio ? 96 : 0)
                     }
@@ -338,6 +345,15 @@ struct Hilo: View {
         case (.message, .turn): true
         case (.turn(let t), _): t.source == .push
         default: false
+        }
+    }
+
+    /// An entry and, under it, how the permissions of its turn ended. Always the same stack: one
+    /// that arrives leaves the row's own state (an open step) as it was.
+    private func conRecibos(_ recibos: [WireApproval]?, @ViewBuilder _ fila: () -> some View) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            fila()
+            ForEach(recibos ?? [], id: \.id) { TarjetaPermiso(permiso: $0) }
         }
     }
 
