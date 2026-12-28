@@ -2,13 +2,16 @@ fogar-agent — progress log (honest status; update at the end of every agent se
 ================================================================================
 2026-12-27  The app's own screens ask the gateway through the agent (IPC v24, branch marco/rust)
 ------------------------------------------------------------------------------------------
-`gateway_call` names one of 54 operations (never a route) and gets the gateway's own status and body
+`gateway_call` names one of 66 operations (never a route) and gets the gateway's own status and body
 in parts of up to 24 KiB; `house_stream` passes the SSE bytes as they come. It runs in the IPC
 connection's task (`fogar-core/src/ipc/relay.rs`), not in the engine, with its own limit
 (`RELAY_IN_FLIGHT`). Only for the signed app, without the development opt-in. The status carries the
 person's `permissions`. IPC_MAX_CONNS 5 -> 8, of which RELAY_IN_FLIGHT = 3 (House's stream and two
 calls). 23 is taken by next/rendimiento.
-`sub` is the second id (a device's tool or profile); missing or extra, `invalid`. `insecure`: a secret
+`sub` is the second id (a device's tool or profile, a row of the home's vocabulary); missing or extra,
+`invalid`. `device_say` needs `home:announce`: who signed in before gets 403 until signing in again,
+and so does anybody on a gateway before 5.33.
+Each chat of the list says its agent and the device it began on (`agent`, `device`). `insecure`: a secret
 Tailscale does not vouch for, never sent. A `me_update` that went
 well is told to the engine, which keeps the notification device it names (same account only).
 If its queue is full, or there is no link to ask through, it reads `/auth/me` as soon as it can.
@@ -19,8 +22,8 @@ After the reviews: the relay takes the address and token from the link's memory 
 from the Keychain; a call that carries a secret (`HttpCall::carries_secret`) goes in clear only to an
 address Tailscale lists now, as a sign-in does (the usual link, `/events`, does not ask yet); a second
 request during a call, or any during the stream, closes the connection.
-Known: a sign-in now asks for `home:control` too, which a gateway before 5.2 refuses; a member signed
-in before this does not have it until they sign in again. serde_json's scratch keeps one unwiped copy
+Known: a sign-in now asks for `home:control` and `home:announce` too, which a gateway before 5.2
+refuses; who signed in before this does not have them until they sign in again. serde_json's scratch keeps one unwiped copy
 of a body going up (JSON inside JSON), as it did for a password with escapes.
 Verified / NOT verified: see features.json gateway-relay.
 

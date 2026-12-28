@@ -667,6 +667,7 @@ fn scope_other_is_never_sent() {
         (Scope::ConversationsWrite, "conversations:write"),
         (Scope::HomeRead, "home:read"),
         (Scope::HomeControl, "home:control"),
+        (Scope::HomeAnnounce, "home:announce"),
         (Scope::HomeAdmin, "home:admin"),
     ] {
         assert_eq!(serde_json::to_string(&s).unwrap(), format!("\"{w}\""));

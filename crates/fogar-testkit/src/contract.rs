@@ -2561,6 +2561,53 @@ pub mod gateway_http {
             ask(HttpCall::HouseControls, None).await,
             Err(HttpError::TooLarge { .. })
         ));
+        let id = |s: &str| PathId::new(s).unwrap();
+        let offline = r#"{"detail":{"code":"device_offline"}}"#;
+        for (call, body, route, status, reply) in [
+            (
+                HttpCall::SetHousePolicy {
+                    id: id("lock.entrada"),
+                },
+                Some(&br#"{"mode":"blocked"}"#[..]),
+                "/home/ha/policies/lock.entrada",
+                200,
+                r#"{"ok":true}"#,
+            ),
+            (
+                HttpCall::ListHouseActions { before: Some(812) },
+                None,
+                "/home/ha/actions?limit=30&before=812",
+                200,
+                r#"{"actions":[]}"#,
+            ),
+            (
+                HttpCall::SayThroughDevice { id: id("d-1") },
+                Some(&br#"{"text":"A cenar"}"#[..]),
+                "/home/devices/d-1/say",
+                409,
+                offline,
+            ),
+            (
+                HttpCall::DeleteHomeTerm {
+                    home: id("home"),
+                    id: 7,
+                },
+                None,
+                "/homes/home/vocabulary/7",
+                204,
+                "",
+            ),
+        ] {
+            routes.set(call.method(), route, status, reply);
+            let r = ask(call.clone(), body).await.expect(route);
+            assert_eq!((r.status, &r.body[..]), (status, reply.as_bytes()));
+            let seen = routes.seen().pop().unwrap();
+            assert_eq!(
+                (seen.method.as_str(), seen.path.as_str()),
+                (call.method(), route)
+            );
+            assert_eq!(seen.body, body.unwrap_or_default(), "{route}");
+        }
     }
 
     /// §20 (gateway 5.11 / 5.16): the three approval calls reach their route with their method,

@@ -47,14 +47,16 @@ const MAX_TOKEN_LEN: usize = 1024;
 const MAX_USERNAME_CHARS: usize = 64;
 const RECORD_VERSION: u8 = 1;
 /// What this agent asks for: `/ws/stream` needs `conversations:write` (else 4011); `home:read`
-/// shows the home; `home:control` acts on the house (IPC v24; a gateway before 5.2 does not know
-/// it and refuses the sign-in); `home:admin` lets an owner or admin see the home's state (IPC v9,
-/// `/system/state`). The gateway grants the ask ∩ the person's role, so a member is simply not
+/// shows the home; `home:control` acts on the house and `home:announce` speaks through its devices
+/// (IPC v24; a gateway before 5.2 knows neither and refuses the sign-in, one before 5.33 never
+/// gives a person `home:announce`); `home:admin` lets an owner or admin see the home's state (IPC
+/// v9, `/system/state`). The gateway grants the ask ∩ the person's role, so a member is simply not
 /// given `home:admin` (no error).
-const SCOPES: [Scope; 4] = [
+const SCOPES: [Scope; 5] = [
     Scope::ConversationsWrite,
     Scope::HomeRead,
     Scope::HomeControl,
+    Scope::HomeAnnounce,
     Scope::HomeAdmin,
 ];
 
