@@ -244,7 +244,7 @@ struct DecirAlgo: View {
         .onAppear { foco = true }
         HStack(spacing: 10) {
             switch voz.paso {
-            case .enviado(let t): Estado(tono: .ok, texto: t)
+            case .enviado(let t): Text(t).foregroundStyle(Color.huesoSuave)
             case .fallo(let t): FraseFallo(texto: t)
             default: EmptyView()
             }

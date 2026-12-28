@@ -5,17 +5,18 @@ struct TodosCasa: View {
     @Environment(Casa.self) private var casa
     @State private var busca = ""
     @State private var clasifica = false
+    @State private var arriba = true
     @FocusState private var enBusca: Bool
 
     var body: some View {
         let sin = casa.gestiona ? casa.sinClasificar : []
-        Pagina(titulo: "Todos los aparatos", maximo: .infinity) { campo } contenido: {
+        Pagina(titulo: "Todos los aparatos", maximo: .infinity) { if arriba { campo } } contenido: {
             ConAncho { ancho in
                 let q = Dibujo.plano(busca.trimmingCharacters(in: .whitespaces))
                 let piezas = Self.piezas(casa, q: q, ancho: ancho)
                 VStack(alignment: .leading, spacing: 14) {
                     HStack(spacing: 14) {
-                        Text("Por familias, con todo lo que se puede tocar").font(Tipo.texto(15)).suave().lineLimit(1)
+                        if arriba { Text("Por familias, con todo lo que se puede tocar").font(Tipo.texto(15)).suave().lineLimit(1) } else { campo }
                         Spacer(minLength: 0)
                         if !sin.isEmpty {
                             Button { clasifica.toggle() } label: { Label("Sin clasificar · \(sin.count)", systemImage: "questionmark.circle") }
@@ -23,13 +24,14 @@ struct TodosCasa: View {
                                 .help(clasifica ? "Volver a todos los aparatos" : "Los aparatos que Fogar no sabe qué hacen")
                         }
                     }
-                    .frame(minHeight: 28).padding(.top, -14)
+                    .frame(minHeight: 28).padding(.top, arriba ? -14 : -10)
                     AvisoCasa()
                     if clasifica, !sin.isEmpty { SinClasificar(aparatos: sin.filter { q.isEmpty || Self.sale($0, q, sala: casa.sala($0) ?? "") }) } else { todos(q, piezas, ancho) }
                 }
                 .frame(width: ancho, alignment: .leading)
             }
         }
+        .modifier(SitioAcciones(caben: 720, arriba: $arriba))
         .onChange(of: sin.isEmpty) { _, vacio in if vacio { clasifica = false } }
         .avisoFlotante()
     }
