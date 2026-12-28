@@ -175,8 +175,7 @@ private struct CabeceraChat: View {
                     .layoutPriority(1)
                     .help(titulo)
                     .accessibilityAddTraits(.isHeader)
-                // The device and the agent join when the summary brings them (`datosChat`).
-                if let c, case let datos = Textos.datosChat(c), !datos.isEmpty {
+                if let c, case let datos = Textos.datosChat(c, aparato: c.device, agente: c.agent), !datos.isEmpty {
                     Text(datos).meta().lineLimit(1).padding(.leading, 4)
                         .layoutPriority(1) // a long title shares the room instead of eating it
                         .help(datos)
