@@ -68,6 +68,8 @@ struct ResumenEntradas: Equatable {
     var primerMensaje: String?
     /// The messages waiting, in order (`Conversacion.pendientes`).
     var pendientes: [WireMessage] = []
+    /// The reply of the last entry once its turn is done (VoiceOver reads it out); `nil` while it grows.
+    var ultimaHecha: String?
 
     init() {}
 
@@ -86,6 +88,7 @@ struct ResumenEntradas: Equatable {
             }
             if !conHistoria && Conversacion.esHistoria(e) { conHistoria = true }
         }
+        if case .turn(let t)? = entradas.last, t.outcome == .done, !t.turn_id.isEmpty { ultimaHecha = t.reply }
     }
 }
 
@@ -380,11 +383,13 @@ final class ConversationLink {
         case .systemState(let s):
             guard vigilando else { break }
             if let json = s.json, let leido = EstadoSistema.leer(json) {
-                casa = leido
-                casaError = nil
+                // Written only when it differs, like `proyectar`.
+                if casa != leido { casa = leido }
+                if casaError != nil { casaError = nil }
             } else {
-                casaError = s.error ?? .unavailable
-                if casaError == .forbidden { casa = nil }
+                let e = s.error ?? .unavailable
+                if casaError != e { casaError = e }
+                if e == .forbidden, casa != nil { casa = nil }
             }
         case .event, .status, .subscribed, .listSubscribed:
             break // nothing asked for these on this connection

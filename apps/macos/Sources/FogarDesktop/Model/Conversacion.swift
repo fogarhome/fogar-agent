@@ -204,10 +204,11 @@ final class Conversacion {
     /// A turn of the open conversation runs (on any device) or a message waits: «Cancelar» makes
     /// sense.
     var cancelable: Bool {
-        guard vivo, let c = cabecera else { return false }
-        // `Self.cancelable(vista)`, from the snapshots.
-        return c.activity == .awaitingReply || resumen.turnoEnMarcha
+        vivo && enCurso
     }
+
+    /// `Self.cancelable(vista)`, from the snapshots: also with the connection down.
+    private var enCurso: Bool { cabecera.map { $0.activity == .awaitingReply || resumen.turnoEnMarcha } ?? false }
 
     static func cancelable(_ v: WireConversation) -> Bool {
         v.activity == .awaitingReply || v.entries.contains {
@@ -220,15 +221,15 @@ final class Conversacion {
 
     /// Nothing written yet: a new chat, or one with no messages (never one still loading).
     var sinEmpezar: Bool {
-        guard let v = vista else { return true }
-        return v.state == .ready && v.entries.isEmpty && anteriores.isEmpty && !hayMasAntiguos
-            && !Self.cancelable(v) && abriendo == nil
+        guard let c = cabecera else { return true }
+        return c.state == .ready && resumen.vacia && anteriores.isEmpty && !hayMasAntiguos
+            && !enCurso && abriendo == nil
     }
 
     /// Fogar is on this chat now. Stopped at a permission of it, it is the person's turn.
     func trabajando(permisos: [WireApproval]) -> Bool {
-        guard let v = vista, Self.cancelable(v) else { return false }
-        return !permisos.contains { $0.conversation == v.id }
+        guard enCurso else { return false }
+        return !permisos.contains { $0.conversation == cabecera?.id }
     }
 
     func avisoLista(listo: Bool) -> AvisoLista? {

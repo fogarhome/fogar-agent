@@ -372,6 +372,19 @@ struct AyudasConversacion: Equatable {
         #expect(conv.cabecera == conv.vista.map { CabeceraConversacion($0) }, "\(paso): header")
         #expect(conv.resumen == (conv.vista.map { ResumenEntradas($0.entries) } ?? ResumenEntradas()), "\(paso): summary")
         #expect(conv.enDirecto == (conv.vista?.live ?? ""), "\(paso): live text")
+        // The helpers of #148, word for word as they read the whole view.
+        let sinEmpezar = conv.vista.map { v in
+            v.state == .ready && v.entries.isEmpty && conv.anteriores.isEmpty && !conv.hayMasAntiguos
+                && !Conversacion.cancelable(v) && conv.abriendo == nil
+        } ?? true
+        #expect(conv.sinEmpezar == sinEmpezar, "\(paso): new chat")
+        for permisos in [[], [CuerposPorPantalla.permiso("p", conv.vista?.id ?? "c1")], [CuerposPorPantalla.permiso("p", "otro")]] {
+            let trabajando = conv.vista.map { v in Conversacion.cancelable(v) && !permisos.contains { $0.conversation == v.id } } ?? false
+            #expect(conv.trabajando(permisos: permisos) == trabajando, "\(paso): at work, \(permisos.count) permissions")
+        }
+        var dicha: String?
+        if let v = conv.vista, v.state == .ready, case .turn(let t)? = v.entries.last, t.outcome == .done, !t.turn_id.isEmpty { dicha = t.reply }
+        #expect((conv.cabecera?.state == .ready ? conv.resumen.ultimaHecha : nil) == dicha, "\(paso): reply read out")
         print("REPINTADO batch=c equivalence step=\(paso) equal=\(antes == despues)")
         return despues
     }
@@ -548,6 +561,11 @@ struct AyudasConversacion: Equatable {
         #expect(a.seqAprendido == 3, "not gated by the connection, as before")
         #expect(a.abierta == "e1")
         #expect(a.microListo == .sinConexion && a.avisosEnEsteMac == nil)
+
+        // The connection drops in the middle of a turn: still at work, only not cancelable.
+        link.recibir(.conversation(vista(entradas: pregunta + [.turn(turno("t2", reply: "La"))], activity: .awaitingReply)))
+        a = Self.comparar("offline-mid-turn", conv, voc, vivo: false)
+        #expect(conv.trabajando(permisos: []) && !a.cancelable && !conv.sinEmpezar)
 
         // Signed out offline: what was on show goes at once.
         conv.olvidarCuenta()
