@@ -1102,7 +1102,7 @@ async fn pairing_lifecycle_against_the_real_gateway() {
     );
     assert_eq!(secrets.account_deletes.load(Ordering::SeqCst), 1);
 
-    // Signing in again makes a new device.
+    // Signing in again works (since 5.27 it is the same device).
     login(&mut app, &gw.addr, user, password).await;
     within(
         Duration::from_secs(10),
