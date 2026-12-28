@@ -133,6 +133,18 @@ private nonisolated final class Cortes: @unchecked Sendable {
         }
     }
 
+    /// OpenClaw takes its time: the page is there meanwhile, and its line comes later.
+    @Test func dondeEjecutaNoHaceEsperar() async throws {
+        let a = try FakeAgent(pausa: { if case .gatewayCall(let g) = $0, g.op == .orchestratorAgents { .seconds(1) } else { nil } },
+                              Cortes([.orchestratorAgents: [#"{"agents":[{"agent":"main","terminal":"server","files":"server"}]}"#]]).responder())
+        let m = ModeloHogar(await pasarela(a), esencial: [], extra: [.hogar, .ejecucion])
+        async let todo: Void = m.cargar()
+        for _ in 0..<500 where m.carga != .lista { try? await Task.sleep(for: .milliseconds(10)) }
+        #expect(m.carga == .lista && m.ejecucion.isEmpty)
+        await todo
+        #expect(m.ejecucion.map(\.agent) == ["main"])
+    }
+
     /// Cut half way, but gone from the list: done.
     @Test func quitarConLaConexionCortada() async throws {
         let a = try FakeAgent(Cortes([.devices: [#"[{"id":"d","name":"Altavoz","key_fp":"aaaa","is_active":true}]"#, "[]"], .deviceDelete: [nil]]).responder())

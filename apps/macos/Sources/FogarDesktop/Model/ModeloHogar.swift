@@ -39,8 +39,10 @@ import Foundation
         guard !Task.isCancelled else { return }
         // What was already on screen stays there.
         if let f, carga != .lista { carga = .fallo(Textos.motivoGente(f)); return }
-        await releer(extra)
+        await releer(extra.filter { $0 != .ejecucion })
         if carga != .lista { carga = .lista }
+        // It waits for OpenClaw, and only adds a line.
+        if extra.contains(.ejecucion) { await releer([.ejecucion]) }
     }
 
     /// Reads those again; the first failure, or nil.
@@ -118,7 +120,8 @@ import Foundation
         guard let yo else { return nil }
         let mia = personas.first { $0.id == yo.user.id }
         return Alcance(yo: yo.user.id, dueno: yo.user.role == "owner", permisos: Set(yo.permissions ?? []),
-                       agentes: yo.user.role == "owner" ? nil : mia.map(\.allowed_agents) ?? agentes?.agents, roles: roles)
+                       agentes: yo.user.role == "owner" ? nil : mia.map(\.allowed_agents) ?? agentes?.agents, roles: roles,
+                       deMiRol: mia.flatMap { roles[$0.rol]?.permissions })
     }
 
     /// The home's agents that can be given: never someone's own.

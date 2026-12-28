@@ -243,6 +243,8 @@ struct FichaPersona: View {
     @State private var base: BorradorPersona
     @State private var b: BorradorPersona
     @State private var guardando = false
+    /// Of what is under way, the save: that one ends by itself with what waits.
+    @State private var enviando = false
     @State private var fallo: String?
     /// What failed apart from the form, in the group where it was pressed.
     private enum Donde { case agente, aparatos, cuenta }
@@ -411,13 +413,13 @@ struct FichaPersona: View {
     }
 
     private func guardar() {
-        guard !guardando else { return }
+        guard !guardando else { if !enviando { fallo = eleccion.ocupada(turno) }; return }
         guard puedeGuardar else { eleccion.falla(turno); return }
-        (guardando, fallo) = (true, nil)
+        (guardando, enviando, fallo) = (true, true, nil)
         let enviado = b, vieja = base, cuerpo = b.cambios(desde: base, modelo.roles)
         Task {
             let f = await modelo.escribir(.userUpdate, id: persona.id, cuerpo: cuerpo, releer: [.personas, .roles])
-            guardando = false
+            (guardando, enviando) = (false, false)
             let leida = BorradorPersona(modelo.persona(persona.id) ?? persona)
             if f == nil || f?.incierta == true && enviado.cambios(desde: leida, modelo.roles).isEmpty {
                 // Even if the re-read failed, what was sent is what there is.

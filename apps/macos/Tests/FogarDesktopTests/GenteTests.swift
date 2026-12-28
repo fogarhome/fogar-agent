@@ -76,6 +76,58 @@ private func json(_ c: [String: Any]) -> String {
         #expect(try EleccionPersonas.paso(de: persona("d", agentes: "[]", suyo: #"{"id":"d","state":"ready"}"#), a: "member", roles) == .mover(.init(persona: "d", rol: "member")))
     }
 
+    /// The gateway wants the agents of who stops being an owner, also when the role does not talk and nobody chose them.
+    @Test func moverDiceLosAgentesDeQuienEraDueno() throws {
+        #expect(try EleccionPersonas.paso(de: persona("a", "owner"), a: "r-1", roles) == .mover(.init(persona: "a", rol: "r-1")))
+        #expect(try json(BorradorPersona.mover(persona("a", "owner"), a: "r-1", roles)) == #"{"allowed_agents":[],"role":"member","role_id":"r-1"}"#)
+        #expect(try json(BorradorPersona.mover(persona("a", agentes: #"["main"]"#), a: "admin", roles)) == #"{"role":"admin","role_id":null}"#)
+        #expect(try json(BorradorPersona.mover(persona("a", agentes: #"["main"]"#), a: "owner", roles)) == #"{"allowed_agents":null,"role":"owner","role_id":null}"#)
+    }
+
+    /// Discarded to do something else, the page does not come back with the role it proposed, nor with the copy.
+    @Test func loDescartadoNoVuelve() {
+        let m = EleccionPersonas.Movimiento(persona: "a", rol: "r-1"), e = EleccionPersonas()
+        for (abierto, queda) in [(EleccionPersonas.Sitio.persona("b", rol: "member"), EleccionPersonas.Sitio.persona("b")), (.rolNuevo(copiaDe: "r-1"), .rolNuevo(copiaDe: nil))] {
+            e.pedir(.abrir(abierto))
+            e.sucio = true
+            e.pedir(.mover(m))
+            e.descartar()
+            #expect(e.sitio == queda && e.mueve == m)
+        }
+    }
+
+    /// «Guardar» in the question with the page busy: it fails and says so, and the next one works.
+    @Test func guardarConOtraCosaEnMarchaNoSeAtasca() {
+        let e = EleccionPersonas()
+        e.sucio = true
+        e.pedir(.abrir(.nueva))
+        e.guardarAntes()
+        #expect(e.ocupada(e.vez).hasPrefix("Espera") && !e.guarda && e.sitio == nil)
+        e.guardarAntes()
+        e.acaba(e.vez)
+        #expect(e.sitio == .nueva)
+    }
+
+    @Test func soloVaLoQueTraeAEsaPersona() async {
+        var vino: [String] = []
+        for texto in ["otra cosa", "Ana"] {
+            EleccionPersonas.trae([NSItemProvider(object: texto as NSString)], a: "Ana") { vino.append(texto) }
+        }
+        for _ in 0..<100 where vino.isEmpty { try? await Task.sleep(for: .milliseconds(20)) }
+        #expect(vino == ["Ana"])
+    }
+
+    /// A session from before a permission existed cannot use it, but its role gives it.
+    @Test func loQueSeDaEsLoDelRolNoLoDeLaSesion() {
+        let p = roles.permissions[2] // house.open
+        #expect(alcance("owner", sin: "house.open").bloqueo(p, con: ["house.view", "house.control"]) == nil)
+        #expect(roles.partir(de: "r-1", alcance("owner", sin: "house.open")).contains("house.open"))
+        var a = alcance("admin", sin: "house.control")
+        #expect(!a.puedeDar("house.control") && !a.daRoles.contains { $0.id == "admin" })
+        a.deMiRol = roles["admin"]?.permissions
+        #expect(a.puedeDar("house.control") && !a.tiene("house.control") && !a.puedeDar("house.open") && a.daRoles.contains { $0.id == "admin" })
+    }
+
     @Test func conCambiosSinGuardarMoverEspera() {
         let m = EleccionPersonas.Movimiento(persona: "a", rol: "r-1")
         let e = EleccionPersonas()
