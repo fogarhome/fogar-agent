@@ -4,6 +4,7 @@ import Observation
 
 nonisolated struct EstadoOpenClaw: Decodable, Equatable, Sendable {
     let state: String?
+    var reconnect_attempts: Int?
 }
 
 nonisolated struct AgenteEjecuta: Decodable, Equatable, Sendable {

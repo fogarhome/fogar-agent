@@ -310,6 +310,11 @@ A reply is read as blocks (`Model/BloquesMarkdown.swift`, like the dashboard) an
 - **Conexión** answers «does it work?» first and only promises what is known to work. One line goes
   gateway – this Mac – home: bone, alive; `error`, dashed and with its cut mark, what failed; grey and
   dashed, what is not connected or not known. The rest is folded in «Detalles técnicos».
+- **Conexión is alive.** Under that line, every connected device stands on another, in `llama` only while
+  Fogar works for it, and again as a table with its numbers; opening one shows its turns stage by
+  stage. The state is read every few seconds: say so, never «en vivo». Services show only when they fail
+  («Qué falla»), and then OpenClaw takes the speaker's place in the drawing.
+- **A correction is written on one line**: what it hears waves, what it writes comes out straight.
 - **Personas** is the dashboard's page: each role with its people under it, on a hairline, and beside
   them the page of the one chosen (one's own at first). Each column scrolls by itself, at 940 too; no
   list → enter → back. What a role gives is always in sight, never only a sentence.

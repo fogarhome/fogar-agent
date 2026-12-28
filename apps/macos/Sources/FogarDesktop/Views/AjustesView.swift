@@ -84,6 +84,7 @@ enum ApartadoAjustes: String, CaseIterable, Identifiable {
 struct AjustesView: View {
     @Environment(Navegacion.self) private var nav
     @Environment(AgentLink.self) private var link
+    @Environment(ServicioAgente.self) private var servicio
     @FocusState private var enLista: Bool
 
     var body: some View {
@@ -100,7 +101,7 @@ struct AjustesView: View {
                                 .accessibilityAddTraits(.isHeader)
                                 .padding(.leading, 10).padding(.top, g == .tu ? 4 : 18).padding(.bottom, 4)
                             ForEach(suyos) { a in
-                                FilaLista(titulo: a.titulo, icono: a.icono, activa: a == apartado, foco: enLista) {
+                                FilaLista(titulo: a.titulo, icono: a.icono, activa: a == apartado, foco: enLista, fallo: a == .conexion ? Textos.noArrancaSolo(servicio.estado) : nil) {
                                     enLista = true
                                     nav.ir(.ajustes, a)
                                 }
@@ -147,6 +148,8 @@ struct FilaLista: View {
     let activa: Bool
     /// The keyboard is in the list: shown on its active row.
     var foco = false
+    /// What fails in it, marked on the row and said to VoiceOver.
+    var fallo: String?
     let abrir: () -> Void
     @State private var hover = false
 
@@ -156,6 +159,7 @@ struct FilaLista: View {
                 Image(systemName: icono).font(.system(size: 14, weight: .medium)).frame(width: 20)
                 Text(titulo).font(Tipo.texto(14, peso: 550)).lineLimit(1)
                 Spacer(minLength: 0)
+                if fallo != nil { EstadoIcono(tono: .bad, tam: 12) }
             }
             .foregroundStyle(activa || hover ? Color.hueso : .huesoSuave)
             .padding(.horizontal, 10).frame(height: 32)
@@ -165,6 +169,8 @@ struct FilaLista: View {
         }
         .buttonStyle(.plain)
         .onHover { hover = $0 }
+        .help(fallo ?? "")
+        .accessibilityValue(fallo ?? "")
         .accessibilityAddTraits(activa ? .isSelected : [])
     }
 }

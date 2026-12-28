@@ -11,7 +11,7 @@ import Observation
 /// each waits on a gateway call in the agent, and the agent answers a second read while one runs
 /// with `busy`.
 @Observable
-final class Vocabulario {
+final class Vocabulario: Lexico {
     /// What the list shows: nothing asked yet, the lists on their way, or why there are none.
     enum Estado: Equatable {
         case sinPedir

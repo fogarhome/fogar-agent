@@ -32,6 +32,13 @@ public struct RespuestaSimulada: Sendable {
 public struct PasarelaSimulada: Sendable {
     /// Each part, in a file of its own.
     var areas: [any AreaSimulada] = [PersonasSimuladas(), DispositivosSimulados(), SistemaSimulado(), CasaSimulada()]
+
+    /// OpenClaw's own page answers what the home's state says.
+    public mutating func poner(openclaw e: WireService) {
+        for i in areas.indices {
+            if var s = areas[i] as? SistemaSimulado { s.openclaw = e; areas[i] = s }
+        }
+    }
     /// `gateway 403|offline|timeout|busy|lento|ok`: every call fails that way (or takes 3 s).
     public var fallo: String?
 

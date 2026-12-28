@@ -224,10 +224,73 @@ import Testing
         #expect(Textos.permisosOpenClaw(["operator.read", "operator.write", "operator.admin"]) == "Permisos: leer, escribir y administrar")
     }
 
-    @Test func losAparatosSeResumen() {
-        #expect(Textos.aparatosActivos([]) == nil)
-        #expect(Textos.aparatosActivos(["Mac", "Cocina"]) == "Mac y Cocina")
-        #expect(Textos.aparatosActivos(["a", "b", "c", "d", "e", "f"]) == "a, b, c, d y 2 más")
+    static let viva = """
+    {"services":{"orchestrator":{"state":"RECONNECTING","last_error":"ConnectError"},"stt":{"provider":"off","state":"DEGRADED"},"tts":{"provider":"piper","state":"CONNECTED"}},
+     "totals":{"sessions_active":3,"sessions_opened":41,"sessions_closed":{"idle_timeout":13,"client_disconnect":21},"handshake_rejected":{},
+               "turns":{"normal":1,"push":0},"turn_errors":{"codigo_nuevo":2}},
+     "sessions":[{"session_id":"b","client_name":"Salón","age_s":60,"turn":{"kind":"idle","since_s":0}},
+                 {"session_id":"c","client_name":"Rara","age_s":"mucho"},
+                 {"session_id":"a","client_name":"Cocina","input_mode":"audio","output_mode":["audio","text"],"age_s":15120,"turn_count":3,
+                  "turn":{"kind":"normal","since_s":12.4},"last_latencies":{"llm_first_token_ms":820.4,"tts_first_chunk_ms":null,"turn_e2e_ms":3210.0}}]}
+    """
+
+    @Test func quienEstaConectadoYQueHace() throws {
+        let e = try #require(EstadoSistema.leer(Self.viva))
+        // The oldest first, and an odd one lost alone.
+        let s = try #require(e.sessions)
+        #expect(s.map(\.nombre) == ["Cocina", "Salón"] && e.sesionesActivas == 3)
+        #expect(s[0].trabaja && !s[1].trabaja)
+        #expect(Textos.ahora(s[0]) == "Fogar contesta" && Textos.lleva(s[0]) == "12 s" && Textos.ahora(s[1]) == "En espera" && Textos.lleva(s[1]) == nil)
+        #expect(Textos.modos(s[0]) == "voz → voz y texto" && Textos.modos(s[1]) == nil)
+        #expect(Textos.medido(s[0].last_latencies?.turn_e2e_ms) == "3,2 s" && Textos.medido(nil) == "—")
+        #expect(Textos.tramos(s[0].last_latencies).map(\.id) == ["Primera palabra", "Turno completo"] && Textos.tramos(nil).isEmpty)
+        #expect(Textos.sesionHablada(s[0]) == "Cocina, voz a voz y texto, Fogar contesta desde hace 12 s, 3 turnos, el último, en 3,2 s, conectado desde hace 4 h 12 min")
+        #expect([45, 720, 7200, 273_600].map(Textos.tiempo) == ["45 s", "12 min", "2 h", "3 d 4 h"])
+    }
+
+    @Test func losTotalesDicenSuMotivo() throws {
+        let c = Textos.cifras(try #require(EstadoSistema.leer(Self.viva)).totals)
+        #expect(c.map(\.id) == ["sesiones", "turno", "conexiones rechazadas", "turnos con error"] && c.map(\.valor) == [41, 1, 0, 2])
+        #expect(c[0].detalle == "34 cerradas. Sobre todo: se fue el dispositivo" && c[1].detalle == nil && c[2].detalle == nil)
+        #expect(c[3].detalle == "Sobre todo: OpenClaw rechazó la pregunta") // never the raw code
+        #expect(Textos.cifras(nil).isEmpty)
+    }
+
+    /// Services only show when they fail; off on purpose is not failing.
+    @Test func soloSeCuentaLoQueFalla() throws {
+        let a = Textos.averias(try #require(EstadoSistema.leer(Self.viva)))
+        #expect(a.map(\.titulo) == ["OpenClaw se está reconectando"] && a[0].error == "Último error: ConnectError")
+        #expect(Textos.averias(nil).isEmpty)
+        #expect(Textos.reintentos(6).hasSuffix("lleva 6 intentos.") && Textos.reintentos(0) == "El gateway lo reintenta solo.")
+    }
+
+    /// The panel's `turns.ts`: each stage from the end of the one before, the odd ones out.
+    @Test func losTurnosSeCortanEnEtapas() throws {
+        let d = try JSONDecoder().decode(DetalleSesion.self, from: Data(#"""
+        {"events":[{"stage":"llm_first_token","ts_ms":1900,"turn":2},{"stage":"llm_start","ts_ms":1000,"turn":2},{"stage":"transcription_partial","ts_ms":900,"turn":2},
+                   {"stage":"tts_done","ts_ms":500,"turn":1},{"stage":"sin hora","turn":2},{"stage":"session_end","ts_ms":9000,"turn":3}],
+         "summary":{"duration_s":740,"avg_turn_e2e_ms":3810}}
+        """#.utf8))
+        #expect(d.turnos.map(\.id) == [1, 2])
+        #expect(d.turnos[1].etapas == [.init(stage: "llm_start", desde: 0, hasta: 0), .init(stage: "llm_first_token", desde: 0, hasta: 900)])
+        #expect(Textos.mediaSesion(d.summary) == "Media de la sesión: 3,8 s por turno, duró 12 min." && Textos.mediaSesion(nil) == nil)
+        #expect(Textos.etapa("codigo_nuevo") == "Otro paso")
+        #expect(Textos.empezo("2026-11-14T18:42:00.123456+00:00") != "—" && Textos.empezo("raro") == "—")
+        #expect(Textos.resumenSesiones(abiertas: 1, conError: 2, total: 31) == "1 abierta ahora; 2 con error en las 31 últimas.")
+    }
+
+    @Test func soloEsBorradoElQueYaNoEstaYNadaTieneAbierto() throws {
+        func s(_ e: String) throws -> SesionGuardada { try JSONDecoder().decode(SesionGuardada.self, from: Data(#"{"session_id":"s","client_id":"d","status":"\#(e)"}"#.utf8)) }
+        let viva = try JSONDecoder().decode(EstadoSistema.Sesion.self, from: Data(#"{"session_id":"s","client_id":"d","client_name":"Reloj"}"#.utf8))
+        #expect(try Textos.nombreSesion(s("completed"), aparatos: [:], vivas: []) == "Dispositivo borrado")
+        #expect(try Textos.nombreSesion(s("completed"), aparatos: nil, vivas: nil) == "Sin nombre")
+        #expect(try Textos.nombreSesion(s("active"), aparatos: [:], vivas: nil) == "Sin nombre")
+        #expect(try Textos.nombreSesion(s("active"), aparatos: [:], vivas: [viva]) == "Reloj")
+    }
+
+    @Test func fogarQueNoArrancaSoloSeMarca() {
+        #expect([EstadoServicio.pendienteAprobacion, .desactivado, .noEncontrado].allSatisfy { Textos.noArrancaSolo($0) != nil })
+        #expect([EstadoServicio.activo, .noIncluido, nil].allSatisfy { Textos.noArrancaSolo($0) == nil })
     }
 }
 

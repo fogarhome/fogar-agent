@@ -27,6 +27,19 @@ import Testing
         #expect(try dic(s.responder(.voice, id: nil, cuerpo: [:]))["pending_restart"] as? Bool == false)
     }
 
+    @Test func elVocabularioDelHogarCambiaYOpenClawCuentaIntentos() throws {
+        var s = SistemaSimulado()
+        #expect(s.responder(.homeRuleAdd, id: "h", sub: nil, cuerpo: ["from": "la vadora", "to": "otra"])?.estado == 409)
+        #expect(s.responder(.homeTermAdd, id: "h", sub: nil, cuerpo: ["term": "Joaquín"])?.estado == 200)
+        #expect(s.responder(.homeTermDelete, id: "h", sub: "1", cuerpo: [:])?.estado == 204)
+        #expect(s.responder(.homeTermDelete, id: "h", sub: "1", cuerpo: [:])?.estado == 404)
+        s.openclaw = .down
+        _ = s.responder(.orchestrator, id: nil, sub: nil, cuerpo: [:])
+        #expect(try dic(s.responder(.orchestrator, id: nil, sub: nil, cuerpo: [:]))["reconnect_attempts"] as? Int == 2)
+        #expect(try dic(s.responder(.session, id: "s-d-90", sub: nil, cuerpo: [:]))["events"] as? [String] == [])
+        #expect(s.responder(.session, id: "nada", sub: nil, cuerpo: [:])?.estado == 404)
+    }
+
     @Test func loQueNoRespondeNoSeGuarda() throws {
         var s = SistemaSimulado()
         let r = s.responder(.voiceUpdate, id: "e1", cuerpo: ["tts": ["provider": "fogar", "url": "caida:1", "token": "x"]])

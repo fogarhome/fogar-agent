@@ -55,8 +55,10 @@ struct AjustesCuenta: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text(nombre).font(Tipo.texto(26, peso: 350)).foregroundStyle(Color.hueso).lineLimit(2).help(nombre)
                 if let usuario, usuario != nombre { Text("Usuario: \(usuario)").font(Tipo.texto(14)).foregroundStyle(Color.huesoSuave).lineLimit(1).textSelection(.enabled) }
+                if s.account != nil { Text(Textos.detalleCuenta(s)).font(Tipo.texto(14)).foregroundStyle(Color.huesoSuave).lineLimit(1).help(Textos.detalleCuenta(s)) }
             }
-            .padding(.trailing, 16)
+            // Off the line they stand over.
+            .padding(.trailing, 16).padding(.bottom, 26)
             Spacer(minLength: 0)
         }
         .frame(height: 128)

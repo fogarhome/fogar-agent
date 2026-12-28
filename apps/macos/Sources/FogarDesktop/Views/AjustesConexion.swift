@@ -9,29 +9,55 @@ struct AjustesConexion: View {
     @Environment(Conversacion.self) private var conv
     @State private var c: Comprobacion?
     @State private var rechazo: WireActionRefusal?
+    @State private var sesiones = false
+    /// The home's devices by id; `nil`, not read (or not allowed).
+    @State private var aparatos: [String: AparatoHogar]?
 
     private struct Clave: Equatable {
         let lista: Bool
         let permisos: [String]
     }
 
+    private var veEstado: Bool { link.puede("status") && link.state.status?.phase == .ready }
+
     var body: some View {
-        let casa = estadoCasa
-        let t = Textos.conexion(link.state, retirado: link.accesoRetirado, voz: c?.voz, casa: casa)
-        Pagina(titulo: "Conexión") {
-            Situacion(titular: t, c: c) { await mirar(pedido: true) }
-            if link.state.status?.boot_mode == "safe" { ModoSeguro() }
-            DibujoConexion(state: link.state, voz: c?.voz, casa: casa, desde: Textos.fecha(conv.link.casa?.home_assistant?.since))
-            EsteMac()
-            Plegable(titulo: "Detalles técnicos") {
-                DetallesTecnicos(rechazo: rechazo)
-            }
+        Group {
+            if sesiones { PaginaSesiones(aparatos: aparatos) { sesiones = false } } else { pagina }
         }
         .modifier(VigilaCasa(rechazo: $rechazo))
         .task(id: Clave(lista: link.state.status?.phase == .ready, permisos: link.state.status?.account?.permissions ?? [])) {
             // Another account or another link: nothing of the one before stays.
             c = Comprobacion(link.pasarela)
+            aparatos = nil
+            if !link.puede("status") { sesiones = false }
+            async let nombres: Void = leerAparatos()
             await mirar(pedido: false)
+            await nombres
+        }
+    }
+
+    private func leerAparatos() async {
+        guard veEstado, link.puede("devices"), let l = try? await link.pasarela.leer([Suelto<AparatoHogar>].self, .devices) else { return }
+        aparatos = Dictionary(l.compactMap { $0.valor.map { ($0.id, $0) } }) { a, _ in a }
+    }
+
+    private var pagina: some View {
+        let casa = estadoCasa
+        let t = Textos.conexion(link.state, retirado: link.accesoRetirado, voz: c?.voz, casa: casa)
+        return Pagina(titulo: "Conexión") {
+            Situacion(titular: t, c: c) { await mirar(pedido: true) }
+            if link.state.status?.boot_mode == "safe" { ModoSeguro() }
+            let averias = Textos.averias(veEstado ? conv.link.casa : nil)
+            if !averias.isEmpty { QueFalla(averias: averias) }
+            DibujoConexion(state: link.state, voz: c?.voz, casa: casa, desde: Textos.fecha(conv.link.casa?.home_assistant?.since))
+            if veEstado {
+                ConectadosAhora(rechazo: rechazo, aparatos: aparatos) { sesiones = true }
+                DesdeQueSeEncendio()
+            }
+            EsteMac()
+            Plegable(titulo: "Detalles técnicos") {
+                DetallesTecnicos()
+            }
         }
     }
 
@@ -57,6 +83,9 @@ private struct Situacion: View {
     @Environment(Navegacion.self) private var nav
     @State private var trabajando = false
     @State private var error: String?
+
+    /// Then «Reconectar OpenClaw» is the thing to do, right below.
+    private var openClawCae: Bool { link.puede("settings") && [.down, .reconnecting].contains(link.state.status?.orchestrator) }
 
     var body: some View {
         HStack(alignment: .center, spacing: 16) {
@@ -88,7 +117,7 @@ private struct Situacion: View {
         case .live:
             let mira = c?.mirando == true
             Button(mira ? "Comprobando…" : "Volver a comprobar") { Task { await comprobar() } }
-                .buttonStyle(Pildora(variante: titular.tono == .bad && !mira ? .principal : .discreto, pequena: true, ocupado: mira)).disabled(mira)
+                .buttonStyle(Pildora(variante: titular.tono == .bad && !mira && !openClawCae ? .principal : .discreto, pequena: true, ocupado: mira)).disabled(mira)
         case .notRunning, .refused, .noLiveStatus, .unintelligible, .noVerificado:
             Button("Volver a comprobar") { link.retryNow() }.buttonStyle(Pildora(pequena: true))
         case .looking, .versionMismatch:
@@ -130,6 +159,8 @@ private struct DibujoConexion: View {
 
     private static let caja = CGRect(x: 0, y: 44, width: 720, height: 113)
     private static let altavoz = "M34 140V100Q34 92 42 92H64Q72 92 72 100V140Q72 148 64 148H42Q34 148 34 140M72 140Q72 148 80 148H112"
+    /// OpenClaw's body (Ajustes › Orquestador), in the speaker's place while it is what fails.
+    private static let openclaw = "M34 148H40C50 148 50 140 45 135C39.2 129.3 37.4 120.7 40.5 113.2C43.6 105.6 50.9 100.7 59 100.7C67.1 100.7 74.4 105.6 77.5 113.2C80.6 120.7 78.8 129.3 73 135C68 140 68 148 78 148H112M52 120V124M66 120V124"
     private static let gateway = "M112 148V84L142 62V84L172 62V84L202 62V148H276"
     private static let ventanas = "M126 148V122H146V148M160 104H188V120H160ZM174 104V120"
     private static let mac = "M276 148Q284 148 286 142Q288 138 294 138H300V72Q300 64 308 64H412Q420 64 420 72V138H426Q432 138 434 142Q436 148 444 148M294 138H426"
@@ -149,8 +180,12 @@ private struct DibujoConexion: View {
         }
     }
 
+    private var openClawCae: Bool { tramoGateway == .vivo && [.down, .reconnecting].contains(status?.orchestrator) }
+
+    /// What answers behind the gateway: the voice, or OpenClaw when it is the one down.
     private var tramoVoz: Tramo {
         guard tramoGateway == .vivo, let s = status else { return tramoGateway }
+        if openClawCae { return .caido }
         let e = [(s.transcriber, voz?.stt?.apagado == true), (s.tts, voz?.tts?.apagado == true)].filter { !$0.1 }.map(\.0)
         if e.contains(where: { $0 == .down || $0 == .reconnecting }) { return .caido }
         return e.contains { $0 == .up || $0 == .degraded } ? .vivo : .apagado
@@ -167,8 +202,8 @@ private struct DibujoConexion: View {
     var body: some View {
         VStack(spacing: 0) {
             ZStack {
-                trazo(Self.altavoz, tramoVoz)
-                fino(Self.circulos, tramoVoz)
+                trazo(openClawCae ? Self.openclaw : Self.altavoz, tramoVoz)
+                if !openClawCae { fino(Self.circulos, tramoVoz) }
                 trazo(Self.gateway, tramoGateway)
                 fino(Trazo.leer(Self.ventanas), tramoGateway)
                 trazo(Self.mac, .vivo)
@@ -209,6 +244,7 @@ private struct DibujoConexion: View {
         guard let s = status else { return "" }
         switch s.phase {
         case .ready:
+            if openClawCae { return "OpenClaw no responde" }
             if tramoVoz != .caido { return "Conectado" }
             let caidos = Textos.servicios(s).filter { $0.id != "orchestrator" && ($0.estado == .down || $0.estado == .reconnecting) }
             return caidos.count == 1 ? "\(caidos[0].nombre): no responde" : "La transcripción y la voz no responden"
@@ -331,11 +367,11 @@ private struct EsteMac: View {
                     .buttonStyle(Pildora(pequena: true, ocupado: servicio.trabajando)).disabled(servicio.trabajando)
             }
         case .pendienteAprobacion:
-            FilaAjuste(titulo: nombre, detalle: Textos.servicioAgente(.pendienteAprobacion), fallo: servicio.error) {
+            FilaAjuste(titulo: nombre, fallo: servicio.error ?? Textos.servicioAgente(.pendienteAprobacion)) {
                 Button("Abrir Ítems de inicio…") { servicio.abrirItemsDeInicio() }.buttonStyle(Pildora(variante: .principal, pequena: true))
             }
         case .desactivado, .noEncontrado:
-            FilaAjuste(titulo: nombre, detalle: servicio.estado.map(Textos.servicioAgente), fallo: servicio.error) {
+            FilaAjuste(titulo: nombre, fallo: servicio.error ?? servicio.estado.map(Textos.servicioAgente)) {
                 Button("Poner en el arranque") { Task { await servicio.registrar() } }
                     .buttonStyle(Pildora(variante: .principal, pequena: true, ocupado: servicio.trabajando)).disabled(servicio.trabajando)
             }
@@ -348,7 +384,6 @@ private struct EsteMac: View {
 // MARK: Detalles técnicos
 
 private struct DetallesTecnicos: View {
-    let rechazo: WireActionRefusal?
     @Environment(AgentLink.self) private var link
     @Environment(Conversacion.self) private var conv
 
@@ -357,13 +392,7 @@ private struct DetallesTecnicos: View {
         VStack(alignment: .leading, spacing: 24) {
             if let s = link.state.status, s.gateway != nil || casa != nil {
                 Grupo(titulo: "Gateway") {
-                    let filas = gateway(s, casa)
-                    if let aviso = link.puede("status") ? rechazo.map(Textos.rechazoCasa) ?? conv.link.casaError.map(Textos.falloCasa) : nil {
-                        // The last read (if any) stays below it.
-                        FraseFallo(texto: aviso).modifier(EnFila())
-                        Separador()
-                    }
-                    lista(filas)
+                    lista(gateway(s, casa))
                 }
             }
             Grupo(titulo: "Este Mac y su agente") { lista(agente) }
@@ -396,7 +425,6 @@ private struct DetallesTecnicos: View {
         if let ha = c?.home_assistant {
             f.append(Dato(id: "Home Assistant", valor: ha.connected == true ? "Conectado" + (ha.ha_version.map { " · versión \($0)" } ?? "") : "Sin conectar"))
         }
-        if let n = c?.sesionesActivas { f.append(Dato(id: "Sesiones activas", valor: "\(n)", nota: Textos.aparatosActivos(c?.aparatos ?? []))) }
         return f
     }
 
@@ -442,12 +470,5 @@ extension Textos {
         case .noEncontrado: "macOS no lo encuentra"
         case .noIncluido: "Se arranca aparte"
         }
-    }
-
-    /// «Mac de Sito, Cocina, Salón, Tele y 2 más»; `nil` when the gateway sent no list.
-    static func aparatosActivos(_ nombres: [String]) -> String? {
-        guard !nombres.isEmpty else { return nil }
-        let vistos = Array(nombres.prefix(4)), resto = nombres.count - vistos.count
-        return resto > 0 ? vistos.joined(separator: ", ") + " y \(resto) más" : enumerar(vistos)
     }
 }
