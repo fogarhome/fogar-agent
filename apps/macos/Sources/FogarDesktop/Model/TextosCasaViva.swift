@@ -49,10 +49,12 @@ extension Textos {
     static func medido(_ ms: Double?) -> String { ms.map { Pasos.duracion(UInt32(max(0, min($0, 1e9)))) } ?? "—" }
 
     /// «voz → voz y texto»: how it talks to Fogar and how Fogar answers.
-    static func modos(_ s: EstadoSistema.Sesion) -> String? {
+    static func modos(_ s: EstadoSistema.Sesion) -> String? { modos(entra: s.input_mode, sale: s.output_mode) }
+
+    static func modos(entra: String?, sale: [String]?) -> String? {
         func m(_ x: String) -> String? { ["audio": "voz", "text": "texto", "status": "avisos"][x] }
-        let salida = (s.output_mode ?? []).compactMap(m)
-        guard let entra = s.input_mode.flatMap(m) else { return nil }
+        let salida = (sale ?? []).compactMap(m)
+        guard let entra = entra.flatMap(m) else { return nil }
         return salida.isEmpty ? entra : "\(entra) → \(enumerar(salida))"
     }
 

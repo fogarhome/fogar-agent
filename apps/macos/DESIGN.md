@@ -308,6 +308,11 @@ A reply is read as blocks (`Model/BloquesMarkdown.swift`, like the dashboard) an
 - **Conexión** answers «does it work?» first and only promises what is known to work. One line goes
   gateway – this Mac – home: bone, alive; `error`, dashed and with its cut mark, what failed; grey and
   dashed, what is not connected or not known. The rest is folded in «Detalles técnicos».
+- **Conexión is alive.** Under that line, every connected device stands on another, in `llama` only while
+  Fogar works for it, and again as a table with its numbers; opening one shows its turns stage by
+  stage. The state is read every few seconds: say so, never «en vivo». Services show only when they fail
+  («Qué falla»), and then OpenClaw takes the speaker's place in the drawing.
+- **A correction is written on one line**: what it hears waves, what it writes comes out straight.
 - **Changes to the whole home** wait for «Guardar» in a bar at the foot (`barraGuardar`), and what cuts
   or turns something off for everybody asks first and says what is lost.
 - A missing permission is a row with its button, right under the switch that needs it.

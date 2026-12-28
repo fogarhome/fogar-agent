@@ -82,6 +82,79 @@ struct SistemaSimulado: AreaSimulada {
 
     private static func fecha(_ s: TimeInterval) -> String { ISO8601DateFormatter().string(from: Date(timeIntervalSinceNow: s)) }
 
+    // MARK: The home's vocabulary
+
+    private var terminos: [[String: any Sendable]] = [["id": 1, "term": "Joaquín", "source": "manual"], ["id": 2, "term": "Zigbee", "source": "learned"]]
+    private var correcciones: [[String: any Sendable]] = [["id": 3, "from": "la vadora", "to": "lavadora", "source": "learned"]]
+    private var siguiente = 4
+
+    mutating func responder(_ op: WireGatewayOp, id: String?, sub: String?, cuerpo: [String: Any]) -> RespuestaSimulada? {
+        func texto(_ k: String) -> String { cuerpo[k] as? String ?? "" }
+        switch op {
+        case .homeTerms: return RespuestaSimulada(200, terminos)
+        case .homeRules: return RespuestaSimulada(200, correcciones)
+        case .homeTermAdd:
+            if let ya = terminos.first(where: { $0["term"] as? String == texto("term") }) { return RespuestaSimulada(200, ya) }
+            terminos.append(["id": siguiente, "term": texto("term"), "source": "manual"])
+            siguiente += 1
+            return RespuestaSimulada(201, terminos.last)
+        case .homeRuleAdd:
+            if let ya = correcciones.first(where: { $0["from"] as? String == texto("from") }) {
+                return ya["to"] as? String == texto("to") ? RespuestaSimulada(200, ya) : .error(409, "rule_exists")
+            }
+            correcciones.append(["id": siguiente, "from": texto("from"), "to": texto("to"), "source": "manual"])
+            siguiente += 1
+            return RespuestaSimulada(201, correcciones.last)
+        case .homeTermDelete, .homeRuleDelete:
+            func borra(_ l: inout [[String: any Sendable]]) -> Bool {
+                guard let i = l.firstIndex(where: { "\($0["id"] as? Int ?? 0)" == sub }) else { return false }
+                l.remove(at: i)
+                return true
+            }
+            return (op == .homeTermDelete ? borra(&terminos) : borra(&correcciones)) ? RespuestaSimulada(204) : .error(404, "not_found")
+        case .sessions: return RespuestaSimulada(200, Self.sesiones)
+        case .session: return Self.sesion(id ?? "")
+        default: return responder(op, id: id, cuerpo: cuerpo)
+        }
+    }
+
+    // MARK: Sessions
+
+    /// The open ones are those of the live state (`s-<device>`); then two days of the rest.
+    private static var sesiones: [String: Any] {
+        let vivas: [(String, Int, Double)] = [("d-1", 34, 11_520), ("d-2", 12, 9_800), ("d-4", 7, 4_300), ("d-6", 1, 610), ("d-90", 0, 45)]
+        let abiertas = vivas.map { una("s-\($0.0)", $0.0, "active", $0.1, $0.2) }
+        let resto = (1...26).map { (n: Int) -> [String: Any] in
+            let estado = n == 5 ? "error" : n % 11 == 0 ? "revoked" : "completed"
+            return una("s-\(n)", ["d-1", "d-2", "d-5", "d-77"][n % 4], estado, n % 7, 13_000 + 6_100 * Double(n))
+        }
+        return ["active": abiertas.count, "total": 31, "sessions": abiertas + resto]
+    }
+
+    private static func una(_ id: String, _ aparato: String, _ estado: String, _ turnos: Int, _ hace: Double) -> [String: Any] {
+        let texto = aparato == "d-4"
+        let fin: Any = estado == "active" ? NSNull() : fecha(300 - hace)
+        let total: Any = turnos == 0 ? NSNull() : 2100 + 370 * turnos
+        let tiempos: [String: Any] = ["llm_first_token_ms": 820, "tts_first_chunk_ms": 240, "turn_e2e_ms": total]
+        return ["session_id": id, "client_id": aparato, "status": estado, "input_mode": texto ? "text" : "audio",
+                "output_mode": texto ? ["text"] : ["audio", "text"], "started_at": fecha(-hace), "ended_at": fin, "turn_count": turnos, "last_latencies": tiempos]
+    }
+
+    private static func sesion(_ id: String) -> RespuestaSimulada {
+        guard let s = (sesiones["sessions"] as? [[String: Any]])?.first(where: { $0["session_id"] as? String == id }) else { return .error(404, "not_found") }
+        let n = s["turn_count"] as? Int ?? 0
+        let etapas: [(String, Double)] = [("transcription_final", 0), ("llm_start", 40), ("llm_first_token", 860), ("tts_start", 1010), ("tts_first_chunk", 1250),
+                                          ("llm_done", 2300), ("tts_done", 3200)]
+        var sucesos: [[String: Any]] = []
+        for t in 0..<n {
+            let ritmo = 1 + Double(t % 5) / 5
+            for (e, ms) in etapas { sucesos.append(["stage": e, "ts_ms": Double(t) * 60_000 + ms * ritmo, "elapsed_ms": 0, "turn": t + 1, "meta": [String: Any]()]) }
+        }
+        var resumen: [String: Any] = ["turn_count": n, "duration_s": 740]
+        if n > 0 { (resumen["avg_llm_first_token_ms"], resumen["avg_turn_e2e_ms"]) = (990, 3810) }
+        return RespuestaSimulada(200, s.merging(["events": sucesos, "summary": resumen]) { $1 })
+    }
+
     // MARK: Voice
 
     private var config: [String: Any] {

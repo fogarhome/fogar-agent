@@ -9,35 +9,55 @@ struct AjustesConexion: View {
     @Environment(Conversacion.self) private var conv
     @State private var c: Comprobacion?
     @State private var rechazo: WireActionRefusal?
+    @State private var sesiones = false
+    /// The home's devices by id; `nil`, not read (or not allowed).
+    @State private var aparatos: [String: AparatoHogar]?
 
     private struct Clave: Equatable {
         let lista: Bool
         let permisos: [String]
     }
 
+    private var veEstado: Bool { link.puede("status") && link.state.status?.phase == .ready }
+
     var body: some View {
+        Group {
+            if sesiones { PaginaSesiones(aparatos: aparatos) { sesiones = false } } else { pagina }
+        }
+        .modifier(VigilaCasa(rechazo: $rechazo))
+        .task(id: Clave(lista: link.state.status?.phase == .ready, permisos: link.state.status?.account?.permissions ?? [])) {
+            // Another account or another link: nothing of the one before stays.
+            c = Comprobacion(link.pasarela)
+            aparatos = nil
+            if !link.puede("status") { sesiones = false }
+            async let nombres: Void = leerAparatos()
+            await mirar(pedido: false)
+            await nombres
+        }
+    }
+
+    private func leerAparatos() async {
+        guard veEstado, link.puede("devices"), let l = try? await link.pasarela.leer([Suelto<AparatoHogar>].self, .devices) else { return }
+        aparatos = Dictionary(l.compactMap { $0.valor.map { ($0.id, $0) } }) { a, _ in a }
+    }
+
+    private var pagina: some View {
         let casa = estadoCasa
         let t = Textos.conexion(link.state, retirado: link.accesoRetirado, voz: c?.voz, casa: casa)
-        Pagina(titulo: "Conexión") {
+        return Pagina(titulo: "Conexión") {
             Situacion(titular: t, c: c) { await mirar(pedido: true) }
             if link.state.status?.boot_mode == "safe" { ModoSeguro() }
-            let averias = Textos.averias(link.state.status?.phase == .ready ? conv.link.casa : nil)
+            let averias = Textos.averias(veEstado ? conv.link.casa : nil)
             if !averias.isEmpty { QueFalla(averias: averias) }
             DibujoConexion(state: link.state, voz: c?.voz, casa: casa, desde: Textos.fecha(conv.link.casa?.home_assistant?.since))
-            if link.puede("status"), link.state.status?.phase == .ready {
-                ConectadosAhora(rechazo: rechazo)
+            if veEstado {
+                ConectadosAhora(rechazo: rechazo, aparatos: aparatos) { sesiones = true }
                 DesdeQueSeEncendio()
             }
             EsteMac()
             Plegable(titulo: "Detalles técnicos") {
                 DetallesTecnicos()
             }
-        }
-        .modifier(VigilaCasa(rechazo: $rechazo))
-        .task(id: Clave(lista: link.state.status?.phase == .ready, permisos: link.state.status?.account?.permissions ?? [])) {
-            // Another account or another link: nothing of the one before stays.
-            c = Comprobacion(link.pasarela)
-            await mirar(pedido: false)
         }
     }
 

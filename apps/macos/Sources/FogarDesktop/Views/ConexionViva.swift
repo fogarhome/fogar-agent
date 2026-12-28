@@ -57,11 +57,12 @@ struct QueFalla: View {
 /// same with its numbers. Any of them opens its session.
 struct ConectadosAhora: View {
     let rechazo: WireActionRefusal?
-    @Environment(AgentLink.self) private var link
+    /// What each device is: the state does not tell.
+    let aparatos: [String: AparatoHogar]?
+    let verTodas: () -> Void
     @Environment(Conversacion.self) private var conv
-    /// The session open, and what each device is (the state does not tell).
+    /// The session open.
     @State private var abierta: String?
-    @State private var tipos: [String: String] = [:]
 
     private static let enLinea = 5
 
@@ -92,10 +93,7 @@ struct ConectadosAhora: View {
             } else if rechazo == nil, conv.link.casaError == nil {
                 Grupo { Text("Mirando quién está conectado…").meta().modifier(EnFila()) }
             }
-        }
-        .task(id: link.puede("devices")) {
-            guard link.puede("devices"), let l = try? await link.pasarela.leer([Suelto<AparatoHogar>].self, .devices) else { return }
-            tipos = Dictionary(l.compactMap { $0.valor.flatMap { a in a.client_type.map { (a.id, $0) } } }) { a, _ in a }
+            Button("Ver todas las sesiones", action: verTodas).buttonStyle(Pildora(pequena: true)).padding(.top, 4)
         }
     }
 
@@ -104,7 +102,7 @@ struct ConectadosAhora: View {
     private func linea(_ sesiones: [EstadoSistema.Sesion]) -> some View {
         Renglon {
             ForEach(sesiones.prefix(Self.enLinea)) { s in
-                CeldaConectado(sesion: s, tipo: s.client_id.flatMap { tipos[$0] }, elegida: abierta == s.id) { alternar(s) }
+                CeldaConectado(sesion: s, tipo: s.client_id.flatMap { aparatos?[$0]?.client_type }, elegida: abierta == s.id) { alternar(s) }
             }
             if sesiones.count > Self.enLinea {
                 Text("y \(sesiones.count - Self.enLinea) más").font(Tipo.texto(13, peso: 550)).foregroundStyle(Color.huesoSuave)
@@ -139,7 +137,7 @@ private struct CeldaConectado: View {
                 DibujoDispositivo(tipo: tipo ?? "otro")
                     .stroke(tinta, style: StrokeStyle(lineWidth: sesion.trabaja ? 2.8 : 2, lineCap: .round, lineJoin: .round))
                     .frame(height: 60).clipped()
-                Text(verbatim: sesion.nombre).font(Tipo.texto(13, peso: 600)).foregroundStyle(Color.hueso).lineLimit(1).truncationMode(.middle).padding(.horizontal, 5)
+                Text(verbatim: sesion.nombre).font(Tipo.texto(13, peso: 600)).foregroundStyle(Color.hueso).lineLimit(2).multilineTextAlignment(.center).padding(.horizontal, 5)
                 Text(Textos.ahora(sesion)).font(Tipo.texto(12)).foregroundStyle(sesion.trabaja ? Color.hueso : .huesoSuave).lineLimit(1)
             }
             .padding(.top, 14).padding(.bottom, 12)
@@ -180,6 +178,13 @@ private struct FilaSesion: View {
     let abrir: () -> Void
     @State private var hover = false
 
+    @ViewBuilder private var detalle: some View {
+        if let id = sesion.session_id {
+            // Read again when a turn opens or closes.
+            TurnosSesion(id: id, version: (sesion.turn_count ?? 0) * 2 + (sesion.trabaja ? 1 : 0), tiempos: sesion.last_latencies)
+        } else { TiemposTurno(tiempos: sesion.last_latencies) }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Button(action: abrir) {
@@ -201,7 +206,7 @@ private struct FilaSesion: View {
                 }
                 .font(Tipo.texto(14)).monospacedDigit().foregroundStyle(Color.hueso)
                 .overlay(alignment: .trailing) {
-                    Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold)).foregroundStyle(Color.huesoSuave).rotationEffect(.degrees(abierta ? 90 : 0))
+                    FlechaFila(abierta: abierta)
                 }
                 .padding(.horizontal, 16).padding(.vertical, 9).frame(minHeight: 50)
                 .background(hover ? Color.velo : .clear)
@@ -212,7 +217,7 @@ private struct FilaSesion: View {
             .help(sesion.nombre)
             .accessibilityLabel(Textos.sesionHablada(sesion))
             .accessibilityValue(abierta ? "Desplegado" : "Plegado")
-            if abierta { TiemposTurno(tiempos: sesion.last_latencies).padding(.horizontal, 16).padding(.top, 4).padding(.bottom, 16) }
+            if abierta { detalle.padding(.horizontal, 16).padding(.top, 4).padding(.bottom, 16) }
         }
     }
 }

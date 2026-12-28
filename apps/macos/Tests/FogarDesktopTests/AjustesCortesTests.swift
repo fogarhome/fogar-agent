@@ -35,6 +35,40 @@ private nonisolated final class Cortes: @unchecked Sendable {
         return Pasarela(socketPath: a.path, verificacion: .rutaYUsuario)
     }
 
+    private nonisolated final class Casa: @unchecked Sendable { var terminos = ["Joaquín"]; var corta = false }
+
+    /// The home's words: a cut after saving is not told as a failure, and a repeated rule says why.
+    @Test func elVocabularioDelHogarSobreviveAUnCorte() async throws {
+        let c = Casa()
+        let a = try FakeAgent { req in
+            if case .hello = req { return [.hello(WireHello(version: ipcVersion))] }
+            guard case .gatewayCall(let g) = req else { return [.refused(WireRefused(reason: "not here"))] }
+            func va(_ s: UInt16, _ t: String) -> [WireResponse] { [.gatewayPart(WireGatewayPart(status: s, text: t, last: true))] }
+            switch g.op {
+            case .me: return va(200, #"{"user":{"id":"u"},"home":{"id":"h1"}}"#)
+            case .homeTerms: return va(g.id == "h1" ? 200 : 404, "[" + c.terminos.enumerated().map { #"{"id":\#($0),"term":"\#($1)","source":"learned"}"# }.joined(separator: ",") + #",{"id":"raro"}]"#)
+            case .homeRules: return va(200, "[]")
+            case .homeTermAdd:
+                c.terminos.append("Zigbee")
+                return c.corta ? [.gatewayFailed(WireGatewayFailed(reason: .offline))] : va(201, "{}")
+            case .homeRuleAdd: return va(409, #"{"detail":"rule_exists"}"#)
+            case .homeTermDelete: return va(g.sub == "0" ? 204 : 500, "")
+            default: return va(404, "{}")
+            }
+        }
+        let v = VocabularioHogar(await pasarela(a), cuenta: 1)
+        await v.cargar()
+        #expect(v.estado == .listo && v.palabras.map(\.term) == ["Joaquín"] && v.palabras[0].learned)
+        c.corta = true
+        #expect(await v.anadirPalabra(" Zigbee ") == nil)
+        #expect(v.palabras.map(\.term) == ["Joaquín", "Zigbee"])
+        #expect(await v.anadirRegla(oido: "a", escrito: "b")?.hasPrefix("Ya hay una corrección") == true)
+        await v.borrar(v.palabras[1])
+        #expect(v.aviso?.id == 1 && v.palabras.count == 2)
+        await v.borrar(v.palabras[0])
+        #expect(v.palabras.map(\.term) == ["Zigbee"] && v.aviso == nil)
+    }
+
     @Test func soloEsInciertoLoQuePudoSalir() {
         #expect([FalloPasarela.sinRespuesta, .sinConexion, .ilegible].allSatisfy { $0.incierta })
         #expect(![FalloPasarela.sinProteger, .sinAgente, .ocupado, .rechazado(500, codigo: nil)].contains { $0.incierta })

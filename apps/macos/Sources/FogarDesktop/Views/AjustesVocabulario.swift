@@ -3,33 +3,39 @@ import SwiftUI
 
 /// «Mi vocabulario»: the person's words and corrections, each list with its add form as the first
 /// row. `AjustesView` reads them from the gateway.
+/// The home's, the same lists over the home's own words.
 struct PaginaVocabulario: View {
-    @Environment(Vocabulario.self) private var voc
+    let voc: any Lexico
+    var cargando = Textos.vocabularioCargando
+    var noCarga = Textos.vocabularioNoCarga
+
+    private func escribe(_ k: WritableKeyPath<Vocabulario.Borrador, String>) -> Binding<String> {
+        Binding { voc.borrador[keyPath: k] } set: { voc.borrador[keyPath: k] = $0 }
+    }
 
     var body: some View {
-        @Bindable var voc = voc
         VStack(alignment: .leading, spacing: 24) {
             switch voc.estado {
             case .sinPedir, .cargando:
                 HStack(spacing: 10) {
                     Giro().frame(width: 14, height: 14).foregroundStyle(Color.huesoSuave)
-                    Text(Textos.vocabularioCargando).font(Tipo.cuerpo).suave()
+                    Text(cargando).font(Tipo.cuerpo).suave()
                 }
                 .accessibilityElement(children: .combine)
                 .padding(.leading, 16)
             case .error(let texto):
                 Grupo {
-                    FilaAjuste(titulo: Textos.vocabularioNoCarga, fallo: texto) {
+                    FilaAjuste(titulo: noCarga, fallo: texto) {
                         Button(Textos.vocabularioReintentar) { Task { await voc.cargar() } }
                             .buttonStyle(Pildora(pequena: true))
                     }
                 }
             case .listo:
                 lista(Textos.palabrasTitulo, voc.palabras, ("palabra", "palabras"), vacio: Textos.sinPalabras) {
-                    AnadirPalabraFila(texto: $voc.borrador.palabra)
+                    AnadirPalabraFila(voc: voc, texto: escribe(\.palabra))
                 }
                 lista(Textos.reglasTitulo, voc.reglas, ("corrección", "correcciones"), vacio: Textos.sinReglas) {
-                    AnadirCorreccionFila(oido: $voc.borrador.oido, escrito: $voc.borrador.escrito)
+                    AnadirCorreccionFila(voc: voc, oido: escribe(\.oido), escrito: escribe(\.escrito))
                 }
             }
         }
@@ -52,7 +58,7 @@ struct PaginaVocabulario: View {
                 // The newest first, by the form that adds it.
                 ForEach(filas.reversed(), id: \.self) { e in
                     Separador()
-                    FilaEntrada(entrada: e)
+                    FilaEntrada(voc: voc, entrada: e)
                 }
             }
         }
@@ -61,8 +67,8 @@ struct PaginaVocabulario: View {
 
 /// A word, or what is heard and what is written; whether it was learned; and its ✕.
 private struct FilaEntrada: View {
+    let voc: any Lexico
     let entrada: WireVocabularyEntry
-    @Environment(Vocabulario.self) private var voc
 
     var body: some View {
         let texto = Textos.entrada(entrada) ?? ""
@@ -72,7 +78,7 @@ private struct FilaEntrada: View {
                     if let de = entrada.from, let a = entrada.to {
                         Text(de).foregroundStyle(Color.huesoSuave)
                         Image(systemName: "arrow.right").font(.system(size: 11, weight: .medium)).foregroundStyle(Color.huesoTenue)
-                        Text(a).fontWeight(.semibold).foregroundStyle(Color.hueso)
+                        Text(a).font(Tipo.texto(15, peso: 600)).foregroundStyle(Color.hueso)
                     } else {
                         Text(texto).foregroundStyle(Color.hueso)
                     }
@@ -131,7 +137,7 @@ private struct CampoFila: View {
 
 /// The add form's row: its fields, «Añadir», and why it could not be added.
 private struct FormularioFila<Campos: View>: View {
-    @Environment(Vocabulario.self) private var voc
+    let voc: any Lexico
     let boton: String
     let error: String?
     let anadir: () -> Void
@@ -159,13 +165,13 @@ private func anunciar(_ entrada: String) {
 }
 
 private struct AnadirPalabraFila: View {
-    @Environment(Vocabulario.self) private var voc
+    let voc: any Lexico
     @Binding var texto: String
     @State private var error: String?
     @FocusState private var enfocado: Bool
 
     var body: some View {
-        FormularioFila(boton: Textos.anadirPalabraBoton, error: error, anadir: anadir) {
+        FormularioFila(voc: voc, boton: Textos.anadirPalabraBoton, error: error, anadir: anadir) {
             CampoFila(etiqueta: Textos.anadirPalabraEtiqueta, pista: Textos.anadirPalabraPista,
                       ayuda: error ?? "", malo: error != nil, texto: $texto,
                       enfocado: $enfocado, alEnviar: anadir)
@@ -189,7 +195,7 @@ private struct AnadirPalabraFila: View {
 /// «Si oye… escribe…», standing on one line from side to side: what it hears waves, what it writes
 /// comes out straight.
 private struct AnadirCorreccionFila: View {
-    @Environment(Vocabulario.self) private var voc
+    let voc: any Lexico
     @Binding var oido: String
     @Binding var escrito: String
     @State private var error: String?

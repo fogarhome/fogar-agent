@@ -264,6 +264,21 @@ import Testing
         #expect(Textos.reintentos(6).hasSuffix("lleva 6 intentos.") && Textos.reintentos(0) == "El gateway lo reintenta solo.")
     }
 
+    /// The panel's `turns.ts`: each stage from the end of the one before, the odd ones out.
+    @Test func losTurnosSeCortanEnEtapas() throws {
+        let d = try JSONDecoder().decode(DetalleSesion.self, from: Data(#"""
+        {"events":[{"stage":"llm_first_token","ts_ms":1900,"turn":2},{"stage":"llm_start","ts_ms":1000,"turn":2},{"stage":"transcription_partial","ts_ms":900,"turn":2},
+                   {"stage":"tts_done","ts_ms":500,"turn":1},{"stage":"sin hora","turn":2},{"stage":"session_end","ts_ms":9000,"turn":3}],
+         "summary":{"duration_s":740,"avg_turn_e2e_ms":3810}}
+        """#.utf8))
+        #expect(d.turnos.map(\.id) == [1, 2])
+        #expect(d.turnos[1].etapas == [.init(stage: "llm_start", desde: 0, hasta: 0), .init(stage: "llm_first_token", desde: 0, hasta: 900)])
+        #expect(Textos.mediaSesion(d.summary) == "Media de la sesión: 3,8 s por turno, duró 12 min." && Textos.mediaSesion(nil) == nil)
+        #expect(Textos.etapa("codigo_nuevo") == "Otro paso")
+        #expect(Textos.empezo("2026-11-14T18:42:00.123456+00:00") != "—" && Textos.empezo("raro") == "—")
+        #expect(Textos.resumenSesiones(abiertas: 1, conError: 2, total: 31) == "1 abierta ahora; 2 con error en las 31 últimas.")
+    }
+
     @Test func fogarQueNoArrancaSoloSeMarca() {
         #expect([EstadoServicio.pendienteAprobacion, .desactivado, .noEncontrado].allSatisfy { Textos.noArrancaSolo($0) != nil })
         #expect([EstadoServicio.activo, .noIncluido, nil].allSatisfy { Textos.noArrancaSolo($0) == nil })
