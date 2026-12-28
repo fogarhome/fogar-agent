@@ -206,7 +206,7 @@ actor StandIn {
         let phase: WirePhase = switch link {
         case "ready": .ready
         case "connecting", "starting": .connecting
-        case "backoff", "reconnecting": .reconnecting
+        case "backoff", "backoff_insecure", "reconnecting": .reconnecting
         case "not_paired": .notPaired
         case "stopping", "shutting_down", "stopped": .stopping
         default: .parked

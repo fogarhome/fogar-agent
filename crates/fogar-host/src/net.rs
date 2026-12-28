@@ -1,13 +1,23 @@
 //! Shared dialer for the gateway adapters (HTTP + WS): resolve ONCE, apply the clear-text
 //! policy (the stricter secret one when the call carries a password or token) to EVERY
 //! resolved address, then connect to exactly those IPs (no second lookup, so
-//! no TOCTOU between the policy check and the connect). `Scheme::Tls` wraps the socket in
+//! no TOCTOU between the policy check and the connect). A secret in clear text to a tailnet address
+//! also needs a socket that leaves through the tailnet. `Scheme::Tls` wraps the socket in
 //! rustls; the certificate is verified for the host the person typed (NET-1), so the
 //! clear-text policy does not apply to it.
 
-use fogar_ports::gateway::{GatewayAddr, Scheme, cleartext_allowed, secret_cleartext_allowed};
+use fogar_ports::{
+    gateway::{GatewayAddr, Scheme, cleartext_allowed, secret_cleartext_allowed, unmap_ipv4},
+    tailnet::is_tailnet_ip,
+};
 use rustls::{ClientConfig, pki_types::ServerName};
-use std::{future::Future, io, net::SocketAddr, sync::Arc, time::Duration};
+use std::{
+    future::Future,
+    io,
+    net::{IpAddr, SocketAddr},
+    sync::Arc,
+    time::Duration,
+};
 use tokio::{
     io::{AsyncRead, AsyncWrite},
     net::TcpStream,
@@ -93,7 +103,7 @@ pub(crate) async fn dial<R: Resolver>(
         }
         Scheme::Plain => None,
     };
-    let ips = match addr.host().parse::<std::net::IpAddr>() {
+    let ips = match addr.host().parse::<IpAddr>() {
         Ok(ip) => vec![SocketAddr::new(ip, addr.port())],
         Err(_) => {
             let mut v =
@@ -117,6 +127,15 @@ pub(crate) async fn dial<R: Resolver>(
     }
     let tcp = connect_any(ips, per_attempt).await?;
     let Some((cfg, name)) = tls else {
+        if secret {
+            let (from, to) = tcp
+                .local_addr()
+                .and_then(|l| Ok((l.ip(), tcp.peer_addr()?.ip())))
+                .map_err(DialError::Unreachable)?;
+            if !leaves_encrypted(from, to) {
+                return Err(DialError::Refused);
+            }
+        }
         return Ok(Box::new(tcp));
     };
     // FGA-8 (fogarhome/fogar-agent#8): on macOS the platform verifier runs
@@ -160,6 +179,13 @@ pub(crate) async fn dial<R: Resolver>(
     }
 }
 
+/// With Tailscale off, its addresses go out in clear text through whatever network this machine is
+/// on: then the socket's own address is not a tailnet one. Not proof by itself (a network can hand
+/// out 100.64/10 addresses): the core also asks Tailscale when it connects.
+fn leaves_encrypted(from: IpAddr, to: IpAddr) -> bool {
+    !is_tailnet_ip(unmap_ipv4(to)) || is_tailnet_ip(unmap_ipv4(from))
+}
+
 /// TLS handshakes in flight at once (each holds a blocking thread while it verifies).
 const MAX_HANDSHAKES: usize = 16;
 static HANDSHAKES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(MAX_HANDSHAKES);
@@ -188,4 +214,24 @@ async fn connect_any(ips: Vec<SocketAddr>, per_attempt: Duration) -> Result<TcpS
         }
     }
     Err(DialError::Unreachable(last))
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+
+    #[test]
+    fn a_tailnet_address_is_reached_only_from_a_tailnet_one() {
+        let ok =
+            |from: &str, to: &str| leaves_encrypted(from.parse().unwrap(), to.parse().unwrap());
+        assert!(ok("100.64.0.2", "100.64.0.20"));
+        assert!(ok("fd7a:115c:a1e0::2", "fd7a:115c:a1e0::20"));
+        assert!(ok("::ffff:100.64.0.2", "::ffff:100.64.0.20"));
+        assert!(ok("127.0.0.1", "127.0.0.1"));
+        // Tailscale is off: out through the Wi-Fi.
+        assert!(!ok("192.168.1.7", "100.64.0.20"));
+        assert!(!ok("192.168.1.7", "::ffff:100.64.0.20"));
+        assert!(!ok("fd00::7", "fd7a:115c:a1e0::20"));
+    }
 }

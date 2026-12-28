@@ -20,6 +20,8 @@ pub enum LinkState {
     Backoff {
         attempt: u32,
         last_close: Option<CloseAction>,
+        /// Nothing was sent: Tailscale does not vouch for the way to the gateway.
+        insecure: bool,
     },
     /// No account: the agent is signed out (the name predates accounts; on the wire
     /// `not_paired`). Waits (no timer) for an account change.
@@ -68,6 +70,7 @@ impl LinkState {
             LinkState::Starting => "starting",
             LinkState::Connecting { .. } => "connecting",
             LinkState::Ready { .. } => "ready",
+            LinkState::Backoff { insecure: true, .. } => "backoff_insecure",
             LinkState::Backoff { .. } => "backoff",
             LinkState::NotPaired => "not_paired",
             LinkState::Parked {

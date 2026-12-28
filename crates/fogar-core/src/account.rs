@@ -254,6 +254,45 @@ pub fn adopt_stored_token(secrets: &dyn SecretStore, addr: GatewayAddr) -> Resul
     Ok(())
 }
 
+/// Option B, without sending anything to `addr`: `https` (a `.ts.net` name too); or a tailnet IP
+/// literal that Tailscale lists as a peer (CGNAT operators use 100.64/10 too). This machine
+/// (loopback literal or `localhost`) only with `loopback`: a sign-in passes
+/// `Config::login_over_loopback` (development), because
+/// another local user can listen on 127.0.0.1:8004 and receive the password and the token.
+/// The link asks again when it connects, and the relay before a call with a secret, for the
+/// gateway they are signed in to.
+/// Anything else (LAN, `.local`, bare names, public IPs) would carry the password in clear.
+pub(crate) async fn secure_enough<C: Clock, T: TailnetPeers>(
+    clock: &C,
+    cfg: &Config,
+    tailnet: &T,
+    addr: &GatewayAddr,
+    loopback: bool,
+) -> bool {
+    if addr.scheme() == Scheme::Tls {
+        return true;
+    }
+    // A `.ts.net` name in clear is refused: with Tailscale DNS off the LAN's resolver answers
+    // it. Names go over `https` (above); clear text only to a listed tailnet IP (below).
+    let host = addr.host();
+    if host == "localhost" {
+        return loopback;
+    }
+    let Ok(ip) = host.parse::<IpAddr>().map(unmap_ipv4) else {
+        return false;
+    };
+    if ip.is_loopback() {
+        return loopback;
+    }
+    if !is_tailnet_ip(ip) || !tailnet.capabilities().is_available() {
+        return false;
+    }
+    deadline(clock, cfg.tailnet_timeout, tailnet.peers())
+        .await
+        .and_then(Result::ok)
+        .is_some_and(|peers| peers.into_iter().any(|p| unmap_ipv4(p.ip()) == ip))
+}
+
 /// Account and discovery operations of the IPC service. Cheap to clone (all shared).
 pub(crate) struct Account<C, H, T> {
     pub(crate) clock: Arc<C>,
@@ -303,36 +342,9 @@ impl<C, H, T> Clone for Account<C, H, T> {
 }
 
 impl<C: Clock, H: GatewayHttp, T: TailnetPeers> Account<C, H, T> {
-    /// Option B, without sending anything to `addr`: `https` (a `.ts.net` name too); or a tailnet IP
-    /// literal that Tailscale lists as a peer (CGNAT operators use 100.64/10 too). This machine
-    /// (loopback literal or `localhost`) only with `loopback`: a sign-in passes
-    /// `Config::login_over_loopback` (development), because
-    /// another local user can listen on 127.0.0.1:8004 and receive the password and the token.
-    /// The relay asks again before a call with a secret, for the gateway it is signed in to.
-    /// Anything else (LAN, `.local`, bare names, public IPs) would carry the password in clear.
+    /// [`secure_enough`] for this account's ports.
     pub(crate) async fn secure_enough(&self, addr: &GatewayAddr, loopback: bool) -> bool {
-        if addr.scheme() == Scheme::Tls {
-            return true;
-        }
-        // A `.ts.net` name in clear is refused: with Tailscale DNS off the LAN's resolver answers
-        // it. Names go over `https` (above); clear text only to a listed tailnet IP (below).
-        let host = addr.host();
-        if host == "localhost" {
-            return loopback;
-        }
-        let Ok(ip) = host.parse::<IpAddr>().map(unmap_ipv4) else {
-            return false;
-        };
-        if ip.is_loopback() {
-            return loopback;
-        }
-        if !is_tailnet_ip(ip) || !self.tailnet.capabilities().is_available() {
-            return false;
-        }
-        deadline(&*self.clock, self.cfg.tailnet_timeout, self.tailnet.peers())
-            .await
-            .and_then(Result::ok)
-            .is_some_and(|peers| peers.into_iter().any(|p| unmap_ipv4(p.ip()) == ip))
+        secure_enough(&*self.clock, &self.cfg, &*self.tailnet, addr, loopback).await
     }
 
     pub(crate) async fn login(
@@ -519,7 +531,9 @@ impl<C: Clock, H: GatewayHttp, T: TailnetPeers> Account<C, H, T> {
         let _permit = self.lock.acquire().await;
         let record = load(&*self.secrets).ok().flatten();
         let mut reached = false;
-        if let Some(r) = &record {
+        if let Some(r) = &record
+            && self.secure_enough(&r.address, true).await
+        {
             let reply = deadline(
                 &*self.clock,
                 self.cfg.account_timeout,

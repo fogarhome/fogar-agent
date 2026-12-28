@@ -197,7 +197,8 @@ fn run(opts: cli::RunOpts) -> ExitCode {
         if gateway.scheme() == Scheme::Plain {
             log!(
                 "WARNING: the gateway link is UNENCRYPTED ws:// (loopback/tailnet \
-                 only; a LAN address is refused because the token would travel in clear). Use \
+                 only; a LAN address is refused because the token would travel in clear, and a \
+                 tailnet one unless Tailscale lists it as another machine of yours). Use \
                  wss:// for TLS (ADR-0006 item 4)."
             );
         }

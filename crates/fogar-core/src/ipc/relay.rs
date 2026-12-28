@@ -11,10 +11,13 @@
 //! account generation they belong to, which is looked at again before every part.
 //!
 //! A call that carries a secret in clear goes only to an address that Tailscale lists now, as a
-//! sign-in does (`Account::secure_enough`): with Tailscale off, 100.64/10 may be anybody's.
+//! sign-in does (`Account::secure_enough`): with Tailscale off, 100.64/10 may be anybody's. So does
+//! any call while the link is not connected: all of them carry the account's token.
 
 use super::*;
-use crate::{account::SignedIn, link::read_capped, queues::GATEWAY_PART_JSON_BYTES};
+use crate::{
+    account::SignedIn, link::read_capped, queues::GATEWAY_PART_JSON_BYTES, stats::LinkState,
+};
 use fogar_ports::{
     gateway_http::{GatewayOp, HttpCall, HttpError, MAX_BODY_BYTES, ResponseBody},
     ipc::{GATEWAY_BODY_MAX_BYTES, GATEWAY_PART_MAX_BYTES, GatewayFailure, GatewayText},
@@ -54,7 +57,9 @@ impl<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers> Conn<K, C, H, T> {
             return failed(GatewayFailure::Offline);
         };
         let mut queue = (!call.is_stream()).then_some(pipelined);
-        if call.carries_secret() {
+        // Connected, the link has just asked for the token every call carries; otherwise nobody has.
+        let vouched = matches!(self.health.view.borrow().state, LinkState::Ready { .. });
+        if call.carries_secret() || !vouched {
             let account = self.account.clone();
             let secure = account.secure_enough(&addr, true);
             match self.unless_cut(&mut changed, &mut queue, secure).await {
@@ -244,6 +249,7 @@ fn failure(e: &HttpError) -> GatewayFailure {
         {
             GatewayFailure::Timeout
         }
+        HttpError::Refused => GatewayFailure::Insecure,
         _ => GatewayFailure::Offline,
     }
 }

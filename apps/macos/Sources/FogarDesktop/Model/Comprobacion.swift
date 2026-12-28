@@ -56,6 +56,7 @@ extension Textos {
     static func conexion(_ state: AgentState, retirado: Bool, voz: Comprobacion.Voz?, casa: String?) -> Titular {
         guard case .live(let s) = state else { return titular(state, retirado: retirado) }
         let nombre = s.gateway?.name ?? "Fogar"
+        if s.link == "backoff_insecure" { return sinTailscale(nombre) }
         if s.phase == .reconnecting {
             return Titular(titulo: "Sin conexión con \(nombre)",
                            sub: "Puedes leer lo que ya está aquí. Para escribir o hablar, espera a que vuelva.", tono: .bad)

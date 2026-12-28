@@ -78,6 +78,8 @@ enum Textos {
             case .connecting:
                 return Titular(titulo: nombre.map { "Conectando con \($0)…" } ?? "Conectando…",
                                sub: "El agente está abriendo la sesión con el gateway.", tono: .off)
+            case .reconnecting where s.link == "backoff_insecure":
+                return sinTailscale(nombre)
             case .reconnecting:
                 return Titular(titulo: nombre.map { "Reconectando con \($0)" } ?? "Reconectando",
                                sub: "El gateway no responde. El agente lo vuelve a intentar solo, cada vez más espaciado.", tono: .warn)
@@ -292,6 +294,12 @@ enum Textos {
 
     static func fallo(_ e: any Error) -> String {
         fallo((e as? CommandError) ?? .unexpected)
+    }
+
+    /// The agent sent nothing: this Mac's key would have travelled in clear text.
+    static func sinTailscale(_ nombre: String?) -> Titular {
+        Titular(titulo: "Sin conexión con \(nombre ?? "Fogar")",
+                sub: "Tailscale no encuentra el equipo de Fogar. Mira que ese equipo esté encendido y que Tailscale esté activo en él y en este Mac. Mientras tanto no se envía tu clave: iría sin cifrar.", tono: .bad)
     }
 
     /// «desde hace 5 min»
