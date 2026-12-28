@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.29.0](https://github.com/fogarhome/fogar-agent/compare/v1.28.0...v1.29.0) (2026-12-28)
+
+### Features
+
+* **macos:** interfaz nueva de Fogar Desktop ([#148](https://github.com/fogarhome/fogar-agent/issues/148)) ([3c7583f](https://github.com/fogarhome/fogar-agent/commit/3c7583f85c1d122e594f26160641729071a1f0d8))
+
 ## [1.28.0](https://github.com/fogarhome/fogar-agent/compare/v1.27.2...v1.28.0) (2026-12-27)
 
 ### Features
