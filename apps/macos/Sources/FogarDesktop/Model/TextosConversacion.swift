@@ -310,5 +310,12 @@ extension Textos {
         let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
         return t.isEmpty ? nil : String(t.prefix(40))
     }
+    /// What the open chat's header says beside its name: who sees it, its group, from which device
+    /// it was started and with which agent. What is not known is not said.
+    static func datosChat(_ c: WireSummary, aparato: String? = nil, agente: String? = nil) -> String {
+        [c.private ? nil : "De toda la casa", c.group,
+         aparato.flatMap(nombreDispositivo).map { "desde \($0)" }, agente.flatMap(nombreDispositivo).map { "con \($0)" }]
+            .compactMap { $0 }.joined(separator: " · ")
+    }
     static let soloLectura = "Tu cuenta puede leer las conversaciones, pero no escribir. Pídeselo a quien administra Fogar."
 }

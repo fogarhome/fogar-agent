@@ -122,6 +122,14 @@ extension WireTurn {
 
 /// What a message says under its bubble.
 @Suite struct Mensajes {
+    @Test func laCabeceraDiceDeDondeEsElChat() {
+        #expect(Textos.datosChat(resumen("c", "La serie")) == "") // only mine, and nothing else known
+        let deTodos = WireSummary(id: "c", title: nil, private: false, last_turn_at: nil, running: false, group: "Casa")
+        #expect(Textos.datosChat(deTodos) == "De toda la casa · Casa")
+        #expect(Textos.datosChat(deTodos, aparato: "Cocina", agente: "jota") == "De toda la casa · Casa · desde Cocina · con jota")
+        #expect(Textos.datosChat(resumen("c", nil), aparato: " ", agente: "jota") == "con jota")
+    }
+
     @Test func notas() {
         #expect(Textos.notaMensaje(mensaje("hola")) == nil)
         #expect(Textos.notaMensaje(mensaje("hola", .past, mio: false)) == nil)

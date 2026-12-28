@@ -96,7 +96,7 @@ struct ConversacionView: View {
                     .padding(.top, 60) // the line's loop
                     .padding(.bottom, 14)
             } else {
-                Hilo(vista: conv.vista)
+                Hilo(vista: conv.vista, contestados: bandeja.de(conversacion: conv.vista?.id).filter { $0.resolved != nil })
                     .environment(\.esperaPermiso, conv.vista?.id != nil && bandeja.pendientes.contains { $0.conversation == conv.vista?.id })
             }
             Composicion(listo: listo, trabaja: trabaja, nueva: nueva, cajaEnfocada: $cajaEnfocada)
@@ -175,7 +175,12 @@ private struct CabeceraChat: View {
                     .layoutPriority(1)
                     .help(titulo)
                     .accessibilityAddTraits(.isHeader)
-                if let grupo = c?.group { Text(grupo).meta().lineLimit(1).padding(.leading, 4) }
+                // The device and the agent join when the summary brings them (`datosChat`).
+                if let c, case let datos = Textos.datosChat(c), !datos.isEmpty {
+                    Text(datos).meta().lineLimit(1).padding(.leading, 4)
+                        .layoutPriority(1) // a long title shares the room instead of eating it
+                        .help(datos)
+                }
             }
             Spacer(minLength: 12)
             PildorasVentana()
@@ -195,6 +200,8 @@ private struct CabeceraChat: View {
 /// scrolled up to the top, the page before loads by itself while there are more.
 struct Hilo: View {
     let vista: WireConversation?
+    /// This chat's permissions already answered: how each ended, for the few seconds the agent keeps it.
+    var contestados: [WireApproval] = []
     @Environment(Conversacion.self) private var conv
     @Environment(\.accessibilityReduceMotion) private var reduce
     @State private var sitio = SitioHilo()
@@ -278,6 +285,7 @@ struct Hilo: View {
                             .padding(.top, previa.map { Self.abre(e, tras: $0) } ?? false ? 22 : 0)
                             .transition(reduce ? .opacity : .opacity.combined(with: .offset(y: 10)))
                     }
+                    ForEach(contestados, id: \.id) { TarjetaPermiso(permiso: $0).transition(.opacity) }
                     if estado == .failed {
                         HiloFallido(visto: !vacio).padding(.top, vacio ? 96 : 0)
                     }
