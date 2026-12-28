@@ -50,6 +50,13 @@ nonisolated struct PoliticasCasa: Decodable, Equatable, Sendable {
         sinClasificar = Set(c.si(.unclassified) as [String]? ?? [])
     }
 
+    /// The gateway has taken `m` for it.
+    mutating func acepta(_ id: String, _ m: ModoCasa) {
+        guardadas[id] = m == .catalogo ? nil : m
+        raras.remove(id)
+        if m != .catalogo { sinClasificar.remove(id) }
+    }
+
     /// What counts now: a «Cotidiano» that no longer holds (given to another device, or a garage
     /// today) does not.
     func modo(_ id: String) -> ModoCasa {
@@ -169,22 +176,37 @@ nonisolated struct HojaHechos: Decodable, Sendable {
 
     /// The first page. Again, only what is new goes before what is already there; if a whole page is
     /// new, there may be a gap, and it starts over.
-    func leer() async {
-        await pide(nil) { h in
-            if let filas, let nueva = filas.first?.id, h.filas.last.map({ $0.id <= nueva }) ?? true {
-                let nuevas = h.filas.filter { $0.id > nueva }
-                if !nuevas.isEmpty { self.filas = nuevas + filas }
-            } else {
-                filas = h.filas
-                ultima = h.ultima
-                hayMas = h.vinieron >= Self.pagina
-            }
+    func leer() async { await pide(nil, llega) }
+
+    /// The first page, and again after each notice while the page is up. Those say nothing: neither
+    /// the button waits nor a failure shows over what is already there.
+    func seguir(_ avisos: AsyncStream<Void>, espera: Duration = .seconds(2)) async {
+        await leer()
+        for await _ in avisos {
+            // The gateway notes an order once it ends, and several come together.
+            try? await Task.sleep(for: espera)
+            guard !Task.isCancelled else { return }
+            guard let h = try? await puerta.hechosCasa(antes: nil) else { continue }
+            llega(h)
+            if fallo != nil, !fallaronMas { fallo = nil }
+        }
+    }
+
+    private func llega(_ h: HojaHechos) {
+        if let filas, let nueva = filas.first?.id, h.filas.last.map({ $0.id <= nueva }) ?? true {
+            let nuevas = h.filas.filter { $0.id > nueva }
+            if !nuevas.isEmpty { self.filas = nuevas + filas }
+        } else {
+            if filas != h.filas { filas = h.filas }
+            ultima = h.ultima
+            hayMas = h.vinieron >= Self.pagina
         }
     }
 
     func leerMas() async {
         guard let ultima else { return }
         await pide(ultima) { h in
+            guard self.ultima == ultima else { return } // it started over meanwhile
             filas = (filas ?? []) + h.filas.filter { $0.id < ultima }
             hayMas = h.vinieron >= Self.pagina && h.ultima != nil
             self.ultima = h.ultima ?? ultima
@@ -240,8 +262,10 @@ nonisolated struct HojaHechos: Decodable, Sendable {
     func cargar() async {
         do throws(FalloPasarela) {
             let l = try await puerta.aparatosHogar().filter(Self.sirve)
+            // Only the first time: the chosen one gone, another room is never chosen for them.
+            if altavoces == nil { destino = (l.first { $0.connected == true } ?? l.first)?.id }
+            else if !l.contains(where: { $0.id == destino }) { destino = nil }
             (altavoces, noCarga) = (l, nil)
-            if !l.contains(where: { $0.id == destino }) { destino = (l.first { $0.connected == true } ?? l.first)?.id }
         } catch { if altavoces == nil { noCarga = error.texto } }
     }
 
@@ -260,6 +284,8 @@ nonisolated struct HojaHechos: Decodable, Sendable {
         }
     }
 
+    static let sesionVieja = "Esta sesión es de antes de que se pudiera hablar por los altavoces. Cierra sesión y vuelve a entrar una vez."
+
     static func motivo(_ f: FalloPasarela) -> String {
         switch f {
         case .rechazado(_, "device_offline"): "Está apagado o sin conexión."
@@ -269,7 +295,7 @@ nonisolated struct HojaHechos: Decodable, Sendable {
         case .rechazado(_, "tts_unavailable"): "La voz de Fogar no funciona ahora mismo."
         case .rechazado(_, "busy"): "Aún tiene avisos por decir. Espera un poco."
         case .rechazado(_, "device_not_allowed"): "Es el dispositivo de una persona: solo suenan los de la casa."
-        case .rechazado(_, "missing_scope"): "Esta sesión es de antes de que se pudiera hablar por los altavoces. Cierra sesión y vuelve a entrar una vez."
+        case .rechazado(_, "missing_scope"): sesionVieja
         case _ where f.incierta: "Fogar no ha contestado: puede que suene. Espera antes de repetirlo."
         default: f.texto
         }

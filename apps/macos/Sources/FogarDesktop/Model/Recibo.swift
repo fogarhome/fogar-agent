@@ -18,13 +18,18 @@ struct Recibo: Equatable {
                                risk: a.risk, expires_at: nil, resolved: a.resolved, cut: false)
     }
 
-    /// The closed ones of a push join the kept ones; over `tope` in a conversation, its oldest goes.
-    static func sumar(_ items: [WireApproval], a recibos: [Recibo]) -> [Recibo] {
+    /// The closed ones of a push join the kept ones, each in the last turn of its chat if that is the
+    /// one on screen (`vista`): entries carry no time, so later nobody could tell. Over `tope` in a conversation, its oldest goes.
+    static func sumar(_ items: [WireApproval], a recibos: [Recibo], vista: WireConversation? = nil) -> [Recibo] {
         var r = recibos
-        for nuevo in items.compactMap(Recibo.init) {
+        for var nuevo in items.compactMap(Recibo.init) {
             if let i = r.firstIndex(where: { $0.permiso.id == nuevo.permiso.id }) {
                 r[i].permiso = nuevo.permiso
             } else {
+                if let vista, let t = nuevo.turnos(de: vista)?.last {
+                    nuevo.turno = t.turn_id.isEmpty ? nil : t.turn_id
+                    nuevo.historia = t.history_id
+                }
                 r.append(nuevo)
                 let suyos = r.indices.filter { r[$0].permiso.conversation == nuevo.permiso.conversation }
                 if suyos.count > tope { r.remove(at: suyos[0]) }
@@ -33,14 +38,15 @@ struct Recibo: Equatable {
         return r
     }
 
-    /// Its place: entries carry no time, so it is the last turn when it was first seen in its open
-    /// chat. The history's id joins later (a chat read again has no live ids).
+    /// The history's id joins its turn later (a chat read again has no live ids).
     mutating func situar(en v: WireConversation) {
-        guard v.state == .ready, v.id == permiso.conversation, historia == nil else { return }
-        let turnos = v.entries.compactMap { if case .turn(let t) = $0 { t } else { nil } }
-        guard let t = turno == nil ? turnos.last : turnos.last(where: { $0.turn_id == turno }) else { return }
-        turno = t.turn_id.isEmpty ? nil : t.turn_id
+        guard let turno, historia == nil, let t = turnos(de: v)?.last(where: { $0.turn_id == turno }) else { return }
         historia = t.history_id
+    }
+
+    private func turnos(de v: WireConversation) -> [WireTurn]? {
+        guard v.state == .ready, v.id == permiso.conversation else { return nil }
+        return v.entries.compactMap { if case .turn(let t) = $0 { t } else { nil } }
     }
 
     /// The receipts by the entry they follow; `entradas.count`: at the end, their place not known.

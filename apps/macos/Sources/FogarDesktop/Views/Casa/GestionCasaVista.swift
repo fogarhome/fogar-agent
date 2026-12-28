@@ -167,7 +167,7 @@ struct PaginaActividadCasa: View {
                     .buttonStyle(Pildora(pequena: true, ocupado: hechos.leyendo)).disabled(hechos.leyendo)
             }
         }
-        .task(id: visible) { if visible { await hechos.leer() } }
+        .task(id: visible) { if visible { await hechos.seguir(casa.movimientos()) } }
     }
 
     private func fila(_ h: HechoCasa) -> some View {
@@ -195,14 +195,42 @@ struct PaginaActividadCasa: View {
 struct BotonDecir: View {
     @State private var voz: VozCasa
     @State private var abierto = false
+    private let sesionVieja: Bool
+    @Environment(Navegacion.self) private var nav
 
-    init(puerta: any PuertaCasa) { _voz = State(initialValue: VozCasa(puerta)) }
+    init(puerta: any PuertaCasa, sesionVieja: Bool) {
+        _voz = State(initialValue: VozCasa(puerta))
+        self.sesionVieja = sesionVieja
+    }
 
     var body: some View {
         Button { abierto = true } label: { Label("Decir algo", systemImage: "speaker.wave.2") }
             .buttonStyle(Pildora(pequena: true))
             .help("Decir algo por un altavoz de la casa")
-            .popover(isPresented: $abierto, arrowEdge: .bottom) { DecirAlgo(voz: voz) }
+            .popover(isPresented: $abierto, arrowEdge: .bottom) {
+                if sesionVieja {
+                    SesionSinVoz {
+                        abierto = false
+                        nav.abrirAjustes(.cuenta) { nav.pedirCierre = true }
+                    }
+                } else { DecirAlgo(voz: voz) }
+            }
+    }
+}
+
+/// «Decir algo» in a session from before it existed: why not yet, and the way to it.
+struct SesionSinVoz: View {
+    let cerrar: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Decir algo por un altavoz").font(Tipo.texto(16, peso: 650)).foregroundStyle(Color.hueso).accessibilityAddTraits(.isHeader)
+            Text(VozCasa.sesionVieja).foregroundStyle(Color.huesoSuave).fixedSize(horizontal: false, vertical: true)
+            Button("Cerrar sesión…", action: cerrar).buttonStyle(Pildora(pequena: true))
+        }
+        .font(Tipo.texto(14))
+        .padding(16).frame(width: 360, alignment: .leading)
+        .background(Color.piedra)
     }
 }
 

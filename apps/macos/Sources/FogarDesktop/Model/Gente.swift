@@ -128,6 +128,7 @@ nonisolated struct Yo: Decodable, Equatable, Sendable {
     struct Usuario: Decodable, Equatable, Sendable {
         let id: String
         let role: String
+        let role_id: String?
     }
 
     struct Aparato: Decodable, Equatable, Sendable { let id: String }
@@ -135,7 +136,17 @@ nonisolated struct Yo: Decodable, Equatable, Sendable {
     let user: Usuario
     let device: Aparato?
     let permissions: [String]?
+    /// What this session may do at most; it keeps the ones it signed in with.
+    let scopes: [String]?
     let notify_client_id: String?
+
+    /// The role gives `permiso`, but this session is from before `alcance` existed: signing in once
+    /// more brings it. False too when it cannot be told: an older gateway, or a role other than the
+    /// owner's (the only one nobody adjusts) without `roles` to look at.
+    func faltaEnSesion(_ permiso: String, alcance: String, roles: Roles?) -> Bool {
+        guard let scopes, !scopes.contains(alcance), permissions?.contains(permiso) == false else { return false }
+        return user.role == "owner" || roles?[user.role_id ?? user.role]?.permissions.contains(permiso) == true
+    }
 }
 
 /// Who is looking and what they may touch: the gateway's rules (`home_routes.py`, `role_routes.py`).

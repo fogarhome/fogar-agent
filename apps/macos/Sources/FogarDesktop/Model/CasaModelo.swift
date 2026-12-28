@@ -213,7 +213,10 @@ final class Casa {
     private(set) var guardados: [String: Guardado] = [:]
     /// A card just jumped to, marked for a moment.
     private(set) var mirada: String?
+    /// The role lets one speak through the house's devices, but this session is from before that.
+    private(set) var sesionSinVoz = false
     @ObservationIgnored private var enganchada = false
+    @ObservationIgnored private var movida: AsyncStream<Void>.Continuation?
 
     func aparato(_ id: String) -> Aparato? { aparatos[id] }
 
@@ -228,6 +231,25 @@ final class Casa {
         enganchada = true
         let antes = link.alCambiarCuenta
         link.alCambiarCuenta = { [weak self] in antes(); self?.vaciar() }
+    }
+
+    /// What it could not read stays as it was: nothing is offered by guess.
+    func mirarSesion() async {
+        guard let pasarela else { return }
+        let de = cuenta
+        guard let yo = try? await pasarela.yoCasa() else { return }
+        let roles = yo.user.role == "owner" ? nil : try? await pasarela.rolesCasa()
+        guard cuenta == de else { return }
+        poner(\.sesionSinVoz, yo.faltaEnSesion("house.announce", alcance: "home:announce", roles: roles))
+    }
+
+    /// Something that can be handled has moved, or a new photo came (every 25 s or so): an order may
+    /// be behind it. For one page at a time; several together are one.
+    func movimientos() -> AsyncStream<Void> {
+        let (avisos, c) = AsyncStream.makeStream(of: Void.self, bufferingPolicy: .bufferingNewest(1))
+        movida?.finish()
+        movida = c
+        return avisos
     }
 
     func mirar(_ id: String) {
@@ -308,6 +330,7 @@ final class Casa {
         vueltaPoliticas += 1
         poner(\.politicas, nil)
         poner(\.guardados, [:])
+        poner(\.sesionSinVoz, false)
         poner(\.ha, nil)
         poner(\.hayFoto, false)
         poner(\.estancias, [])
@@ -327,7 +350,9 @@ final class Casa {
                 cuenta = c
                 poner(\.ha, e)
             }
-        case .foto(let f): recibir(f)
+        case .foto(let f):
+            recibir(f)
+            movida?.yield()
         case .cambio(let id, let estado, let cuando, let atr):
             guard let a = aparatos[id] else { return } // one the photo did not have comes in the next photo
             var e = a.real
@@ -336,6 +361,7 @@ final class Casa {
             e.atr = atr
             guard e != a.real else { return }
             a.llega(e)
+            if a.controles?.isEmpty == false { movida?.yield() }
             resumir()
         case .quitada(let id):
             guard aparatos[id] != nil else { return }
@@ -396,6 +422,8 @@ final class Casa {
         var fallo: FalloPasarela?
         do throws(FalloPasarela) { try await pasarela.clasificarCasa(id, m) } catch { fallo = error }
         guard cuenta == de, gestiona else { return guardados[id] = nil }
+        // Taken: it shows even if reading it back fails.
+        if fallo == nil, var p = politicas { p.acepta(id, m); poner(\.politicas, p) }
         await leerPoliticas()
         await leerControles()
         guard cuenta == de, gestiona else { return guardados[id] = nil }
@@ -675,6 +703,8 @@ nonisolated protocol PuertaCasa: Sendable {
     func hechosCasa(antes: Int?) async throws(FalloPasarela) -> HojaHechos
     func aparatosHogar() async throws(FalloPasarela) -> [AparatoHogar]
     func decirCasa(_ id: String, _ texto: String) async throws(FalloPasarela)
+    func yoCasa() async throws(FalloPasarela) -> Yo
+    func rolesCasa() async throws(FalloPasarela) -> Roles
 }
 
 nonisolated extension Pasarela: PuertaCasa {
@@ -691,6 +721,8 @@ nonisolated extension Pasarela: PuertaCasa {
     func decirCasa(_ id: String, _ texto: String) async throws(FalloPasarela) {
         try await pedir(.deviceSay, id: id, cuerpo: ["text": texto])
     }
+    func yoCasa() async throws(FalloPasarela) -> Yo { try await leer(Yo.self, .me) }
+    func rolesCasa() async throws(FalloPasarela) -> Roles { try await leer(Roles.self, .roles) }
 }
 
 /// A value being chosen by hand or with the arrows: sent once, when the hand lets go, the arrows stop
