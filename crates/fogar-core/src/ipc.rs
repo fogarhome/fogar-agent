@@ -431,7 +431,7 @@ async fn recv_within<C: Clock, K: IpcConn>(
     }
 }
 
-/// Counts a connection that watches the alerts, while it lives.
+/// Counts a connection that watches the alerts (or the running turns), while it lives.
 struct Watching(watch::Sender<usize>);
 
 impl Watching {
@@ -471,8 +471,8 @@ async fn serve_requests<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers>(
     let mut engine_status = c.health.status.clone();
     let mut system = c.health.system.clone();
     let mut activity = c.health.activity.clone();
-    // This connection watches the running turns (v24).
-    let mut activity_watch = false;
+    // This connection watches the running turns (v24): the last set it was sent.
+    let mut activity_watch: Option<(Watching, Vec<fogar_ports::ipc::RunningTurn>)> = None;
     let mut approvals = c.health.approvals.clone();
     // This connection watches the approvals tray (v10).
     let mut approvals_watch = false;
@@ -516,7 +516,7 @@ async fn serve_requests<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers>(
                 }
                 // Requests BEFORE pushes (review M2): a dense token stream must never starve a
                 // CancelTurn/SendText on a subscribed connection.
-                r = recv_within(&*c.clock, &mut c.conn, (!subscribed && !conv_subscribed && !list_subscribed && !activity_watch && !approvals_watch && alerts_watch.is_none()).then_some(c.limits.idle_timeout)) => match r {
+                r = recv_within(&*c.clock, &mut c.conn, (!subscribed && !conv_subscribed && !list_subscribed && activity_watch.is_none() && !approvals_watch && alerts_watch.is_none()).then_some(c.limits.idle_timeout)) => match r {
                     Some(Ok(Some(req))) => req,
                     // Idle, peer gone or a bad frame: close the connection (dropping it).
                     None | Some(Ok(None) | Err(_)) => return,
@@ -600,11 +600,15 @@ async fn serve_requests<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers>(
                     continue;
                 }
                 // The running turns, while this connection watches them (the engine paces them).
-                r = activity.changed(), if activity_watch => {
+                r = activity.changed(), if activity_watch.is_some() => {
                     if r.is_err() {
                         return;
                     }
                     let latest = activity.borrow_and_update().clone();
+                    match &mut activity_watch {
+                        Some((_, sent)) if *sent != latest => sent.clone_from(&latest),
+                        _ => continue,
+                    }
                     if !c.send(IpcResponse::Activity(latest)).await {
                         return;
                     }
@@ -685,7 +689,7 @@ async fn serve_requests<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers>(
                 }
                 if !version_ok {
                     system_owner = None;
-                    activity_watch = false;
+                    activity_watch = None;
                     approvals_watch = false;
                 }
                 IpcResponse::Hello {
@@ -1115,12 +1119,17 @@ async fn serve_requests<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers>(
                 }
             }
             IpcRequest::WatchActivity { on } => {
-                activity_watch = on;
+                activity_watch = None;
                 if on {
                     if !c.send(IpcResponse::ActivityWatch { on }).await {
                         return;
                     }
-                    IpcResponse::Activity(activity.borrow_and_update().clone())
+                    // From the store: with nobody watching, the engine's view is an old one.
+                    let watching = Watching::new(&c.account.activity_watching);
+                    activity.mark_unchanged();
+                    let turns = c.health.chat.borrow().activity();
+                    activity_watch = Some((watching, turns.clone()));
+                    IpcResponse::Activity(turns)
                 } else {
                     IpcResponse::ActivityWatch { on }
                 }

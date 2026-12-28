@@ -269,6 +269,8 @@ pub(crate) struct Account<C, H, T> {
     pub(crate) reconnect: watch::Sender<()>,
     /// How many IPC connections watch the alerts now.
     pub(crate) watching: watch::Sender<usize>,
+    /// And how many the running turns.
+    pub(crate) activity_watching: watch::Sender<usize>,
     /// One permit (`queues::ACCOUNT`).
     pub(crate) lock: Arc<Semaphore>,
     /// The app's calls through the relay (`queues::RELAY_IN_FLIGHT`).
@@ -288,6 +290,7 @@ impl<C, H, T> Clone for Account<C, H, T> {
             changed: self.changed.clone(),
             reconnect: self.reconnect.clone(),
             watching: self.watching.clone(),
+            activity_watching: self.activity_watching.clone(),
             lock: self.lock.clone(),
             relay: self.relay.clone(),
         }

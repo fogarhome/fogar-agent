@@ -313,7 +313,8 @@ pub enum IpcRequest {
     // ---- the turns running in every conversation (v24). Same-signer only: a step's `detail` is
     // the command, the query or the path. ----
     /// «Actividad» opened (`on`) or closed. While on, the agent pushes `IpcResponse::Activity` to
-    /// this connection. Answered with `ActivityWatch`, then (`on`) one `Activity`. It stops with
+    /// this connection. Answered with `ActivityWatch`, then (`on`) one `Activity`. While the
+    /// gateway is away the last set stays; it empties at once with the account. It stops with
     /// `on: false` and when this connection closes.
     WatchActivity { on: bool },
     // ---- approvals (v10, gateway §20). Same-signer only: they show the commands OpenClaw wants
@@ -1766,7 +1767,7 @@ pub struct RunningTurn {
     pub tool: Option<String>,
     /// In start order; `at` is 0 and `io` false (they belong to the open conversation's view).
     pub steps: Vec<StepView>,
-    /// Finished steps known but not in `steps`.
+    /// Older steps known but not in `steps`.
     pub steps_left_out: u32,
 }
 

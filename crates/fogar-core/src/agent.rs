@@ -244,6 +244,8 @@ impl<C: Clock> Agent<C> {
         // How many connections watch the alerts (`queues`: watch, coalescing). Without IPC the
         // sender goes at once: no app could show anything.
         let (watching_tx, watching) = watch::channel(0);
+        // And how many the running turns.
+        let (activity_watching_tx, activity_watching) = watch::channel(0);
         let health = HealthProbe {
             stats: stats.clone(),
             view: view_rx,
@@ -282,6 +284,7 @@ impl<C: Clock> Agent<C> {
             link: Arc::new(ports.link),
             app: Arc::new(ports.app),
             watching,
+            activity_watching,
             in_rx,
             cmd_rx,
             conv: conv_tx,
@@ -332,6 +335,7 @@ impl<C: Clock> Agent<C> {
                 changed: account_tx,
                 reconnect: reconnect_tx,
                 watching: watching_tx,
+                activity_watching: activity_watching_tx,
                 lock: Arc::new(Semaphore::new(queues::ACCOUNT)),
                 relay: Arc::new(Semaphore::new(queues::RELAY_IN_FLIGHT)),
             };

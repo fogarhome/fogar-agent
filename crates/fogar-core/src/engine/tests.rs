@@ -848,6 +848,8 @@ struct Alone {
     status: watch::Receiver<EngineStatus>,
     /// The home's state reads (IPC v9).
     system: watch::Receiver<SystemStateFeed>,
+    /// The running turns (IPC v24).
+    activity: watch::Receiver<Vec<fogar_ports::ipc::RunningTurn>>,
     /// The approvals tray (IPC v10).
     approvals: watch::Receiver<ApprovalsView>,
     mic: FakeMic,
@@ -868,6 +870,7 @@ fn alone(routes: &HttpRoutes) -> Alone {
     let (audio_tx, audio) = watch::channel(None);
     let (status_tx, status) = watch::channel(EngineStatus::default());
     let (system_tx, system) = watch::channel((0, None));
+    let (activity_tx, activity) = watch::channel(Vec::new());
     let (approvals_tx, approvals) = watch::channel(ApprovalsView::default());
     let engine = Engine {
         clock: Arc::new(TestClock::new()),
@@ -884,6 +887,7 @@ fn alone(routes: &HttpRoutes) -> Alone {
         })),
         app: Arc::new(crate::NoAppOpener),
         watching: watch::channel(0).1,
+        activity_watching: watch::channel(1).1,
         in_rx,
         cmd_rx,
         conv: conv_tx,
@@ -893,7 +897,7 @@ fn alone(routes: &HttpRoutes) -> Alone {
         audio: audio_tx,
         status: status_tx,
         system: system_tx,
-        activity: watch::channel(Vec::new()).0,
+        activity: activity_tx,
         approvals: approvals_tx,
         alerts: watch::channel(None).0,
         automations: watch::channel(None).0,
@@ -914,6 +918,7 @@ fn alone(routes: &HttpRoutes) -> Alone {
         audio,
         status,
         system,
+        activity,
         approvals,
         mic,
         speaker,
@@ -1175,6 +1180,7 @@ async fn no_gateway_sequence_opens_the_microphone_or_sounds() {
             link: Arc::new(FakeGatewayLink::new(MockConfig::default())),
             app: Arc::new(crate::NoAppOpener),
             watching: watch::channel(0).1,
+            activity_watching: watch::channel(0).1,
             in_rx,
             cmd_rx,
             conv: conv_tx,
@@ -2455,6 +2461,107 @@ async fn rotation_still_invisible_with_notify() {
     assert_eq!(snap.stats.stream_audio_switches, 1);
     assert!(matches!(snap.link, LinkState::Ready { .. }));
     r.stop().await;
+}
+
+/// A flood of `resync` asks for one state at a time (`queues`), and the newest round is done.
+#[tokio::test(start_paused = true)]
+async fn a_resync_flood_checks_one_running_turn_at_a_time() {
+    let routes = HttpRoutes::fogar();
+    let hub = EventsHub::new();
+    hub.install(&routes);
+    hub.seed_conversation("c-1", "Serie"); // its state has no turn
+    let state =
+        r#"{"id":"c-1","agent":"main","created_at":"x","turn":null,"pending":[],"as_of":1}"#;
+    let path = "/conversations/c-1";
+    routes.set_delayed("GET", path, 503, state, Duration::from_secs(2));
+    let asked = || routes.seen().iter().filter(|r| r.path == path).count();
+    let a = alone(&routes);
+    a.in_tx.send(fresh_up()).await.unwrap();
+    a.in_tx.send(running_turn()).await.unwrap();
+    for _ in 0..100 {
+        a.in_tx.send(Inbound::Resync).await.unwrap();
+    }
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(asked(), 1, "one in flight");
+    routes.set("GET", path, 200, state);
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(asked(), 2, "the newest round");
+    assert!(a.activity.borrow().is_empty());
+    a.stop().await;
+}
+
+/// A state that never comes is asked ever more rarely and keeps nobody waiting; one that cannot be
+/// read ends nothing.
+#[tokio::test(start_paused = true)]
+async fn a_state_that_never_comes_backs_off_alone() {
+    let routes = HttpRoutes::fogar();
+    EventsHub::new().install(&routes);
+    routes.set("GET", "/conversations/c-1", 503, "{}");
+    routes.set("GET", "/conversations/c-2", 200, "{}");
+    let over = r#"{"id":"c-3","agent":"main","created_at":"x","turn":null,"pending":[],"as_of":1}"#;
+    routes.set("GET", "/conversations/c-3", 200, over);
+    let a = alone(&routes);
+    a.in_tx.send(fresh_up()).await.unwrap();
+    for c in ["c-1", "c-2", "c-3"] {
+        a.in_tx.send(running_turn_of(c)).await.unwrap();
+    }
+    a.in_tx.send(Inbound::Resync).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let runs = |a: &Alone| -> Vec<String> {
+        let turns = a.activity.borrow();
+        turns.iter().map(|t| t.conversation.clone()).collect()
+    };
+    assert_eq!(runs(&a), ["c-1", "c-2"], "c-3 did not wait for the others");
+    let asked = |p: &str| routes.seen().iter().filter(|r| r.path == p).count();
+    tokio::time::sleep(Duration::from_secs(3600)).await;
+    // 0, 15, 45, 105, 225, 465 s, then every 300 s.
+    assert_eq!(asked("/conversations/c-1"), 16);
+    assert_eq!(asked("/conversations/c-2"), 16);
+    assert_eq!(asked("/conversations/c-3"), 1);
+    assert_eq!(runs(&a), ["c-1", "c-2"]);
+    a.stop().await;
+}
+
+fn running_turn() -> Inbound {
+    running_turn_of("c-1")
+}
+
+/// A turn of `conv` starts.
+fn running_turn_of(conv: &str) -> Inbound {
+    let json = &format!(
+        r#"{{"type":"turn_start","turn_id":"t-1","conversation":"{conv}","origin":"user"}}"#
+    );
+    Inbound::Event {
+        ev: decode_event(json),
+        id: Some(1),
+        bytes: json.len(),
+        charge: ByteBudget::new(1 << 20).try_charge(json.len()).unwrap(),
+    }
+}
+
+/// Another account, even with no `SignedOut` in between, never sees what A had running; and it
+/// does not wait for the pace of the pushes. The link down alone keeps it.
+#[tokio::test(start_paused = true)]
+async fn another_account_empties_the_activity_at_once() {
+    let routes = HttpRoutes::fogar();
+    EventsHub::new().install(&routes);
+    let a = alone(&routes);
+    a.in_tx.send(fresh_up()).await.unwrap();
+    a.in_tx.send(running_turn()).await.unwrap();
+    let soon = Duration::from_millis(20);
+    tokio::time::sleep(soon).await;
+    assert_eq!(a.activity.borrow().len(), 1);
+    a.in_tx.send(Inbound::Down).await.unwrap();
+    tokio::time::sleep(soon).await;
+    assert_eq!(a.activity.borrow().len(), 1, "offline: the last known");
+    let mut other = fresh_up();
+    if let Inbound::Up { api, .. } = &mut other {
+        api.token = "t-b".to_owned().into();
+    }
+    a.in_tx.send(other).await.unwrap();
+    tokio::time::sleep(soon).await;
+    assert!(a.activity.borrow().is_empty(), "well before 250 ms");
+    a.stop().await;
 }
 
 /// Review (S4 PR 6, low): a fresh link of ANOTHER account stops the reply being listened to,
