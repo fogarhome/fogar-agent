@@ -130,6 +130,11 @@ pub(crate) fn clean(s: &str, max: usize) -> String {
     cut(&s, max).to_owned()
 }
 
+/// [`clean`]; `None` when nothing is left to show.
+fn shown(s: &str, max: usize) -> Option<String> {
+    Some(clean(s, max)).filter(|s| !s.trim().is_empty())
+}
+
 fn truncate(s: &mut String, max: usize) {
     let n = cut(s, max).len();
     s.truncate(n);
@@ -143,7 +148,8 @@ fn set<T: PartialEq>(slot: &mut T, v: T) -> bool {
 
 // ---- the store --------------------------------------------------------------------------
 
-/// One conversation of the list. `Debug` hides the title (OpenClaw derives it from user text).
+/// One conversation of the list. `Debug` hides the title (OpenClaw derives it from user text) and
+/// the device's name (a person chose it).
 #[derive(Clone, PartialEq, Eq, Default)]
 pub struct ConvItem {
     pub id: String,
@@ -156,6 +162,10 @@ pub struct ConvItem {
     /// Its group, exactly as the gateway names it, when the agent shows that name
     /// (`groups::member`).
     pub group: Option<String>,
+    /// The agent that answers in it, as [`set_agents`] names it.
+    pub agent: Option<String>,
+    /// The name of the device it was started from.
+    pub device: Option<String>,
 }
 
 impl std::fmt::Debug for ConvItem {
@@ -1331,6 +1341,8 @@ impl Chat {
                 last_turn_at: c.last_turn_at.as_deref().map(|t| bounded(t).to_owned()),
                 running: self.live(bounded(&c.id)).is_some(),
                 group: crate::groups::member(c.group.as_deref()),
+                agent: shown(&c.agent, AGENT_MAX_BYTES),
+                device: shown(&c.client_name, ID_MAX_BYTES),
             })
             .collect();
         set(&mut self.list, list) | set(&mut self.list_state, ListState::Ready)
@@ -1485,6 +1497,8 @@ impl Chat {
             last_turn_at: c.last_turn_at.as_deref().map(|t| bounded(t).to_owned()),
             running: self.live(&id).is_some(),
             group: crate::groups::member(c.group.as_deref()),
+            agent: shown(&c.agent, AGENT_MAX_BYTES),
+            device: shown(&c.client_name, ID_MAX_BYTES),
         }];
         list.extend(self.list.drain(..).filter(|x| x.id != id));
         list.truncate(LIST_MAX);
@@ -1675,6 +1689,8 @@ impl Chat {
                     && a.last_turn_at == b.last_turn_at
                     && a.running == b.running
                     && a.group == b.group
+                    && a.agent == b.agent
+                    && a.device == b.device
             });
         if same {
             return false;
@@ -1691,6 +1707,8 @@ impl Chat {
                 s.last_turn_at = c.last_turn_at.clone();
                 s.running = c.running;
                 s.group = c.group.clone();
+                s.agent = c.agent.clone();
+                s.device = c.device.clone();
                 s
             })
             .collect();

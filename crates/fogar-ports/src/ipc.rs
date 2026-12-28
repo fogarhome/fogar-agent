@@ -411,10 +411,11 @@ pub enum IpcRequest {
     GatewayCall {
         op: GatewayOp,
         /// Only for the operations that take one; for `VoiceUpdate`, the `etag` of the last
-        /// `Voice`; for `ToolCalls`, optional, the last row it has (the next page).
+        /// `Voice`; for `ToolCalls` and `HouseActivity`, optional, the last row it has (the next
+        /// page); for `HomeTerm*` and `HomeRule*`, the home's.
         id: Option<String>,
         /// The second id, only for `DeviceToolSet` (the tool), `DeviceProfileSet` and
-        /// `DeviceProfileDelete` (the profile).
+        /// `DeviceProfileDelete` (the profile), `HomeTermDelete` and `HomeRuleDelete` (the row).
         sub: Option<String>,
         /// JSON, sent as is.
         body: Option<GatewayText>,
@@ -1876,7 +1877,8 @@ pub struct ConversationList {
     pub state: ListState,
 }
 
-/// One conversation of the list. `Debug` hides the title (derived from user text).
+/// One conversation of the list. `Debug` hides the title (derived from user text) and the device's
+/// name (a person chose it).
 #[derive(Clone, PartialEq, Eq, Default)]
 #[non_exhaustive]
 pub struct ConversationSummary {
@@ -1891,6 +1893,10 @@ pub struct ConversationSummary {
     /// Its group (v15), exactly as the gateway names it; `None` = none, or a name the agent does
     /// not show (see `GROUP_NAME_MAX_BYTES`).
     pub group: Option<String>,
+    /// The agent that answers in it (v24), named as in `ConversationView::agents`.
+    pub agent: Option<String>,
+    /// The name of the device it was started from (v24).
+    pub device: Option<String>,
 }
 
 impl std::fmt::Debug for ConversationSummary {

@@ -386,6 +386,31 @@ pub enum HttpCall {
     HouseAction { id: PathId },
     /// `GET /home/ha/policies`.
     HousePolicies,
+    /// `PUT /home/ha/policies/{id}`.
+    SetHousePolicy { id: PathId },
+    /// `DELETE /home/ha/policies/{id}`.
+    DeleteHousePolicy { id: PathId },
+    /// `GET /home/ha/actions`: a page of what was done in the house, the newest first; `before`:
+    /// older than that row's id.
+    ListHouseActions { before: Option<u64> },
+    /// `POST /home/devices/{id}/say`.
+    SayThroughDevice { id: PathId },
+    /// `GET /homes/{home}/vocabulary`: the household's words.
+    ListHomeTerms { home: PathId },
+    /// `POST /homes/{home}/vocabulary`.
+    AddHomeTerm { home: PathId },
+    /// `DELETE /homes/{home}/vocabulary/{id}`.
+    DeleteHomeTerm { home: PathId, id: u64 },
+    /// `GET /homes/{home}/vocabulary/replacements`: the household's rules.
+    ListHomeRules { home: PathId },
+    /// `POST /homes/{home}/vocabulary/replacements`.
+    AddHomeRule { home: PathId },
+    /// `DELETE /homes/{home}/vocabulary/replacements/{id}`.
+    DeleteHomeRule { home: PathId, id: u64 },
+    /// `GET /system/sessions`: the last ones the gateway keeps in memory (≤ 100).
+    ListSessions,
+    /// `GET /system/sessions/{id}`: with its events, stage by stage (≤ 2000).
+    GetSession { id: PathId },
 }
 
 impl HttpCall {
@@ -431,7 +456,12 @@ impl HttpCall {
             | House
             | HouseStream
             | HouseControls
-            | HousePolicies => "GET",
+            | HousePolicies
+            | ListHouseActions { .. }
+            | ListHomeTerms { .. }
+            | ListHomeRules { .. }
+            | ListSessions
+            | GetSession { .. } => "GET",
             UpdateMe
             | RenameGroup { .. }
             | UpdateUser { .. }
@@ -443,7 +473,8 @@ impl HttpCall {
             | SetDeviceTool { .. }
             | SetDeviceProfile { .. }
             | SetToolFamily { .. }
-            | UpdateVoice { .. } => "PUT",
+            | UpdateVoice { .. }
+            | SetHousePolicy { .. } => "PUT",
             Withdraw { .. }
             | DeleteTerm { .. }
             | DeleteRule { .. }
@@ -454,7 +485,10 @@ impl HttpCall {
             | DeleteRole { .. }
             | DeleteDevice { .. }
             | DeleteDeviceProfile { .. }
-            | CancelPairing { .. } => "DELETE",
+            | CancelPairing { .. }
+            | DeleteHousePolicy { .. }
+            | DeleteHomeTerm { .. }
+            | DeleteHomeRule { .. } => "DELETE",
             Login
             | Logout
             | CreateConversation
@@ -481,7 +515,10 @@ impl HttpCall {
             | SetIsolation
             | CheckPlugin
             | InstallPlugin
-            | HouseAction { .. } => "POST",
+            | HouseAction { .. }
+            | SayThroughDevice { .. }
+            | AddHomeTerm { .. }
+            | AddHomeRule { .. } => "POST",
         }
     }
 
@@ -600,6 +637,25 @@ impl HttpCall {
             HouseControls => "/home/ha/controls".into(),
             HouseAction { id } => format!("/home/ha/entities/{}/actions", id.as_str()),
             HousePolicies => "/home/ha/policies".into(),
+            SetHousePolicy { id } | DeleteHousePolicy { id } => {
+                format!("/home/ha/policies/{}", id.as_str())
+            }
+            // The page of the gateway's own web.
+            ListHouseActions { before: None } => "/home/ha/actions?limit=30".into(),
+            ListHouseActions { before: Some(b) } => format!("/home/ha/actions?limit=30&before={b}"),
+            SayThroughDevice { id } => format!("/home/devices/{}/say", id.as_str()),
+            ListHomeTerms { home } | AddHomeTerm { home } => {
+                format!("/homes/{}/vocabulary", home.as_str())
+            }
+            DeleteHomeTerm { home, id } => format!("/homes/{}/vocabulary/{id}", home.as_str()),
+            ListHomeRules { home } | AddHomeRule { home } => {
+                format!("/homes/{}/vocabulary/replacements", home.as_str())
+            }
+            DeleteHomeRule { home, id } => {
+                format!("/homes/{}/vocabulary/replacements/{id}", home.as_str())
+            }
+            ListSessions => "/system/sessions".into(),
+            GetSession { id } => format!("/system/sessions/{}", id.as_str()),
             // The parts are `[A-Za-z0-9._-]`: only the URL's own `:` and `/` need encoding.
             LinkPreview { link } => format!(
                 "/links/preview?url=https%3A%2F%2Fgithub.com%2F{}%2F{}%2F{}%2F{}",
@@ -626,8 +682,10 @@ impl HttpCall {
             | ListGroups
             | CreateGroup
             | RenameGroup { .. }
-            | DeleteGroup { .. } | ListMyDevices | ListUsers | ListAgentModels | ListRoles | ListDevices | GetDevice { .. } | DeviceProfiles { .. } | ToolFamilies | ListToolCalls { .. } | ListPairings | GetVoice | SpeechServices | OrchestratorAgents | Isolation | SetIsolation | SystemAccess | HousePolicies => MAX_LIST_BODY_BYTES,
-            Plugin | CheckPlugin | InstallPlugin | HouseControls => MAX_HOUSE_BODY_BYTES,
+            | DeleteGroup { .. } | ListMyDevices | ListUsers | ListAgentModels | ListRoles | ListDevices | GetDevice { .. } | DeviceProfiles { .. } | ToolFamilies | ListToolCalls { .. } | ListPairings | GetVoice | SpeechServices | OrchestratorAgents | Isolation | SetIsolation | SystemAccess | HousePolicies | ListHouseActions { .. } | ListHomeTerms { .. } | ListHomeRules { .. } | ListSessions => MAX_LIST_BODY_BYTES,
+            Plugin | CheckPlugin | InstallPlugin | HouseControls | GetSession { .. } => {
+                MAX_HOUSE_BODY_BYTES
+            }
             ListAutomations | ListNotices => MAX_AUTOMATIONS_BODY_BYTES,
             SystemState => SYSTEM_STATE_MAX_BODY_BYTES,
             _ => MAX_BODY_BYTES,
@@ -655,7 +713,8 @@ impl HttpCall {
             | Isolation
             | Plugin
             | SystemAccess
-            | HouseAction { .. } => 20,
+            | HouseAction { .. }
+            | SayThroughDevice { .. } => 20,
             VerifyVoice | CheckPlugin => 30,
             SetIsolation | InstallPlugin => 60,
             _ => return None,
@@ -757,7 +816,19 @@ impl HttpCall {
             | HouseStream
             | HouseControls
             | HouseAction { .. }
-            | HousePolicies => false,
+            | HousePolicies
+            | SetHousePolicy { .. }
+            | DeleteHousePolicy { .. }
+            | ListHouseActions { .. }
+            | SayThroughDevice { .. }
+            | ListHomeTerms { .. }
+            | AddHomeTerm { .. }
+            | DeleteHomeTerm { .. }
+            | ListHomeRules { .. }
+            | AddHomeRule { .. }
+            | DeleteHomeRule { .. }
+            | ListSessions
+            | GetSession { .. } => false,
         }
     }
 
@@ -836,12 +907,25 @@ pub enum GatewayOp {
     HouseControls,
     HouseAction,
     HousePolicies,
+    HousePolicySet,
+    HousePolicyDelete,
+    HouseActivity,
+    DeviceSay,
+    HomeTerms,
+    HomeTermAdd,
+    HomeTermDelete,
+    HomeRules,
+    HomeRuleAdd,
+    HomeRuleDelete,
+    Sessions,
+    Session,
 }
 
 impl GatewayOp {
-    /// The call, with `id` and `sub` (the second id, of a device's tool or profile) in their
-    /// places. `None` when one is missing, is not an id, or the operation takes none. Only
-    /// `ToolCalls` may go with or without its `id` (a row's number).
+    /// The call, with `id` and `sub` (the second id: a device's tool or profile, a row of the
+    /// home's vocabulary) in their places. `None` when one is missing, is not an id, or the
+    /// operation takes none. Only `ToolCalls` and `HouseActivity` may go with or without their
+    /// `id` (a row's number).
     pub fn call(self, id: Option<&str>, sub: Option<&str>) -> Option<HttpCall> {
         use GatewayOp as Op;
         let id = match id {
@@ -854,7 +938,11 @@ impl GatewayOp {
         };
         let takes_sub = matches!(
             self,
-            Op::DeviceToolSet | Op::DeviceProfileSet | Op::DeviceProfileDelete
+            Op::DeviceToolSet
+                | Op::DeviceProfileSet
+                | Op::DeviceProfileDelete
+                | Op::HomeTermDelete
+                | Op::HomeRuleDelete
         );
         if sub.is_some() != takes_sub {
             return None;
@@ -899,10 +987,7 @@ impl GatewayOp {
             Op::ToolFamilySet => HttpCall::SetToolFamily { family: id? },
             Op::ToolCalls => HttpCall::ListToolCalls {
                 before: match id {
-                    Some(n) if n.as_str().bytes().all(|b| b.is_ascii_digit()) => {
-                        Some(n.as_str().parse().ok()?)
-                    }
-                    Some(_) => return None,
+                    Some(id) => Some(row(&id)?),
                     None => None,
                 },
             },
@@ -932,9 +1017,39 @@ impl GatewayOp {
             Op::HouseControls => return none.then_some(HttpCall::HouseControls),
             Op::HouseAction => HttpCall::HouseAction { id: id? },
             Op::HousePolicies => return none.then_some(HttpCall::HousePolicies),
+            Op::HousePolicySet => HttpCall::SetHousePolicy { id: id? },
+            Op::HousePolicyDelete => HttpCall::DeleteHousePolicy { id: id? },
+            Op::HouseActivity => HttpCall::ListHouseActions {
+                before: match id {
+                    Some(id) => Some(row(&id)?),
+                    None => None,
+                },
+            },
+            Op::DeviceSay => HttpCall::SayThroughDevice { id: id? },
+            Op::HomeTerms => HttpCall::ListHomeTerms { home: id? },
+            Op::HomeTermAdd => HttpCall::AddHomeTerm { home: id? },
+            Op::HomeTermDelete => HttpCall::DeleteHomeTerm {
+                home: id?,
+                id: row(&sub?)?,
+            },
+            Op::HomeRules => HttpCall::ListHomeRules { home: id? },
+            Op::HomeRuleAdd => HttpCall::AddHomeRule { home: id? },
+            Op::HomeRuleDelete => HttpCall::DeleteHomeRule {
+                home: id?,
+                id: row(&sub?)?,
+            },
+            Op::Sessions => return none.then_some(HttpCall::ListSessions),
+            Op::Session => HttpCall::GetSession { id: id? },
         };
         Some(call)
     }
+}
+
+/// A row's number: digits only.
+fn row(id: &PathId) -> Option<u64> {
+    let id = id.as_str();
+    id.bytes().all(|b| b.is_ascii_digit()).then_some(())?;
+    id.parse().ok()
 }
 
 /// A complete HTTP response. The body is zeroized on drop.
