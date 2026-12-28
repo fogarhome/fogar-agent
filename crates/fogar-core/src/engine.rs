@@ -44,8 +44,8 @@
 //! - IPC v9, the account and the home's state: each `/auth/me` answer says who is signed in
 //!   (published in [`EngineStatus`] for the status report) and whether the account is an
 //!   administrator (role `owner`/`admin` AND `home:admin` among the effective scopes). While at
-//!   least one connection watches (`Command::WatchSystemState`, administrators only), the engine
-//!   reads `GET /system/state` one call at a time, the next one `SYSTEM_STATE_EVERY` after the
+//!   least one connection watches (`Command::WatchSystemState`, only who may: `sees_state`), the
+//!   engine reads `GET /system/state` one call at a time, the next one `SYSTEM_STATE_EVERY` after the
 //!   previous ended, and publishes each read (and OpenClaw's state from it) on its own watch.
 //!   The `/events` stream carries no service `status` (only `/ws/stream` does), so outside these
 //!   reads the orchestrator is `Unknown`.
@@ -217,6 +217,15 @@ fn is_admin(me: &Me) -> bool {
     }
 }
 
+/// Whether the person may read `/system/state`: the gateway's permissions that open it. One
+/// without permissions (before its own roles): an administrator.
+fn sees_state(me: &Me) -> bool {
+    match &me.permissions {
+        Some(held) => held.iter().any(|p| p == "status" || p == "settings"),
+        None => is_admin(me),
+    }
+}
+
 /// The status block of `me`, each field bounded like an id (gateway text).
 fn account_info(me: &Me) -> AccountInfo {
     let b = |s: &str| conversation::bounded(s).to_owned();
@@ -292,7 +301,7 @@ pub(crate) enum Command {
         reply: oneshot::Sender<Result<(), ActionRefusal>>,
     },
     StopListening(oneshot::Sender<()>),
-    /// A connection watches the home's state until `owner` closes (administrators only).
+    /// A connection watches the home's state until `owner` closes (only who may: `sees_state`).
     WatchSystemState {
         owner: oneshot::Receiver<Infallible>,
         reply: oneshot::Sender<Result<(), ActionRefusal>>,
@@ -708,6 +717,8 @@ struct State {
     listen_tx: mpsc::Sender<(u64, listen::Piece)>,
     /// The last `/auth/me` said the account is an administrator (`None`: not known yet).
     admin: Option<bool>,
+    /// The same answer let this account read the home's state (`None`: not known yet).
+    sees_state: Option<bool>,
     /// The connections watching the home's state (one owner each, ≤ `IPC_MAX_CONNS`).
     sys_watchers: Vec<oneshot::Receiver<Infallible>>,
     /// One `/system/state` read at a time; the next is due at `sys_at`.
@@ -868,6 +879,7 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink, A: AppOpener> Engine<C, H, L, A> 
             listen_rx,
             listen_tx,
             admin: None,
+            sees_state: None,
             sys_watchers: Vec::new(),
             sys_in_flight: false,
             sys_at: None,
@@ -1055,14 +1067,14 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink, A: AppOpener> Engine<C, H, L, A> 
     /// `/auth/me` (or its `PATCH`) said who is signed in and who the notification device is.
     fn on_me(&self, st: &mut State, me: &Me) {
         let info = account_info(me);
-        let admin = info.admin;
-        st.admin = Some(admin);
+        st.admin = Some(info.admin);
+        st.sees_state = Some(sees_state(me));
         self.status.send_if_modified(|s| {
             let changed = s.account.as_ref() != Some(&info);
             s.account = Some(info);
             changed
         });
-        if !admin {
+        if st.sees_state == Some(false) {
             self.stop_system_state(st);
         }
         self.publish_approvals(st);
@@ -1144,6 +1156,7 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink, A: AppOpener> Engine<C, H, L, A> 
         self.conv
             .send_if_modified(|v| conversation::clear_learned(v) | conversation::take_started(v));
         st.admin = None;
+        st.sees_state = None;
         self.stop_system_state(st);
         st.tray.clear();
         self.publish_approvals(st);
@@ -1183,7 +1196,7 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink, A: AppOpener> Engine<C, H, L, A> 
         owner: oneshot::Receiver<Infallible>,
         reply: oneshot::Sender<Result<(), ActionRefusal>>,
     ) {
-        let refusal = match st.admin {
+        let refusal = match st.sees_state {
             Some(true) => None,
             Some(false) => Some(ActionRefusal::MissingScope),
             None => Some(ActionRefusal::NotReady),
@@ -1222,7 +1235,7 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink, A: AppOpener> Engine<C, H, L, A> 
         }
     }
 
-    /// The reads stop for every watcher (401/403, a sign-out, not an administrator): they are
+    /// The reads stop for every watcher (401/403, a sign-out, no permission any more): they are
     /// told `Forbidden` and must ask again.
     fn stop_system_state(&self, st: &mut State) {
         let had = !st.sys_watchers.is_empty();
@@ -3143,9 +3156,9 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink, A: AppOpener> Engine<C, H, L, A> 
                 st.check_wait = CHECK_RETRY_AFTER;
                 self.next_check(st);
                 // A scope granted meanwhile shows on `/auth/me` (once per resync, only then); an
-                // administrator asks too: a role taken away cuts `/events` and must stop the
-                // home's state (`on_me`).
-                if st.write_denied || st.admin == Some(true) {
+                // administrator and who sees the home's state ask too: a role taken away cuts
+                // `/events` and must stop that state (`on_me`).
+                if st.write_denied || st.admin == Some(true) || st.sees_state == Some(true) {
                     self.refresh_me(st);
                 }
                 self.refresh_agents(st);

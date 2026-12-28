@@ -1294,7 +1294,7 @@ public struct WireStepIoRequest: Codable, Sendable, Equatable, Hashable {
 }
 
 /// `too_large`: did not fit one frame; `unavailable`: no answer, 5xx or an odd body (both: the
-/// next read tries again); `forbidden`: 401/403 or no longer an administrator, the watch
+/// next read tries again); `forbidden`: 401/403 or no longer allowed, the watch
 /// stopped.
 public enum WireSystemStateError: String, Codable, Sendable, Equatable, Hashable {
 	case tooLarge = "too_large"
