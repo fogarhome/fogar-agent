@@ -301,12 +301,13 @@ pub enum IpcRequest {
     },
     /// Stop the reply being listened to (idempotent). Answered with `ListenStopped`.
     StopListening,
-    // ---- the home's state for administrators (v9). Same-signer only. ----
-    /// «Estado» opened (`on`) or closed. While on, and while the account is an administrator
-    /// (`AccountInfo::admin`), the agent reads the gateway's `GET /system/state` every
+    // ---- the home's state for who may see it (v9). Same-signer only. ----
+    /// «Estado» opened (`on`) or closed. While on, and while the account may (`status` or
+    /// `settings` among `AccountInfo::permissions`; on a gateway without permissions,
+    /// `AccountInfo::admin`), the agent reads the gateway's `GET /system/state` every
     /// `SYSTEM_STATE_EVERY` (one call at a time, shared by every connection that asked) and
     /// pushes `IpcResponse::SystemState` to this connection. Answered with `SystemStateWatch`,
-    /// or `ActionRefused(MissingScope)` for an account that is not an administrator and
+    /// or `ActionRefused(MissingScope)` for an account that may not and
     /// `ActionRefused(NotReady)` while that is not known yet. It stops with `on: false`, when
     /// this connection closes, when the agent stops, and at a `Failed(Forbidden)`.
     WatchSystemState { on: bool },
@@ -629,7 +630,7 @@ pub enum SystemStateError {
     /// No answer, a missed deadline, a 5xx or a body that is not a JSON object; the next read
     /// tries again.
     Unavailable,
-    /// `401`/`403`, or the account stopped being an administrator: the watch STOPPED (a new
+    /// `401`/`403`, or the account may no longer see it: the watch STOPPED (a new
     /// `WatchSystemState { on: true }` starts it again).
     Forbidden,
 }

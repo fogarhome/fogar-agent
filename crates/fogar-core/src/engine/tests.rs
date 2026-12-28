@@ -3013,6 +3013,83 @@ async fn only_an_administrator_may_watch() {
     a.stop().await;
 }
 
+/// `/auth/me` of a person with a role of the home's own: never `manage`, these permissions.
+fn own_role_me(permissions: &str) -> String {
+    format!(
+        r#"{{"user":{{"id":"u","username":"ana","display_name":"Ana","role":"member"}},"home":null,"scopes":["conversations:write","home:read","home:admin"],"levels":["read","operate","sensitive"],"permissions":{permissions}}}"#
+    )
+}
+
+/// The home's state is for whoever the gateway lets read it: `status` or `settings`, not the
+/// administrator's level (which still decides the delicate approvals).
+#[tokio::test(start_paused = true)]
+async fn the_state_is_for_who_holds_its_permission() {
+    let manager = |permissions: &str| {
+        own_role_me(permissions).replace(r#""sensitive"]"#, r#""sensitive","manage"]"#)
+    };
+    for (me, admin, sees) in [
+        (own_role_me(r#"["chat","status"]"#), false, true),
+        (own_role_me(r#"["settings"]"#), false, true),
+        (own_role_me(r#"["chat","people",7]"#), false, false),
+        (own_role_me("[]"), false, false),
+        (manager(r#"["people"]"#), true, false),
+        // A gateway without permissions: the administrator, as ever.
+        (manager("null"), true, true),
+        (own_role_me("null"), false, false),
+    ] {
+        let routes = HttpRoutes::fogar();
+        EventsHub::new().install(&routes);
+        routes.set("GET", "/auth/me", 200, me.clone());
+        routes.set("GET", "/system/state", 200, state_json("CONNECTED"));
+        let a = alone(&routes);
+        a.in_tx.send(fresh_up()).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(a.status.borrow().account.as_ref().unwrap().admin, admin);
+        let (r, _owner) = a.watch().await;
+        let want = if sees {
+            Ok(())
+        } else {
+            Err(ActionRefusal::MissingScope)
+        };
+        assert_eq!(r, want, "{me}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(reads(&routes), usize::from(sees), "{me}");
+        a.stop().await;
+    }
+}
+
+/// The permission goes while it is watched: the gateway cuts `/events`, the resync asks who one is
+/// again, and the reads stop with nothing left on show.
+#[tokio::test(start_paused = true)]
+async fn a_permission_taken_away_stops_the_watch() {
+    let routes = HttpRoutes::fogar();
+    EventsHub::new().install(&routes);
+    routes.set("GET", "/auth/me", 200, own_role_me(r#"["status"]"#));
+    // Slow, so that the stop comes from `/auth/me` and not from a refused read.
+    let slow = Duration::from_secs(5);
+    routes.set_delayed("GET", "/system/state", 200, state_json("CONNECTED"), slow);
+    let a = alone(&routes);
+    a.in_tx.send(fresh_up()).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let (r, owner) = a.watch().await;
+    assert_eq!(r, Ok(()));
+    eventually("read", || a.orchestrator() == ServiceState::Up).await;
+
+    routes.set("GET", "/auth/me", 200, own_role_me(r#"["chat"]"#));
+    a.in_tx.send(Inbound::Resync).await.unwrap();
+    eventually("told", || {
+        a.last_read() == Some(SystemStateUpdate::Failed(SystemStateError::Forbidden))
+    })
+    .await;
+    assert!(owner.is_closed());
+    assert_eq!(a.orchestrator(), ServiceState::Unknown);
+    let n = reads(&routes);
+    tokio::time::sleep(Duration::from_secs(30)).await;
+    assert_eq!(reads(&routes), n, "no more reads");
+    assert_eq!(a.watch().await.0, Err(ActionRefusal::MissingScope));
+    a.stop().await;
+}
+
 /// 401/403 stop the reads for every watcher (told `Forbidden`); a 5xx or an odd body does not
 /// (told `Unavailable`, read again).
 #[tokio::test(start_paused = true)]

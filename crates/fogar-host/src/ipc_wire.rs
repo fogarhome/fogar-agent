@@ -1025,7 +1025,7 @@ pub struct WireRunningTurns {
 }
 
 /// `too_large`: did not fit one frame; `unavailable`: no answer, 5xx or an odd body (both: the
-/// next read tries again); `forbidden`: 401/403 or no longer an administrator, the watch
+/// next read tries again); `forbidden`: 401/403 or no longer allowed, the watch
 /// stopped.
 #[cfg_attr(typeshare, typeshare)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
