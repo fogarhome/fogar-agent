@@ -77,7 +77,9 @@ impl<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers> Conn<K, C, H, T> {
                     {
                         let account = changed.clone();
                         let told = |tx| Command::MeUpdated(Box::new(me), account, tx);
-                        self.ask(told).await;
+                        if self.ask(told).await.is_none() {
+                            self.account.me_owed.notify_one();
+                        }
                     }
                     self.whole(&changed, r.status, &r.body).await
                 }

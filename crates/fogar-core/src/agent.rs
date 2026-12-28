@@ -276,6 +276,8 @@ impl<C: Clock> Agent<C> {
         let heartbeat = Arc::new(Heartbeat::new(ms(&*ports.clock)));
 
         let http = Arc::new(ports.http);
+        // A `me_update` the engine was not told of (`queues`: one permit, coalescing).
+        let me_owed = Arc::new(tokio::sync::Notify::new());
         let engine = Engine {
             clock: ports.clock.clone(),
             cfg: cfg.clone(),
@@ -285,6 +287,7 @@ impl<C: Clock> Agent<C> {
             app: Arc::new(ports.app),
             watching,
             activity_watching,
+            me_owed: me_owed.clone(),
             in_rx,
             cmd_rx,
             conv: conv_tx,
@@ -338,6 +341,7 @@ impl<C: Clock> Agent<C> {
                 activity_watching: activity_watching_tx,
                 lock: Arc::new(Semaphore::new(queues::ACCOUNT)),
                 relay: Arc::new(Semaphore::new(queues::RELAY_IN_FLIGHT)),
+                me_owed,
             };
             edge.spawn(crate::ipc::run(
                 server,
@@ -462,15 +466,16 @@ pub(crate) fn start_for_test(
     secrets: Arc<dyn SecretStore>,
     mic: fogar_testkit::FakeMic,
     speaker: fogar_testkit::FakeSpeaker,
+    ipc: Option<fogar_testkit::FakeIpc>,
 ) -> Agent<fogar_testkit::TestClock> {
-    let ports: AgentPorts<_, _, NoIpc, _> = AgentPorts {
+    let ports = AgentPorts {
         clock: Arc::new(fogar_testkit::TestClock::new()),
         // The dictation's key is the account's (`"k"` in the engine tests).
         link: fogar_testkit::FakeGatewayLink::new(fogar_testkit::MockConfig {
             client_key: "k".into(),
             ..fogar_testkit::MockConfig::default()
         }),
-        ipc: None,
+        ipc,
         http,
         tailnet: NoTailnet,
         app: NoAppOpener,

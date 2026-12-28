@@ -11,6 +11,7 @@ calls). 23 is taken by next/rendimiento.
 `sub` is the second id (a device's tool or profile); missing or extra, `invalid`. `insecure`: a secret
 Tailscale does not vouch for, never sent. A `me_update` that went
 well is told to the engine, which keeps the notification device it names (same account only).
+If its queue is full, or there is no link to ask through, it reads `/auth/me` as soon as it can.
 Decisions: `voice_update` takes the `etag` of the last `voice` as its `id` (the gateway answers 428
 without If-Match); nothing is repeated; a 401 goes to the app and the link signs out by itself when
 its `/events` is refused; what was asked before a sign-out or a revocation never arrives after it.

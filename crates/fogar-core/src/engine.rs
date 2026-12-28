@@ -411,6 +411,8 @@ pub(crate) struct Engine<C, H, L, A> {
     pub(crate) watching: watch::Receiver<usize>,
     /// How many connections watch the running turns: with none, nothing is copied nor timed.
     pub(crate) activity_watching: watch::Receiver<usize>,
+    /// The relay changed the person and could not say it (`Account::me_owed`).
+    pub(crate) me_owed: Arc<tokio::sync::Notify>,
     pub(crate) in_rx: mpsc::Receiver<Inbound>,
     pub(crate) cmd_rx: mpsc::Receiver<Command>,
     pub(crate) conv: watch::Sender<ConversationView>,
@@ -671,6 +673,8 @@ struct State {
     me_again: bool,
     /// The one in flight may bring what was before a `MeUpdated`: it is asked again instead.
     me_stale: bool,
+    /// The last one asked for could not start (no link): asked when the link resumes.
+    me_missing: bool,
     /// One `GET /conversations/agents` at a time; one asked meanwhile runs after it.
     agents_in_flight: bool,
     agents_again: bool,
@@ -843,6 +847,7 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink, A: AppOpener> Engine<C, H, L, A> 
             me_in_flight: false,
             me_again: false,
             me_stale: false,
+            me_missing: false,
             agents_in_flight: false,
             agents_again: false,
             me_retry: Retry::Unused,
@@ -958,6 +963,10 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink, A: AppOpener> Engine<C, H, L, A> 
                 }
                 // The first one in: `push_activity` below. Without IPC the branch is off.
                 Ok(()) = self.activity_watching.changed() => {}
+                () = self.me_owed.notified() => {
+                    st.me_stale = st.me_in_flight;
+                    self.refresh_me(&mut st);
+                }
                 ev = self.in_rx.recv() => match ev {
                     None => break,
                     Some(ev) => self.on_inbound(&mut st, ev),
@@ -1930,6 +1939,7 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink, A: AppOpener> Engine<C, H, L, A> 
             return;
         }
         st.me_in_flight = self.call(st, Job::Me, HttpCall::Me, None);
+        st.me_missing = !st.me_in_flight;
     }
 
     /// `GET /conversations/agents`; folded like `/auth/me`.
@@ -3034,6 +3044,9 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink, A: AppOpener> Engine<C, H, L, A> 
                     st.list_missing = false;
                     self.refresh_list(st);
                     self.check_again(st);
+                    if st.me_missing {
+                        self.refresh_me(st);
+                    }
                     // The stream does not repeat an event it delivered: a read it asked for and
                     // that never came is still owed.
                     if st.alerts.notices.owed() {
