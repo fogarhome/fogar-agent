@@ -101,9 +101,10 @@ import Testing
     @Test func veinteKBEnQuinientosTrozos() {
         let parte = "## Título\n\nUn párrafo con **negrita**, `código` y [enlace](https://fogar.example/a) que sigue.\n\n- uno\n- dos\n\n| a | b |\n|--|--|\n| 1 | 2 |\n\n"
         let s = String(repeating: parte, count: 20_000 / parte.utf8.count)
-        let t = ContinuousClock().measure {
-            for n in 1...500 { _ = RespuestaMarkdown.plano(String(s.prefix(s.count * n / 500))) }
-        }
+        // This thread's own time: a loaded machine does not count.
+        let antes = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+        for n in 1...500 { _ = RespuestaMarkdown.plano(String(s.prefix(s.count * n / 500))) }
+        let t = Duration.nanoseconds(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - antes)
         #expect(t < .seconds(8), "\(t)")
     }
 }

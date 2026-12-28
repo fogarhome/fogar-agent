@@ -1014,21 +1014,23 @@ nonisolated func agenteConversacion(_ registro: Registro, inicial: WireConversat
                 return base(req)
             }
         }
+        // Only the pages: other connections may ask for something in between.
+        func ultima() -> WireRequest? { registro.pedidos.last { if case .loadOlder = $0 { true } else { false } } }
         let (link, conv) = try await conectar(agent)
         defer { link.stop() }
         #expect(await esperar { conv.hayMasAntiguos })
         let conexiones = agent.accepted
         await conv.verMasAntiguos()
-        #expect(registro.pedidos.last == .loadOlder(WireLoadOlder(before: "a")), "from the view's start")
+        #expect(ultima() == .loadOlder(WireLoadOlder(before: "a")), "from the view's start")
         #expect(conv.anteriores == [pasado("viejo1"), pasado("viejo2")] && conv.anclaPagina == 0)
         conv.texto = "nuevo"
         await conv.enviar()
         #expect(await esperar { conv.anteriores == [pasado("viejo1"), pasado("viejo2"), pasado("a")] })
         await conv.verMasAntiguos()
-        #expect(registro.pedidos.last == .loadOlder(WireLoadOlder(before: "viejo1")), "from the last page, not the view")
+        #expect(ultima() == .loadOlder(WireLoadOlder(before: "viejo1")), "from the last page, not the view")
         #expect(conv.anteriores.count == 3, "another conversation's page is dropped")
         await conv.verMasAntiguos()
-        #expect(registro.pedidos.last == .loadOlder(WireLoadOlder(before: "viejo1")), "still where it was")
+        #expect(ultima() == .loadOlder(WireLoadOlder(before: "viejo1")), "still where it was")
         #expect(conv.anteriores.count == Conversacion.anterioresMax && !conv.hayMasAntiguos)
         #expect(Array(conv.anteriores.suffix(3)) == [pasado("viejo1"), pasado("viejo2"), pasado("a")])
         await conv.quitar(pendiente.id)
