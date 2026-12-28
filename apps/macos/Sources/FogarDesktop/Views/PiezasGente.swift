@@ -191,6 +191,7 @@ struct Caja: View {
     /// Ready to type in as soon as it appears.
     var enfocada = false
     @FocusState private var foco: Bool
+    @Environment(\.isEnabled) private var isEnabled
 
     var body: some View {
         Group {
@@ -198,8 +199,9 @@ struct Caja: View {
         }
         .textFieldStyle(.plain).font(Tipo.texto(15)).foregroundStyle(Color.hueso)
         .padding(.horizontal, 11).frame(height: 32)
-        .background(RoundedRectangle(cornerRadius: 9).fill(Color.noche))
-        .overlay { RoundedRectangle(cornerRadius: 9).strokeBorder(error != nil ? Color.error : .bordeControl, lineWidth: 1) }
+        // Off, it stops looking like a place to type; what it says stays readable.
+        .background(RoundedRectangle(cornerRadius: 9).fill(isEnabled ? Color.noche : .clear))
+        .overlay { RoundedRectangle(cornerRadius: 9).strokeBorder(error != nil ? Color.error : isEnabled ? .bordeControl : .veta, lineWidth: 1) }
         .overlay { RoundedRectangle(cornerRadius: 11).strokeBorder(Color.huesoSuave, lineWidth: 2).padding(-2.5).opacity(foco ? 1 : 0) }
         .focused($foco)
         .onAppear { if enfocada { foco = true } }

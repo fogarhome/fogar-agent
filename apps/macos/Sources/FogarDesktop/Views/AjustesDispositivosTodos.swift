@@ -331,7 +331,7 @@ private struct FichaDispositivo: View {
                     Button("Verlo") { ir(otro) }.buttonStyle(Pildora(pequena: true)).accessibilityLabel("Ver el dispositivo que ofrece \(f.nombre)")
                 }
                 // Also when it was only the first to offer it: chosen, it stays.
-                if !mia || f.assigned == false { asignar(f, "Dársela a este", a: aparato.id, dicho: "Dar \(f.nombre) a este dispositivo") }
+                if !mia || f.assigned == false { asignar(f, mia ? "Fijarla aquí" : "Dársela a este", a: aparato.id, dicho: mia ? "Fijar \(f.nombre) en este dispositivo" : "Dar \(f.nombre) a este dispositivo") }
                 if mia { asignar(f, "Dejarla libre", a: nil, dicho: "Dejar libre \(f.nombre)") }
             }
         }
