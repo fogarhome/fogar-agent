@@ -10,11 +10,13 @@ struct AjustesConexion: View {
     @State private var c: Comprobacion?
     @State private var rechazo: WireActionRefusal?
     @State private var sesiones = false
-    /// The home's devices by id; `nil`, not read (or not allowed).
-    @State private var aparatos: [String: AparatoHogar]?
+    @State private var nombres: NombresAparatos?
+    /// Whose what is on the page is (`AgentLink.duena`).
+    @State private var duena: String?
 
     private struct Clave: Equatable {
         let lista: Bool
+        let duena: String?
         let permisos: [String]
     }
 
@@ -22,23 +24,28 @@ struct AjustesConexion: View {
 
     var body: some View {
         Group {
-            if sesiones { PaginaSesiones(aparatos: aparatos) { sesiones = false } } else { pagina }
+            if sesiones { PaginaSesiones(nombres: nombres) { sesiones = false } } else { pagina }
         }
         .modifier(VigilaCasa(rechazo: $rechazo))
-        .task(id: Clave(lista: link.state.status?.phase == .ready, permisos: link.state.status?.account?.permissions ?? [])) {
-            // Another account or another link: nothing of the one before stays.
-            c = Comprobacion(link.pasarela)
-            aparatos = nil
-            if !link.puede("status") { sesiones = false }
-            async let nombres: Void = leerAparatos()
+        .task(id: Clave(lista: link.state.status?.phase == .ready, duena: AgentLink.duena(link.state), permisos: link.state.status?.account?.permissions ?? [])) {
+            if !Self.sigueEnSesiones(link.state, de: duena) { sesiones = false }
+            let d = AgentLink.duena(link.state)
+            // Another account: nothing of the one before stays.
+            if c == nil || (d != nil && d != duena) {
+                (c, nombres) = (Comprobacion(link.pasarela), NombresAparatos(link.pasarela))
+                duena = d
+            }
             await mirar(pedido: false)
-            await nombres
         }
+        // What each device is: the state does not tell.
+        .modifier(BuscaNombres(nombres: nombres, ids: Set((conv.link.casa?.sessions ?? []).compactMap(\.client_id))))
     }
 
-    private func leerAparatos() async {
-        guard veEstado, link.puede("devices"), let l = try? await link.pasarela.leer([Suelto<AparatoHogar>].self, .devices) else { return }
-        aparatos = Dictionary(l.compactMap { $0.valor.map { ($0.id, $0) } }) { a, _ in a }
+    /// Only another account, or one that may not see them, leaves the sessions: not an agent that
+    /// restarts and cannot say yet whose they are.
+    static func sigueEnSesiones(_ s: AgentState, de duena: String?) -> Bool {
+        guard let d = AgentLink.duena(s) else { return true }
+        return d == duena && s.status?.account?.permissions.contains("status") != false
     }
 
     private var pagina: some View {
@@ -51,7 +58,7 @@ struct AjustesConexion: View {
             if !averias.isEmpty { QueFalla(averias: averias) }
             DibujoConexion(state: link.state, voz: c?.voz, casa: casa, desde: Textos.fecha(conv.link.casa?.home_assistant?.since))
             if veEstado {
-                ConectadosAhora(rechazo: rechazo, aparatos: aparatos) { sesiones = true }
+                ConectadosAhora(rechazo: rechazo, aparatos: nombres?.aparatos) { sesiones = true }
                 DesdeQueSeEncendio()
             }
             EsteMac()
@@ -64,8 +71,7 @@ struct AjustesConexion: View {
     /// The live state wins over the page's own reading, which is from when it opened.
     private var estadoCasa: String? {
         guard link.state.status?.phase == .ready else { return nil }
-        if let ha = conv.link.casa?.home_assistant, let si = ha.connected, !si { return "disconnected" }
-        return c?.casa ?? (conv.link.casa?.home_assistant?.connected == true ? "syncing" : nil)
+        return Textos.estadoCasa(vivo: conv.link.casa?.home_assistant, leido: c?.casa)
     }
 
     private func mirar(pedido: Bool) async {
@@ -81,6 +87,7 @@ private struct Situacion: View {
     let comprobar: () async -> Void
     @Environment(AgentLink.self) private var link
     @Environment(Navegacion.self) private var nav
+    @Environment(\.ventanaVisible) private var visible
     @State private var trabajando = false
     @State private var error: String?
 
@@ -100,7 +107,8 @@ private struct Situacion: View {
         }
         // A failed click is about the pause it was made in, not whatever the link does next.
         .onChange(of: link.state) { error = nil }
-        .onChange(of: titular.titulo) { _, t in AccessibilityNotification.Announcement(t).post() }
+        // Not while hidden: the state is not watched then, and the headline knows less.
+        .onChange(of: titular.titulo) { _, t in if visible { AccessibilityNotification.Announcement(t).post() } }
         .onChange(of: c?.aviso) { _, a in if let a { AccessibilityNotification.Announcement(a).post() } }
         .onChange(of: error ?? c?.fallo) { _, e in if let e { AccessibilityNotification.Announcement(e).post() } }
     }

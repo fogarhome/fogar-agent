@@ -1,6 +1,7 @@
 import AppKit
 import FogarWire
 import Foundation
+import SwiftUI
 import Testing
 @testable import FogarDesktop
 
@@ -475,6 +476,41 @@ nonisolated func agenteConversacion(_ registro: Registro, inicial: WireConversat
         #expect(registro.cuantos(on) == 2)
         #expect(await link.vigilarCasa(false, turno: nuevo) == .systemStateWatch(WireWatchSystemState(on: false)))
         #expect(registro.cuantos(off) == 1 && link.casa == nil)
+    }
+
+    /// The state is watched only with the window in sight (one never shown here).
+    @Test func laVigilanciaParaConLaVentanaOculta() async throws {
+        let registro = Registro()
+        let base = agenteConversacion(registro)
+        let cuenta = WireAccount(display_name: "Ana", username: "ana", role: "member", home: "Casa", admin: false, permissions: ["status"])
+        let estado = TextosDeServicios.status(account: cuenta)
+        let agent = try FakeAgent { req in
+            switch req {
+            case .subscribe: return [.subscribed, .event(estado)]
+            case .watchSystemState(let w): registro.anotar(req); return [.systemStateWatch(w)]
+            default: return base(req)
+            }
+        }
+        let (link, conv) = try await conectar(agent)
+        let agente = AgentLink(socketPath: agent.path, verificacion: .rutaYUsuario)
+        agente.start()
+        defer { link.stop(); agente.stop() }
+        #expect(await esperar { agente.puede("status") })
+        func raiz(_ visible: Bool) -> some View {
+            Color.clear.modifier(VigilaCasa(rechazo: .constant(nil))).environment(agente).environment(conv).environment(\.ventanaVisible, visible)
+        }
+        let on = WireRequest.watchSystemState(WireWatchSystemState(on: true)), off = WireRequest.watchSystemState(WireWatchSystemState(on: false))
+        let ventana = NSWindow(contentRect: .init(x: 0, y: 0, width: 50, height: 50), styleMask: [.borderless], backing: .buffered, defer: false)
+        ventana.isReleasedWhenClosed = false
+        let vista = NSHostingView(rootView: raiz(true))
+        ventana.contentView = vista
+        vista.layoutSubtreeIfNeeded()
+        #expect(await esperar { registro.cuantos(on) == 1 })
+        vista.rootView = raiz(false)
+        #expect(await esperar { registro.cuantos(off) == 1 })
+        vista.rootView = raiz(true)
+        #expect(await esperar { registro.cuantos(on) == 2 })
+        ventana.contentView = nil
     }
 
     /// The permission prompt goes on its own connection: a Cancel never waits behind it, and a

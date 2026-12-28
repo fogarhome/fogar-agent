@@ -210,7 +210,7 @@ enum Textos {
     /// The watch was refused (`action_refused`).
     static func rechazoCasa(_ r: WireActionRefusal) -> String {
         switch r {
-        case .missingScope, .agentNotAllowed: "Este Mac no tiene permiso para ver el estado del gateway."
+        case .missingScope, .agentNotAllowed: "El agente de este Mac no enseña el estado del gateway con esta cuenta."
         case .notReady: "El estado del gateway llegará cuando el agente esté conectado."
         case .busy, .noHistoryId, .limitReached, .notWaiting: "El agente está ocupado. Vuelve a esta pantalla en un momento."
         }

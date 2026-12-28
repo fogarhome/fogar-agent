@@ -119,6 +119,8 @@ nonisolated struct Suelto<T: Decodable>: Decodable {
     let valor: T?
     init(from d: Decoder) throws { valor = try? T(from: d) }
 }
+extension Suelto: Equatable where T: Equatable {}
+extension Suelto: Sendable where T: Sendable {}
 
 nonisolated struct Planta: Decodable, Equatable, Sendable { let floor_id: String; let level: Double? }
 nonisolated struct Area: Decodable, Equatable, Sendable { let area_id: String; let name: String; let floor_id: String? }
