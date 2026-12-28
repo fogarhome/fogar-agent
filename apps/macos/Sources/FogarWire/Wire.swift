@@ -656,14 +656,20 @@ public struct WireSummary: Codable, Sendable, Equatable, Hashable {
 	public let running: Bool
 	/// v15: its group as the agent shows it; `null` = none.
 	public let group: String?
+	/// v24: the agent that answers in it, named as in `agents`.
+	public let agent: String?
+	/// v24: the name of the device it was started from.
+	public let device: String?
 
-	public init(id: String, title: String?, private: Bool, last_turn_at: String?, running: Bool, group: String?) {
+	public init(id: String, title: String?, private: Bool, last_turn_at: String?, running: Bool, group: String?, agent: String?, device: String?) {
 		self.id = id
 		self.title = title
 		self.private = `private`
 		self.last_turn_at = last_turn_at
 		self.running = running
 		self.group = group
+		self.agent = agent
+		self.device = device
 	}
 }
 
@@ -792,13 +798,27 @@ public enum WireGatewayOp: String, Codable, Sendable, Equatable, Hashable {
 	case houseControls = "house_controls"
 	case houseAction = "house_action"
 	case housePolicies = "house_policies"
+	case housePolicySet = "house_policy_set"
+	case housePolicyDelete = "house_policy_delete"
+	case houseActivity = "house_activity"
+	case deviceSay = "device_say"
+	case homeTerms = "home_terms"
+	case homeTermAdd = "home_term_add"
+	case homeTermDelete = "home_term_delete"
+	case homeRules = "home_rules"
+	case homeRuleAdd = "home_rule_add"
+	case homeRuleDelete = "home_rule_delete"
+	case sessions
+	case session
 }
 
 /// `gateway_call`. `id` only for the operations on one thing (a person, a device, an entity…);
-/// for `voice_update` it is the `etag` of the last `voice` read; for `tool_calls`, optional, the
-/// `id` of the last row (the next page). `sub` is the second id, only for `device_tool_set` (the
-/// tool), `device_profile_set` and `device_profile_delete` (the profile). `body` is JSON, at most
-/// 16 KiB, and never goes with a read.
+/// for `voice_update` it is the `etag` of the last `voice` read; for `tool_calls` and
+/// `house_activity`, optional, the `id` of the last row (the next page); for `home_term*` and
+/// `home_rule*`, the home's (`home.id` of `me`). `sub` is the second id, only for
+/// `device_tool_set` (the tool), `device_profile_set` and `device_profile_delete` (the profile),
+/// `home_term_delete` and `home_rule_delete` (the row's `id`). `body` is JSON, at most 16 KiB, and
+/// never goes with a read.
 public struct WireGatewayCall: Codable, Sendable, Equatable, Hashable {
 	public let op: WireGatewayOp
 	public let id: String?
