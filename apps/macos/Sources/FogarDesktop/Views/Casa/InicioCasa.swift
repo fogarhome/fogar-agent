@@ -10,7 +10,7 @@ struct InicioCasa: View {
     var body: some View {
         ScrollViewReader { proxy in
             Pagina(titulo: "Inicio", maximo: .infinity) {
-                if link.puede("house.announce"), let p = casa.pasarela { BotonDecir(puerta: p).id(casa.cuenta) }
+                if habla || casa.sesionSinVoz, let p = casa.pasarela { BotonDecir(puerta: p, sesionVieja: !habla).id(casa.cuenta) }
             } contenido: {
                 ConAncho { ancho in
                     let piezas = casa.estancias.filter { !$0.inicio.isEmpty }.flatMap { s in [.cabecera(sala: s.id)] + PiezaCasa.de(s.inicio, casa: casa, ancho: ancho) }
@@ -35,7 +35,13 @@ struct InicioCasa: View {
             }
         }
         .avisoFlotante()
+        // Only the roles that come with it: for anyone else there is nothing to explain.
+        .task(id: [casa.cuenta, link.state.status?.account?.role, "\(habla)"]) {
+            if !habla, ["owner", "admin"].contains(link.state.status?.account?.role) { await casa.mirarSesion() }
+        }
     }
+
+    private var habla: Bool { link.puede("house.announce") }
 
     private func mueve(_ f: () -> Void) { if reduce { f() } else { withAnimation(.easeOut(duration: Medida.base), f) } }
     private func ir(_ id: String, _ piezas: [PiezaCasa], _ proxy: ScrollViewProxy) {

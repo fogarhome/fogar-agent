@@ -84,11 +84,14 @@ import Testing
                      outcome: .done, error_code: nil, history_id: id, steps: [])
         }
         func sitio(_ r: Recibo, _ t: [WireTurn]) -> Int? { Recibo.repartir([r], en: t.map { .turn($0) }).keys.first }
-        var r = Recibo.sumar([Self.cerrado("a")], a: [])[0]
-        r.situar(en: vista([turno("x")], id: "c2")) // another chat
-        r.situar(en: vista([turno("x")], carga: .loading))
-        #expect(sitio(r, [turno("t1")]) == 1) // not known: at the end
-        r.situar(en: vista([turno("t1")]))
+        // Closed with its chat not on screen: opened later, or pushed again, it takes no turn.
+        for v in [nil, vista([turno("x")], id: "c2"), vista([turno("x")], carga: .loading)] {
+            var r = Recibo.sumar([Self.cerrado("a")], a: [], vista: v)
+            r[0].situar(en: vista([turno("t1")]))
+            r = Recibo.sumar([Self.cerrado("a")], a: r, vista: vista([turno("t1")]))
+            #expect(sitio(r[0], [turno("t1"), turno("t2")]) == 2)
+        }
+        var r = Recibo.sumar([Self.cerrado("a")], a: [], vista: vista([turno("t1")]))[0]
         r.situar(en: vista([turno("t1"), turno("t2")]))
         #expect(sitio(r, [turno("t1"), turno("t2")]) == 0)
         // Read again: only the history's id is left.

@@ -162,7 +162,7 @@ final class Conversacion {
         link.alPerder = { [weak self] in self?.perdido() }
         link.alCambiarPermisos = { [weak self] items in
             guard let self else { return }
-            guardarRecibos(Recibo.sumar(items.filter { !self.permisosDeOtro.contains($0.id) }, a: recibos), en: vista)
+            guardarRecibos(Recibo.sumar(items.filter { !self.permisosDeOtro.contains($0.id) }, a: recibos, vista: vista), en: vista)
         }
     }
 

@@ -96,7 +96,8 @@ struct PersonasSimuladas: AreaSimulada {
             if let a = cuerpo["notify_client_id"] { misAvisos = a as? String }
             let p = personas[0]
             return RespuestaSimulada(200, [
-                "user": ["id": p.id, "username": p.usuario, "display_name": p.nombre, "role": p.rol],
+                "user": ["id": p.id, "username": p.usuario, "display_name": p.nombre, "role": p.rol, "role_id": p.rolPropio ?? NSNull() as Any],
+                "scopes": ["conversations:read", "conversations:write", "home:admin", "home:announce", "home:control", "home:read", "tools:provide"],
                 "home": ["id": "h-1", "name": "Casa"], "device": ["id": DispositivosSimulados.este, "name": "MacBook Air"],
                 "permissions": permisos(de: p), "notify_client_id": misAvisos ?? NSNull() as Any,
             ])

@@ -49,6 +49,9 @@ private nonisolated final class PuertaFalsa: PuertaCasa, @unchecked Sendable {
     var aparatos = "[]"
     var dichos: [String] = []
     var alDecir: FalloPasarela?
+    var yo = "", roles = ""
+    func yoCasa() async throws(FalloPasarela) -> Yo { try lee(yo) }
+    func rolesCasa() async throws(FalloPasarela) -> Roles { try lee(roles) }
     private func lee<T: Decodable>(_ t: String) throws(FalloPasarela) -> T { do { return try JSONDecoder().decode(T.self, from: Data(t.utf8)) } catch { throw .ilegible } }
     func politicasCasa() async throws(FalloPasarela) -> PoliticasCasa { try lee(politicas) }
     func clasificarCasa(_ id: String, _ m: ModoCasa) async throws(FalloPasarela) {
@@ -516,6 +519,54 @@ private nonisolated final class PuertaFalsa: PuertaCasa, @unchecked Sendable {
         p.politicasLuego = #"{"policies":[{"entity_id":"light.b","mode":"everyday","known":true}],"classifiable":["light.b"],"unclassified":[]}"#
         await c.clasificar("light.b", .cotidiano)
         #expect(c.guardados["light.b"] == .hecho && c.politicas?.modo("light.b") == .cotidiano && c.sinClasificar.isEmpty)
+        // Taken, and reading it back fails: what shows is what was taken.
+        p.alClasificar = nil
+        p.politicasLuego = "roto"
+        await c.clasificar("light.b", .intocable)
+        #expect(c.guardados["light.b"] == .hecho && c.politicas?.modo("light.b") == .intocable)
+        await c.clasificar("light.b", .catalogo)
+        #expect(c.politicas?.guardadas["light.b"] == nil)
+    }
+
+    @Test func aUnaSesionDeAntesLeFaltaLaVoz() async throws {
+        func yo(_ rol: String, _ permisos: String = "", scopes: String = #","scopes":["home:admin"]"#) -> String {
+            #"{"user":{"id":"u","role":"\#(rol)","role_id":null},"permissions":[\#(permisos)]\#(scopes)}"#
+        }
+        func admin(_ permisos: String) -> String { #"{"permissions":[],"roles":[{"id":"admin","name":"Administrador","builtin":true,"adjusted":true,"permissions":[\#(permisos)]}]}"# }
+        let voz = #""house.announce""#
+        for (y, r, falta) in [
+            (yo("owner"), "", true),
+            (yo("admin"), admin(voz), true),
+            (yo("admin"), admin(""), false), // adjusted: the role does not give it
+            (yo("admin"), "", false), // its role cannot be read
+            (yo("owner", scopes: ""), "", false), // a gateway that does not say
+            (yo("owner", voz, scopes: #","scopes":["home:announce"]"#), "", false),
+        ] {
+            let p = PuertaFalsa()
+            (p.yo, p.roles) = (y, r)
+            let c = await gestionada(p)
+            await c.mirarSesion()
+            #expect(c.sesionSinVoz == falta, "\(y) \(r)")
+            c.vaciar()
+            #expect(!c.sesionSinVoz)
+        }
+    }
+
+    @Test func loNuevoSaleSoloEnLaActividad() async {
+        let p = PuertaFalsa(controles: Self.permite), c = await gestionada(p), a = ActividadCasa(p)
+        p.hojas = [0: Self.hoja([2, 1])]
+        let sigue = Task { await a.seguir(c.movimientos(), espera: .zero) }
+        #expect(await esperar { a.filas?.count == 2 && c.aparato("light.a")?.controles?.isEmpty == false })
+        p.hojas[0] = Self.hoja([3, 2, 1])
+        c.recibir(.cambio(id: "light.a", estado: "off", cuando: nil, atr: Atributos()))
+        #expect(await esperar { a.filas?.map(\.id) == [3, 2, 1] })
+        // One that fails says nothing over what is there.
+        p.hojas = [:]
+        c.recibir(.cambio(id: "light.a", estado: "on", cuando: nil, atr: Atributos()))
+        try? await Task.sleep(for: .milliseconds(50))
+        #expect(a.fallo == nil && a.filas?.count == 3)
+        sigue.cancel()
+        await sigue.value
     }
 
     private static func hoja(_ ids: [Int]) -> String {
@@ -557,6 +608,16 @@ private nonisolated final class PuertaFalsa: PuertaCasa, @unchecked Sendable {
         p.alDecir = nil
         await v.decir()
         #expect(p.dichos.last == "cocina: La cena está lista" && v.paso == .enviado("En cola en cocina.") && v.texto.isEmpty)
+        // Gone after a failure: none is chosen for them, and nothing is said elsewhere.
+        v.texto = "Otra vez"
+        p.aparatos = "[" + a("apagado", #""client_type":"esp32","connected":true"#) + "]"
+        p.alDecir = .rechazado(404, codigo: "device_not_found")
+        await v.decir()
+        #expect(v.destino == nil && !v.puede && v.texto == "Otra vez")
+        await v.decir()
+        #expect(p.dichos.count == 3)
+        v.destino = "apagado"
+        #expect(v.puede)
         v.texto = String(repeating: "a", count: 1001)
         #expect(!v.puede && v.largo != nil)
     }
