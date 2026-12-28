@@ -30,7 +30,7 @@ import Testing
         #expect(e.home_assistant?.connected == true)
         #expect(e.home_assistant?.ha_version == "2026.11.3")
         #expect(e.sesionesActivas == 3)
-        #expect(e.aparatos == ["Cocina", "Salón"])
+        #expect(e.sessions?.map(\.nombre).sorted() == ["Cocina", "Salón", "Sin nombre"])
     }
 
     /// A gateway without some blocks (no session list for a reader without that permission, no

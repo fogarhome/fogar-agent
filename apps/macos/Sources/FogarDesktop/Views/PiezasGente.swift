@@ -453,10 +453,12 @@ struct LineaAparatos: View {
 }
 
 /// The prototype's outlines, in a 90 × 66 box on a floor that reaches both edges.
-private struct DibujoDispositivo: Shape {
+struct DibujoDispositivo: Shape {
     let tipo: String?
 
     private static let trazos: [String: String] = [
+        // A device whose type is not known: only its body.
+        "otro": "M 0 58 H 24 Q 28 58 28 54 V 28 Q 28 24 32 24 H 58 Q 62 24 62 28 V 54 Q 62 58 66 58 H 90",
         "app": "M 0 58 H 18 Q 22 58 22 54 V 26 Q 22 22 26 22 H 64 Q 68 22 68 26 V 54 Q 68 58 72 58 H 90 M 22 52 H 68",
         "tel": "M 0 58 H 28 Q 32 58 32 54 V 18 Q 32 14 36 14 H 54 Q 58 14 58 18 V 54 Q 58 58 62 58 H 90 M 42 52 H 48",
         "esp32": "M 0 58 H 24 Q 28 58 28 54 V 30 Q 28 26 32 26 H 58 Q 62 26 62 30 V 54 Q 62 58 66 58 H 90 O 45 41 7",

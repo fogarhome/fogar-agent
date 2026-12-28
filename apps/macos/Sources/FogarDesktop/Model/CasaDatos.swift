@@ -115,7 +115,7 @@ private nonisolated extension KeyedDecodingContainer {
 }
 
 /// One element of a list: a bad one is skipped, not the whole list.
-private nonisolated struct Suelto<T: Decodable>: Decodable {
+nonisolated struct Suelto<T: Decodable>: Decodable {
     let valor: T?
     init(from d: Decoder) throws { valor = try? T(from: d) }
 }

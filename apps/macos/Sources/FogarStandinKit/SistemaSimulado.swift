@@ -15,6 +15,9 @@ struct SistemaSimulado: AreaSimulada {
     /// Reads left with the gateway down after a restart.
     private var caido = 0
     private var cerrado = false
+    /// OpenClaw as `openclaw <state>` left it, and the retries while it is down.
+    var openclaw = WireService.up { didSet { if openclaw != oldValue { intentos = 0 } } }
+    private var intentos = 0
     private var plugin = "1.4.0", trabajo: [String: any Sendable]?, lecturas = 0
     private var comprobado = Date(timeIntervalSinceNow: -7200)
 
@@ -45,9 +48,12 @@ struct SistemaSimulado: AreaSimulada {
             return RespuestaSimulada(200, ["stt": ["provider": stt["provider"], "state": "CONNECTED"],
                                            "tts": ["provider": tts["provider"], "state": "CONNECTED"], "audio_gate": "off"])
         case .orchestrator:
-            return RespuestaSimulada(200, ["name": "openclaw", "state": "CONNECTED", "connected_at": Self.fecha(-10_800),
-                                           "reconnect_attempts": 0, "last_error": NSNull()])
-        case .orchestratorReconnect: return RespuestaSimulada(202, ["accepted": true])
+            let bien = openclaw == .up
+            if !bien { intentos += 1 }
+            return RespuestaSimulada(200, ["name": "openclaw", "state": bien ? "CONNECTED" : openclaw == .reconnecting ? "RECONNECTING" : "DEGRADED",
+                                           "connected_at": bien ? Self.fecha(-10_800) as any Sendable : NSNull(), "reconnect_attempts": intentos,
+                                           "last_error": bien ? NSNull() as any Sendable : "ConnectError: sin respuesta en 5 s"])
+        case .orchestratorReconnect: return RespuestaSimulada(202, ["accepted": openclaw != .up])
         case .orchestratorAgents:
             return RespuestaSimulada(200, ["agents": [["agent": "main", "terminal": "server", "files": "server"],
                                                       ["agent": "ana", "terminal": "sandbox", "files": "sandbox"],

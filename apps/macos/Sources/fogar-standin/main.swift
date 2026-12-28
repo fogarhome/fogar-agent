@@ -174,6 +174,7 @@ actor StandIn {
         self.options = options
         admin = options.admin
         openclaw = options.openclaw
+        pasarela.poner(openclaw: options.openclaw)
         casa = options.casa
         permisos = PermisosSimulados(admin: options.admin, ahora: Date(), muchos: options.muchosPermisos)
         link = options.phase
@@ -358,19 +359,41 @@ actor StandIn {
         let acceso: [String: Any] = openclaw == .down
             ? ["pairing": "pending", "approve_command": "openclaw devices approve 7f3a-ejemplo", "scopes": NSNull()]
             : ["pairing": "paired", "scopes": ["operator.read", "operator.write", "operator.admin"]]
+        /// `casa vacia`: nobody; `casa llena`: more than fit on the line.
+        let sesiones = casa == "vacia" ? [] : Self.sesiones(encendido) + (casa == "llena" ? (1...6).map { Self.sesion("d-9\($0)", "Altavoz de la habitación del fondo a la derecha \($0)", hace: 40 * Double($0)) } : [])
         let cuerpo: [String: Any] = [
             "gateway": ["started_at": ISO8601DateFormatter().string(from: Date(timeIntervalSinceNow: -encendido)),
                         "uptime_s": encendido, "version": "5.2.1", "dashboards": 1] as [String: Any],
             "services": ["orchestrator": servicio(openclaw, nil).merging(acceso) { a, _ in a }, "stt": servicio(sim.transcriber, "whisper"),
                          "tts": servicio(sim.tts, "piper")] as [String: Any],
-            "totals": ["sessions_active": 5, "sessions_opened": 41] as [String: Any],
-            "sessions": ["Mac de Sito", "Cocina", "Salón", "Móvil de Ana", "Tele"].map { ["client_name": $0, "input_mode": "text"] },
+            "totals": ["sessions_active": sesiones.count, "sessions_opened": 41,
+                       "sessions_closed": ["client_disconnect": 21, "idle_timeout": 13, "error": 1],
+                       "handshake_rejected": ["invalid_key": 3], "turns": ["normal": 1204, "push": 9],
+                       "turn_errors": ["orchestrator_timeout": 2, "turn_cancelled": 1]] as [String: Any],
+            "sessions": sesiones,
             "home_assistant": ["connected": true, "ha_version": "2026.11.3",
                                "since": ISO8601DateFormatter().string(from: Date(timeIntervalSinceNow: -26 * 3600)),
                                "device": ["id": "ha-1", "name": "Home Assistant"]] as [String: Any],
         ]
         let datos = (try? JSONSerialization.data(withJSONObject: cuerpo)) ?? Data("{}".utf8)
         return WireSystemState(json: String(decoding: datos, as: UTF8.self), error: nil)
+    }
+
+    /// The ids are those of `DispositivosSimulados`, except the last: a device of unknown type.
+    private static func sesiones(_ encendido: Double) -> [[String: Any]] {
+        let ciclo = encendido.truncatingRemainder(dividingBy: 40)
+        return [sesion("d-1", "Altavoz de la cocina", salida: ["audio", "text"], hace: 11_520, turno: ("normal", 4 + ciclo), turnos: 34, tiempos: (820, 240, 3200)),
+                sesion("d-2", "Pantalla del salón", salida: ["audio", "text"], hace: 9_800, turnos: 12, tiempos: (1140, 310, 5480)),
+                sesion("d-4", "MacBook Air de Sito", hace: 4_300, turnos: 7, tiempos: (690, nil, nil)),
+                sesion("d-6", "Teléfono de Marta", salida: ["audio"], hace: 610, turno: ("push", 1 + ciclo), turnos: 1),
+                sesion("d-90", "Reloj de la entrada", salida: ["status"], hace: 45)]
+    }
+
+    private static func sesion(_ id: String, _ nombre: String, salida: [String] = ["text"], hace: Double, turno: (String, Double)? = nil, turnos: Int = 0,
+                               tiempos: (Double?, Double?, Double?) = (nil, nil, nil)) -> [String: Any] {
+        ["session_id": "s-\(id)", "client_id": id, "client_name": nombre, "input_mode": salida.contains("audio") ? "audio" : "text", "output_mode": salida,
+         "age_s": hace, "turn": ["kind": turno?.0 ?? "idle", "since_s": turno?.1 ?? 0] as [String: Any], "turn_count": turnos,
+         "last_latencies": ["llm_first_token_ms": tiempos.0 ?? NSNull(), "tts_first_chunk_ms": tiempos.1 ?? NSNull(), "turn_e2e_ms": tiempos.2 ?? NSNull()] as [String: Any]]
     }
 
     func set(link: String) async {
@@ -993,7 +1016,10 @@ actor StandIn {
         case ("voz_avisos", let e?):
             await cambiar { $0.avisos.fallaVoz = WireListenState(rawValue: e) }
         case ("cuenta", let e?): await cambiarAdmin(e == "admin")
-        case ("openclaw", let e?): openclaw = WireService(rawValue: e) ?? openclaw; await broadcast()
+        case ("openclaw", let e?): 
+            openclaw = WireService(rawValue: e) ?? openclaw
+            pasarela.poner(openclaw: openclaw)
+            await broadcast()
         case ("casa", let e?): casa = e
         default: return false
         }
