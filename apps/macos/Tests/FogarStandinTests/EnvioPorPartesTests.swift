@@ -8,7 +8,7 @@ import Testing
         var c = ConversacionSimulada(ejemplos: true)
         var envio = EnvioPorPartes()
         var lector = ConversacionIncremental()
-        var enteras = 0, anadidos = 0
+        var enteras = 0, anadidos = 0, quitadas = 0
 
         func mandar() throws {
             guard let t = envio.trama(c.vista) else { return }
@@ -16,6 +16,7 @@ import Testing
             case .conversation(let v): enteras += 1; lector.entera(v)
             case .conversationPatch(let p):
                 if p.append != nil { anadidos += 1 }
+                if p.drop > 0, p.keep > 0 { quitadas += 1 }
                 #expect(lector.aplicar(p) != nil)
             default: Issue.record("unexpected frame")
             }
@@ -45,5 +46,16 @@ import Testing
         // Eight pieces, but the first also changes the turn's progress: that one goes in the tail.
         #expect(enteras == 2 && anadidos == 7)
         #expect(envio.trama(c.vista) == nil, "nothing changed, nothing sent")
+
+        // Past the most the view holds, the oldest leave it and the rest is not sent again.
+        #expect(quitadas == 0)
+        for n in 0..<LimitesConversacion.entradasMax {
+            _ = c.mensaje("m\(n)", en: "conv-serie", mio: true, de: nil)
+            try mandar()
+        }
+        #expect(enteras == 2 && quitadas > 0)
+        c.carga = .loading
+        try mandar()
+        #expect(enteras == 3, "loading or ready again goes whole")
     }
 }

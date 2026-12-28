@@ -10,11 +10,7 @@ public struct EnvioPorPartes: Sendable {
 
     /// The frame that takes the reader from the last one to `v`; `nil` when nothing changed.
     public mutating func trama(_ v: WireConversation) -> WireResponse? {
-        guard let antes = enviada, antes.id == v.id, antes.state == v.state else {
-            enviada = v
-            seq = 0
-            return .conversation(v)
-        }
+        guard let antes = enviada, antes.id == v.id, antes.state == v.state else { return entera(v) }
         guard antes != v else { return nil }
         // The oldest ones the bounded view let go.
         let quitadas = v.entries.first.flatMap { antes.entries.firstIndex(of: $0) } ?? 0
@@ -27,12 +23,19 @@ public struct EnvioPorPartes: Sendable {
             anadido = String(decoding: d.reply.utf8.dropFirst(a.reply.utf8.count), as: UTF8.self)
             iguales += 1
         }
+        guard iguales > 0 else { return entera(v) } // nothing in common
         let cabeza = v.sinEntradas
         enviada = v
         seq += 1
         return .conversationPatch(WireConversationPatch(
             seq: seq, head: antes.sinEntradas == cabeza ? nil : cabeza, drop: UInt32(quitadas), keep: UInt32(iguales),
             append: anadido, tail: Array(v.entries[iguales...]), count: UInt32(v.entries.count)))
+    }
+
+    private mutating func entera(_ v: WireConversation) -> WireResponse {
+        enviada = v
+        seq = 0
+        return .conversation(v)
     }
 }
 
