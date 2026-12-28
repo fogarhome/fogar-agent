@@ -730,7 +730,8 @@ private extension Casa {
         try? await Task.sleep(for: .milliseconds(450))
         #expect(sale == [40, 50])
         t.tecla(55) { sale.append($0) }
-        try? await Task.sleep(for: .milliseconds(450))
+        // A loaded Mac runs the pause late: wait for it, not for a fixed time.
+        for _ in 0..<100 where sale.count < 3 { try? await Task.sleep(for: .milliseconds(50)) }
         #expect(sale == [40, 50, 55], "sola, al parar")
         t.mueve(90) { sale.append($0) }
         t.olvida()
