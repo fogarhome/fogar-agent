@@ -125,16 +125,9 @@ struct CasaSimulada: AreaSimulada {
             apuntar(id ?? "", cuerpo["action"] as? String ?? "", r)
             return r
         case .housePolicies: return politicas()
-        default: return gestion(op.rawValue, id: id, cuerpo: cuerpo)
-        }
-    }
-
-    // shortcut: by name; the cases themselves once marco/rust brings them.
-    mutating func gestion(_ op: String, id: String?, cuerpo: [String: Any]) -> RespuestaSimulada? {
-        switch op {
-        case "house_policy_set": return clasificar(id ?? "", cuerpo["mode"] as? String)
-        case "house_policy_delete": return clasificar(id ?? "", nil)
-        case "house_activity":
+                case .housePolicySet: return clasificar(id ?? "", cuerpo["mode"] as? String)
+        case .housePolicyDelete: return clasificar(id ?? "", nil)
+        case .houseActivity:
             let l = hechos.reversed().filter { h in id.flatMap(Int.init).map { h.id < $0 } ?? true }.prefix(30)
             return RespuestaSimulada(200, ["actions": l.map(\.json)])
         default: return nil
@@ -156,12 +149,13 @@ struct CasaSimulada: AreaSimulada {
     }
 
     private mutating func clasificar(_ id: String, _ m: String?) -> RespuestaSimulada {
-        if m == nil, sueltas.removeValue(forKey: id) != nil { return RespuestaSimulada(204) }
+        if m == nil, sueltas.removeValue(forKey: id) != nil { return RespuestaSimulada(200, ["ok": true]) }
         guard let i = cosas.firstIndex(where: { $0.id == id }) else { return Self.no(404, "entity_not_found") }
         if let m, !Self.conocidas.contains(m) { return Self.no(422, "invalid_params") }
         if m == "everyday", !Self.clasificable(cosas[i]) { return Self.no(422, "not_classifiable") }
+        if m == nil, cosas[i].politica == nil { return Self.no(404, "policy_not_found") }
         cosas[i].politica = m
-        return m == nil ? RespuestaSimulada(204) : RespuestaSimulada(200, ["entity_id": id, "mode": m ?? ""])
+        return RespuestaSimulada(200, ["ok": true])
     }
 
     private mutating func apuntar(_ id: String, _ accion: String, _ r: RespuestaSimulada) {

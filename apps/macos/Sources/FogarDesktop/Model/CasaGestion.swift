@@ -64,9 +64,6 @@ nonisolated struct PoliticasCasa: Decodable, Equatable, Sendable {
     }
 }
 
-/// What the gateway can be asked, beside the house itself.
-nonisolated enum GestionCasa: Hashable, Sendable { case clasificar, actividad, decir }
-
 /// One order given to the house from Fogar.
 nonisolated struct HechoCasa: Decodable, Equatable, Identifiable, Sendable {
     struct Quien: Decodable, Equatable, Sendable { let name: String? }
@@ -255,7 +252,8 @@ nonisolated struct HojaHechos: Decodable, Sendable {
         do throws(FalloPasarela) {
             try await puerta.decirCasa(destino, limpio)
             if texto == dicho { texto = "" }
-            paso = .enviado("Enviado a \(altavoces?.first { $0.id == destino }?.name ?? "el altavoz").")
+            // Taken into its queue: nobody says when it sounds.
+            paso = .enviado("En cola en \(altavoces?.first { $0.id == destino }?.name ?? "el altavoz").")
         } catch {
             paso = .fallo(Self.motivo(error))
             await cargar()
@@ -270,7 +268,9 @@ nonisolated struct HojaHechos: Decodable, Sendable {
         case .rechazado(_, "device_not_found"): "Ese aparato ya no está en la casa."
         case .rechazado(_, "tts_unavailable"): "La voz de Fogar no funciona ahora mismo."
         case .rechazado(_, "busy"): "Aún tiene avisos por decir. Espera un poco."
-        case _ where f.incierta: "Fogar no ha contestado: no sabemos si ha sonado."
+        case .rechazado(_, "device_not_allowed"): "Es el dispositivo de una persona: solo suenan los de la casa."
+        case .rechazado(_, "missing_scope"): "Esta sesión es de antes de que se pudiera hablar por los altavoces. Cierra sesión y vuelve a entrar una vez."
+        case _ where f.incierta: "Fogar no ha contestado: puede que suene. Espera antes de repetirlo."
         default: f.texto
         }
     }

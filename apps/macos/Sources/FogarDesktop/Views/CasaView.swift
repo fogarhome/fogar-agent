@@ -42,7 +42,7 @@ struct CasaView: View {
         .onChange(of: hayActividad) { _, si in if !si, pantalla == .actividad { pantalla = .inicio } }
     }
 
-    private var hayActividad: Bool { casa.sabe.contains(.actividad) && link.puede("audit") }
+    private var hayActividad: Bool { link.puede("audit") }
 }
 
 /// Why there is no house to show, in words, and what to do about it.

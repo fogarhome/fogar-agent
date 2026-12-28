@@ -211,8 +211,6 @@ final class Casa {
     enum Guardado: Equatable { case va(ModoCasa), hecho, fallo(String) }
     /// How saving each one went: it outlives the popover it was asked from.
     private(set) var guardados: [String: Guardado] = [:]
-    /// What this gateway can be asked, beside the house.
-    private(set) var sabe: Set<GestionCasa> = []
     /// A card just jumped to, marked for a moment.
     private(set) var mirada: String?
     @ObservationIgnored private var enganchada = false
@@ -247,7 +245,6 @@ final class Casa {
     func seguir(_ puerta: any PuertaCasa, cuenta nueva: String) async {
         if cuenta != nueva { vaciar(); cuenta = nueva }
         pasarela = puerta
-        poner(\.sabe, puerta.gestion)
         // What is on screen from before stays old until the gateway says otherwise.
         if !hayFoto || (conexion == .viva && ContinuousClock.now - ultimoSuceso > caducaFoto) { poner(\.conexion, .conectando) }
         // Without a photo, the first one asks for them.
@@ -393,7 +390,7 @@ final class Casa {
     /// What shows is always what is kept: it changes when the gateway has taken it.
     func clasificar(_ id: String, _ m: ModoCasa) async {
         if case .va? = guardados[id] { return }
-        guard gestiona, sabe.contains(.clasificar), let pasarela, politicas != nil else { return }
+        guard gestiona, let pasarela, politicas != nil else { return }
         let de = cuenta
         guardados[id] = .va(m)
         var fallo: FalloPasarela?
@@ -674,8 +671,6 @@ nonisolated protocol PuertaCasa: Sendable {
     func controlesCasa() async throws(FalloPasarela) -> ControlesCasa
     func ordenCasa(_ id: String, _ cuerpo: sending [String: Any]) async throws(FalloPasarela)
     func politicasCasa() async throws(FalloPasarela) -> PoliticasCasa
-    /// Which of the ones below it has: nothing is offered without.
-    var gestion: Set<GestionCasa> { get }
     func clasificarCasa(_ id: String, _ m: ModoCasa) async throws(FalloPasarela)
     func hechosCasa(antes: Int?) async throws(FalloPasarela) -> HojaHechos
     func aparatosHogar() async throws(FalloPasarela) -> [AparatoHogar]
@@ -688,29 +683,13 @@ nonisolated extension Pasarela: PuertaCasa {
     func ordenCasa(_ id: String, _ cuerpo: sending [String: Any]) async throws(FalloPasarela) { try await pedir(.houseAction, id: id, cuerpo: cuerpo) }
     func politicasCasa() async throws(FalloPasarela) -> PoliticasCasa { try await leer(PoliticasCasa.self, .housePolicies) }
 
-    // shortcut: by name, and not offered while the protocol lacks them; the cases themselves once
-    // marco/rust brings `house_policy_set`, `house_policy_delete`, `house_activity` and `device_say`.
-    private static let guarda = WireGatewayOp(rawValue: "house_policy_set"), quita = WireGatewayOp(rawValue: "house_policy_delete")
-    private static let hechos = WireGatewayOp(rawValue: "house_activity"), dice = WireGatewayOp(rawValue: "device_say")
-    var gestion: Set<GestionCasa> {
-        var g: Set<GestionCasa> = []
-        if Self.guarda != nil, Self.quita != nil { g.insert(.clasificar) }
-        if Self.hechos != nil { g.insert(.actividad) }
-        if Self.dice != nil { g.insert(.decir) }
-        return g
-    }
     func clasificarCasa(_ id: String, _ m: ModoCasa) async throws(FalloPasarela) {
-        guard let guarda = Self.guarda, let quita = Self.quita else { throw .ilegible }
-        if m == .catalogo { try await pedir(quita, id: id) } else { try await pedir(guarda, id: id, cuerpo: ["mode": m.rawValue]) }
+        if m == .catalogo { try await pedir(.housePolicyDelete, id: id) } else { try await pedir(.housePolicySet, id: id, cuerpo: ["mode": m.rawValue]) }
     }
-    func hechosCasa(antes: Int?) async throws(FalloPasarela) -> HojaHechos {
-        guard let op = Self.hechos else { throw .ilegible }
-        return try await leer(HojaHechos.self, op, id: antes.map(String.init))
-    }
+    func hechosCasa(antes: Int?) async throws(FalloPasarela) -> HojaHechos { try await leer(HojaHechos.self, .houseActivity, id: antes.map(String.init)) }
     func aparatosHogar() async throws(FalloPasarela) -> [AparatoHogar] { try await leer([AparatoHogar].self, .devices) }
     func decirCasa(_ id: String, _ texto: String) async throws(FalloPasarela) {
-        guard let op = Self.dice else { throw .ilegible }
-        try await pedir(op, id: id, cuerpo: ["text": texto])
+        try await pedir(.deviceSay, id: id, cuerpo: ["text": texto])
     }
 }
 

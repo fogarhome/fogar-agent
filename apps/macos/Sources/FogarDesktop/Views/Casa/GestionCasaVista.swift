@@ -12,14 +12,10 @@ struct DesdeFogar: View {
                 HStack(spacing: 10) {
                     Text("Desde Fogar").font(Tipo.texto(14, peso: 600)).foregroundStyle(Color.hueso)
                     Spacer(minLength: 8)
-                    if casa.sabe.contains(.clasificar) {
-                        // Nothing kept: there is no «catálogo» to go back to.
-                        let opciones = p.opciones(id).filter { !(sin && $0 == .catalogo && p.guardadas[id] == nil) }.map { (id: $0, nombre: $0.titulo) }
-                        SelectorPildora(titulo: "Qué se puede hacer desde Fogar", opciones: opciones, vacio: "Sin clasificar", elegida: sin ? nil : modo, elegir: guardar)
-                            .disabled(EstadoGuardado.guardando(casa.guardados[id]))
-                    } else {
-                        Text(sin ? "Sin clasificar" : modo.titulo).font(Tipo.texto(14)).foregroundStyle(Color.huesoSuave)
-                    }
+                    // Nothing kept: there is no «catálogo» to go back to.
+                    let opciones = p.opciones(id).filter { !(sin && $0 == .catalogo && p.guardadas[id] == nil) }.map { (id: $0, nombre: $0.titulo) }
+                    SelectorPildora(titulo: "Qué se puede hacer desde Fogar", opciones: opciones, vacio: "Sin clasificar", elegida: sin ? nil : modo, elegir: guardar)
+                        .disabled(EstadoGuardado.guardando(casa.guardados[id]))
                 }
                 Text(p.explica(id)).font(Tipo.texto(13)).foregroundStyle(Color.huesoSuave).fixedSize(horizontal: false, vertical: true)
                 EstadoGuardado(guardado: casa.guardados[id])
@@ -81,7 +77,7 @@ struct SinClasificar: View {
                 }
                 .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 8)
-                if casa.sabe.contains(.clasificar), let p = casa.politicas {
+                if let p = casa.politicas {
                     HStack(spacing: 6) {
                         ForEach(p.opciones(a.id).filter { $0 != .catalogo }) { m in
                             Button(m.titulo) { Task { await casa.clasificar(a.id, m) } }.buttonStyle(PildoraCasa(activo: p.modo(a.id) == m)).help(m.explica)
@@ -121,10 +117,8 @@ struct AjustesSueltos: View {
                     if s.id != l.first?.id { Separador() }
                     VStack(alignment: .leading, spacing: 6) {
                         FilaSuelta(nombre: s.nombre, modo: s.modo.titulo) {
-                            if casa.sabe.contains(.clasificar) {
-                                Button("Quitar") { Task { await casa.clasificar(s.id, .catalogo) } }.buttonStyle(AccionTexto())
-                                    .disabled(EstadoGuardado.guardando(casa.guardados[s.id])).accessibilityLabel("Quitar el ajuste de \(s.nombre)")
-                            }
+                            Button("Quitar") { Task { await casa.clasificar(s.id, .catalogo) } }.buttonStyle(AccionTexto())
+                                .disabled(EstadoGuardado.guardando(casa.guardados[s.id])).accessibilityLabel("Quitar el ajuste de \(s.nombre)")
                         }
                         EstadoGuardado(guardado: casa.guardados[s.id])
                     }

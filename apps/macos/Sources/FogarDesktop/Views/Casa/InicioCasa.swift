@@ -10,7 +10,7 @@ struct InicioCasa: View {
     var body: some View {
         ScrollViewReader { proxy in
             Pagina(titulo: "Inicio", maximo: .infinity) {
-                if casa.sabe.contains(.decir), link.puede("house.announce"), let p = casa.pasarela { BotonDecir(puerta: p).id(casa.cuenta) }
+                if link.puede("house.announce"), let p = casa.pasarela { BotonDecir(puerta: p).id(casa.cuenta) }
             } contenido: {
                 ConAncho { ancho in
                     let piezas = casa.estancias.filter { !$0.inicio.isEmpty }.flatMap { s in [.cabecera(sala: s.id)] + PiezaCasa.de(s.inicio, casa: casa, ancho: ancho) }

@@ -106,8 +106,8 @@ struct DispositivosSimulados: AreaSimulada {
             guard let i = codigos.firstIndex(where: { $0.id == id && $0.estado == "open" }) else { return .error(404, "not_found") }
             codigos[i].estado = "cancelled"
             return RespuestaSimulada(204)
-        // shortcut: by name; the case itself once marco/rust brings it.
-        default: return op.rawValue == "device_say" ? decir(id, cuerpo["text"] as? String ?? "") : nil
+        case .deviceSay: return decir(id, cuerpo["text"] as? String ?? "")
+        default: return nil
         }
     }
 
