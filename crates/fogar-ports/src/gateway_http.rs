@@ -1045,11 +1045,9 @@ impl GatewayOp {
     }
 }
 
-/// A row's number: digits only.
+/// A row's number: digits only (a `PathId` has no `+`).
 fn row(id: &PathId) -> Option<u64> {
-    let id = id.as_str();
-    id.bytes().all(|b| b.is_ascii_digit()).then_some(())?;
-    id.parse().ok()
+    id.as_str().parse().ok()
 }
 
 /// A complete HTTP response. The body is zeroized on drop.
@@ -1938,7 +1936,15 @@ mod tests {
                 assert!(op.call(id, sub).is_none(), "{op:?} {id:?} {sub:?}");
             }
         }
-        let not_rows = ["", "x", "-1", "4.2", "replacements", "99999999999999999999"];
+        let not_rows = [
+            "",
+            "x",
+            "-1",
+            "+1",
+            "4.2",
+            "replacements",
+            "99999999999999999999",
+        ];
         for (op, path) in [
             (Op::ToolCalls, "/home/tools/calls?limit=30"),
             (Op::HouseActivity, "/home/ha/actions?limit=30"),
