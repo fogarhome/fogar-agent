@@ -1,3 +1,4 @@
+import Foundation
 import Observation
 
 /// What is open beside the list of Personas, and what waits while the person is asked about what
@@ -30,6 +31,8 @@ import Observation
     /// «Guardar» was chosen in the question: the open page saves, and then what waited goes on.
     private(set) var guarda = false
     var mueve: Movimiento?
+    /// Whose move is on its way: one at a time.
+    var moviendo: String?
     private var espera: Paso?
 
     func pedir(_ p: Paso) {
@@ -50,9 +53,30 @@ import Observation
 
     func falla(_ turno: Int) { if turno == vez { guarda = false } }
 
+    /// The page is busy with something else, so it does not save now. What waited is forgotten, not left hanging.
+    func ocupada(_ turno: Int) -> String {
+        falla(turno)
+        return "Espera a que acabe lo que está en marcha y guarda otra vez."
+    }
+
+    /// Whether what is dropped is that person: a cancelled drag says nothing, and any text can come after it.
+    static func trae(_ p: [NSItemProvider], a nombre: String, _ si: @escaping @MainActor @Sendable () -> Void) {
+        _ = p.first?.loadObject(ofClass: String.self) { texto, _ in
+            if texto == nombre { Task { @MainActor in si() } }
+        }
+    }
+
     private func hacer(_ p: Paso) {
-        // Asking about a move does not touch the open page, unless what it had was just given up.
-        if sucio { vez += 1 }
+        // Asking about a move does not touch the open page, unless what it had was just given up:
+        // then it starts again without what it proposed.
+        if sucio {
+            vez += 1
+            switch sitio {
+            case .persona(let id, _): sitio = .persona(id)
+            case .rolNuevo: sitio = .rolNuevo(copiaDe: nil)
+            default: break
+            }
+        }
         (espera, sucio, guarda) = (nil, false, false)
         switch p {
         case .abrir(let s): (sitio, vez) = (s, vez + 1)

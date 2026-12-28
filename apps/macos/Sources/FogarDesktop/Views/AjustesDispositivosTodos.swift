@@ -28,9 +28,9 @@ private struct PaginaAparatos: View {
     var body: some View {
         Group {
             if let abierto {
-                if let a = modelo.aparato(abierto) { FichaDispositivo(modelo: modelo, aparato: a, clave: $clave, rotando: $rotando) {
+                if let a = modelo.aparato(abierto) { FichaDispositivo(modelo: modelo, aparato: a, clave: $clave, rotando: $rotando) { otro in
                     // What this one had under way may end with another already open.
-                    if self.abierto == abierto { self.abierto = nil }
+                    if self.abierto == abierto { self.abierto = otro }
                 }.id(abierto) } else {
                     Pagina(titulo: "Dispositivos de todos", volver: ("Dispositivos de todos", { self.abierto = nil })) {
                         Grupo { FilaAjuste(titulo: "Ese dispositivo ya no está") {} }
@@ -134,7 +134,8 @@ private struct FichaDispositivo: View {
     let aparato: AparatoHogar
     @Binding var clave: ClaveNueva?
     @Binding var rotando: Bool
-    let volver: () -> Void
+    /// To another device, or back to the list.
+    let salir: (String?) -> Void
     @State private var base: BorradorAparato
     @State private var b: BorradorAparato
     /// What only comes when it is read alone.
@@ -148,13 +149,14 @@ private struct FichaDispositivo: View {
     @State private var ajustando = false
     @State private var falloAjuste: (fila: String, texto: String)?
     @State private var saliendo = false
+    @State private var destino: String?
     @State private var saleAlGuardar = false
     @State private var rota = false
     @State private var borra = false
     @State private var desactiva = false
 
-    init(modelo: ModeloHogar, aparato: AparatoHogar, clave: Binding<ClaveNueva?>, rotando: Binding<Bool>, volver: @escaping () -> Void) {
-        (self.modelo, self.aparato, _clave, _rotando, self.volver) = (modelo, aparato, clave, rotando, volver)
+    init(modelo: ModeloHogar, aparato: AparatoHogar, clave: Binding<ClaveNueva?>, rotando: Binding<Bool>, salir: @escaping (String?) -> Void) {
+        (self.modelo, self.aparato, _clave, _rotando, self.salir) = (modelo, aparato, clave, rotando, salir)
         _base = State(initialValue: BorradorAparato(aparato))
         _b = State(initialValue: BorradorAparato(aparato))
     }
@@ -162,13 +164,25 @@ private struct FichaDispositivo: View {
     @Environment(Navegacion.self) private var nav
     @Environment(AgentLink.self) private var link
     private var esteMac: Bool { aparato.id == modelo.yo?.device?.id }
+    private var dueno: Persona? { modelo.soloSuyo(aparato) }
+
+    /// Asks first when something is not saved.
+    private func ir(_ otro: String?) {
+        destino = otro
+        if b.cambios(desde: base).isEmpty { salir(otro) } else { saliendo = true }
+    }
 
     var body: some View {
         let cambios = b.cambios(desde: base), errores = b.errores(desde: base)
-        Pagina(titulo: aparato.name, volver: ("Dispositivos de todos", { if cambios.isEmpty { volver() } else { saliendo = true } })) {
+        Pagina(titulo: aparato.name, volver: ("Dispositivos de todos", { ir(nil) })) {
+            LineaAparatos(aparatos: [.init(id: aparato.id, nombre: aparato.name, tipo: aparato.client_type, conectado: aparato.connected == true)], conNombres: false)
             VStack(alignment: .leading, spacing: 4) {
-                Text("\(aparato.tipo) · \(Textos.conectado(aparato))")
-                if aparato.user_id != nil, aparato.user_id != modelo.yo?.user.id {
+                Text("\(aparato.tipo) · \(modelo.duena(aparato) ?? "del hogar") · \(Textos.conectado(aparato))")
+                Text(Textos.origen(aparato, fresca: modelo.sinLeer[.aparatos] == nil))
+                if let sabe = aparato.capabilities, !sabe.isEmpty { Text("Sabe: \(sabe.joined(separator: ", "))") }
+                if let dueno {
+                    Text("Es de \(dueno.display_name), que tiene el control total: solo lo puede cambiar \(dueno.display_name).")
+                } else if aparato.user_id != nil, aparato.user_id != modelo.yo?.user.id {
                     let quien = modelo.persona(aparato.user_id)?.display_name ?? "otra persona"
                     Text("Es de \(quien): lo que cambies aquí le cambia a \(quien).")
                 }
@@ -178,7 +192,7 @@ private struct FichaDispositivo: View {
                 VStack(spacing: 0) {
                     CampoForma(titulo: "Nombre", texto: $b.nombre, error: errores[.nombre])
                     FilaForma(titulo: "Tipo", pista: "Solo cambia cómo se ve aquí.") {
-                        SelectorPildora(titulo: "Tipo", opciones: [("", "Sin tipo")] + AparatoHogar.tipos.map { ($0.id, $0.nombre) }, elegida: b.tipo) { b.tipo = $0 }
+                        SelectorPildora(titulo: "Tipo", opciones: [("", "Sin tipo")] + AparatoHogar.tipos.map { ($0.id, $0.nombre) }, elegida: b.tipo) { b.elige(tipo: $0) }
                     }
                     FilaForma(titulo: "Sabe reproducir") {
                         VStack(alignment: .leading, spacing: 0) {
@@ -204,9 +218,10 @@ private struct FichaDispositivo: View {
                 Separador()
                 FilaInterruptor(titulo: "Ofrece herramientas", detalle: "Los agentes pueden usar lo que este dispositivo sabe hacer.", encendido: permiso(BorradorAparato.ofreceHerramientas))
             }
-            Plegable(titulo: "Conversación y voz") { avanzado(errores) }
+            .disabled(dueno != nil)
+            Plegable(titulo: "Conversación y voz") { avanzado(errores).disabled(dueno != nil) }
             herramientas
-            acceso
+            if dueno == nil { acceso }
         }
         .barraGuardar(!cambios.isEmpty, puede: errores.isEmpty, guardando: guardando, fallo: fallo, guardar: guardar, descartar: { (b, fallo) = (base, nil) })
         .onChange(of: aparato) { _, a in
@@ -215,7 +230,7 @@ private struct FichaDispositivo: View {
         }
         .task(id: link.state.status?.phase) { await releerDetalle() }
         .declaraSinGuardar(!cambios.isEmpty)
-        .preguntaSinGuardar($saliendo, puede: errores.isEmpty, guardar: { saleAlGuardar = true; guardar() }, descartar: volver)
+        .preguntaSinGuardar($saliendo, puede: errores.isEmpty, guardar: { saleAlGuardar = true; guardar() }, descartar: { salir(destino) })
         .confirmationDialog("¿Cambiar la clave de «\(aparato.name)»?", isPresented: $rota) {
             Button("Cambiar la clave", role: .destructive, action: rotar)
             Button("Cancelar", role: .cancel) {}
@@ -257,73 +272,84 @@ private struct FichaDispositivo: View {
 
     /// Each one is saved by itself, at once: it is not part of the form.
     @ViewBuilder private var herramientas: some View {
-        let suyas = detalle?.tools?.tools ?? []
         // A family of the home is only for a device of the home that offers tools.
         let familias = aparato.user_id == nil && aparato.scopes?.contains(BorradorAparato.ofreceHerramientas) == true ? modelo.familias : []
         if sinDetalle {
             Grupo { Reintento(texto: "No se han podido leer sus herramientas y perfiles.") { await releerDetalle() }.modifier(EnFila()) }
         }
-        if !suyas.isEmpty || !familias.isEmpty || !perfiles.isEmpty {
-            Plegable(titulo: "Herramientas, familias y perfiles") {
-                VStack(alignment: .leading, spacing: 18) {
-                    if !suyas.isEmpty {
-                        Grupo(pie: "Desactivada, ningún agente la usa.") {
-                            Filas(datos: suyas) { t in
-                                // Whatever is saved for it, it is never offered: no switch that says otherwise.
-                                if t.confirm == true {
-                                    FilaAjuste(titulo: t.name, detalle: "Pide confirmación, y Fogar no ofrece a los agentes las que la piden.") {
-                                        Text("No se ofrece").font(Tipo.texto(14)).foregroundStyle(Color.huesoSuave)
-                                    }
-                                } else { FilaInterruptor(titulo: t.name, fallo: motivo("h" + t.name),
-                                                encendido: Binding { t.enabled != false } set: { si in
-                                    ajustar("h" + t.name, .deviceToolSet, id: aparato.id, sub: t.name, ["enabled": si]) {
-                                        detalle?.tools?.tools.first { $0.name == t.name }.map { $0.enabled != false } == si
-                                    }
-                                }) }
-                            }
-                        }
+        Group {
+            if let suyas = detalle?.tools {
+                Grupo(titulo: "Herramientas para los agentes", pie: suyas.tools.isEmpty ? nil : "Desactivada, ningún agente la usa.") {
+                    FilaAjuste(titulo: suyas.family.map { "Familia «\(FamiliaHogar.nombre($0))»" } ?? "Sin familia", fuerte: true) {
+                        Estado(tono: suyas.online == true ? .ok : .off, texto: suyas.online == true ? "Conectada" : "Desconectada").font(Tipo.texto(14)).foregroundStyle(Color.huesoSuave)
                     }
-                    if !familias.isEmpty {
-                        Grupo(titulo: "Familias del hogar", pie: "Cada una la ofrece un solo dispositivo.") {
-                            ForEach(familias, id: \.family) { f in
-                                if f.family != familias.first?.family { Separador() }
-                                familia(f)
-                            }
-                        }
-                    }
-                    if !perfiles.isEmpty {
-                        Grupo(titulo: "Perfiles", pie: "Solo en la conversación privada de esa persona el agente usa su perfil.") {
-                            ForEach(perfiles) { p in
-                                if p.id != perfiles.first?.id { Separador() }
-                                perfil(p)
-                            }
-                        }
+                    if !suyas.tools.isEmpty { Separador() }
+                    Filas(datos: suyas.tools, fila: herramienta)
+                }
+                .disabled(dueno != nil)
+            }
+            if !familias.isEmpty {
+                Grupo(titulo: "Familias del hogar", pie: "Cada una la ofrece a los agentes un solo dispositivo del hogar. Al dársela a otro, sus herramientas empiezan activadas.") {
+                    ForEach(familias, id: \.family) { f in
+                        if f.family != familias.first?.family { Separador() }
+                        familia(f)
                     }
                 }
-                .disabled(ajustando)
             }
+            if !perfiles.isEmpty, dueno == nil {
+                Grupo(titulo: "Perfiles personales", pie: "Cada perfil es de una persona. Solo en su conversación privada el agente usa su perfil.") {
+                    ForEach(perfiles) { p in
+                        if p.id != perfiles.first?.id { Separador() }
+                        perfil(p)
+                    }
+                }
+            }
+        }
+        .disabled(ajustando)
+    }
+
+    @ViewBuilder private func herramienta(_ t: AparatoHogar.Herramientas.Una) -> some View {
+        // Whatever is saved for it, it is never offered: no switch that says otherwise.
+        if t.confirm == true {
+            FilaAjuste(titulo: t.name, detalle: "Pide confirmación, y Fogar no ofrece a los agentes las que la piden.") {
+                Text("No se ofrece").font(Tipo.texto(14)).foregroundStyle(Color.huesoSuave)
+            }
+        } else {
+            FilaInterruptor(titulo: t.name, fallo: motivo("h" + t.name), encendido: Binding { t.enabled != false } set: { si in
+                ajustar("h" + t.name, .deviceToolSet, id: aparato.id, sub: t.name, ["enabled": si]) {
+                    detalle?.tools?.tools.first { $0.name == t.name }.map { $0.enabled != false } == si
+                }
+            })
         }
     }
 
     private func familia(_ f: FamiliaHogar) -> some View {
         let mia = f.device_id == aparato.id
-        let quien = f.device_id.map { modelo.aparato($0)?.name ?? "otro dispositivo" }
-        return FilaAjuste(titulo: f.nombre, detalle: mia ? "La ofrece este dispositivo. Si la dejas libre, no la ofrece ninguno."
-            : quien.map { "La ofrece «\($0)». Si se la das a este, la pierde." } ?? "Ningún dispositivo la ofrece ahora.", fallo: motivo("f" + f.family)) {
-            Button(mia ? "Dejarla libre" : "Dársela a este") {
-                let nuevo = mia ? nil : aparato.id
-                ajustar("f" + f.family, .toolFamilySet, id: f.family, ["device_id": nuevo ?? NSNull() as Any]) {
-                    modelo.familias.first { $0.family == f.family }?.device_id == nuevo
+        return FilaAjuste(titulo: f.nombre, detalle: modelo.quienOfrece(f, desde: aparato), fallo: motivo("f" + f.family)) {
+            HStack(spacing: 8) {
+                if let otro = f.device_id, !mia, modelo.aparato(otro) != nil {
+                    Button("Verlo") { ir(otro) }.buttonStyle(Pildora(pequena: true)).accessibilityLabel("Ver el dispositivo que ofrece \(f.nombre)")
                 }
+                // Also when it was only the first to offer it: chosen, it stays.
+                if !mia || f.assigned == false { asignar(f, mia ? "Fijarla aquí" : "Dársela a este", a: aparato.id, dicho: mia ? "Fijar \(f.nombre) en este dispositivo" : "Dar \(f.nombre) a este dispositivo") }
+                if mia { asignar(f, "Dejarla libre", a: nil, dicho: "Dejar libre \(f.nombre)") }
             }
-            .buttonStyle(Pildora(pequena: true)).accessibilityLabel(mia ? "Dejar libre \(f.nombre)" : "Dar \(f.nombre) a este dispositivo")
         }
+    }
+
+    private func asignar(_ f: FamiliaHogar, _ titulo: String, a nuevo: String?, dicho: String) -> some View {
+        Button(titulo) {
+            ajustar("f" + f.family, .toolFamilySet, id: f.family, ["device_id": nuevo ?? NSNull() as Any]) {
+                modelo.familias.first { $0.family == f.family }.map { $0.device_id == nuevo && (nuevo == nil || $0.assigned != false) } == true
+            }
+        }
+        .buttonStyle(Pildora(pequena: true)).accessibilityLabel(dicho)
     }
 
     private func perfil(_ p: PerfilAparato) -> some View {
         let nombre = p.label ?? p.id
         let gente = modelo.personas.filter { $0.is_active || $0.id == p.user?.id }.map { ($0.id, $0.display_name) }
-        return FilaAjuste(titulo: "Perfil «\(nombre)»", detalle: p.present == false ? "El dispositivo ya no lo tiene." : nil, fallo: motivo("p" + p.id)) {
+        return FilaAjuste(titulo: nombre, detalle: p.present == false ? "\(p.id) · El dispositivo ya no lo tiene." : p.id, fallo: motivo("p" + p.id)) {
             HStack(spacing: 8) {
                 SelectorPildora(titulo: "De quién es el perfil \(nombre)", opciones: [("", "Sin enlazar")] + gente, vacio: p.user?.name ?? "Otra persona", elegida: p.user?.id ?? "") { id in
                     guard id != p.user?.id ?? "" else { return }
@@ -404,7 +430,7 @@ private struct FichaDispositivo: View {
                 let nuevo = enviado.sobre(leido, desde: viejo)
                 (b, base) = (b == enviado ? nuevo : b.sobre(nuevo, desde: enviado), nuevo)
                 AccessibilityNotification.Announcement("Guardado").post()
-                if saleAlGuardar { volver() }
+                if saleAlGuardar { salir(destino) }
             } else { fallo = f.map(modelo.motivo) }
             saleAlGuardar = false
         }
@@ -425,7 +451,7 @@ private struct FichaDispositivo: View {
         Task {
             falloAcceso = await modelo.quitar(.deviceDelete, id: aparato.id, releer: [.aparatos, .familias]) { modelo.aparato(aparato.id) != nil }
             guardando = false
-            if falloAcceso == nil { volver() }
+            if falloAcceso == nil { salir(nil) }
         }
     }
 

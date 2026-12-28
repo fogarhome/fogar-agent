@@ -16,6 +16,9 @@ nonisolated struct AparatoHogar: Decodable, Equatable, Identifiable, Sendable {
     /// nil: the home's own; otherwise a person's session.
     let user_id: String?
     let scopes: [String]?
+    let created_at: String?
+    /// What it says it can do, in its own words.
+    let capabilities: [String]?
     let last_seen_at: String?
     let connected: Bool?
     let connected_since: String?
@@ -39,6 +42,9 @@ nonisolated struct AparatoHogar: Decodable, Equatable, Identifiable, Sendable {
             var id: String { name }
         }
 
+        let family: String?
+        /// It is there to answer now.
+        let online: Bool?
         let tools: [Una]
     }
 
@@ -76,7 +82,10 @@ nonisolated struct MiAparato: Decodable, Equatable, Identifiable, Sendable {
 nonisolated struct FamiliaHogar: Decodable, Equatable, Sendable {
     let family: String
     let device_id: String?
-    var nombre: String { family == "tv" ? "La tele" : family.capitalized }
+    /// true: someone chose its device; false: it was the first to offer it.
+    let assigned: Bool?
+    var nombre: String { Self.nombre(family) }
+    static func nombre(_ f: String) -> String { f == "tv" ? "La tele" : f.capitalized }
 }
 
 /// One call of an agent to a tool: never its arguments nor its result.
@@ -143,6 +152,12 @@ nonisolated struct BorradorAparato: Equatable, Sendable {
         push = a.push_enabled ?? true
         veHerramientas = a.tool_calls_enabled ?? false
         scopes = Set(a.scopes ?? [])
+    }
+
+    /// As when pairing: a screen offers its tools unless told otherwise.
+    mutating func elige(tipo t: String) {
+        tipo = t
+        if t == "screen" { scopes.insert(Self.ofreceHerramientas) }
     }
 
     private static func escrito(_ n: Double?) -> String {
@@ -252,6 +267,16 @@ nonisolated struct Emparejamiento: Decodable, Sendable {
 extension Textos {
     /// The same wherever a device is taken away.
     static let quitarDispositivo = "Se desconecta ya y se pierden sus ajustes. Para volver, tendrá que entrar o emparejarse otra vez. No se puede deshacer."
+
+    /// «Creado el 3 de septiembre de 2026 · huella ab12 cd34». `fresca`: whether the list could be read
+    /// last time; if not, the key may be another by now.
+    static func origen(_ a: AparatoHogar, fresca: Bool = true, zona: TimeZone = .current) -> String {
+        let huella = "huella \(fresca ? "\(a.key_fp.prefix(4)) \(a.key_fp.dropFirst(4))" : "sin comprobar")"
+        guard let d = fechaGateway(a.created_at) else { return huella.prefix(1).uppercased() + huella.dropFirst() }
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = zona
+        return "Creado el \(dia(d, zona: zona)) de \(cal.component(.year, from: d)) · \(huella)"
+    }
 
     /// The gateway's date; an old row comes without its zone, and is UTC.
     static func fechaGateway(_ s: String?) -> Date? { s.flatMap { fecha($0) ?? fecha($0 + "Z") } }

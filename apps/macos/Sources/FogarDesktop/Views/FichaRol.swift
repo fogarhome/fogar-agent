@@ -12,6 +12,8 @@ struct FichaRol: View {
     @State private var base: BorradorRol
     @State private var b: BorradorRol
     @State private var guardando = false
+    /// Of what is under way, the save: that one ends by itself with what waits.
+    @State private var enviando = false
     @State private var fallo: String?
     @State private var falloRol: String?
     /// Which role a new one starts from.
@@ -120,6 +122,7 @@ struct FichaRol: View {
                                     vacio: "Elige a una persona", elegida: nil) { id in
                         if let p = modelo.persona(id) { eleccion.pedir(EleccionPersonas.paso(de: p, a: rol.id, modelo.roles)) }
                     }
+                    .disabled(eleccion.moviendo != nil)
                 }
                 .padding(.vertical, 5)
             }
@@ -147,15 +150,15 @@ struct FichaRol: View {
     }
 
     private func guardar() {
-        guard !guardando else { return }
+        guard !guardando else { if !enviando { fallo = eleccion.ocupada(turno) }; return }
         guard errorNombre == nil else { eleccion.falla(turno); return }
-        (guardando, fallo) = (true, nil)
+        (guardando, enviando, fallo) = (true, true, nil)
         let enviado = b, viejo = base, nombre = b.nombreLimpio
         var cuerpo = b.cambios(desde: base)
         if rol == nil { cuerpo["permissions"] = b.permisos }
         Task { [cuerpo] in
             let f = await modelo.escribir(rol == nil ? .roleCreate : .roleUpdate, id: rol?.id, cuerpo: cuerpo, releer: [.roles])
-            guardando = false
+            (guardando, enviando) = (false, false)
             if rol == nil {
                 if f == nil || f?.incierta == true, let r = modelo.roles.roles.first(where: { $0.name == nombre }) { eleccion.acaba(turno, abre: .abrir(.rol(r.id))) } else {
                     eleccion.falla(turno)

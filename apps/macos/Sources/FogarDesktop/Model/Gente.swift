@@ -109,7 +109,7 @@ nonisolated struct Roles: Decodable, Equatable, Sendable {
 
     /// What a new role starts with: that one's, but only what this account can give.
     func partir(de id: String, _ alcance: Alcance) -> [String] {
-        permissions.map(\.id).filter { self[id]?.permissions.contains($0) == true && alcance.tiene($0) }
+        permissions.map(\.id).filter { self[id]?.permissions.contains($0) == true && alcance.puedeDar($0) }
     }
 
     /// «Gana: … Pierde: …», or that nothing changes.
@@ -147,10 +147,14 @@ nonisolated struct Alcance: Equatable, Sendable {
     /// The agents I may use; nil, all.
     let agentes: [String]?
     let roles: Roles
+    /// What my role has. `permisos` is what this session may use: one from before a permission existed
+    /// lacks it, and still the gateway lets me give it (`held`). nil: not known, the session's.
+    var deMiRol: [String]?
 
     func tiene(_ p: String) -> Bool { permisos.contains(p) }
+    func puedeDar(_ p: String) -> Bool { dueno || deMiRol?.contains(p) ?? permisos.contains(p) }
 
-    private func llega(_ r: Rol?) -> Bool { dueno || r.map { permisos.isSuperset(of: $0.permissions) } ?? false }
+    private func llega(_ r: Rol?) -> Bool { dueno || r?.permissions.allSatisfy(puedeDar) ?? false }
 
     /// Nobody touches who can do more than they do; an owner, only another owner.
     func toca(_ p: Persona) -> Bool {
@@ -182,7 +186,7 @@ nonisolated struct Alcance: Equatable, Sendable {
 
     /// Why this permission cannot be given now; nil, it can.
     func bloqueo(_ p: PermisoRol, con ids: [String]) -> String? {
-        if !tiene(p.id) { return "Tú no lo tienes: no lo puedes dar" }
+        if !puedeDar(p.id) { return "Tú no lo tienes: no lo puedes dar" }
         guard let r = p.requires, !ids.contains(r) else { return nil }
         return "Necesita «\(roles.permissions.first { $0.id == r }?.label ?? r)»"
     }
@@ -291,6 +295,14 @@ nonisolated struct BorradorPersona: Equatable, Sendable {
         case .solo(let a): ["allowed_agents": a, "agent": a.isEmpty ? NSNull() : (atiende ?? a[0]) as Any]
         case .sinElegir, .propio: ["allowed_agents": [String]()]
         }
+    }
+
+    /// Someone to another role and nothing else, as their page would send it: who stops being an owner carries their agents.
+    static func mover(_ p: Persona, a rol: String, _ roles: Roles) -> [String: Any] {
+        let base = Self(p)
+        var b = base
+        b.pasar(a: rol, base: base)
+        return b.cambios(desde: base, roles)
     }
 
     static func comoRol(_ r: Rol) -> [String: Any] {

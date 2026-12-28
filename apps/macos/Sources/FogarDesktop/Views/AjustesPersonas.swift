@@ -13,7 +13,6 @@ private struct PaginaPersonas: View {
     @Environment(\.ventanaVisible) private var visible
     @State private var modelo: ModeloHogar
     @State private var eleccion = EleccionPersonas()
-    @State private var moviendo: String?
     @State private var falloMover: String?
 
     init(_ p: Pasarela) {
@@ -31,7 +30,7 @@ private struct PaginaPersonas: View {
             if modelo.carga == .lista, let a = modelo.alcance {
                 GeometryReader { g in
                     HStack(spacing: 0) {
-                        ListaPersonas(modelo: modelo, alcance: a, sitio: sitio, moviendo: moviendo, fallo: falloMover) { falloMover = nil; eleccion.pedir($0) }
+                        ListaPersonas(modelo: modelo, alcance: a, sitio: sitio, moviendo: eleccion.moviendo, fallo: falloMover) { falloMover = nil; eleccion.pedir($0) }
                             .frame(width: min(320, max(232, g.size.width * 0.34)))
                         ficha(a).id(eleccion.vez).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                     }
@@ -67,12 +66,12 @@ private struct PaginaPersonas: View {
         switch sitio {
         case .persona(let id, let rol):
             if let p = modelo.persona(id) { FichaPersona(modelo: modelo, persona: p, rol: rol, alcance: a, eleccion: eleccion) } else {
-                Ficha(titulo: "Esa persona ya no está", notas: []) {}
+                Ficha(titulo: "Esa persona ya no está", notas: []) {}.enlazada(eleccion, sucio: false, puede: false) {}
             }
         case .nueva: PersonaNueva(modelo: modelo, eleccion: eleccion, turno: eleccion.vez)
         case .rol(let id):
             if let r = modelo.roles[id] { FichaRol(modelo: modelo, rol: r, alcance: a, eleccion: eleccion) } else {
-                Ficha(titulo: "Ese rol ya no existe", notas: []) {}
+                Ficha(titulo: "Ese rol ya no existe", notas: []) {}.enlazada(eleccion, sucio: false, puede: false) {}
             }
         case .rolNuevo(let de): FichaRol(modelo: modelo, copia: de.flatMap { modelo.roles[$0] }, alcance: a, eleccion: eleccion)
         case nil: EmptyView()
@@ -104,14 +103,15 @@ private struct PaginaPersonas: View {
     }
 
     private func mover(_ m: EleccionPersonas.Movimiento) {
-        guard moviendo == nil, let r = modelo.roles[m.rol], let p = modelo.persona(m.persona) else { return }
-        (moviendo, falloMover) = (p.id, nil)
+        guard eleccion.moviendo == nil else { falloMover = "Espera a que acabe el cambio de rol anterior y prueba otra vez."; return }
+        guard let r = modelo.roles[m.rol], let p = modelo.persona(m.persona) else { falloMover = "Esa persona o ese rol ya no están."; return }
+        (eleccion.moviendo, falloMover) = (p.id, nil)
         Task {
-            let f = await modelo.escribir(.userUpdate, id: p.id, cuerpo: BorradorPersona.comoRol(r), releer: [.personas, .roles])
+            let f = await modelo.escribir(.userUpdate, id: p.id, cuerpo: BorradorPersona.mover(p, a: r.id, modelo.roles), releer: [.personas, .roles])
             let hecho = f == nil || modelo.persona(p.id)?.rol == r.id
             falloMover = hecho ? nil : f.map { "\(p.display_name) no ha pasado a «\(r.name)». \(modelo.motivo($0))" }
             if hecho { AccessibilityNotification.Announcement("\(p.display_name) pasa a «\(r.name)»").post() }
-            moviendo = nil
+            eleccion.moviendo = nil
         }
     }
 }
@@ -188,9 +188,10 @@ private struct ListaPersonas: View {
             }
         }
         .contentShape(Rectangle())
-        .onDrop(of: [.text], delegate: SueltaEnRol(rol: rol.id, sobre: $sobre, vale: { arrastrada.map { alcance.destinos($0).contains(rol) } ?? false }) {
-            if let p = arrastrada { pedir(EleccionPersonas.paso(de: p, a: rol.id, modelo.roles)) }
+        .onDrop(of: [.text], delegate: SueltaEnRol(rol: rol.id, sobre: $sobre, vale: { moviendo == nil && arrastrada.map { alcance.destinos($0).contains(rol) } ?? false }) { info in
+            guard let p = arrastrada else { return }
             arrastrada = nil
+            EleccionPersonas.trae(info.itemProviders(for: [.text]), a: p.display_name) { pedir(EleccionPersonas.paso(de: p, a: rol.id, modelo.roles)) }
         })
     }
 
@@ -243,7 +244,7 @@ private struct SueltaEnRol: DropDelegate {
     let rol: String
     @Binding var sobre: String?
     let vale: () -> Bool
-    let soltar: () -> Void
+    let soltar: (DropInfo) -> Void
 
     func validateDrop(info: DropInfo) -> Bool { vale() }
     func dropEntered(info: DropInfo) { if vale() { sobre = rol } }
@@ -252,7 +253,7 @@ private struct SueltaEnRol: DropDelegate {
     func performDrop(info: DropInfo) -> Bool {
         sobre = nil
         guard vale() else { return false }
-        soltar()
+        soltar(info)
         return true
     }
 }

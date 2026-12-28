@@ -314,6 +314,10 @@ A reply is read as blocks (`Model/BloquesMarkdown.swift`, like the dashboard) an
   list → enter → back. What a role gives is always in sight, never only a sentence.
 - **Moving someone** has one rule (`Alcance.destinos`) and one question with «Gana / Pierde», by
   dropping them on a role, from their menu or from the role. Only a role that can take them lights up.
+- **A device's page** opens with its drawing, whose it is, since when and its key's fingerprint; its
+  tools, families and profiles are in sight, and a family leads to the device that offers it.
+- **What only the owner may change** (where the voice goes, an owner's device) shows its value, switched
+  off, with one sentence at the top that says why; never only the refusal on saving.
 - **In a narrow column** a form's label goes over its control (`formaApilada`).
 - **What saving changes** is said in the bar before it is pressed (`aviso`), not in another question.
 - **Changes to the whole home** wait for «Guardar» in a bar at the foot (`barraGuardar`), and what cuts

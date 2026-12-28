@@ -49,6 +49,23 @@ private func json(_ c: [String: Any]) -> String {
         #expect(r.nombre == "Cocina" && r.scopes == ["conversations:write", "home:control", "tools:provide"])
     }
 
+    @Test func unaPantallaOfreceSusHerramientas() throws {
+        var b = BorradorAparato(try aparato())
+        b.elige(tipo: "web")
+        #expect(!b.scopes.contains(BorradorAparato.ofreceHerramientas))
+        b.elige(tipo: "screen")
+        #expect(b.tipo == "screen" && b.scopes.contains(BorradorAparato.ofreceHerramientas))
+    }
+
+    @Test func deDondeSaleUnDispositivo() throws {
+        let zona = TimeZone(secondsFromGMT: 0)!
+        let a = try aparato(#","created_at":"2026-09-03T10:00:00.123456","tools":{"family":"tv","online":true,"tools":[]}"#)
+        #expect(a.tools?.online == true && a.tools?.family == "tv")
+        #expect(Textos.origen(a, zona: zona) == "Creado el 3 de septiembre de 2026 · huella aabb ccdd")
+        #expect(Textos.origen(a, fresca: false, zona: zona).hasSuffix("huella sin comprobar"))
+        #expect(Textos.origen(try aparato(), zona: zona) == "Huella aabb ccdd")
+    }
+
     @Test func loQueDaUnCodigo() {
         var p = PermisosCodigo()
         #expect(json(p.plantilla) == #"{"scopes":["conversations:write"]}"#)

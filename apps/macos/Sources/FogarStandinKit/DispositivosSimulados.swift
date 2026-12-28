@@ -19,6 +19,8 @@ struct DispositivosSimulados: AreaSimulada {
     private var siguiente = 100
     private var apagadas: Set<String> = []
     private var tele: String? = "d-2"
+    /// It was the first to offer it, until someone chooses.
+    private var elegida = false
     /// The person of each profile of the screen; the second one is no longer on it.
     private var perfiles: [(id: String, nombre: String, presente: Bool, de: String?)] = [
         ("tv:leo", "Leo", true, "u-3"), ("tv:invitados", "Invitados", false, nil),
@@ -51,7 +53,8 @@ struct DispositivosSimulados: AreaSimulada {
                                 activo: Bool = true, avisos: Bool = false, permisos: [String] = ["conversations:write"]) -> [String: Any] {
         ["id": id, "name": nombre, "key_fp": huella(), "is_active": activo, "client_type": tipo ?? NSNull(),
          "default_agent": NSNull(), "allowed_agents": NSNull(), "created_at": fecha(hace: 9e6), "user_id": persona ?? NSNull(),
-         "scopes": permisos, "last_seen_at": fecha(hace: desde == nil ? 260_000 : 5), "connected": desde != nil,
+         "scopes": permisos, "capabilities": tipo == "screen" ? ["tv", "audio"] : NSNull(),
+         "last_seen_at": fecha(hace: desde == nil ? 260_000 : 5), "connected": desde != nil,
          "connected_since": desde.map(fecha) ?? NSNull(), "stt_language": "es", "stt_vad_thold": 0.5, "tts_voice": "voz-clara",
          "tts_speed": 1.0, "output_mode": tipo == "web" ? ["text"] : ["audio", "text"], "silence_timeout_s": 30.0,
          "push_enabled": avisos, "tool_calls_enabled": false]
@@ -82,7 +85,7 @@ struct DispositivosSimulados: AreaSimulada {
         case .device, .deviceUpdate, .deviceDelete, .deviceRotateKey, .deviceProfiles, .myDeviceDelete:
             guard let i = aparatos.firstIndex(where: { $0["id"] as? String == id }) else { return .error(404, "not_found") }
             return uno(i, op, cuerpo)
-        case .toolFamilies: return RespuestaSimulada(200, [["family": "tv", "device_id": tele ?? NSNull(), "assigned": tele != nil] as [String: Any]])
+        case .toolFamilies: return RespuestaSimulada(200, [familia])
         case .toolCalls:
             return RespuestaSimulada(200, (1..<(id.flatMap(Int.init) ?? 71)).reversed().prefix(30).map(Self.llamada))
         case .pairings: return RespuestaSimulada(200, codigos.map { objeto($0) })
@@ -131,7 +134,8 @@ struct DispositivosSimulados: AreaSimulada {
                 }
             }
             tele = c["device_id"] as? String
-            return RespuestaSimulada(200, ["family": "tv", "device_id": tele ?? NSNull(), "assigned": tele != nil] as [String: Any])
+            elegida = tele != nil
+            return RespuestaSimulada(200, familia)
         case .deviceToolSet, .deviceProfileSet, .deviceProfileDelete:
             guard let id, let sub, aparatos.contains(where: { $0["id"] as? String == id }) else { return .error(404, "Client not found") }
             if op == .deviceToolSet {
@@ -147,6 +151,8 @@ struct DispositivosSimulados: AreaSimulada {
         default: return responder(op, id: id, cuerpo: c)
         }
     }
+
+    private var familia: [String: Any] { ["family": "tv", "device_id": tele ?? NSNull(), "assigned": elegida] }
 
     private func objeto(_ c: Codigo) -> [String: Any] {
         ["id": c.id, "state": c.estado, "burned": false, "expires_at": Date(timeIntervalSinceNow: 600).ISO8601Format(),
