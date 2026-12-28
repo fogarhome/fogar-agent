@@ -13,14 +13,16 @@ use crate::{
 };
 use fogar_ports::{
     gateway::GatewayAddr,
+    gateway_http::GatewayOp,
     ipc::{
         APPROVAL_SUMMARY_MAX_BYTES, APPROVAL_TITLE_MAX_BYTES, ApprovalRisk, CaptureGesture,
-        ListState, MessageState, TurnOutcome, TurnSource, ViewEntry,
+        GatewayText, IpcRequest, IpcResponse, ListState, MessageState, TurnOutcome, TurnSource,
+        ViewEntry,
     },
 };
 use fogar_proto::events::decode_event;
 use fogar_testkit::{
-    EventsHub, FakeGatewayHttp, FakeGatewayLink, FakeMic, FakeSpeaker, HttpRoutes,
+    EventsHub, FakeGatewayHttp, FakeGatewayLink, FakeIpc, FakeMic, FakeSpeaker, HttpRoutes,
     MemorySecretStore, MockConfig, Scope, TestClock, gateway::SeenRequest,
 };
 use std::convert::Infallible;
@@ -38,6 +40,10 @@ struct Rig {
 }
 
 fn rig_with(setup: impl FnOnce(&EventsHub, &HttpRoutes)) -> Rig {
+    rig_on(None, setup)
+}
+
+fn rig_on(ipc: Option<FakeIpc>, setup: impl FnOnce(&EventsHub, &HttpRoutes)) -> Rig {
     let routes = HttpRoutes::fogar();
     let hub = EventsHub::new();
     hub.install(&routes);
@@ -57,6 +63,7 @@ fn rig_with(setup: impl FnOnce(&EventsHub, &HttpRoutes)) -> Rig {
         Arc::new(secrets),
         mic.clone(),
         speaker.clone(),
+        ipc,
     );
     Rig {
         health: agent.health(),
@@ -884,6 +891,7 @@ fn alone(routes: &HttpRoutes) -> Alone {
         })),
         app: Arc::new(crate::NoAppOpener),
         watching: watch::channel(0).1,
+        me_owed: Arc::default(),
         in_rx,
         cmd_rx,
         conv: conv_tx,
@@ -1174,6 +1182,7 @@ async fn no_gateway_sequence_opens_the_microphone_or_sounds() {
             link: Arc::new(FakeGatewayLink::new(MockConfig::default())),
             app: Arc::new(crate::NoAppOpener),
             watching: watch::channel(0).1,
+            me_owed: Arc::default(),
             in_rx,
             cmd_rx,
             conv: conv_tx,
@@ -1986,18 +1995,19 @@ async fn a_patch_reply_that_does_not_match_is_refused() {
     r.stop().await;
 }
 
+fn me(device: Option<&str>) -> String {
+    serde_json::json!({
+        "user": {"id": "u-1", "username": "sito", "display_name": "Sito", "role": "member"},
+        "scopes": ["conversations:read", "conversations:write"],
+        "notify_client_id": device,
+    })
+    .to_string()
+}
+
 /// The relay's `me_update`: applied at once, over a `/auth/me` asked before it, and only for the
 /// account (and its version) that asked.
 #[tokio::test(start_paused = true)]
 async fn what_the_relay_updated_counts_only_for_its_account() {
-    let me = |device: Option<&str>| {
-        serde_json::json!({
-            "user": {"id": "u-1", "username": "sito", "display_name": "Sito", "role": "member"},
-            "scopes": ["conversations:read", "conversations:write"],
-            "notify_client_id": device,
-        })
-        .to_string()
-    };
     let slow = Duration::from_secs(5);
     let mut r = rig_with(|_, routes| {
         routes.set_delayed("GET", "/auth/me", 200, me(None), slow);
@@ -2027,6 +2037,78 @@ async fn what_the_relay_updated_counts_only_for_its_account() {
     let mut seen = rx;
     seen.mark_unchanged();
     assert_eq!(told(Some("otro-mac"), seen).await, Some(false));
+    r.stop().await;
+}
+
+/// The engine's queue is full when the answer comes: `/auth/me` is read once it has room.
+#[tokio::test(start_paused = true)]
+async fn an_update_the_engine_could_not_take_is_read_later() {
+    let slow = Duration::from_secs(5);
+    let ipc = FakeIpc::signed();
+    let mut r = rig_on(Some(ipc.clone()), |_, routes| {
+        routes.set_delayed("PATCH", "/auth/me", 200, me(Some("dev-mac")), slow);
+    });
+    r.ready().await;
+    assert_eq!(r.health.conversation().notify_device, Some(false));
+    r.routes.set("GET", "/auth/me", 200, me(Some("dev-mac")));
+    let mut app = ipc.client().await;
+    let t0 = tokio::time::Instant::now();
+    let asked = tokio::spawn(async move {
+        app.request(IpcRequest::GatewayCall {
+            op: GatewayOp::MeUpdate,
+            id: None,
+            sub: None,
+            body: Some(GatewayText::new("{}".into())),
+        })
+        .await
+    });
+    tokio::time::sleep_until(t0 + slow).await;
+    // This task runs before the others of the same instant: the relay finds no room.
+    while r
+        .agent
+        .cmds
+        .try_send(Command::LoadOlder(None, oneshot::channel().0))
+        .is_ok()
+    {}
+    let got = asked.await.unwrap();
+    assert!(
+        matches!(got, Some(IpcResponse::GatewayPart { status: 200, .. })),
+        "{got:?}"
+    );
+    assert_eq!(r.health.snapshot().stats.engine_commands_busy, 1);
+    tokio::time::sleep(Duration::from_millis(10)).await;
+    assert_eq!(r.calls("GET", "/auth/me").len(), 2);
+    assert_eq!(r.health.conversation().notify_device, Some(true));
+    r.stop().await;
+}
+
+/// The old `/auth/me` comes back with the link down: asked again when the stream resumes.
+#[tokio::test(start_paused = true)]
+async fn a_me_that_could_not_be_asked_waits_for_the_link() {
+    let slow = Duration::from_secs(5);
+    let mut r = rig_with(|_, routes| {
+        routes.set_delayed("GET", "/auth/me", 200, me(None), slow);
+    });
+    let t0 = tokio::time::Instant::now();
+    r.ready().await;
+    let (_tx, rx) = watch::channel(Some((
+        GatewayAddr::parse(GW).unwrap(),
+        "k".to_owned().into(),
+    )));
+    let new = Box::new(serde_json::from_str(&me(Some("dev-mac"))).unwrap());
+    r.cmd(|tx| Command::MeUpdated(new, rx, tx)).await;
+    r.routes.set("GET", "/auth/me", 200, me(Some("otro-mac")));
+    tokio::time::sleep_until(t0 + slow - Duration::from_millis(50)).await;
+    r.routes.set("GET", "/events?audio=1", 503, "");
+    r.hub.drop_streams();
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    let link = r.health.snapshot().link;
+    assert!(!matches!(link, LinkState::Ready { .. }), "{link:?}");
+    assert_eq!(r.calls("GET", "/auth/me").len(), 1);
+    r.routes.unset("GET", "/events?audio=1");
+    r.ready().await;
+    assert_eq!(r.calls("GET", "/auth/me").len(), 2);
+    assert_eq!(r.health.conversation().notify_device, Some(false));
     r.stop().await;
 }
 
