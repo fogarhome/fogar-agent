@@ -20,7 +20,7 @@ struct PaginaSesiones: View {
                 let filas = todas.filter(filtro.deja)
                 VStack(alignment: .leading, spacing: 4) {
                     Text(Textos.resumenSesiones(abiertas: modelo.cuantas(.active), conError: modelo.cuantas(.error), total: todas.count)).font(Tipo.cuerpo).foregroundStyle(Color.hueso)
-                    Text("Las 100 últimas. Se borran al reiniciar el gateway.").meta()
+                    Text("Se guardan hasta 100, hasta que se reinicia el gateway.").meta()
                 }
                 if let f = modelo.fallo { FraseFallo(texto: "\(f) Esto es lo último que se leyó.") }
                 filtros(modelo, filtro)
@@ -51,8 +51,7 @@ struct PaginaSesiones: View {
     }
 
     private func nombre(_ s: SesionGuardada) -> String {
-        guard let id = s.client_id else { return "Sin nombre" }
-        return aparatos?[id]?.name ?? conv.link.casa?.sessions?.first { $0.client_id == id }?.nombre ?? (aparatos == nil ? "Sin nombre" : "Dispositivo borrado")
+        Textos.nombreSesion(s, aparatos: aparatos, vivas: conv.link.casa?.sessions)
     }
 
     private func filtros(_ m: Sesiones, _ filtro: FiltroSesiones) -> some View {

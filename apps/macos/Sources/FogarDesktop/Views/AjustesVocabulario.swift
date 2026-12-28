@@ -8,6 +8,8 @@ struct PaginaVocabulario: View {
     let voc: any Lexico
     var cargando = Textos.vocabularioCargando
     var noCarga = Textos.vocabularioNoCarga
+    /// The home's serve everyone: a delete asks first.
+    var confirma = false
 
     private func escribe(_ k: WritableKeyPath<Vocabulario.Borrador, String>) -> Binding<String> {
         Binding { voc.borrador[keyPath: k] } set: { voc.borrador[keyPath: k] = $0 }
@@ -58,7 +60,7 @@ struct PaginaVocabulario: View {
                 // The newest first, by the form that adds it.
                 ForEach(filas.reversed(), id: \.self) { e in
                     Separador()
-                    FilaEntrada(voc: voc, entrada: e)
+                    FilaEntrada(voc: voc, entrada: e, confirma: confirma)
                 }
             }
         }
@@ -69,6 +71,8 @@ struct PaginaVocabulario: View {
 private struct FilaEntrada: View {
     let voc: any Lexico
     let entrada: WireVocabularyEntry
+    let confirma: Bool
+    @State private var pregunta = false
 
     var body: some View {
         let texto = Textos.entrada(entrada) ?? ""
@@ -94,13 +98,19 @@ private struct FilaEntrada: View {
                 if voc.borrando.contains(entrada) {
                     Giro().frame(width: 11, height: 11).foregroundStyle(Color.huesoSuave).frame(width: 26, height: 24)
                 } else {
-                    BotonQuitar(etiqueta: "\(Textos.vocabularioBorrar) \(texto)") { Task { await voc.borrar(entrada) } }
+                    BotonQuitar(etiqueta: "\(Textos.vocabularioBorrar) \(texto)") { if confirma { pregunta = true } else { borrar() } }
+                        .confirmationDialog("¿Borrar «\(texto)» del vocabulario del hogar?", isPresented: $pregunta) {
+                            Button("Borrar", role: .destructive, action: borrar)
+                            Button("Cancelar", role: .cancel) {}
+                        } message: { Text("Deja de usarse en los dispositivos de todos.") }
                 }
             }
             if let a = voc.aviso, a.kind == entrada.kind, a.id == entrada.id { FraseFallo(texto: a.texto) }
         }
         .modifier(EnFila())
     }
+
+    private func borrar() { Task { await voc.borrar(entrada) } }
 }
 
 /// A field inside a row. The focus ring is 2 pt (WCAG 2.4.13).

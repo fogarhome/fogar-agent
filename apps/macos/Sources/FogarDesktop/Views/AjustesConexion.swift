@@ -367,11 +367,11 @@ private struct EsteMac: View {
                     .buttonStyle(Pildora(pequena: true, ocupado: servicio.trabajando)).disabled(servicio.trabajando)
             }
         case .pendienteAprobacion:
-            FilaAjuste(titulo: nombre, detalle: Textos.servicioAgente(.pendienteAprobacion), fallo: servicio.error) {
+            FilaAjuste(titulo: nombre, fallo: servicio.error ?? Textos.servicioAgente(.pendienteAprobacion)) {
                 Button("Abrir Ítems de inicio…") { servicio.abrirItemsDeInicio() }.buttonStyle(Pildora(variante: .principal, pequena: true))
             }
         case .desactivado, .noEncontrado:
-            FilaAjuste(titulo: nombre, detalle: servicio.estado.map(Textos.servicioAgente), fallo: servicio.error) {
+            FilaAjuste(titulo: nombre, fallo: servicio.error ?? servicio.estado.map(Textos.servicioAgente)) {
                 Button("Poner en el arranque") { Task { await servicio.registrar() } }
                     .buttonStyle(Pildora(variante: .principal, pequena: true, ocupado: servicio.trabajando)).disabled(servicio.trabajando)
             }

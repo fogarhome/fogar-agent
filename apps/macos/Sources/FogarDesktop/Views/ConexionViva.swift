@@ -137,7 +137,9 @@ private struct CeldaConectado: View {
                 DibujoDispositivo(tipo: tipo ?? "otro")
                     .stroke(tinta, style: StrokeStyle(lineWidth: sesion.trabaja ? 2.8 : 2, lineCap: .round, lineJoin: .round))
                     .frame(height: 60).clipped()
-                Text(verbatim: sesion.nombre).font(Tipo.texto(13, peso: 600)).foregroundStyle(Color.hueso).lineLimit(2).multilineTextAlignment(.center).padding(.horizontal, 5)
+                Text(verbatim: sesion.nombre).font(Tipo.texto(13, peso: 600)).foregroundStyle(Color.hueso).lineLimit(2).truncationMode(.middle)
+                    .multilineTextAlignment(.center).padding(.horizontal, 5)
+                Spacer(minLength: 0)
                 Text(Textos.ahora(sesion)).font(Tipo.texto(12)).foregroundStyle(sesion.trabaja ? Color.hueso : .huesoSuave).lineLimit(1)
             }
             .padding(.top, 14).padding(.bottom, 12)

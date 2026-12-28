@@ -18,7 +18,7 @@ struct AjustesMiVocabulario: View {
             PaginaVocabulario(voc: voc).id(voc.cuenta)
             if let hogar {
                 apartado("Del hogar", "Lo usan los dispositivos del hogar y se suma a lo de cada persona.").padding(.top, 10)
-                PaginaVocabulario(voc: hogar, cargando: "Cargando el vocabulario del hogar…", noCarga: "No se ha podido cargar el vocabulario del hogar").id(ObjectIdentifier(hogar))
+                PaginaVocabulario(voc: hogar, cargando: "Cargando el vocabulario del hogar…", noCarga: "No se ha podido cargar el vocabulario del hogar", confirma: true).id(ObjectIdentifier(hogar))
             }
         }
         .task(id: Clave(puede: link.puede("settings"), lista: link.state.status?.phase == .ready, cuenta: voc.cuenta)) {

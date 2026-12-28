@@ -279,6 +279,15 @@ import Testing
         #expect(Textos.resumenSesiones(abiertas: 1, conError: 2, total: 31) == "1 abierta ahora; 2 con error en las 31 últimas.")
     }
 
+    @Test func soloEsBorradoElQueYaNoEstaYNadaTieneAbierto() throws {
+        func s(_ e: String) throws -> SesionGuardada { try JSONDecoder().decode(SesionGuardada.self, from: Data(#"{"session_id":"s","client_id":"d","status":"\#(e)"}"#.utf8)) }
+        let viva = try JSONDecoder().decode(EstadoSistema.Sesion.self, from: Data(#"{"session_id":"s","client_id":"d","client_name":"Reloj"}"#.utf8))
+        #expect(try Textos.nombreSesion(s("completed"), aparatos: [:], vivas: []) == "Dispositivo borrado")
+        #expect(try Textos.nombreSesion(s("completed"), aparatos: nil, vivas: nil) == "Sin nombre")
+        #expect(try Textos.nombreSesion(s("active"), aparatos: [:], vivas: nil) == "Sin nombre")
+        #expect(try Textos.nombreSesion(s("active"), aparatos: [:], vivas: [viva]) == "Reloj")
+    }
+
     @Test func fogarQueNoArrancaSoloSeMarca() {
         #expect([EstadoServicio.pendienteAprobacion, .desactivado, .noEncontrado].allSatisfy { Textos.noArrancaSolo($0) != nil })
         #expect([EstadoServicio.activo, .noIncluido, nil].allSatisfy { Textos.noArrancaSolo($0) == nil })

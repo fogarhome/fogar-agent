@@ -140,6 +140,13 @@ extension Textos {
         }
     }
 
+    /// Gone only when the devices are read, it is not among them and nothing of it is open.
+    static func nombreSesion(_ s: SesionGuardada, aparatos: [String: AparatoHogar]?, vivas: [EstadoSistema.Sesion]?) -> String {
+        guard let id = s.client_id else { return "Sin nombre" }
+        return aparatos?[id]?.name ?? vivas?.first { $0.client_id == id }?.nombre
+            ?? (aparatos == nil || s.status == "active" ? "Sin nombre" : "Dispositivo borrado")
+    }
+
     static func estadoSesion(_ s: String?) -> String {
         switch s {
         case "active": "Abierta"
