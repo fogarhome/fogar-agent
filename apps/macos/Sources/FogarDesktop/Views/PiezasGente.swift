@@ -134,25 +134,32 @@ struct Filas<Dato: Identifiable, Fila: View>: View {
     }
 }
 
+extension EnvironmentValues {
+    /// The form is in a narrow column: each label goes over its control.
+    @Entry var formaApilada = false
+}
+
 /// One line of a form: its label on the left, the control in a column shared by all.
 struct FilaForma<Control: View>: View {
     let titulo: String
     var pista: String?
     var error: String?
     @ViewBuilder let control: Control
+    @Environment(\.formaApilada) private var apilada
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 16) {
+        let sitio = apilada ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6)) : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 16))
+        sitio {
             Text(titulo).font(Tipo.texto(15, peso: 450)).foregroundStyle(Color.hueso)
-                .frame(width: 198, alignment: .leading)
+                .frame(width: apilada ? nil : 198, alignment: .leading)
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 5) {
                 control
                 if let error { FraseFallo(texto: error) } else if let pista { Text(pista).meta().fixedSize(horizontal: false, vertical: true) }
             }
-            Spacer(minLength: 0)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 16).padding(.vertical, 7)
     }
 }

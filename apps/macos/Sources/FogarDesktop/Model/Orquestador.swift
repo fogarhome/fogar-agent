@@ -13,6 +13,8 @@ nonisolated struct AgenteEjecuta: Decodable, Equatable, Sendable {
     let files: String?
 }
 
+nonisolated struct EjecucionAgentes: Decodable { let agents: [AgenteEjecuta] }
+
 nonisolated struct Aislamiento: Decodable, Equatable, Sendable {
     /// A setting's value: OpenClaw mixes words and booleans, and `null` is «not set».
     enum Valor: Decodable, Equatable, Sendable {
@@ -105,7 +107,6 @@ final class Orquestador {
 
     init(_ p: Pasarela) { pasarela = p }
 
-    private nonisolated struct Agentes: Decodable { let agents: [AgenteEjecuta] }
 
     func cargar() async {
         async let a: Void = leerOpenClaw()
@@ -133,7 +134,7 @@ final class Orquestador {
     }
 
     func leerAgentes() async {
-        do { poner(\.agentes, try await pasarela.leer(Agentes.self, .orchestratorAgents).agents) } catch { agentes.fallo = Textos.orquestador(error) }
+        do { poner(\.agentes, try await pasarela.leer(EjecucionAgentes.self, .orchestratorAgents).agents) } catch { agentes.fallo = Textos.orquestador(error) }
     }
 
     func leerAislamiento() async {

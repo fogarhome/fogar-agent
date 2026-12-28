@@ -77,6 +77,7 @@ struct PersonasSimuladas: AreaSimulada {
         ["id": p.id, "username": p.usuario, "display_name": p.nombre, "role": p.rol, "role_id": p.rolPropio ?? NSNull(),
          "role_name": roles.first { $0.id == p.rolPropio ?? p.rol }?.nombre ?? NSNull(), "agent": p.agente ?? NSNull(),
          "allowed_agents": p.agentes ?? NSNull(), "is_active": p.activa, "created_at": "2026-05-01T09:00:00.123456",
+         "effective_agent": p.agente ?? "main", "agent_shared": personas.count { ($0.agente ?? "main") == (p.agente ?? "main") } > 1,
          "own_agent": p.propio.map { ["id": $0.id, "state": $0.motivo == nil ? "ready" : "pending", "reason": $0.motivo ?? NSNull()] as [String: Any] } ?? NSNull()]
     }
 

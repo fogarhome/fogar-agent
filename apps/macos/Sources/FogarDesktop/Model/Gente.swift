@@ -16,8 +16,19 @@ nonisolated struct Persona: Decodable, Equatable, Identifiable, Sendable {
     let allowed_agents: [String]?
     let is_active: Bool
     let own_agent: AgentePropio?
+    /// Who really attends them (theirs, or the home's), and whether it attends someone else too.
+    let effective_agent: String?
+    let agent_shared: Bool?
 
     var rol: String { role_id ?? role }
+
+    /// What goes beside their name in the list.
+    var nota: String {
+        if !is_active { return "Desactivada" }
+        if let a = own_agent { return a.listo ? "Agente propio" : a.enMarcha ? "Preparando su agente…" : "Su agente necesita atención" }
+        guard let a = allowed_agents else { return "Todos los agentes" }
+        return a.isEmpty ? "Ningún agente" : a.joined(separator: ", ")
+    }
 }
 
 /// The agent Fogar made for one person, without a terminal.
@@ -81,6 +92,11 @@ nonisolated struct Roles: Decodable, Equatable, Sendable {
         return g
     }
 
+    /// Each role with who has it. Someone whose role is gone is shown as what they are: a plain member.
+    func conGente(_ personas: [Persona]) -> [(rol: Rol, gente: [Persona])] {
+        roles.map { r in (r, personas.filter { $0.rol == r.id || r.id == "member" && self[$0.rol] == nil }) }
+    }
+
     /// Gives or takes one away; without it go the ones that need it. The result is in the gateway's order.
     func alternar(_ ids: [String], _ id: String, _ si: Bool) -> [String] {
         var quedan = Set(ids)
@@ -89,6 +105,11 @@ nonisolated struct Roles: Decodable, Equatable, Sendable {
             quedan.remove(sobra.id)
         }
         return permissions.map(\.id).filter(quedan.contains)
+    }
+
+    /// What a new role starts with: that one's, but only what this account can give.
+    func partir(de id: String, _ alcance: Alcance) -> [String] {
+        permissions.map(\.id).filter { self[id]?.permissions.contains($0) == true && alcance.tiene($0) }
     }
 
     /// «Gana: … Pierde: …», or that nothing changes.
@@ -145,6 +166,14 @@ nonisolated struct Alcance: Equatable, Sendable {
     /// The roles I can give; without the permission for roles, only the plain member's to someone new.
     var daRoles: [Rol] {
         roles.roles.filter { $0.id == "owner" ? dueno : llega($0) && (tiene("roles") || $0.id == "member") }
+    }
+
+    /// The roles this person can be moved to: the same rule for the list, its menu and their page.
+    /// The last owner needs none of its own: only another owner touches an owner.
+    func destinos(_ p: Persona) -> [Rol] {
+        guard tiene("people"), tiene("roles"), quita(p) else { return [] }
+        // Who has an agent of their own cannot be an owner, who has them all.
+        return daRoles.filter { $0.id != p.rol && ($0.id != "owner" || p.own_agent == nil) }
     }
 
     func edita(_ r: Rol, mio: String?) -> Bool {

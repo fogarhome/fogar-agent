@@ -4,7 +4,7 @@ import Foundation
 /// What the people and device pages of Ajustes read from the gateway. One per page and per account
 /// (the page's identity is the account), so an answer that comes late never reaches someone else's.
 @Observable final class ModeloHogar {
-    enum Dato: CaseIterable { case yo, personas, roles, aparatos, mios, agentes, hogar, familias }
+    enum Dato: CaseIterable { case yo, personas, roles, aparatos, mios, agentes, hogar, familias, ejecucion }
     enum Carga: Equatable { case cargando, lista, fallo(String) }
 
     private(set) var carga = Carga.cargando
@@ -16,6 +16,8 @@ import Foundation
     private(set) var agentes: AgentesConversacion?
     private(set) var hogar: Hogar?
     private(set) var familias: [FamiliaHogar] = []
+    /// Where each agent runs. One detail more: without it, it is just not said.
+    private(set) var ejecucion: [AgenteEjecuta] = []
     /// What could not be read the last time: empty is not «there is none».
     private(set) var sinLeer: [Dato: FalloPasarela] = [:]
 
@@ -62,6 +64,8 @@ import Foundation
             case .mios: poner(\.mios, try await pasarela.leer([MiAparato].self, .myDevices))
             case .agentes: poner(\.agentes, try await pasarela.leer(AgentesConversacion.self, .conversationAgents))
             case .hogar: poner(\.hogar, try await pasarela.leer(Hogar.self, .home))
+            // OpenClaw being away must not leave in doubt what was just saved (`motivo`).
+            case .ejecucion: poner(\.ejecucion, (try? await pasarela.leer(EjecucionAgentes.self, .orchestratorAgents))?.agents ?? [])
             case .familias: poner(\.familias, try await pasarela.leer([FamiliaHogar].self, .toolFamilies))
             }
             if sinLeer[d] != nil { sinLeer[d] = nil }
@@ -129,6 +133,18 @@ import Foundation
 
     /// «de Marta», or «de una persona» when this account may not read who.
     func duena(_ a: AparatoHogar) -> String? { a.user_id.map { persona($0).map { "de \($0.display_name)" } ?? "de una persona" } }
+
+    /// Where the home's notices can sound: any device in use of the home or of someone who can enter.
+    /// The chosen one is always there, so it is not taken for «Ninguno».
+    var dondeAvisar: [(id: String, nombre: String)] {
+        aparatos.filter { a in
+            a.id == hogar?.notify_client_id || a.is_active && a.push_enabled != false && (a.user_id == nil || persona(a.user_id)?.is_active == true)
+        }.map { a in
+            let suena = a.output_mode.flatMap { $0.isEmpty ? nil : $0.contains("audio") } ?? (a.client_type != "web")
+            let notas = [duena(a), suena ? nil : "solo texto, no suena", a.is_active ? nil : "desactivado"].compactMap(\.self)
+            return (a.id, notas.isEmpty ? a.name : "\(a.name) (\(notas.joined(separator: ", ")))")
+        }
+    }
 
     // MARK: Device keys (they are returned, never kept)
 

@@ -152,15 +152,20 @@ extension View {
     /// The page's unsaved changes, always in sight at its foot.
     /// `fallo`: why the last save did not go, where the eye is and not up the page.
     /// `descartar` `nil`: what waits is only a proposal, with nothing to go back to.
+    /// `aviso`: what saving will change, said before it is pressed.
     /// `boton`: what saving is called when it makes something new; it is then «Cancelar» that leaves it.
     func barraGuardar(_ hay: Bool, boton: String = "Guardar", puede: Bool = true, guardando: Bool = false, fallo: String? = nil,
+                      aviso: String? = nil, margen: CGFloat = 28,
                       guardar: @escaping () -> Void, descartar: (() -> Void)?) -> some View {
         safeAreaInset(edge: .bottom, spacing: 0) {
             if hay {
                 VStack(alignment: .leading, spacing: 8) {
                     if let fallo { FraseFallo(texto: fallo).padding(.top, 4) }
+                    if let aviso {
+                        Text(aviso).font(Tipo.texto(14)).foregroundStyle(Color.hueso).fixedSize(horizontal: false, vertical: true).padding(.top, 4)
+                    }
                     HStack(spacing: 8) {
-                        Text(boton != "Guardar" ? "" : guardando ? "Guardando…" : descartar == nil ? "Sin guardar todavía" : "Cambios sin guardar").font(Tipo.texto(14)).foregroundStyle(Color.huesoSuave)
+                        Text(boton != "Guardar" || aviso != nil && !guardando ? "" : guardando ? "Guardando…" : descartar == nil ? "Sin guardar todavía" : "Cambios sin guardar").font(Tipo.texto(14)).foregroundStyle(Color.huesoSuave)
                         Spacer(minLength: 12)
                         if let descartar { Button(boton == "Guardar" ? "Descartar" : "Cancelar", action: descartar).buttonStyle(Pildora(pequena: true)).disabled(guardando) }
                         Button(boton, action: guardar)
@@ -173,7 +178,7 @@ extension View {
                 .background(RoundedRectangle(cornerRadius: Medida.radioBloque).fill(Color.piedra))
                 .overlay(RoundedRectangle(cornerRadius: Medida.radioBloque).strokeBorder(Color.veta, lineWidth: 1))
                 .frame(maxWidth: 760)
-                .padding(.horizontal, 28).padding(.vertical, 12)
+                .padding(.horizontal, margen).padding(.vertical, 12)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 // What scrolls under it fades out instead of showing around it.
                 .background(LinearGradient(colors: [.noche.opacity(0), .noche], startPoint: .top, endPoint: .center))

@@ -47,28 +47,10 @@ struct Pagina<Acciones: View, Contenido: View>: View {
     var maximo: CGFloat = 760
     @ViewBuilder let acciones: Acciones
     @ViewBuilder let contenido: Contenido
-    @Environment(Navegacion.self) private var nav
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 8) {
-                if !nav.columna { BotonColumna() }
-                if let volver {
-                    Button(action: volver.accion) { Label("Volver a \(volver.titulo)", systemImage: "chevron.left") }
-                        .buttonStyle(BotonIcono())
-                        .keyboardShortcut("[", modifiers: .command)
-                        .help("Volver a \(volver.titulo) (⌘[)")
-                }
-                Text(titulo).titularFogar(24).lineLimit(1).minimumScaleFactor(0.7).help(titulo)
-                    .accessibilityAddTraits(.isHeader)
-                Spacer(minLength: 12)
-                acciones.fixedSize()
-                PildorasVentana()
-            }
-            .padding(.leading, nav.columna && volver == nil ? 28 : 14)
-            .padding(.trailing, 20)
-            .frame(height: RootView.cabecera)
-            .background(ArrastraVentana())
+            CabeceraPagina(titulo: titulo, volver: volver) { acciones.fixedSize() }
             ScrollView {
                 VStack(alignment: .leading, spacing: 24) { contenido }
                     .frame(maxWidth: maximo, alignment: .leading)
@@ -76,6 +58,35 @@ struct Pagina<Acciones: View, Contenido: View>: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
+    }
+}
+
+/// A page's top band, alone for a page that scrolls in its own way.
+struct CabeceraPagina<Acciones: View>: View {
+    let titulo: String
+    var volver: (titulo: String, accion: () -> Void)?
+    @ViewBuilder let acciones: Acciones
+    @Environment(Navegacion.self) private var nav
+
+    var body: some View {
+        HStack(spacing: 8) {
+            if !nav.columna { BotonColumna() }
+            if let volver {
+                Button(action: volver.accion) { Label("Volver a \(volver.titulo)", systemImage: "chevron.left") }
+                    .buttonStyle(BotonIcono())
+                    .keyboardShortcut("[", modifiers: .command)
+                    .help("Volver a \(volver.titulo) (⌘[)")
+            }
+            Text(titulo).titularFogar(24).lineLimit(1).minimumScaleFactor(0.7).help(titulo)
+                .accessibilityAddTraits(.isHeader)
+            Spacer(minLength: 12)
+            acciones
+            PildorasVentana()
+        }
+        .padding(.leading, nav.columna && volver == nil ? 28 : 14)
+        .padding(.trailing, 20)
+        .frame(height: RootView.cabecera)
+        .background(ArrastraVentana())
     }
 }
 

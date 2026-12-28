@@ -44,6 +44,80 @@ private func json(_ c: [String: Any]) -> String {
         #expect(try limitado.toca(persona("d", agentes: #"["d"]"#, suyo: #"{"id":"d","state":"ready"}"#)))
     }
 
+    /// The one rule for dragging, the menu, their page and the role's.
+    @Test func aQueRolesPuedeIrCadaUno() throws {
+        let dueno = alcance("owner"), admin = alcance("admin")
+        #expect(try dueno.destinos(persona("a")).map(\.id) == ["owner", "admin", "r-1"])
+        #expect(try dueno.destinos(persona("a", "owner")).map(\.id) == ["admin", "member", "r-1"])
+        // My own role, never: so there is always an owner left.
+        #expect(try dueno.destinos(persona("yo", "owner")).isEmpty)
+        // An agent of their own cannot go with being an owner.
+        #expect(try dueno.destinos(persona("d", agentes: #"["d"]"#, suyo: #"{"id":"d","state":"ready"}"#)).map(\.id) == ["admin", "r-1"])
+        #expect(try admin.destinos(persona("a")).map(\.id) == ["admin"])
+        #expect(try admin.destinos(persona("c", "admin")).isEmpty && admin.destinos(persona("b", propio: "r-1")).isEmpty)
+        #expect(try alcance("admin", sin: "roles").destinos(persona("a")).isEmpty && alcance("admin", sin: "people").destinos(persona("a")).isEmpty)
+    }
+
+    @Test func nadieDesapareceDeLaLista() throws {
+        let g = try roles.conGente([persona("a", "owner"), persona("b"), persona("c", propio: "r-borrado")])
+        #expect(g.map(\.rol.id) == ["owner", "admin", "member", "r-1"] && g.map { $0.gente.map(\.id) } == [["a"], [], ["b", "c"], []])
+    }
+
+    @Test func unRolNuevoParteDeOtroConLoQueSePuedeDar() {
+        #expect(roles.partir(de: "r-1", alcance("owner")) == ["house.view", "house.control", "house.open"])
+        #expect(roles.partir(de: "r-1", alcance("admin")) == ["house.view", "house.control"])
+    }
+
+    /// Who has to choose agents first goes to their page with the role proposed; the rest, just asked.
+    @Test func moverPreguntaOAbreLaFicha() throws {
+        #expect(try EleccionPersonas.paso(de: persona("a", agentes: #"["main"]"#), a: "admin", roles) == .mover(.init(persona: "a", rol: "admin")))
+        #expect(try EleccionPersonas.paso(de: persona("a", "owner"), a: "member", roles) == .abrir(.persona("a", rol: "member")))
+        #expect(try EleccionPersonas.paso(de: persona("a", propio: "r-1", agentes: "[]"), a: "member", roles) == .abrir(.persona("a", rol: "member")))
+        #expect(try EleccionPersonas.paso(de: persona("d", agentes: "[]", suyo: #"{"id":"d","state":"ready"}"#), a: "member", roles) == .mover(.init(persona: "d", rol: "member")))
+    }
+
+    @Test func conCambiosSinGuardarMoverEspera() {
+        let m = EleccionPersonas.Movimiento(persona: "a", rol: "r-1")
+        let e = EleccionPersonas()
+        e.pedir(.abrir(.persona("b")))
+        e.pedir(.mover(m))
+        #expect(e.mueve == m && e.vez == 1) // nothing to lose: the open page stays as it is
+        e.mueve = nil
+        e.sucio = true
+        e.pedir(.mover(m))
+        #expect(e.pregunta && e.mueve == nil && e.sitio == .persona("b"))
+        // «Guardar», and it fails: nothing moves, and saving later by hand does not move it either.
+        e.guardarAntes()
+        e.falla(e.vez)
+        e.acaba(e.vez)
+        #expect(e.mueve == nil)
+        // It goes well: then it is asked.
+        e.guardarAntes()
+        e.acaba(e.vez)
+        #expect(e.mueve == m && !e.guarda)
+        // Discarded: the page starts again without what it had.
+        (e.mueve, e.sucio) = (nil, true)
+        let antes = e.vez
+        e.pedir(.mover(m))
+        e.descartar()
+        #expect(e.mueve == m && !e.sucio && e.vez == antes + 1 && e.sitio == .persona("b"))
+    }
+
+    @Test func loQueAcabaTardeNoMueveOtraFicha() {
+        let e = EleccionPersonas()
+        e.pedir(.abrir(.rol("r-1")))
+        let turno = e.vez
+        e.pedir(.abrir(.persona("b")))
+        e.acaba(turno, abre: .abrir(nil))
+        #expect(e.sitio == .persona("b"))
+        // Typed while it was being saved: it stays, though leaving had been asked.
+        e.sucio = true
+        e.pedir(.abrir(.nueva))
+        e.guardarAntes()
+        e.acaba(e.vez, limpio: false)
+        #expect(e.sitio == .persona("b") && e.sucio && !e.guarda)
+    }
+
     @Test func rolesQueSeDanYSeEditan() {
         #expect(alcance("owner").daRoles.map(\.id) == ["owner", "admin", "member", "r-1"])
         #expect(alcance("admin").daRoles.map(\.id) == ["admin", "member"])

@@ -308,6 +308,13 @@ A reply is read as blocks (`Model/BloquesMarkdown.swift`, like the dashboard) an
 - **Conexión** answers «does it work?» first and only promises what is known to work. One line goes
   gateway – this Mac – home: bone, alive; `error`, dashed and with its cut mark, what failed; grey and
   dashed, what is not connected or not known. The rest is folded in «Detalles técnicos».
+- **Personas** is the dashboard's page: each role with its people under it, on a hairline, and beside
+  them the page of the one chosen (one's own at first). Each column scrolls by itself, at 940 too; no
+  list → enter → back. What a role gives is always in sight, never only a sentence.
+- **Moving someone** has one rule (`Alcance.destinos`) and one question with «Gana / Pierde», by
+  dropping them on a role, from their menu or from the role. Only a role that can take them lights up.
+- **In a narrow column** a form's label goes over its control (`formaApilada`).
+- **What saving changes** is said in the bar before it is pressed (`aviso`), not in another question.
 - **Changes to the whole home** wait for «Guardar» in a bar at the foot (`barraGuardar`), and what cuts
   or turns something off for everybody asks first and says what is lost.
 - A missing permission is a row with its button, right under the switch that needs it.
