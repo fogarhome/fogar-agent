@@ -22,7 +22,7 @@ nonisolated enum ModoCasa: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .catalogo: "Lo de cada día, quien pueda controlar la casa. Lo delicado, quien pueda abrir puertas y confirmando."
         case .cotidiano: "Quien pueda controlar la casa lo usa sin confirmar, también los asistentes."
-        case .delicado: "Todo lo que se haga con él pide confirmar y poder abrir puertas."
+        case .delicado: "Solo lo usa quien tiene permiso para abrir puertas, y siempre confirmando."
         case .intocable: "Nadie lo cambia desde Fogar, tampoco tú. Se sigue viendo."
         }
     }
@@ -60,7 +60,7 @@ nonisolated struct PoliticasCasa: Decodable, Equatable, Sendable {
     func explica(_ id: String) -> String {
         if raras.contains(id) { return "Fogar no reconoce el ajuste guardado: cuenta como «No se toca»." }
         let m = modo(id)
-        return m == .catalogo && sinClasificar.contains(id) ? "Sin clasificar: Fogar no sabe qué hace, así que pide confirmar y poder abrir puertas." : m.explica
+        return m == .catalogo && sinClasificar.contains(id) ? "Sin clasificar: Fogar no sabe qué hace. Hasta que lo marques, solo lo usa quien tiene permiso para abrir puertas, y confirmando." : m.explica
     }
 }
 

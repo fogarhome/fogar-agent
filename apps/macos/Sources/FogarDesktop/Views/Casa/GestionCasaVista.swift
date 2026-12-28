@@ -60,7 +60,7 @@ struct SinClasificar: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("Fogar no sabe qué hay detrás de estos aparatos, así que piden confirmar y poder abrir puertas. Marca «Cotidiano» lo que pueda usar sin preguntar cualquiera que controle la casa, y los asistentes. No lo hagas con lo que abra una puerta o encienda una caldera.")
+            Text("Fogar no sabe qué hay detrás de estos aparatos: solo los usa quien tiene permiso para abrir puertas, y confirmando. Marca «Cotidiano» lo que pueda usar sin preguntar cualquiera que controle la casa, y los asistentes. No lo hagas con lo que abra una puerta o encienda una caldera.")
                 .font(Tipo.texto(14)).suave().fixedSize(horizontal: false, vertical: true).frame(maxWidth: 620, alignment: .leading)
             if aparatos.isEmpty { Text("Ninguno sin clasificar con ese nombre ni en esa habitación.").suave() } else {
                 Grupo { Filas(datos: aparatos) { a in fila(a) } }
