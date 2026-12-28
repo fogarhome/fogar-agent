@@ -1,0 +1,5 @@
+source: https://github.com/CarolaneLFBV/apple-framework-skills
+path: skills/security-and-identity/keychain-cryptokit-specialist
+commit: c275c0df65f94cf64c4cc5f8bb3454794f7b6b15
+license: Apache-2.0
+Vendored by fogarhome/fogar-skills (scripts/vendor.py). Do not edit here; edit upstream or fork.
