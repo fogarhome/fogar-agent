@@ -109,7 +109,7 @@ import Testing
         try await Task.sleep(for: .milliseconds(200))
         reserva = ReservaToma(socketPath: agent.path, verificacion: .rutaYUsuario)
         reserva.activar()
-        try await Task.sleep(for: .milliseconds(800))
+        #expect(await esperar { reserva.lista?.cerrada == true })
         var sucesos: [TomaSistema.Suceso] = []
         let t = TomaSistema(.manosLibres, silencio: 2000, reserva: reserva) { sucesos.append($0) }
         t.empezar()
