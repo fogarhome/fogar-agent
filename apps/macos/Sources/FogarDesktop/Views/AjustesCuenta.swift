@@ -60,7 +60,10 @@ struct AjustesCuenta: View {
             // Off the line they stand over.
             .padding(.trailing, 16).padding(.bottom, 26)
             Spacer(minLength: 0)
-            PorCuenta { MiContrasena(link.pasarela) { cierre = $0 ? AvisoCierre(texto: "Contraseña cambiada. Donde ya habías entrado sigues dentro.") : nil } }
+            PorCuenta { MiContrasena(link.pasarela) { bien in
+                cierre = bien ? AvisoCierre(texto: "Contraseña cambiada. Donde ya habías entrado sigues dentro.") : nil
+                if let cierre { AccessibilityNotification.Announcement(cierre.texto).post() }
+            } }
                 .padding(.trailing, 16).padding(.bottom, 26)
         }
         .frame(height: 128)
@@ -129,46 +132,53 @@ private struct MiContrasena: View {
     }
 }
 
-/// The current password and the new one. Both go when the sheet does.
+/// The current password and the new one, twice: who mistypes it cannot set it again alone. They go
+/// when the sheet does.
 private struct HojaMiContrasena: View {
     let modelo: ModeloHogar
     let alAcabar: (Bool) -> Void
     @State private var actual = ""
     @State private var nueva = ""
+    @State private var repetida = ""
     @State private var fallo: String?
     @State private var trabajando = false
     @Environment(\.dismiss) private var cerrar
 
-    private var vale: Bool { !actual.isEmpty && BorradorPersona.claveVale(nueva) }
+    private var vale: Bool { !actual.isEmpty && BorradorPersona.claveVale(nueva) && repetida == nueva }
 
     var body: some View {
-        Hoja(titulo: "Cambiar tu contraseña", texto: "Donde ya has entrado sigues dentro. Si alguien no debería estarlo, quita su dispositivo en Mis dispositivos.", fallo: fallo) {
-            campo("Contraseña actual", $actual, enfocada: true)
-            campo("Contraseña nueva", $nueva, pista: "8 caracteres o más.")
+        Hoja(titulo: "Cambiar tu contraseña", texto: "Donde ya has entrado sigues dentro. Si alguien no debería estarlo, quita su dispositivo en Ajustes, Dispositivos.", fallo: fallo) {
+            Group {
+                campo("Contraseña actual", $actual, enfocada: true)
+                campo("Contraseña nueva", $nueva, pista: "8 caracteres o más.")
+                campo("Repite la nueva", $repetida, error: nueva.hasPrefix(repetida) ? nil : "No es igual que la nueva.")
+            }
+            .disabled(trabajando)
         } botones: {
             Button("Cancelar", role: .cancel) { cerrar() }.buttonStyle(Pildora(pequena: true)).keyboardShortcut(.cancelAction).disabled(trabajando)
             Button("Cambiarla", action: aceptar).buttonStyle(Pildora(variante: .principal, pequena: true, ocupado: trabajando))
                 .disabled(trabajando || !vale)
         }
         .interactiveDismissDisabled(trabajando)
-        .onDisappear { (actual, nueva) = ("", "") }
+        .onDisappear { (actual, nueva, repetida) = ("", "", "") }
     }
 
-    private func campo(_ titulo: String, _ texto: Binding<String>, pista: String? = nil, enfocada: Bool = false) -> some View {
+    private func campo(_ titulo: String, _ texto: Binding<String>, pista: String? = nil, error: String? = nil, enfocada: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(titulo).font(Tipo.etiqueta).foregroundStyle(Color.hueso).accessibilityHidden(true)
-            Caja(titulo: titulo, texto: texto, secreto: true, alAceptar: aceptar, enfocada: enfocada)
+            Caja(titulo: titulo, texto: texto, error: error, secreto: true, alAceptar: aceptar, enfocada: enfocada)
+            if let error { FraseFallo(texto: error) }
             if let pista { Text(pista).meta() }
         }
     }
 
     private func aceptar() {
         guard vale, !trabajando else { return }
-        let vieja = actual
+        let (vieja, elegida) = (actual, nueva)
         actual = ""
         (trabajando, fallo) = (true, nil)
         Task {
-            fallo = await modelo.cambiarMiContrasena(actual: vieja, nueva: nueva)
+            fallo = await modelo.cambiarMiContrasena(actual: vieja, nueva: elegida)
             trabajando = false
             alAcabar(fallo == nil)
             if fallo == nil { cerrar() }

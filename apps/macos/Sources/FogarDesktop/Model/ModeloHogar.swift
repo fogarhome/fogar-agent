@@ -105,7 +105,7 @@ import Foundation
     /// The reason it failed; nil, changed. Without an answer nothing can be read to know.
     func cambiarMiContrasena(actual: String, nueva: String) async -> String? {
         guard let f = await escribir(.myPassword, cuerpo: ["current_password": actual, "new_password": nueva], releer: []) else { return nil }
-        return f.incierta ? "Fogar no ha contestado y no se sabe si la contraseña cambió. Repítelo: si la actual ya no vale, es que cambió." : motivo(f)
+        return f.incierta ? "Fogar no ha contestado y no se sabe si la contraseña cambió. Repítelo: si dice que la actual no es esa y la has escrito bien, es que ya cambió." : motivo(f)
     }
 
     /// Why a write that is not seen done failed, once everything was read again.

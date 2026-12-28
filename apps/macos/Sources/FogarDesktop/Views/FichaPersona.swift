@@ -461,7 +461,7 @@ struct FichaPersona: View {
     }
 }
 
-/// A new password for someone; for oneself, only with a gateway from before `own_password`.
+/// A new password for someone, without the current one: also one's own, for who may manage people.
 struct HojaContrasena: View {
     let modelo: ModeloHogar
     let id: String

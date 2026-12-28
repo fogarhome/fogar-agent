@@ -21,7 +21,8 @@ import Foundation
 /// `alert_seen`, `snooze_alert`, `cancel_automation`, `alerts`, `automations`, `alert_done`);
 /// 22 = the alerts of scheduled orders (`order`, `WireAlert.outcome` and `sticky`, `continue_order`,
 /// `not_waiting`); 24 = the gateway's settings and house (`gateway_call`, `gateway_part`, `gateway_failed`) and
-/// what the account may do (`WireAccount.permissions`). 21 and 23 are taken by other changes.
+/// what the account may do (`WireAccount.permissions`). 21 and 23 are taken by other changes;
+/// 25 = changing one's own password (`my_password`).
 public let ipcVersion: UInt32 = 25
 
 public enum WireCodec {

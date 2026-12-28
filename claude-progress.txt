@@ -810,3 +810,9 @@ ws:// LAN + wss:// rustls, macOS UDS IPC with peer check, SwiftUI menu-bar app i
 - `GET /conversations` has no running flag, but `GET /conversations/{id}` says the turn without
   asking OpenClaw: after a resync the ones that ran are asked, one at a time.
 - Verified / NOT verified: see features.json activity-all-turns.
+
+## 2026-12-28 · Changing one's own password (IPC v25)
+- `my_password` is `PUT /auth/me/password`, with the current password and without permission over
+  people. The app offers it only if `features` of `/auth/me` lists `own_password`; with an older
+  gateway the previous way stays, for who may manage people.
+- NOT verified: against a real gateway (its side is fogar-gateway PR 649, not merged yet).

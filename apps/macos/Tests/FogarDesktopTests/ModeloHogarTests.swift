@@ -125,6 +125,12 @@ private nonisolated final class Codigos: @unchecked Sendable {
         #expect(await m.cambiarMiContrasena(actual: "vieja", nueva: "nueva-123") == nil)
         let mal = try agente(#","permissions":[],"features":["own_password"]"#, 403, #"{"detail":"invalid_current_password"}"#)
         #expect(await modelo(mal).cambiarMiContrasena(actual: "vieja", nueva: "nueva-123") == "Esa no es tu contraseña actual.")
+        // A cut may come after the change: never told as not done.
+        let corta = try FakeAgent { req in
+            if case .hello = req { return [.hello(WireHello(version: ipcVersion))] }
+            return [.gatewayFailed(WireGatewayFailed(reason: .offline))]
+        }
+        #expect(await modelo(corta).cambiarMiContrasena(actual: "vieja", nueva: "nueva-123")?.contains("no se sabe si") == true)
     }
 
     @Test func laActividadVaPorPaginas() async throws {
