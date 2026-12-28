@@ -320,6 +320,14 @@ nonisolated let porRevocar = WireStatus(link: "parked_repair", phase: .parked, g
         #expect(!AgentLink.retirado(antes: .live(ready), despues: .live(notPaired), cerrandoSesion: true, yaRetirado: false))
     }
 
+    @Test func sinTailscaleDiceElMotivo() {
+        let insegura = AgentState.live(WireStatus(link: "backoff_insecure", phase: .reconnecting, gateway: ready.gateway, sessions: 0,
+                                                  turns_completed: 0, boot_mode: "normal", peer_check: .sameSigner, transcriber: .unknown, tts: .unknown,
+                                                  read_only: false, account: nil, orchestrator: .unknown, outages: []))
+        #expect(Textos.titular(insegura) == Textos.sinTailscale("green-house"))
+        #expect(Textos.conexion(insegura, retirado: false, voz: nil, casa: nil) == Textos.sinTailscale("green-house"))
+    }
+
     @Test func neverSignedInIsNot() {
         #expect(!AgentLink.retirado(antes: .looking, despues: .live(notPaired), cerrandoSesion: false, yaRetirado: false))
         #expect(!AgentLink.retirado(antes: .notRunning, despues: .live(notPaired), cerrandoSesion: false, yaRetirado: false))

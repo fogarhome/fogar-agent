@@ -310,6 +310,7 @@ impl<C: Clock> Agent<C> {
         let playback = PlaybackGate::new(ports.audio_out, stats.clone());
         data.spawn(engine.run(capture, playback, ingress.clone()));
 
+        let tailnet = Arc::new(ports.tailnet);
         let link = LinkCtx {
             clock: ports.clock.clone(),
             http: http.clone(),
@@ -325,6 +326,7 @@ impl<C: Clock> Agent<C> {
             _reconnect_keep: reconnect_tx.clone(),
             audio: audio_rx,
             _audio_keep: audio_tx,
+            tailnet: tailnet.clone(),
         };
         io.spawn(link.run(in_tx, egress.clone()));
 
@@ -332,7 +334,7 @@ impl<C: Clock> Agent<C> {
             let account = Account {
                 clock: ports.clock.clone(),
                 http,
-                tailnet: Arc::new(ports.tailnet),
+                tailnet,
                 secrets: ports.secrets,
                 random: ports.random,
                 cfg: cfg.clone(),

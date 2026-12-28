@@ -655,8 +655,31 @@ async fn stopping_the_agent_cuts_the_calls_in_flight() {
     assert_eq!((one.next().await, stream.next().await), (None, None));
 }
 
+/// While the link refuses to send the token, no call of the app sends it either.
+#[tokio::test(start_paused = true)]
+async fn nothing_goes_out_while_tailscale_does_not_list_the_gateway() {
+    let mut b = RigBuilder::fake(MockConfig::default());
+    b.with_ipc = true;
+    b.http_addrs = vec!["100.64.0.20:8004"];
+    let there = AccountRecord::new(
+        GatewayAddr::parse("100.64.0.20:8004").unwrap(),
+        "client-1".into(),
+        MockConfig::default().client_key.into(),
+    );
+    b.secrets
+        .put(SecretKey::GatewayAccount, there.encode())
+        .unwrap();
+    b.tailnet = FakeTailnet::not_running();
+    let mut rig = b.start();
+    wait_state(&mut rig.health, |v| v.state.label() == "backoff_insecure").await;
+    let got = ask(&rig, call(Op::Me, None, None)).await;
+    assert_eq!(got, Err(F::Insecure));
+    let seen = rig.routes.seen();
+    assert!(seen.iter().all(|r| r.path.starts_with("/.well-known")));
+}
+
 /// A password, a key or a code goes in clear only to an address that Tailscale lists now (the
-/// check of the sign-in); the rest of the calls do not ask.
+/// check of the sign-in); while the link is connected, the rest of the calls do not ask.
 #[tokio::test(start_paused = true)]
 async fn a_secret_needs_tailscale_to_list_the_gateway() {
     let secrets = [
@@ -687,12 +710,14 @@ async fn a_secret_needs_tailscale_to_list_the_gateway() {
         b.secrets
             .put(SecretKey::GatewayAccount, there.encode())
             .unwrap();
-        let asked = tailnet.calls.clone();
-        b.tailnet = tailnet;
+        // The link connects while Tailscale lists the gateway; then it says what the case says.
+        b.tailnet = FakeTailnet::with_peers(&["100.64.0.20"]);
+        let (asked, now) = (b.tailnet.calls.clone(), b.tailnet.clone());
         let mut rig = b.start();
         wait_ready(&mut rig.health).await;
+        now.becomes(&tailnet);
         assert_eq!(ask(&rig, call(Op::Me, None, None)).await.unwrap().0, 200);
-        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 1); // the link's
         for req in &secrets {
             let before = rig.routes.seen().len();
             let t0 = Instant::now();

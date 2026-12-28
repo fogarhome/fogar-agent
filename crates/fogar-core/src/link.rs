@@ -39,6 +39,7 @@ use fogar_ports::{
     ipc::{GatewayInfo, OUTAGES_MAX, Outage},
     random::Random,
     secrets::{SecretError, SecretStore, SecretString},
+    tailnet::TailnetPeers,
 };
 use fogar_proto::{
     CloseAction,
@@ -109,6 +110,12 @@ impl LinkView {
     }
 }
 
+/// Rotations trust Tailscale's last answer this long, and never across a sleep: the Mac may wake up
+/// in another network. Without a limit, one wrong stream could renew itself for ever.
+const VOUCH_FOR: Duration = Duration::from_secs(600);
+/// Wall time ahead of the running time by more than this: the Mac slept.
+const SLEPT: Duration = Duration::from_secs(5);
+
 /// Shorter ones are not told: a Mac that wakes up loses its stream for a moment every time.
 /// Counted from when the link notices, up to `events_read_timeout` after a silent loss.
 const OUTAGE_MIN: Duration = Duration::from_secs(60);
@@ -171,7 +178,7 @@ pub(crate) async fn read_capped<C: Clock, B: ResponseBody>(
     deadline(clock, d, read).await
 }
 
-pub(crate) struct LinkCtx<C, H> {
+pub(crate) struct LinkCtx<C, H, T> {
     pub(crate) clock: Arc<C>,
     pub(crate) http: Arc<H>,
     pub(crate) secrets: Arc<dyn SecretStore>,
@@ -198,6 +205,8 @@ pub(crate) struct LinkCtx<C, H> {
     pub(crate) audio: watch::Receiver<Option<String>>,
     /// Same reason as `signed_in`.
     pub(crate) _audio_keep: watch::Sender<Option<String>>,
+    /// Vouches for the gateway's address before the token leaves.
+    pub(crate) tailnet: Arc<T>,
 }
 
 /// Why an attempt ended.
@@ -210,6 +219,8 @@ enum Outcome {
     AccountChanged,
     /// No `ready`: unreachable, refused, a retryable status, EOF / silence before `ready`.
     ConnectFailed,
+    /// The token would travel in clear text: nothing was sent.
+    Insecure,
     /// The stream ended after `ready` (EOF, error, silence) or the engine stalled past its
     /// deadline: back off and resume.
     Ended,
@@ -273,7 +284,7 @@ enum ReadEnd {
     Other(Outcome),
 }
 
-impl<C: Clock, H: GatewayHttp> LinkCtx<C, H> {
+impl<C: Clock, H: GatewayHttp, T: TailnetPeers> LinkCtx<C, H, T> {
     fn set_state(&self, state: LinkState) {
         let up = |s: &LinkState| matches!(s, LinkState::Ready { .. });
         self.view.send_modify(|v| {
@@ -444,6 +455,7 @@ impl<C: Clock, H: GatewayHttp> LinkCtx<C, H> {
                     self.set_state(LinkState::Backoff {
                         attempt,
                         last_close: None,
+                        insecure: false,
                     });
                     if self.wait(d, &egress).await {
                         continue;
@@ -495,6 +507,7 @@ impl<C: Clock, H: GatewayHttp> LinkCtx<C, H> {
             });
             Stats::inc(&self.stats.connect_attempts);
             let (outcome, stable) = self.attempt(record, &mut last_id, &in_tx, &egress).await;
+            let insecure = matches!(outcome, Outcome::Insecure);
             if stable {
                 attempt = 0;
             }
@@ -546,7 +559,7 @@ impl<C: Clock, H: GatewayHttp> LinkCtx<C, H> {
                     }
                     break;
                 }
-                Outcome::ConnectFailed => {
+                Outcome::ConnectFailed | Outcome::Insecure => {
                     Stats::inc(&self.stats.connect_failures);
                     self.backoff(&mut attempt)
                 }
@@ -557,6 +570,7 @@ impl<C: Clock, H: GatewayHttp> LinkCtx<C, H> {
             self.set_state(LinkState::Backoff {
                 attempt,
                 last_close: None,
+                insecure,
             });
             if !self.wait(delay, &egress).await {
                 break;
@@ -597,7 +611,10 @@ impl<C: Clock, H: GatewayHttp> LinkCtx<C, H> {
         egress: &CancellationToken,
     ) -> (Outcome, bool) {
         let resumed = last_id.is_some();
-        let mut stream = match self.open(record, *last_id, egress).await {
+        // Taken before each opening, so that a sleep in the middle of one shows too.
+        let mut since = (self.clock.now(), self.clock.unix_ms());
+        let mut vouched_ms = since.1;
+        let mut stream = match self.open(record, *last_id, true, egress).await {
             Ok(s) => s,
             Err(o) => return (o, false),
         };
@@ -640,12 +657,21 @@ impl<C: Clock, H: GatewayHttp> LinkCtx<C, H> {
                 ReadEnd::Eof => break Outcome::Ended,
                 ReadEnd::Other(o) => break o,
             }
+            let (now, now_ms) = (self.clock.now(), self.clock.unix_ms());
+            let wall = Duration::from_millis(now_ms.saturating_sub(since.1));
+            let slept = wall.saturating_sub(now.saturating_since(since.0)) > SLEPT;
+            since = (now, now_ms);
+            let old = u128::from(now_ms.abs_diff(vouched_ms)) >= VOUCH_FOR.as_millis();
+            let vouch = switched || slept || old;
+            if vouch {
+                vouched_ms = now_ms;
+            }
             // A planned rotation: the old connection goes first (one stream per device).
             drop(stream);
             stream = match deadline(
                 &*self.clock,
                 self.cfg.rotation_grace,
-                self.reopen(record, *last_id, egress),
+                self.reopen(record, *last_id, vouch, egress),
             )
             .await
             {
@@ -674,18 +700,23 @@ impl<C: Clock, H: GatewayHttp> LinkCtx<C, H> {
 
     /// [`Self::open`] for a planned rotation: one slow lookup or failed handshake is not an
     /// outage. The caller bounds it with `rotation_grace`; the backoff's floor spaces the tries.
+    /// `vouch`: see [`Self::open`]; every try after the first asks.
     async fn reopen(
         &self,
         record: &AccountRecord,
         last_id: Option<u64>,
+        mut vouch: bool,
         egress: &CancellationToken,
     ) -> Result<Stream<H::Body>, Outcome> {
         let mut tries = 0;
         loop {
-            match self.open(record, last_id, egress).await {
-                Err(Outcome::ConnectFailed) => Stats::inc(&self.stats.connect_failures),
+            match self.open(record, last_id, vouch, egress).await {
+                Err(Outcome::ConnectFailed | Outcome::Insecure) => {
+                    Stats::inc(&self.stats.connect_failures);
+                }
                 done => return done,
             }
+            vouch = true;
             // An account change ends the wait early: `open` sees it at once.
             let d = self.backoff(&mut tries);
             if !self.wait(d, egress).await {
@@ -694,15 +725,31 @@ impl<C: Clock, H: GatewayHttp> LinkCtx<C, H> {
         }
     }
 
-    /// Opens `/events` (resuming after `last_id`) and waits for its `ready`.
+    /// Opens `/events` (resuming after `last_id`) and waits for its `ready`. `vouch`: Tailscale is
+    /// asked first (a child process). Not for most streams after one the gateway just ended itself
+    /// (`VOUCH_FOR`): that end came over the tailnet, and the gateway rotates them all day.
     async fn open(
         &self,
         record: &AccountRecord,
         last_id: Option<u64>,
+        vouch: bool,
         egress: &CancellationToken,
     ) -> Result<Stream<H::Body>, Outcome> {
         let clock = &*self.clock;
         let mut account = self.account.clone();
+        if vouch {
+            let ask =
+                account::secure_enough(clock, &self.cfg, &*self.tailnet, record.address(), true);
+            let secure = tokio::select! {
+                biased;
+                () = egress.cancelled() => return Err(Outcome::Shutdown),
+                _ = account.changed() => return Err(Outcome::AccountChanged),
+                s = ask => s,
+            };
+            if !secure {
+                return Err(Outcome::Insecure);
+            }
+        }
         let resume = last_id.map(|n| n.to_string());
         let audio = names(&self.audio.borrow(), record.client_id());
         let call = HttpCall::Events { audio };
@@ -719,8 +766,10 @@ impl<C: Clock, H: GatewayHttp> LinkCtx<C, H> {
             _ = account.changed() => return Err(Outcome::AccountChanged),
             r = deadline(clock, self.cfg.connect_timeout, open) => r,
         };
-        let Some(Ok(reply)) = reply else {
-            return Err(Outcome::ConnectFailed);
+        let reply = match reply {
+            Some(Ok(r)) => r,
+            Some(Err(HttpError::Refused)) => return Err(Outcome::Insecure),
+            Some(Err(_)) | None => return Err(Outcome::ConnectFailed),
         };
         let opened = clock.now();
         let mut body = reply.body;
@@ -1046,6 +1095,7 @@ mod tests {
         let (reconnect_keep, reconnect) = watch::channel(());
         let (audio_keep, audio) = watch::channel(None);
         let ctx = LinkCtx {
+            tailnet: Arc::new(fogar_testkit::FakeTailnet::unsupported()),
             audio,
             _audio_keep: audio_keep,
             clock: clock.clone(),

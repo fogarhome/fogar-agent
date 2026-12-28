@@ -239,7 +239,7 @@ final class AgentLink {
     func logout() async throws(CommandError) -> Bool {
         cerrandoSesion = true
         do throws(CommandError) {
-            // Outlasts the agent's `POST /auth/logout` (10 s), so «el gateway no contestó» can show.
+            // Outlasts the agent's Tailscale check (2 s) and `POST /auth/logout` (10 s), so «el gateway no contestó» can show.
             guard case .loggedOut(let o) = try await command(.logout, timeout: .seconds(15)) else { throw CommandError.unexpected }
             return o.gateway_reached
         } catch {
