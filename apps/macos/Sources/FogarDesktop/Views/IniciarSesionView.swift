@@ -71,6 +71,9 @@ private struct Formulario: View {
 
     @State private var candidatos: [WireCandidate] = []
     @State private var buscando = false
+    /// One search at a time; `buscando` is only the one the person sees.
+    @State private var enVuelo = false
+    @State private var errorBusqueda: String?
     @State private var direccion = ""
     /// Where this Mac was signed in last (`RootView` keeps it): found again even if nobody finds it.
     @AppStorage("ultimoGateway") private var ultimo = ""
@@ -145,15 +148,18 @@ private struct Formulario: View {
             .buttonStyle(Pildora(variante: .principal, ocupado: entrando, ancho: true))
             .keyboardShortcut(.defaultAction)
         }
-        .onAppear { if direccion.isEmpty { direccion = sinEsquema(ultimo) } }
+        .onAppear { if direccion.isEmpty, !esDeEsteMac(ultimo) { direccion = sinEsquema(ultimo) } }
         // Tailscale may be opened, or the gateway answer, a moment later: it goes on by itself
         // until there is one, only while it is on screen.
         .task(id: visible) {
-            guard visible, candidatos.isEmpty else { return }
-            await buscar()
-            while !Task.isCancelled, candidatos.isEmpty {
+            guard visible else { return }
+            var callado = false
+            while !Task.isCancelled {
+                if candidatos.isEmpty, !entrando {
+                    await buscar(callado: callado)
+                    callado = true
+                }
                 try? await Task.sleep(for: .seconds(5))
-                if !Task.isCancelled, !entrando { await buscar(callado: true) }
             }
         }
         .onDisappear { contrasena = "" }
@@ -169,7 +175,7 @@ private struct Formulario: View {
             }
             if candidatos.isEmpty {
                 Text(buscando ? "Mirando en la dirección guardada y en tu tailnet…"
-                              : "No encuentro ninguno. Comprueba que Tailscale está abierto en este Mac: sigo buscando.")
+                              : errorBusqueda ?? "No encuentro ninguno. Comprueba que Tailscale está abierto en este Mac: sigo buscando.")
                     .meta()
                     .fixedSize(horizontal: false, vertical: true)
             } else {
@@ -187,19 +193,23 @@ private struct Formulario: View {
 
     /// `callado`: by itself, so it neither moves the focus nor says that it failed.
     private func buscar(callado: Bool = false) async {
-        guard !buscando else { return }
-        buscando = !callado
-        defer { buscando = false }
+        if !callado { buscando = true }
+        guard !enVuelo else { return } // the one under way answers for both
+        enVuelo = true
+        defer { enVuelo = false; buscando = false }
         do {
             candidatos = try await link.discover().filter { !esDeEsteMac($0.address) }
-            if candidatos.count == 1, direccion.isEmpty { direccion = sinEsquema(candidatos[0].address) }
+            errorBusqueda = nil
+            // Not into the field while the person may be about to type in it.
+            if candidatos.count == 1, direccion.isEmpty, !(callado && focoDireccion) { direccion = sinEsquema(candidatos[0].address) }
             // Keyboard first: straight to what is still missing.
             if !callado, !focoDireccion && !focoUsuario && !focoContrasena {
                 if direccion.isEmpty { focoDireccion = true } else { focoUsuario = true }
             }
         } catch {
+            guard !Task.isCancelled else { return } // the window was covered: nothing failed
             candidatos = []
-            if !callado { errorGeneral = Textos.falloBusqueda(error) }
+            errorBusqueda = Textos.falloBusqueda(error)
         }
     }
 

@@ -174,7 +174,7 @@ impl<C: Clock, H: GatewayHttp, T: TailnetPeers> Account<C, H, T> {
     /// The gateway of the tailnet machine that `typed` names, by its IP, its full name or the
     /// first part of it: people type the short name, the IP or another port, and a gateway on
     /// HTTPS answers only by its full name. The peers are this person's own (`TailnetPeers`), and
-    /// the address is one that discovery would offer.
+    /// the address is one that discovery would offer. A typed `https` never becomes clear text.
     pub(crate) async fn on_tailnet(&self, typed: &GatewayAddr) -> Option<(GatewayAddr, WellKnown)> {
         let host = typed.host();
         // Anything else is no tailnet machine: Tailscale is not even asked.
@@ -193,7 +193,9 @@ impl<C: Clock, H: GatewayHttp, T: TailnetPeers> Account<C, H, T> {
                 || p.dns_name()
                     .is_some_and(|n| n == host || n.split('.').next() == Some(host))
         })?;
-        let mut items: Vec<Item> = items(peer_addrs(&peer), 0, false).collect();
+        let mut addrs = peer_addrs(&peer);
+        addrs.retain(|a| typed.scheme() != Scheme::Tls || a.scheme() == Scheme::Tls);
+        let mut items: Vec<Item> = items(addrs, 0, false).collect();
         items.sort_by_key(|it| it.start);
         let best = self.probe_tailnet(items).await.into_iter();
         best.min_by_key(|h| h.rank).map(|h| (h.addr, h.wk))

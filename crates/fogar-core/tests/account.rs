@@ -440,30 +440,42 @@ async fn loopback_needs_secure_without_network() {
 #[tokio::test(start_paused = true)]
 async fn login_finds_the_full_name_of_a_tailnet_machine() {
     const FULL: &str = "https://green-house.tail1234.ts.net:8004";
-    for (typed, ok) in [
-        ("https://green-house:8004", true),
-        ("green-house", true),
-        ("https://100.64.0.10:8004", true),
-        ("100.64.0.10:8004", true),
-        ("green-house.tail1234.ts.net", true),
-        ("https://green-house.tail1234.ts.net", true),
-        ("green", false),
-        ("https://100.64.0.99:8004", false),
-        ("green-house.other.ts.net", false),
+    const CLEAR: &str = "http://100.64.0.10:8004";
+    let insecure = Err(LoginFailure::NeedsSecureAddress);
+    for (typed, serving, expected) in [
+        ("https://green-house:8004", FULL, Ok(FULL)),
+        ("green-house", FULL, Ok(FULL)),
+        ("https://100.64.0.10:8004", FULL, Ok(FULL)),
+        ("100.64.0.10:8004", FULL, Ok(FULL)),
+        ("green-house.tail1234.ts.net", FULL, Ok(FULL)),
+        ("https://green-house.tail1234.ts.net", FULL, Ok(FULL)),
+        ("green", FULL, insecure),
+        (
+            "https://100.64.0.99:8004",
+            FULL,
+            Err(LoginFailure::Unreachable),
+        ),
+        ("green-house.other.ts.net", FULL, insecure),
+        // Only plain http, to the IP that Tailscale lists; never for someone who typed https.
+        ("green-house", CLEAR, Ok(CLEAR)),
+        (
+            "https://green-house:8004",
+            CLEAR,
+            Err(LoginFailure::Unreachable),
+        ),
     ] {
         let mut b = signed_out();
-        b.http_addrs = vec![FULL];
+        b.http_addrs = vec![serving];
         b.tailnet =
             FakeTailnet::with_named_peers(&[("100.64.0.10", Some("green-house.tail1234.ts.net."))]);
         let rig = b.start();
         let mut c = client(&rig).await;
-        match c.request(login_ok(typed)).await {
-            Some(IpcResponse::LoggedIn(info)) if ok => assert_eq!(info.address, FULL, "{typed}"),
-            Some(IpcResponse::LoginFailed(_)) if !ok => {
-                assert!(rest(&rig.routes).is_empty(), "{typed}: nothing sent");
-            }
+        let r = match c.request(login_ok(typed)).await {
+            Some(IpcResponse::LoggedIn(info)) => Ok(info.address),
+            Some(IpcResponse::LoginFailed(f)) => Err(f),
             r => panic!("{typed}: {r:?}"),
-        }
+        };
+        assert_eq!(r, expected.map(String::from), "{typed}, serving {serving}");
         assert!(rig.agent.shutdown(Duration::from_secs(4)).await.clean);
     }
 }
