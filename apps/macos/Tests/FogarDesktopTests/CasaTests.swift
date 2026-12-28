@@ -537,6 +537,7 @@ private nonisolated final class PuertaFalsa: PuertaCasa, @unchecked Sendable {
         for (y, r, falta) in [
             (yo("owner"), "", true),
             (yo("admin"), admin(voz), true),
+            (yo("member").replacingOccurrences(of: #""role_id":null"#, with: #""role_id":"voz""#), admin(voz).replacingOccurrences(of: #""id":"admin""#, with: #""id":"voz""#), true), // one of the home's own
             (yo("admin"), admin(""), false), // adjusted: the role does not give it
             (yo("admin"), "", false), // its role cannot be read
             (yo("owner", scopes: ""), "", false), // a gateway that does not say

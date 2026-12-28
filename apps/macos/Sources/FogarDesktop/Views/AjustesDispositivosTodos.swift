@@ -22,7 +22,7 @@ private struct PaginaAparatos: View {
     @State private var creada: ClaveNueva?
 
     init(_ p: Pasarela) {
-        _modelo = State(initialValue: ModeloHogar(p, esencial: [.yo, .aparatos], extra: [.personas, .agentes, .familias]))
+        _modelo = State(initialValue: ModeloHogar(p, esencial: [.yo, .aparatos], extra: [.personas, .roles, .agentes, .familias]))
     }
 
     var body: some View {
@@ -44,7 +44,7 @@ private struct PaginaAparatos: View {
         .sheet(item: $clave) { HojaClave(clave: $0) }
         .declaraSinGuardar(rotando || crea || clave != nil || creada != nil, cambiaClave: rotando)
         .sheet(isPresented: $empareja, onDismiss: { Task { await modelo.releer([.aparatos]) } }) {
-            HojaEmparejar(modelo.pasarela, mios: Set(modelo.yo?.permissions ?? [])) { id in
+            HojaEmparejar(modelo.pasarela, alcance: modelo.alcance) { id in
                 await modelo.releer([.aparatos])
                 if let id, modelo.aparato(id) != nil { abierto = id }
             }
@@ -191,8 +191,8 @@ private struct FichaDispositivo: View {
             Grupo {
                 VStack(spacing: 0) {
                     CampoForma(titulo: "Nombre", texto: $b.nombre, error: errores[.nombre])
-                    FilaForma(titulo: "Tipo", pista: "Solo cambia cómo se ve aquí.") {
-                        SelectorPildora(titulo: "Tipo", opciones: [("", "Sin tipo")] + AparatoHogar.tipos.map { ($0.id, $0.nombre) }, elegida: b.tipo) { b.elige(tipo: $0) }
+                    FilaForma(titulo: "Tipo", pista: pistaTipo) {
+                        SelectorPildora(titulo: "Tipo", opciones: [("", "Sin tipo")] + AparatoHogar.tipos.map { ($0.id, $0.nombre) }, elegida: b.tipo) { b.elige(tipo: $0, delHogar: aparato.user_id == nil) }
                     }
                     FilaForma(titulo: "Sabe reproducir") {
                         VStack(alignment: .leading, spacing: 0) {
@@ -211,19 +211,23 @@ private struct FichaDispositivo: View {
                 .padding(.vertical, 6)
                 // A person's session does what that person may; only a device of the home is told apart.
                 if aparato.user_id == nil {
+                    let no = b.scopes.contains(BorradorAparato.controlaCasa) ? nil : PermisosCodigo.porque(modelo.alcance, PermisosCodigo.puedeControlar)
                     Separador()
-                    FilaInterruptor(titulo: "Controlar la casa", detalle: "Luces, persianas, tele y clima.", encendido: permiso(BorradorAparato.controlaCasa))
-                        .disabled(!b.scopes.contains(BorradorAparato.controlaCasa) && !PermisosCodigo.puedeControlar(Set(modelo.yo?.permissions ?? [])))
+                    FilaInterruptor(titulo: "Controlar la casa", detalle: no ?? "Luces, persianas, tele y clima.", encendido: permiso(BorradorAparato.controlaCasa))
+                        .disabled(no != nil)
                 }
+                let noLoPidio = aparato.user_id != nil && !base.scopes.contains(BorradorAparato.ofreceHerramientas)
                 Separador()
-                FilaInterruptor(titulo: "Ofrece herramientas", detalle: "Los agentes pueden usar lo que este dispositivo sabe hacer.", encendido: permiso(BorradorAparato.ofreceHerramientas))
+                FilaInterruptor(titulo: "Ofrece herramientas", detalle: noLoPidio ? "En el de una persona, lo pide el propio dispositivo al entrar." : "Los agentes pueden usar lo que este dispositivo sabe hacer.",
+                                encendido: permiso(BorradorAparato.ofreceHerramientas))
+                    .disabled(noLoPidio)
             }
             .disabled(dueno != nil)
             Plegable(titulo: "Conversación y voz") { avanzado(errores).disabled(dueno != nil) }
             herramientas
             if dueno == nil { acceso }
         }
-        .barraGuardar(!cambios.isEmpty, puede: errores.isEmpty, guardando: guardando, fallo: fallo, guardar: guardar, descartar: { (b, fallo) = (base, nil) })
+        .barraGuardar(!cambios.isEmpty, puede: errores.isEmpty, guardando: guardando, fallo: fallo, aviso: aviso, guardar: guardar, descartar: { (b, fallo) = (base, nil) })
         .onChange(of: aparato) { _, a in
             let nuevo = BorradorAparato(a)
             (b, base) = (b.sobre(nuevo, desde: base), nuevo)
@@ -243,6 +247,17 @@ private struct FichaDispositivo: View {
             Button("Quitar", role: .destructive, action: quitar)
             Button("Cancelar", role: .cancel) {}
         } message: { Text(Textos.quitarDispositivo) }
+    }
+
+    private var pistaTipo: String? {
+        guard aparato.user_id == nil else { return "Solo cambia cómo se ve aquí." }
+        return base.conectaLaCasa ? "Si deja de ser Home Assistant, pierde la conexión con la casa."
+            : b.tipo == "screen" ? "Una pantalla ofrece herramientas, si no lo apagas abajo." : "Cambia cómo se ve aquí. «Pantalla» enciende además «Ofrece herramientas»."
+    }
+
+    private var aviso: String? {
+        aparato.user_id == nil && b.pierdeLaCasa(desde: base)
+            ? "«\(aparato.name)» pierde la conexión con la casa. Volver a elegir «Home Assistant» no se la devuelve: habría que emparejarlo otra vez." : nil
     }
 
     private func permiso(_ s: String) -> Binding<Bool> {
@@ -516,14 +531,14 @@ private struct HojaCrear: View {
 
 /// The six digits, what they will give, and the wait for the device.
 private struct HojaEmparejar: View {
-    let mios: Set<String>
+    let alcance: Alcance?
     let usado: (String?) async -> Void
     @State private var m: ModeloCodigo
     @Environment(\.dismiss) private var cerrar
     @Environment(\.accessibilityReduceMotion) private var reduce
 
-    init(_ p: Pasarela, mios: Set<String>, usado: @escaping (String?) async -> Void) {
-        (self.mios, self.usado) = (mios, usado)
+    init(_ p: Pasarela, alcance: Alcance?, usado: @escaping (String?) async -> Void) {
+        (self.alcance, self.usado) = (alcance, usado)
         _m = State(initialValue: ModeloCodigo(p))
     }
 
@@ -536,13 +551,13 @@ private struct HojaEmparejar: View {
                     .frame(maxWidth: .infinity).padding(.vertical, 6)
                     .accessibilityLabel(m.codigo.map { "Código: \($0.map(String.init).joined(separator: " "))" } ?? (m.anulando ? "Anulando el código" : "Pidiendo el código"))
                 Grupo {
-                    interruptor("Puede ver el estado del hogar", \.verHogar, PermisosCodigo.puedeVerHogar(mios) && !m.permisos.puente)
+                    interruptor("Puede ver el estado del hogar", \.verHogar, m.permisos.puente ? "Home Assistant siempre lo ve." : porque(PermisosCodigo.puedeVerHogar))
                     Separador()
-                    interruptor("Puede controlar la casa", \.controlar, PermisosCodigo.puedeControlar(mios))
+                    interruptor("Puede controlar la casa", \.controlar, porque(PermisosCodigo.puedeControlar))
                     Separador()
-                    interruptor("Ofrece herramientas a los agentes", \.herramientas, !m.permisos.puente)
+                    interruptor("Ofrece herramientas a los agentes", \.herramientas, m.permisos.puente ? "Home Assistant no las ofrece." : nil)
                     Separador()
-                    interruptor("Conecta la casa: es Home Assistant", \.puente, PermisosCodigo.puedePuente(mios))
+                    interruptor("Conecta la casa: es Home Assistant", \.puente, porque(PermisosCodigo.puedePuente))
                 }
                 if m.estado == .abierto {
                     TimelineView(.periodic(from: .now, by: 1)) { _ in
@@ -587,13 +602,16 @@ private struct HojaEmparejar: View {
 
     private func boton(_ t: String, _ f: @escaping () -> Void) -> some View { Button(t, action: f).buttonStyle(Pildora(pequena: true)) }
 
-    private func interruptor(_ titulo: String, _ k: WritableKeyPath<PermisosCodigo, Bool>, _ puede: Bool) -> some View {
-        FilaInterruptor(titulo: titulo, encendido: Binding { m.permisos[keyPath: k] || k == \.verHogar && m.permisos.puente } set: { v in
+    private func porque(_ puede: (Alcance) -> Bool) -> String? { PermisosCodigo.porque(alcance, puede) }
+
+    /// `no`: why it is switched off.
+    private func interruptor(_ titulo: String, _ k: WritableKeyPath<PermisosCodigo, Bool>, _ no: String?) -> some View {
+        FilaInterruptor(titulo: titulo, detalle: no, encendido: Binding { m.permisos[keyPath: k] || k == \.verHogar && m.permisos.puente } set: { v in
             var p = m.permisos
             p[keyPath: k] = v
             Task { await m.cambiar(p) }
         })
-        .disabled(!puede || m.anulando)
+        .disabled(no != nil || m.anulando)
     }
 
     private var texto: String {

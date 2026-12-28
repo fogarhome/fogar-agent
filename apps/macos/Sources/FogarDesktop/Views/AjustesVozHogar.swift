@@ -71,7 +71,7 @@ struct AjustesVozHogar: View {
     @ViewBuilder private func pagina(_ voz: VozHogar, _ g: ConfigVoz, _ form: Binding<FormVoz>) -> some View {
         let f = form.wrappedValue, mal = voz.problemas
         if voz.soloLectura { Text(Textos.sinArchivoVoz).font(Tipo.cuerpo).foregroundStyle(Color.hueso).fixedSize(horizontal: false, vertical: true) }
-        else if !link.esDueno { Text(Textos.vozSoloDueno).font(Tipo.cuerpo).foregroundStyle(Color.hueso).fixedSize(horizontal: false, vertical: true) }
+        else if link.esDueno == false { Text(Textos.vozSoloDueno).font(Tipo.cuerpo).foregroundStyle(Color.hueso).fixedSize(horizontal: false, vertical: true) }
         if voz.tarea == .reiniciar {
             Grupo { FilaAjuste(titulo: "Reiniciando Fogar…", detalle: "Vuelve en unos segundos.", fuerte: true) { Giro().frame(width: 16, height: 16) } }
         } else if g.pending_restart == true {
@@ -142,7 +142,7 @@ struct AjustesVozHogar: View {
     }
 
     /// Where the home's voice goes. The gateway refuses it to anybody else.
-    private var soloDueno: SoloDueno { SoloDueno(puede: link.esDueno) }
+    private var soloDueno: SoloDueno { SoloDueno(puede: link.esDueno != false) }
 
     private func direccion(_ etiqueta: String, _ texto: Binding<String>, ejemplo: String, fallo: String?) -> some View {
         FilaForma(titulo: "Dirección", pista: "Dirección y puerto, como \(ejemplo)", error: fallo) {

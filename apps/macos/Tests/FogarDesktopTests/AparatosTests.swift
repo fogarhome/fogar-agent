@@ -2,8 +2,8 @@ import Foundation
 import Testing
 @testable import FogarDesktop
 
-private func aparato(_ mas: String = "") throws -> AparatoHogar {
-    let campos = #"{"id":"d","name":"Altavoz","key_fp":"aabbccdd","is_active":true,"client_type":"esp32","scopes":["conversations:write"],"stt_language":"es","stt_vad_thold":0.5,"tts_voice":"clara","tts_speed":1.0,"output_mode":["audio","text"],"silence_timeout_s":30.0,"push_enabled":true,"tool_calls_enabled":false"#
+private func aparato(_ mas: String = "", tipo: String = "esp32", scopes: String = #""conversations:write""#) throws -> AparatoHogar {
+    let campos = ##"{"id":"d","name":"Altavoz","key_fp":"aabbccdd","is_active":true,"client_type":"\##(tipo)","scopes":[\##(scopes)],"stt_language":"es","stt_vad_thold":0.5,"tts_voice":"clara","tts_speed":1.0,"output_mode":["audio","text"],"silence_timeout_s":30.0,"push_enabled":true,"tool_calls_enabled":false"##
     return try JSONDecoder().decode(AparatoHogar.self, from: Data((campos + mas + "}").utf8))
 }
 
@@ -51,10 +51,45 @@ private func json(_ c: [String: Any]) -> String {
 
     @Test func unaPantallaOfreceSusHerramientas() throws {
         var b = BorradorAparato(try aparato())
-        b.elige(tipo: "web")
+        b.elige(tipo: "web", delHogar: true)
         #expect(!b.scopes.contains(BorradorAparato.ofreceHerramientas))
-        b.elige(tipo: "screen")
+        b.elige(tipo: "screen", delHogar: true)
         #expect(b.tipo == "screen" && b.scopes.contains(BorradorAparato.ofreceHerramientas))
+        // Changed one's mind: nothing stays on. What was already on, does.
+        b.elige(tipo: "esp32", delHogar: true)
+        #expect(b == BorradorAparato(try aparato()))
+        b.scopes.insert(BorradorAparato.ofreceHerramientas)
+        b.elige(tipo: "screen", delHogar: true)
+        b.elige(tipo: "web", delHogar: true)
+        #expect(b.scopes.contains(BorradorAparato.ofreceHerramientas))
+        // The gateway's news in between do not forget who switched it on; once saved, it is the device's.
+        var c = BorradorAparato(try aparato())
+        let base = c
+        c.elige(tipo: "screen", delHogar: true)
+        var movida = c.sobre(base, desde: base)
+        movida.elige(tipo: "web", delHogar: true)
+        #expect(!movida.scopes.contains(BorradorAparato.ofreceHerramientas))
+        var guardada = c.sobre(BorradorAparato(try aparato(tipo: "screen", scopes: #""conversations:write","tools:provide""#)), desde: base)
+        guardada.elige(tipo: "web", delHogar: true)
+        #expect(guardada.scopes.contains(BorradorAparato.ofreceHerramientas))
+        // The gateway refuses it in a person's.
+        var suya = BorradorAparato(try aparato())
+        suya.elige(tipo: "screen", delHogar: false)
+        #expect(!suya.scopes.contains(BorradorAparato.ofreceHerramientas))
+    }
+
+    @Test func dejarDeSerHomeAssistantPierdeLaCasa() throws {
+        let base = BorradorAparato(try aparato(tipo: "ha", scopes: #""conversations:write","homeassistant:bridge""#))
+        try #require(base.tipo == "ha")
+        var b = base
+        #expect(!b.pierdeLaCasa(desde: base))
+        b.elige(tipo: "web", delHogar: true)
+        #expect(b.pierdeLaCasa(desde: base))
+        b.elige(tipo: "ha", delHogar: true)
+        #expect(!b.pierdeLaCasa(desde: base))
+        var sinPuente = BorradorAparato(try aparato())
+        sinPuente.elige(tipo: "web", delHogar: true)
+        #expect(!sinPuente.pierdeLaCasa(desde: BorradorAparato(try aparato())))
     }
 
     @Test func deDondeSaleUnDispositivo() throws {
@@ -72,7 +107,17 @@ private func json(_ c: [String: Any]) -> String {
         p.puente = true
         p.herramientas = true
         #expect(json(p.plantilla) == #"{"client_type":"ha","scopes":["conversations:write","home:read","homeassistant:bridge","home:announce"]}"#)
-        #expect(!PermisosCodigo.puedeControlar(["house.control"]) && PermisosCodigo.puedeControlar(["house.view", "house.control"]))
+        func a(_ sesion: Set<String>, rol: [String]? = nil, dueno: Bool = false) -> Alcance {
+            Alcance(yo: "yo", dueno: dueno, permisos: sesion, agentes: nil, roles: Roles(), deMiRol: rol)
+        }
+        #expect(!PermisosCodigo.puedeControlar(a(["house.control"])) && PermisosCodigo.puedeControlar(a(["house.view", "house.control"])))
+        // A session from before `house.announce`: the role is what counts.
+        let vieja: Set = ["house.view", "status", "house.open"]
+        #expect(!PermisosCodigo.puedePuente(a(vieja)) && PermisosCodigo.puedePuente(a(vieja, dueno: true)))
+        #expect(PermisosCodigo.puedePuente(a(vieja, rol: vieja + ["house.announce"])) && !PermisosCodigo.puedePuente(a(vieja, rol: ["house.view"])))
+        #expect(PermisosCodigo.porque(a(vieja, dueno: true), PermisosCodigo.puedePuente) == nil)
+        #expect(PermisosCodigo.porque(a(vieja), PermisosCodigo.puedePuente)?.contains("sesión") == true)
+        #expect(PermisosCodigo.porque(a(vieja, rol: []), PermisosCodigo.puedePuente)?.contains("rol no") == true)
     }
 
     @Test func desdeCuando() throws {

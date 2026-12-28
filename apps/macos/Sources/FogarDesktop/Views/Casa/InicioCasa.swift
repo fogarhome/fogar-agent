@@ -35,9 +35,9 @@ struct InicioCasa: View {
             }
         }
         .avisoFlotante()
-        // Only the roles that come with it: for anyone else there is nothing to explain.
+        // Whatever the role: one of the home's own may come with it too.
         .task(id: [casa.cuenta, link.state.status?.account?.role, "\(habla)"]) {
-            if !habla, ["owner", "admin"].contains(link.state.status?.account?.role) { await casa.mirarSesion() }
+            if !habla, link.state.status?.account != nil { await casa.mirarSesion() }
         }
     }
 

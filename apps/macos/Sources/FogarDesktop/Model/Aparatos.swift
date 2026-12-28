@@ -135,8 +135,8 @@ nonisolated struct BorradorAparato: Equatable, Sendable {
     var push, veHerramientas: Bool
     var scopes: Set<String>
 
-    static let controlaCasa = "home:control", ofreceHerramientas = "tools:provide"
-    private static let soloHA: Set<String> = ["homeassistant:bridge", "home:announce"]
+    static let controlaCasa = "home:control", ofreceHerramientas = "tools:provide", puente = "homeassistant:bridge"
+    private static let soloHA: Set<String> = [puente, "home:announce"]
 
     init(_ a: AparatoHogar) {
         nombre = a.name
@@ -154,11 +154,20 @@ nonisolated struct BorradorAparato: Equatable, Sendable {
         scopes = Set(a.scopes ?? [])
     }
 
-    /// As when pairing: a screen offers its tools unless told otherwise.
-    mutating func elige(tipo t: String) {
+    /// «Ofrece herramientas» was switched on by choosing «Pantalla», not by hand.
+    private var porPantalla = false
+
+    /// As when pairing: a screen of the home offers its tools unless told otherwise. Another type takes
+    /// back what that choice switched on. A person's cannot be given more than it asked for on entering.
+    mutating func elige(tipo t: String, delHogar: Bool) {
+        if t == "screen", delHogar, scopes.insert(Self.ofreceHerramientas).inserted { porPantalla = true }
+        if t != "screen", porPantalla { scopes.remove(Self.ofreceHerramientas); porPantalla = false }
         tipo = t
-        if t == "screen" { scopes.insert(Self.ofreceHerramientas) }
     }
+
+    var conectaLaCasa: Bool { tipo == "ha" && scopes.contains(Self.puente) }
+    /// The gateway takes the bridge from a device of the home that stops being Home Assistant, for good.
+    func pierdeLaCasa(desde b: Self) -> Bool { b.conectaLaCasa && tipo != "ha" }
 
     private static func escrito(_ n: Double?) -> String {
         n.map { ($0 == $0.rounded() ? String(Int($0)) : String($0)).replacingOccurrences(of: ".", with: ",") } ?? ""
@@ -226,6 +235,7 @@ nonisolated struct BorradorAparato: Equatable, Sendable {
         mio(\.nombre); mio(\.tipo); mio(\.agente); mio(\.voz); mio(\.idioma); mio(\.umbral); mio(\.velocidad)
         mio(\.permitidos); mio(\.silencio); mio(\.salidas); mio(\.push); mio(\.veHerramientas)
         r.scopes = nuevo.scopes.subtracting(b.scopes.subtracting(scopes)).union(scopes.subtracting(b.scopes))
+        if tipo != nuevo.tipo { r.porPantalla = porPantalla }
         return r
     }
 }
@@ -248,9 +258,17 @@ nonisolated struct PermisosCodigo: Equatable, Sendable {
     }
 
     /// Nobody gives a device what they cannot do themselves (the gateway's `_SCOPE_GIVES`).
-    static func puedeVerHogar(_ mios: Set<String>) -> Bool { mios.isSuperset(of: ["house.view", "status"]) }
-    static func puedeControlar(_ mios: Set<String>) -> Bool { mios.isSuperset(of: ["house.view", "house.control"]) }
-    static func puedePuente(_ mios: Set<String>) -> Bool { puedeVerHogar(mios) && mios.isSuperset(of: ["house.open", "house.announce"]) }
+    /// By role, not by what this session may use (`Alcance.puedeDar`).
+    static func puedeVerHogar(_ a: Alcance) -> Bool { ["house.view", "status"].allSatisfy(a.puedeDar) }
+    static func puedeControlar(_ a: Alcance) -> Bool { ["house.view", "house.control"].allSatisfy(a.puedeDar) }
+    static func puedePuente(_ a: Alcance) -> Bool { puedeVerHogar(a) && ["house.open", "house.announce"].allSatisfy(a.puedeDar) }
+
+    /// Why it cannot be given; nil if it can. Without my role to look at, only the session is known.
+    static func porque(_ a: Alcance?, _ puede: (Alcance) -> Bool) -> String? {
+        guard let a else { return "Todavía no se sabe si lo puedes dar." }
+        if puede(a) { return nil }
+        return a.deMiRol == nil ? "Tu sesión no lo tiene. Si tu rol sí, cierra sesión y vuelve a entrar." : "Tu rol no lo tiene: no lo puedes dar."
+    }
 }
 
 nonisolated struct Emparejamiento: Decodable, Sendable {

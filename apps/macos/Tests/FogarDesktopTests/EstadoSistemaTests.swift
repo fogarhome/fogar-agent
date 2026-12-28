@@ -70,6 +70,13 @@ import Testing
     static let admin = WireAccount(display_name: "Sito", username: "sito", role: "owner", home: "Casa de Sito", admin: true, permissions: [])
     static let miembro = WireAccount(display_name: "Ana", username: "ana", role: "member", home: "Casa de Sito", admin: false, permissions: [])
 
+    /// The agent starting again is not «you are not the owner».
+    @Test func sinCuentaNoSeSabeSiEsDueno() {
+        #expect(AgentLink.esDueno(.live(Self.status(account: Self.admin))) == true)
+        #expect(AgentLink.esDueno(.live(Self.status(account: Self.miembro))) == false)
+        #expect(AgentLink.esDueno(.live(Self.status())) == nil && AgentLink.esDueno(.notRunning) == nil && AgentLink.esDueno(.looking) == nil)
+    }
+
     @Test func allUpIsJustConnected() {
         let t = Textos.titular(.live(Self.status()))
         #expect(t.titulo == "Conectado a green-house")

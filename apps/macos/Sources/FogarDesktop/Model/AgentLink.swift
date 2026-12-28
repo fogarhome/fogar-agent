@@ -100,7 +100,9 @@ final class AgentLink {
     func puede(_ permiso: String) -> Bool { state.status?.account?.permissions.contains(permiso) == true }
 
     /// Only for what the gateway keeps for the owner, which no permission gives (`owner_required`).
-    var esDueno: Bool { state.status?.account?.role == "owner" }
+    /// nil: not known yet, as while the agent starts again.
+    var esDueno: Bool? { Self.esDueno(state) }
+    static func esDueno(_ s: AgentState) -> Bool? { (s.status?.account?.role).map { $0 == "owner" } }
 
     /// Whose a page is: "" with nobody signed in, nil while the agent cannot say (it is starting).
     static func duena(_ s: AgentState) -> String? {
