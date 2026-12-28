@@ -18,7 +18,6 @@ struct Ficha<Contenido: View>: View {
                 .padding(.horizontal, 16)
                 contenido
             }
-            .frame(maxWidth: 720, alignment: .leading)
             .padding(.horizontal, Self.margen).padding(.top, 12).padding(.bottom, 32)
             .frame(maxWidth: .infinity, alignment: .leading)
         }

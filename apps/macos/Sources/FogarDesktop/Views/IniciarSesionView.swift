@@ -72,6 +72,9 @@ private struct Formulario: View {
     @State private var candidatos: [WireCandidate] = []
     @State private var buscando = false
     @State private var direccion = ""
+    /// Where this Mac was signed in last (`RootView` keeps it): found again even if nobody finds it.
+    @AppStorage("ultimoGateway") private var ultimo = ""
+    @Environment(\.ventanaVisible) private var visible
     @State private var usuario = ""
     /// Only here, never logged or kept: emptied after every attempt and when the view goes away.
     @State private var contrasena = ""
@@ -142,7 +145,17 @@ private struct Formulario: View {
             .buttonStyle(Pildora(variante: .principal, ocupado: entrando, ancho: true))
             .keyboardShortcut(.defaultAction)
         }
-        .task { await buscar() }
+        .onAppear { if direccion.isEmpty { direccion = sinEsquema(ultimo) } }
+        // Tailscale may be opened, or the gateway answer, a moment later: it goes on by itself
+        // until there is one, only while it is on screen.
+        .task(id: visible) {
+            guard visible, candidatos.isEmpty else { return }
+            await buscar()
+            while !Task.isCancelled, candidatos.isEmpty {
+                try? await Task.sleep(for: .seconds(5))
+                if !Task.isCancelled, !entrando { await buscar(callado: true) }
+            }
+        }
         .onDisappear { contrasena = "" }
     }
 
@@ -156,7 +169,7 @@ private struct Formulario: View {
             }
             if candidatos.isEmpty {
                 Text(buscando ? "Mirando en la dirección guardada y en tu tailnet…"
-                              : "No he encontrado ninguno. Escribe su dirección aquí abajo.")
+                              : "No encuentro ninguno. Comprueba que Tailscale está abierto en este Mac: sigo buscando.")
                     .meta()
                     .fixedSize(horizontal: false, vertical: true)
             } else {
@@ -172,20 +185,21 @@ private struct Formulario: View {
         }
     }
 
-    private func buscar() async {
+    /// `callado`: by itself, so it neither moves the focus nor says that it failed.
+    private func buscar(callado: Bool = false) async {
         guard !buscando else { return }
-        buscando = true
+        buscando = !callado
         defer { buscando = false }
         do {
             candidatos = try await link.discover().filter { !esDeEsteMac($0.address) }
             if candidatos.count == 1, direccion.isEmpty { direccion = sinEsquema(candidatos[0].address) }
             // Keyboard first: straight to what is still missing.
-            if !focoDireccion && !focoUsuario && !focoContrasena {
+            if !callado, !focoDireccion && !focoUsuario && !focoContrasena {
                 if direccion.isEmpty { focoDireccion = true } else { focoUsuario = true }
             }
         } catch {
             candidatos = []
-            errorGeneral = Textos.falloBusqueda(error)
+            if !callado { errorGeneral = Textos.falloBusqueda(error) }
         }
     }
 

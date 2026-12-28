@@ -11,12 +11,12 @@ use fogar_ports::{
     gateway::{DEFAULT_GATEWAY_PORT, GatewayAddr, Scheme},
     gateway_http::{GatewayHttp, HttpCall, HttpError},
     ipc::GatewayCandidate,
-    tailnet::{MAX_TAILNET_PEERS, TailnetPeers},
+    tailnet::{MAX_TAILNET_PEERS, TailnetPeer, TailnetPeers, is_tailnet_ip},
 };
 use fogar_proto::pairing::WellKnown;
 use std::{
     collections::VecDeque,
-    net::SocketAddr,
+    net::{IpAddr, SocketAddr},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
 use tokio::task::JoinSet;
@@ -171,6 +171,34 @@ impl<C: Clock, H: GatewayHttp, T: TailnetPeers> Account<C, H, T> {
         std::mem::take(&mut *lock(&hits))
     }
 
+    /// The gateway of the tailnet machine that `typed` names, by its IP, its full name or the
+    /// first part of it: people type the short name, the IP or another port, and a gateway on
+    /// HTTPS answers only by its full name. The peers are this person's own (`TailnetPeers`), and
+    /// the address is one that discovery would offer.
+    pub(crate) async fn on_tailnet(&self, typed: &GatewayAddr) -> Option<(GatewayAddr, WellKnown)> {
+        let host = typed.host();
+        // Anything else is no tailnet machine: Tailscale is not even asked.
+        let may_be = match host.parse::<IpAddr>() {
+            Ok(ip) => is_tailnet_ip(ip),
+            Err(_) => host.ends_with(".ts.net") || !(host.contains('.') || host == "localhost"),
+        };
+        if !may_be || !self.tailnet.capabilities().is_available() {
+            return None;
+        }
+        let peers = deadline(&*self.clock, self.cfg.tailnet_timeout, self.tailnet.peers())
+            .await?
+            .ok()?;
+        let peer = peers.into_iter().find(|p| {
+            host.parse() == Ok(p.ip())
+                || p.dns_name()
+                    .is_some_and(|n| n == host || n.split('.').next() == Some(host))
+        })?;
+        let mut items: Vec<Item> = items(peer_addrs(&peer), 0, false).collect();
+        items.sort_by_key(|it| it.start);
+        let best = self.probe_tailnet(items).await.into_iter();
+        best.min_by_key(|h| h.rank).map(|h| (h.addr, h.wk))
+    }
+
     /// Saved address, this machine, then each tailnet peer (spec §0 steps 1–3; manual entry is
     /// the UI's). A peer with a `.ts.net` name is probed at `https://<name>:<port>` for each of
     /// `TAILNET_HTTPS_PORTS` and at `http://<ip>:8004`, in parallel, and the first of that list
@@ -217,27 +245,12 @@ impl<C: Clock, H: GatewayHttp, T: TailnetPeers> Account<C, H, T> {
                 let dup = saved_host
                     .as_deref()
                     .is_some_and(|h| h.parse() == Ok(peer.ip()) || Some(h) == peer.dns_name());
-                // Clear text only to the IP Tailscale reported (`secure_enough` checks it
-                // against the peer list), never to a name a LAN resolver could answer.
-                let by_ip = SocketAddr::new(peer.ip(), DEFAULT_GATEWAY_PORT).to_string();
-                let addrs: Vec<GatewayAddr> = peer
-                    .dns_name()
-                    .into_iter()
-                    .flat_map(|n| TAILNET_HTTPS_PORTS.map(|p| format!("https://{n}:{p}")))
-                    .chain([by_ip])
-                    .filter_map(|a| GatewayAddr::parse(&a).ok())
-                    .filter(|a| !seen.contains(a))
-                    .collect();
+                let mut addrs = peer_addrs(&peer);
+                addrs.retain(|a| !seen.contains(a));
                 seen.extend(addrs.iter().cloned());
                 // After the saved address and this machine (`cand` 0 and 1).
                 let cand = 2 + k;
-                items.extend(addrs.into_iter().enumerate().map(|(rank, addr)| Item {
-                    start: start(&addr),
-                    rank,
-                    cand,
-                    dup,
-                    addr,
-                }));
+                items.extend(self::items(addrs, cand, dup));
             }
             items.sort_by_key(|it| (it.start, it.cand));
             hits = self.probe_tailnet(items).await;
@@ -269,6 +282,28 @@ impl<C: Clock, H: GatewayHttp, T: TailnetPeers> Account<C, H, T> {
             })
             .collect()
     }
+}
+
+/// Where a peer's gateway may be, most wanted first. Clear text only to the IP Tailscale reported
+/// (`secure_enough` checks it against the peer list), never to a name a LAN resolver could answer.
+fn peer_addrs(peer: &TailnetPeer) -> Vec<GatewayAddr> {
+    let by_ip = SocketAddr::new(peer.ip(), DEFAULT_GATEWAY_PORT).to_string();
+    peer.dns_name()
+        .into_iter()
+        .flat_map(|n| TAILNET_HTTPS_PORTS.map(|p| format!("https://{n}:{p}")))
+        .chain([by_ip])
+        .filter_map(|a| GatewayAddr::parse(&a).ok())
+        .collect()
+}
+
+fn items(addrs: Vec<GatewayAddr>, cand: usize, dup: bool) -> impl Iterator<Item = Item> {
+    addrs.into_iter().enumerate().map(move |(rank, addr)| Item {
+        start: start(&addr),
+        rank,
+        cand,
+        dup,
+        addr,
+    })
 }
 
 /// One tailnet address to probe: when it starts (`start`, see `MAX_PROBES_AT_ONCE`), its `rank`

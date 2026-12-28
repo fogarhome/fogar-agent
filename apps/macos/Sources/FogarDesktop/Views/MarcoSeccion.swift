@@ -44,7 +44,6 @@ struct MarcoSeccion<Lista: View, Contenido: View>: View {
 struct Pagina<Acciones: View, Contenido: View>: View {
     let titulo: String
     var volver: (titulo: String, accion: () -> Void)?
-    var maximo: CGFloat = 760
     @ViewBuilder let acciones: Acciones
     @ViewBuilder let contenido: Contenido
 
@@ -53,7 +52,6 @@ struct Pagina<Acciones: View, Contenido: View>: View {
             CabeceraPagina(titulo: titulo, volver: volver) { acciones.fixedSize() }
             ScrollView {
                 VStack(alignment: .leading, spacing: 24) { contenido }
-                    .frame(maxWidth: maximo, alignment: .leading)
                     .padding(.horizontal, 28).padding(.top, 16).padding(.bottom, 32)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -91,7 +89,7 @@ struct CabeceraPagina<Acciones: View>: View {
 }
 
 extension Pagina where Acciones == EmptyView {
-    init(titulo: String, volver: (titulo: String, accion: () -> Void)? = nil, maximo: CGFloat = 760, @ViewBuilder contenido: () -> Contenido) {
-        self.init(titulo: titulo, volver: volver, maximo: maximo, acciones: { EmptyView() }, contenido: contenido)
+    init(titulo: String, volver: (titulo: String, accion: () -> Void)? = nil, @ViewBuilder contenido: () -> Contenido) {
+        self.init(titulo: titulo, volver: volver, acciones: { EmptyView() }, contenido: contenido)
     }
 }
