@@ -48,6 +48,25 @@ import Testing
         #expect(!Navegacion().columna)
     }
 
+    @Test func cerrarLaAppPreguntaPorLoSinGuardar() {
+        let nav = Navegacion(), pagina = UUID(), antes = nav.seccion
+        var cierra = 0
+        #expect(nav.salir { cierra += 1 } && nav.salto == nil)
+        nav.declarar(pagina, sinGuardar: true)
+        #expect(!nav.salir { cierra += 1 } && nav.salto != nil && cierra == 0)
+        nav.quedarse()
+        #expect(nav.salto == nil && cierra == 0)
+        // Confirmed, it goes, and nothing asks again.
+        #expect(!nav.salir { cierra += 1 })
+        if let s = nav.salto { nav.saltar(s) }
+        #expect(cierra == 1 && nav.seccion == antes && nav.salir {})
+        // Saved meanwhile, it goes by itself.
+        nav.declarar(pagina, sinGuardar: true)
+        #expect(!nav.salir { cierra += 1 })
+        nav.declarar(pagina, sinGuardar: false)
+        #expect(cierra == 2)
+    }
+
     @Test func unSaltoNoPierdeLoSinGuardar() {
         let claves = ["seccion", "apartadoAjustes"], antes = claves.map { UserDefaults.standard.object(forKey: $0) }
         defer { for (k, v) in zip(claves, antes) { UserDefaults.standard.set(v, forKey: k) } }

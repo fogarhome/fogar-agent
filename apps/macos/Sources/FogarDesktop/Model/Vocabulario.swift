@@ -88,6 +88,8 @@ final class Vocabulario: Lexico {
     private var lectura: Task<Void, Never>?
     private var otraVez = false
     private var otraLimpia = false
+    /// Goes up with every add and delete that went through.
+    private var hechos = 0
 
     init(link: ConversationLink) {
         self.link = link
@@ -203,10 +205,9 @@ final class Vocabulario: Lexico {
 
     /// One read of both lists. A quiet one that fails changes nothing (the rows are still what the
     /// gateway last said); a quiet one before the first answer is a full one.
-    /// shortcut: a delete or an add that went through while the read was on its way may be undone
-    /// in the lists until the next read; rare, and the gateway has the truth.
+    /// One that an add or a delete crossed may not have it: it is thrown away and asked again.
     private func leer(limpiando: Bool) async {
-        let de = cuenta
+        let de = cuenta, antes = hechos
         let callada = !limpiando && estado == .listo
         if !callada {
             estado = .cargando
@@ -231,6 +232,7 @@ final class Vocabulario: Lexico {
                 return
             }
         }
+        guard hechos == antes else { return otraVez = true }
         palabras = nuevasPalabras
         reglas = nuevasReglas
         estado = .listo
@@ -238,6 +240,7 @@ final class Vocabulario: Lexico {
 
     /// The row is gone (deleted): out of both lists, by kind and id.
     private func quitar(_ e: WireVocabularyEntry) {
+        hechos += 1
         palabras.removeAll { $0.kind == e.kind && $0.id == e.id }
         reglas.removeAll { $0.kind == e.kind && $0.id == e.id }
     }
@@ -271,6 +274,7 @@ final class Vocabulario: Lexico {
             // Added twice, or already there: the gateway answers the row it has (a learned one
             // the person typed is now theirs), where the list already has it. A new row goes last:
             // the gateway lists by id.
+            hechos += 1
             guard Textos.entrada(e) != nil else { return Textos.fallo(CommandError.unexpected) }
             if e.kind == .term {
                 if let i = palabras.firstIndex(where: { $0.id == e.id }) { palabras[i] = e } else { palabras.append(e) }

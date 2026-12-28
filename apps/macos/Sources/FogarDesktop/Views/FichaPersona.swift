@@ -294,12 +294,8 @@ struct FichaPersona: View {
         }
         .enlazada(eleccion, sucio: !cambios.isEmpty, puede: puedeGuardar, guardar: guardar)
         .sheet(isPresented: $cambiaClave) {
-            HojaTexto(titulo: "Contraseña nueva para \(persona.display_name)", texto: "Los dispositivos donde ya entró siguen dentro.",
-                      etiqueta: "Contraseña nueva", pista: "8 caracteres o más.", secreto: true, boton: "Cambiarla", vale: BorradorPersona.claveVale) { clave in
-                let f = await modelo.escribir(.userPassword, id: persona.id, cuerpo: ["password": clave], releer: [])
-                claveCambiada = f == nil
-                return f?.incierta == true ? "Fogar no ha contestado y no se sabe si la contraseña cambió. Vuelve a ponerla." : f.map(modelo.motivo)
-            }
+            HojaContrasena(modelo: modelo, id: persona.id, titulo: "Contraseña nueva para \(persona.display_name)",
+                           texto: "Los dispositivos donde ya entró siguen dentro.") { claveCambiada = $0 }
         }
         .confirmationDialog("¿Quitarle el acceso a \(persona.display_name)?", isPresented: $desactiva) {
             Button("Quitar el acceso", role: .destructive) { hacer(.userUpdate, activa: false) }
@@ -461,6 +457,23 @@ struct FichaPersona: View {
         Task {
             let f = await modelo.quitar(.deviceDelete, id: a.id, releer: [.aparatos, .hogar]) { modelo.aparato(a.id) != nil }
             falloAparte = f.map { (.aparatos, $0) }
+        }
+    }
+}
+
+/// A new password for someone, or for oneself: the gateway asks for the same permission.
+struct HojaContrasena: View {
+    let modelo: ModeloHogar
+    let id: String
+    let titulo: String
+    let texto: String
+    let alAcabar: (Bool) -> Void
+
+    var body: some View {
+        HojaTexto(titulo: titulo, texto: texto, etiqueta: "Contraseña nueva", pista: "8 caracteres o más.", secreto: true, boton: "Cambiarla", vale: BorradorPersona.claveVale) { clave in
+            let f = await modelo.escribir(.userPassword, id: id, cuerpo: ["password": clave], releer: [])
+            alAcabar(f == nil)
+            return f?.incierta == true ? "Fogar no ha contestado y no se sabe si la contraseña cambió. Vuelve a ponerla." : f.map(modelo.motivo)
         }
     }
 }

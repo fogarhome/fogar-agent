@@ -56,6 +56,13 @@ struct FogarDesktopApp: App {
     /// menu bar item hidden there is none that could open it.
     private func conectarVentana() {
         delegado.abridor = { openWindow(id: "main") }
+        delegado.alSalir = {
+            // Later: the question is still closing when it is answered.
+            if nav.salir(deVerdad: { DispatchQueue.main.async { NSApp.terminate(nil) } }) { return true }
+            delegado.abrirVentana()
+            NSApp.activate()
+            return false
+        }
         avisos.alAbrir = { id in
             delegado.abrirVentana()
             NSApp.activate()
@@ -225,6 +232,13 @@ final class Navegacion {
     }
 
     func quedarse() { salto = nil }
+
+    /// Quitting is one more way out of a page. False: it waits for the answer, then `deVerdad`.
+    func salir(deVerdad: @escaping () -> Void) -> Bool {
+        if sinGuardar.isEmpty { return true }
+        salto = Salto(seccion: seccion, apartado: nil, luego: deVerdad)
+        return false
+    }
 
     /// A page says whether it has something unsaved. Saved meanwhile, the jump no longer has to wait.
     func declarar(_ pagina: UUID, sinGuardar hay: Bool, cambiaClave: Bool = false) {

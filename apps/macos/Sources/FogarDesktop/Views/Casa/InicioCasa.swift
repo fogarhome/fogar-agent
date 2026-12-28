@@ -121,7 +121,7 @@ private struct LineaEstancias: View {
                     Text(s.nombre).font(Tipo.texto(13.5, peso: 600)).foregroundStyle(luz && viva ? Color.hueso : .huesoSuave).lineLimit(1)
                     if s.malos > 0 { Circle().fill(Color.error).frame(width: 6, height: 6) }
                 }
-                .padding(.trailing, 12).fixedSize()
+                .padding(.trailing, 8).fixedSize()
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(Rectangle())

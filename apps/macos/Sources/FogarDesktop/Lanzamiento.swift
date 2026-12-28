@@ -15,6 +15,8 @@ final class DelegadoApp: NSObject, NSApplicationDelegate {
         didSet { if porAbrir { DispatchQueue.main.async { self.abrirVentana() } } }
     }
     @ObservationIgnored private var porAbrir = false
+    /// Whether it may quit now; if not, it has asked what to do with what is unsaved.
+    @ObservationIgnored var alSalir: (() -> Bool)?
     /// When the last reopen came without the app being active.
     @ObservationIgnored var pedida: Date?
 
@@ -60,6 +62,10 @@ final class DelegadoApp: NSObject, NSApplicationDelegate {
 
     /// The app goes on in the menu bar, also with its item hidden.
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        alSalir?() == false ? .terminateCancel : .terminateNow
+    }
 
     // MARK: Reopen
 

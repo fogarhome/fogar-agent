@@ -60,6 +60,8 @@ struct AjustesCuenta: View {
             // Off the line they stand over.
             .padding(.trailing, 16).padding(.bottom, 26)
             Spacer(minLength: 0)
+            PorCuenta { MiContrasena(link.pasarela) { cierre = AvisoCierre(texto: "Contraseña cambiada. Donde ya habías entrado sigues dentro.") } }
+                .padding(.trailing, 16).padding(.bottom, 26)
         }
         .frame(height: 128)
         .background { SiluetaCuenta().stroke(Color.hueso, style: StrokeStyle(lineWidth: 2.5, lineCap: .round)).accessibilityHidden(true) }
@@ -96,6 +98,32 @@ struct AjustesCuenta: View {
             }
             if let cierre { AccessibilityNotification.Announcement(cierre.texto).post() }
         }
+    }
+}
+
+/// Only for who may manage people: the gateway has no way for the rest to change their own.
+private struct MiContrasena: View {
+    @Environment(AgentLink.self) private var link
+    @State private var modelo: ModeloHogar
+    @State private var abierta = false
+    let cambiada: () -> Void
+
+    init(_ p: Pasarela, cambiada: @escaping () -> Void) {
+        _modelo = State(initialValue: ModeloHogar(p, esencial: [.yo]))
+        self.cambiada = cambiada
+    }
+
+    var body: some View {
+        // The group is always there: it is what loads.
+        ZStack {
+            if let yo = modelo.alcance, yo.tiene("people") {
+                Button("Cambiar contraseña…") { abierta = true }.buttonStyle(Pildora(pequena: true)).fixedSize()
+                    .sheet(isPresented: $abierta) {
+                        HojaContrasena(modelo: modelo, id: yo.yo, titulo: "Tu contraseña nueva", texto: "Donde ya has entrado sigues dentro.") { if $0 { cambiada() } }
+                    }
+            }
+        }
+        .carga(modelo, link)
     }
 }
 
