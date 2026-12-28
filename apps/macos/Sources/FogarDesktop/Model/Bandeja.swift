@@ -27,7 +27,7 @@ final class Bandeja {
     private(set) var ocupadas: Set<String> = []
     /// The last answer that did not go through, by request (dropped with the request).
     private(set) var avisos: [String: String] = [:]
-    /// The window's popover (the toolbar pill, ⌘⇧P).
+    /// The window's popover (the top band's pill, ⌘⇧P).
     var mostrar = false
     /// Requests already announced to VoiceOver, kept across reconnects so a resubscription does
     /// not announce the whole tray again.

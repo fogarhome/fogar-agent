@@ -110,6 +110,8 @@ final class Conversacion {
     /// bring back the text of the one before.
     private(set) var caja = 0
     private(set) var toma: Toma = .ninguna
+    /// The agent chosen for the next new conversation; `nil`: the default one. Empty: not known.
+    private(set) var agenteNuevo: String?
     /// The take the agent works on is this chat's, not a dictation for another app.
     @ObservationIgnored private var tomaPropia = false
     /// The chat this app's last take was dictated in (`.some(nil)`: a new one): its draft goes to
@@ -148,6 +150,10 @@ final class Conversacion {
     /// The history ids of `anteriores`, rebuilt whenever it is written (`guardarAnteriores`,
     /// `empezarAnteriores`, its only writers): `releida` asks on every view, a token included.
     @ObservationIgnored private var idsAnteriores: Set<String> = []
+    /// The permissions seen closed, of every chat, oldest first.
+    private(set) var recibos: [Recibo] = []
+    /// What the tray held when the account changed: a late push of it is not the next person's.
+    @ObservationIgnored private var permisosDeOtro: Set<String> = []
     /// A page is on its way.
     private(set) var cargandoAntiguos = false
     /// After a page lands: the row (`Hilo`'s id) that was on top, to keep it in sight.
@@ -169,6 +175,10 @@ final class Conversacion {
         github = EstadosGithub(link: link)
         link.alCambiar = { [weak self] v in self?.actualizar(v) }
         link.alPerder = { [weak self] in self?.perdido() }
+        link.alCambiarPermisos = { [weak self] items in
+            guard let self else { return }
+            guardarRecibos(Recibo.sumar(items.filter { !self.permisosDeOtro.contains($0.id) }, a: recibos, vista: vista), en: vista)
+        }
     }
 
     /// The whole view: changes on every streamed token. The thread needs it; anything that needs
@@ -196,7 +206,7 @@ final class Conversacion {
     var cancelable: Bool {
         guard vivo, let c = cabecera else { return false }
         // `Self.cancelable(vista)`, from the snapshots.
-        return c.activity == .awaitingReply || resumen.enMarcha
+        return c.activity == .awaitingReply || resumen.turnoEnMarcha
     }
 
     static func cancelable(_ v: WireConversation) -> Bool {
@@ -208,16 +218,32 @@ final class Conversacion {
         }
     }
 
+    /// Nothing written yet: a new chat, or one with no messages (never one still loading).
+    var sinEmpezar: Bool {
+        guard let v = vista else { return true }
+        return v.state == .ready && v.entries.isEmpty && anteriores.isEmpty && !hayMasAntiguos
+            && !Self.cancelable(v) && abriendo == nil
+    }
+
+    /// Fogar is on this chat now. Stopped at a permission of it, it is the person's turn.
+    func trabajando(permisos: [WireApproval]) -> Bool {
+        guard let v = vista, Self.cancelable(v) else { return false }
+        return !permisos.contains { $0.conversation == v.id }
+    }
+
     func avisoLista(listo: Bool) -> AvisoLista? {
-        Self.avisoLista(vivo: vivo, listo: listo, estado: link.estadoLista, vacia: lista.isEmpty)
+        // Connecting (the app's first moment, a short drop): not offline yet, as the box says.
+        if link.enlace == .buscando { return lista.isEmpty ? .cargando : nil }
+        return Self.avisoLista(vivo: vivo, listo: listo, estado: link.estadoLista, vacia: lista.isEmpty)
     }
 
     /// `listo`: the agent's status says the link to the gateway is ready (without it the list
     /// cannot come, and «loading» would never end).
     static func avisoLista(vivo: Bool, listo: Bool, estado: WireListState, vacia: Bool) -> AvisoLista? {
-        guard vivo else { return vacia ? .sinAgente : nil }
+        // Offline is said also over the chats from before: they may be out of date.
+        guard vivo else { return .sinAgente }
+        guard listo else { return .sinGateway }
         if estado == .ready { return vacia ? .ninguna : nil }
-        guard listo else { return vacia ? .sinGateway : nil }
         return estado == .failed ? .fallida : .cargando
     }
 
@@ -306,6 +332,8 @@ final class Conversacion {
     /// Called before `link.vista` moves on to `v` (so `vista` is still the previous view).
     private func actualizar(_ v: WireConversation) {
         cambiarCaja(a: v.id)
+        guardarRecibos(recibos, en: v)
+        if v.id != nil, agenteNuevo != nil { agenteNuevo = nil }
         if confirmada || v.id == abriendo { abriendo = nil }
         if confirmada || v.id == nil { abriendoNueva = false }
         confirmada = false
@@ -356,6 +384,12 @@ final class Conversacion {
         if releida || vista?.state != .ready { reenviosACaja(otra: vista?.id != v.id) } else if !reenvios.isEmpty { resolverReenvios(v) }
     }
 
+    private func guardarRecibos(_ r: [Recibo], en v: WireConversation?) {
+        var r = r
+        if let v { for i in r.indices { r[i].situar(en: v) } }
+        if r != recibos { recibos = r } // most pushes change nothing: the thread is not drawn again
+    }
+
     /// The box goes on to conversation `id`: what it held stays with the one before.
     private func cambiarCaja(a id: String?) {
         guard id != chatDeLaCaja else { return }
@@ -391,6 +425,7 @@ final class Conversacion {
         tomaPropia = false
         abriendo = nil
         abriendoNueva = false
+        if agenteNuevo != nil { agenteNuevo = "" }
         reenviosACaja()
     }
 
@@ -404,9 +439,12 @@ final class Conversacion {
         tomaDe = nil
         abriendo = nil
         abriendoNueva = false
+        agenteNuevo = nil
         creando = false
         reenvios = [:]
         aviso = nil
+        recibos = []
+        permisosDeOtro = Set((link.permisos?.items ?? []).map(\.id))
         github.olvidar()
         link.olvidarCuenta()
         if vista == nil { chatDeLaCaja = nil }
@@ -724,7 +762,7 @@ final class Conversacion {
     }
 
     /// A reply the person asked to hear loads or plays, in any conversation: «Parar» is offered
-    /// wherever they are (toolbar, menu bar). Only their Parar, a take, another reply, sign-out or
+    /// wherever they are (top band, menu bar). Only their Parar, a take, another reply, sign-out or
     /// quitting stop it; hiding or switching never does.
     var sonando: Bool {
         guard vivo, let e = cabecera?.listen?.state else { return false }
@@ -829,17 +867,18 @@ final class Conversacion {
         aviso = nil
         abriendo = nil
         abriendoNueva = true
-        await cambiar(.newConversation(WireNewConversation(agent: agente)), a: nil)
+        await cambiar(.newConversation(WireNewConversation(agent: agente)), a: nil, agente: agente)
     }
 
     /// Asks the agent to move to `id`; settled here when it says no or no new view is due.
-    private func cambiar(_ r: WireRequest, a id: String?) async {
+    private func cambiar(_ r: WireRequest, a id: String?, agente: String? = nil) async {
         peticion += 1
         let esta = peticion
         confirmada = false
         creando = false
         let ok = await pedirSimple(r)
         guard esta == peticion else { return }
+        if ok { agenteNuevo = agente }
         if !ok || vista?.id == id {
             abriendo = nil
             abriendoNueva = false

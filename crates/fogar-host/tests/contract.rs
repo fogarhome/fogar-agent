@@ -70,6 +70,35 @@ fn bodyless_non_get_sends_content_length_zero() {
     });
 }
 
+/// A call with its own deadline outlives `call_timeout`; the others do not.
+#[test]
+fn slow_calls_have_their_own_deadline() {
+    use fogar_ports::gateway_http::{GatewayHttp, HttpCall, HttpError};
+    use std::time::Duration;
+    fogar_testkit::run_async(async {
+        let s = MockHttpServer::start(HttpRoutes::new())
+            .await
+            .expect("mock http server");
+        let slow = Duration::from_millis(600);
+        for (method, path) in [("POST", "/system/config/voice/verify"), ("GET", "/home")] {
+            s.routes().set_delayed(method, path, 200, "{}", slow);
+        }
+        let h = HttpGateway::new(HttpConfig {
+            call_timeout: Duration::from_millis(200),
+            ..HttpConfig::default()
+        });
+        let tok = secrecy::SecretString::from("t");
+        let addr = s.addr();
+        let ask = |call| {
+            let (h, addr, tok) = (&h, &addr, &tok);
+            async move { h.request(addr, &call, Some(tok), None).await }
+        };
+        assert_eq!(ask(HttpCall::VerifyVoice).await.expect("own").status, 200);
+        let r = ask(HttpCall::GetHome).await;
+        assert!(matches!(r, Err(HttpError::Transport(_))), "{r:?}");
+    });
+}
+
 /// The `Accept` header per stream kind (the in-memory fake sees no headers, so not a clause).
 #[test]
 fn stream_accept_headers() {
@@ -87,6 +116,7 @@ fn stream_accept_headers() {
         for (call, accept) in [
             (HttpCall::Events { audio: true }, "text/event-stream"),
             (speech, "application/octet-stream"),
+            (HttpCall::HouseStream, "text/event-stream"),
         ] {
             let r = h
                 .open_stream(&s.addr(), &call, &tok, None, None)

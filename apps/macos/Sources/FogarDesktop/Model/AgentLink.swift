@@ -93,6 +93,23 @@ final class AgentLink {
         #endif
     }
 
+    /// The gateway's settings and house, on connections of their own.
+    @ObservationIgnored private(set) lazy var pasarela = Pasarela(socketPath: socketPath, verificacion: verificacion)
+
+    /// What the account's role allows from this Mac (the gateway's `permissions`), never its role's name.
+    func puede(_ permiso: String) -> Bool { state.status?.account?.permissions.contains(permiso) == true }
+
+    /// Only for what the gateway keeps for the owner, which no permission gives (`owner_required`).
+    /// nil: not known yet, as while the agent starts again.
+    var esDueno: Bool? { Self.esDueno(state) }
+    static func esDueno(_ s: AgentState) -> Bool? { (s.status?.account?.role).map { $0 == "owner" } }
+
+    /// Whose a page is: "" with nobody signed in, nil while the agent cannot say (it is starting).
+    static func duena(_ s: AgentState) -> String? {
+        if sinSesion(s) { return "" }
+        return s.status?.gateway.flatMap { $0.user.isEmpty ? nil : "\($0.address) \($0.user)" }
+    }
+
     // MARK: Subscription
 
     func start() {
@@ -122,7 +139,7 @@ final class AgentLink {
                 defer { c.cancel() }
                 // Every outside await has a deadline; only the event stream itself is open-ended.
                 try await withDeadline(.seconds(5)) {
-                    try await self.handshake(c, v)
+                    try await Self.handshake(c, v)
                     try await c.send(WireCodec.encode(WireRequest.subscribe))
                 }
                 while !Task.isCancelled {
@@ -222,7 +239,7 @@ final class AgentLink {
     func logout() async throws(CommandError) -> Bool {
         cerrandoSesion = true
         do throws(CommandError) {
-            // Outlasts the agent's `POST /auth/logout` (10 s), so «el gateway no contestó» can show.
+            // Outlasts the agent's Tailscale check (2 s) and `POST /auth/logout` (10 s), so «el gateway no contestó» can show.
             guard case .loggedOut(let o) = try await command(.logout, timeout: .seconds(15)) else { throw CommandError.unexpected }
             return o.gateway_reached
         } catch {
@@ -253,7 +270,7 @@ final class AgentLink {
             return try await withDeadline(timeout) {
                 let c = try await FramedConnection.connect(path: path, verificacion: v)
                 defer { c.cancel() }
-                try await self.handshake(c, v)
+                try await Self.handshake(c, v)
                 try await c.send(WireCodec.encode(request))
                 while true {
                     switch try WireCodec.decodeResponse(await c.receive()) {
@@ -278,7 +295,7 @@ final class AgentLink {
 
     /// `hello`: the agent answers with its own version (mismatch included) or `refused`. The
     /// process that wrote the answer is checked again before anything else is sent.
-    nonisolated private func handshake(_ c: FramedConnection, _ v: VerificacionPar) async throws {
+    nonisolated static func handshake(_ c: FramedConnection, _ v: VerificacionPar) async throws {
         try await c.send(WireCodec.encode(WireRequest.hello(WireHello(version: ipcVersion))))
         let respuesta = try WireCodec.decodeResponse(await c.receive())
         try await c.reverificar(v)

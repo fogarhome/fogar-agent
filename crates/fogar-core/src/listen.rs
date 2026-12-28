@@ -139,7 +139,7 @@ impl<C: Clock, H: GatewayHttp> Task<C, H> {
         if !(200..300).contains(&r.status) {
             let body =
                 read_capped(&*self.clock, &mut r.body, MAX_BODY_BYTES, self.http_timeout).await;
-            return refusal(r.status, body.as_deref());
+            return refusal(r.status, body.and_then(Result::ok).as_deref());
         }
         let mut carry: Option<u8> = None;
         let mut sounded = false;

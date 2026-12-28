@@ -9,8 +9,9 @@
 //!   through a `select!` branch and are dropped when stale (account epoch, open sequence).
 //!   Nothing is called before the first `ready` (`Inbound::Up`).
 //! - A fresh link (`Up` not resumed: first connect or account change) fetches `/auth/me` (the
-//!   write scope), the list and the open conversation; `resync` fetches the list and the open
-//!   conversation. A resumed link and the 25 s rotation fetch nothing (the gateway replays).
+//!   write scope), the list and the open conversation; `resync` fetches the list, the open
+//!   conversation and, one by one, the state of each that had a turn running (IPC v24). A resumed
+//!   link and the 25 s rotation fetch nothing (the gateway replays).
 //! - `SendText`: with a conversation open `POST …/messages`; with none `POST /conversations
 //!   {message}` and the new one opens. Answered once the call is admitted (`TextAccepted` =
 //!   "accepted by the agent"); my text then appears from its `message` event (no local echo); a
@@ -43,8 +44,8 @@
 //! - IPC v9, the account and the home's state: each `/auth/me` answer says who is signed in
 //!   (published in [`EngineStatus`] for the status report) and whether the account is an
 //!   administrator (role `owner`/`admin` AND `home:admin` among the effective scopes). While at
-//!   least one connection watches (`Command::WatchSystemState`, administrators only), the engine
-//!   reads `GET /system/state` one call at a time, the next one `SYSTEM_STATE_EVERY` after the
+//!   least one connection watches (`Command::WatchSystemState`, only who may: `sees_state`), the
+//!   engine reads `GET /system/state` one call at a time, the next one `SYSTEM_STATE_EVERY` after the
 //!   previous ended, and publishes each read (and OpenClaw's state from it) on its own watch.
 //!   The `/events` stream carries no service `status` (only `/ws/stream` does), so outside these
 //!   reads the orchestrator is `Unknown`.
@@ -76,6 +77,7 @@
 //! (`playback.rs`), the single output point.
 
 use crate::{
+    account::SignedIn,
     alerts::{self, Alerts},
     approvals::{self, Added, Change, Tray},
     capture::{CaptureGate, Cut, Dictated, GateEvent, Outlet, Owner, Readiness, Reply, Start},
@@ -101,8 +103,8 @@ use fogar_ports::{
         AccountInfo, ActionRefusal, AlertView, ApprovalDecision, ApprovalOutcome, ApprovalsView,
         AutomationView, CaptureMode, CaptureRefusal, CaptureThen, ConversationList,
         ConversationView, IncompleteReason, ListenState, ListenView, Notice, OlderPage,
-        SYSTEM_STATE_EVERY, SYSTEM_STATE_TOO_LARGE_EVERY, ServiceState, SystemStateError,
-        SystemStateUpdate, TextRefusal, UserActivity,
+        RunningTurn, SYSTEM_STATE_EVERY, SYSTEM_STATE_TOO_LARGE_EVERY, ServiceState,
+        SystemStateError, SystemStateUpdate, TextRefusal, UserActivity,
     },
 };
 use fogar_proto::{
@@ -117,14 +119,20 @@ use fogar_proto::{
     encode_upload_f32le,
     events::Event,
 };
-use secrecy::zeroize::Zeroizing;
-use std::{borrow::Cow, convert::Infallible, sync::Arc, time::Duration};
+use secrecy::{ExposeSecret, zeroize::Zeroizing};
+use std::{borrow::Cow, collections::VecDeque, convert::Infallible, sync::Arc, time::Duration};
 use tokio::{
     sync::{mpsc, oneshot, watch},
     task::{AbortHandle, JoinSet},
 };
 use tokio_util::sync::CancellationToken;
 
+/// The app is told of a change of the running turns at most this often (IPC v24).
+const ACTIVITY_EVERY: Duration = Duration::from_millis(250);
+/// A running turn whose state got no answer after a resync is asked again this much later.
+const CHECK_RETRY_AFTER: Duration = Duration::from_secs(15);
+/// Each time twice as late, at most this.
+const CHECK_RETRY_MAX: Duration = Duration::from_secs(300);
 /// An unknown conversation in an event: the list is fetched once this much later (several
 /// events of a new conversation make one call).
 const LIST_DEBOUNCE: Duration = Duration::from_secs(1);
@@ -209,6 +217,15 @@ fn is_admin(me: &Me) -> bool {
     }
 }
 
+/// Whether the person may read `/system/state`: the gateway's permissions that open it. One
+/// without permissions (before its own roles): an administrator.
+fn sees_state(me: &Me) -> bool {
+    match &me.permissions {
+        Some(held) => held.iter().any(|p| p == "status" || p == "settings"),
+        None => is_admin(me),
+    }
+}
+
 /// The status block of `me`, each field bounded like an id (gateway text).
 fn account_info(me: &Me) -> AccountInfo {
     let b = |s: &str| conversation::bounded(s).to_owned();
@@ -220,6 +237,22 @@ fn account_info(me: &Me) -> AccountInfo {
         home,
     )
     .with_admin(is_admin(me))
+    .with_permissions(permissions(me))
+}
+
+/// Most permissions kept (the gateway has 13).
+const PERMISSIONS_MAX: usize = 64;
+
+/// The person's permissions; an odd or overlong one is left out, never cut into another.
+fn permissions(me: &Me) -> Vec<String> {
+    me.permissions
+        .iter()
+        .flatten()
+        .filter_map(serde_json::Value::as_str)
+        .filter(|p| (1..=64).contains(&p.len()))
+        .take(PERMISSIONS_MAX)
+        .map(str::to_owned)
+        .collect()
 }
 
 /// IPC -> engine (`queues::ENGINE_COMMANDS`). Each carries the reply channel; the IPC side waits
@@ -243,6 +276,9 @@ pub(crate) enum Command {
     LoadOlder(Option<String>, OlderReply),
     /// Make this Mac the person's notification device (or clear it); answered after the call.
     SetNotify(bool, oneshot::Sender<Result<(), ActionRefusal>>),
+    /// The relay's own `PATCH /auth/me` went well: what the gateway answered, and the account it
+    /// was asked with (seen: any later change of it discards this).
+    MeUpdated(Box<Me>, watch::Receiver<SignedIn>, oneshot::Sender<()>),
     /// The person pressed the microphone button (only `ipc.rs` can build the `Start`). `owner`
     /// closes when the connection that asked goes away.
     CaptureStart {
@@ -265,7 +301,7 @@ pub(crate) enum Command {
         reply: oneshot::Sender<Result<(), ActionRefusal>>,
     },
     StopListening(oneshot::Sender<()>),
-    /// A connection watches the home's state until `owner` closes (administrators only).
+    /// A connection watches the home's state until `owner` closes (only who may: `sees_state`).
     WatchSystemState {
         owner: oneshot::Receiver<Infallible>,
         reply: oneshot::Sender<Result<(), ActionRefusal>>,
@@ -335,6 +371,7 @@ impl std::fmt::Debug for Command {
                 write!(f, "LoadOlder({before:?})")
             }
             Command::SetNotify(on, _) => write!(f, "SetNotify({on})"),
+            Command::MeUpdated(..) => f.write_str("MeUpdated"),
             Command::CaptureStart { start, .. } => write!(f, "CaptureStart({start:?})"),
             Command::SetCaptureMode(mode, _) => write!(f, "SetCaptureMode({mode:?})"),
             Command::CaptureEnd(then, _) => write!(f, "CaptureEnd({then:?})"),
@@ -381,6 +418,10 @@ pub(crate) struct Engine<C, H, L, A> {
     pub(crate) app: Arc<A>,
     /// How many connections watch the alerts; closed: no IPC, so no app to show anything.
     pub(crate) watching: watch::Receiver<usize>,
+    /// How many connections watch the running turns: with none, nothing is copied nor timed.
+    pub(crate) activity_watching: watch::Receiver<usize>,
+    /// The relay changed the person and could not say it (`Account::me_owed`).
+    pub(crate) me_owed: Arc<tokio::sync::Notify>,
     pub(crate) in_rx: mpsc::Receiver<Inbound>,
     pub(crate) cmd_rx: mpsc::Receiver<Command>,
     pub(crate) conv: watch::Sender<ConversationView>,
@@ -396,6 +437,8 @@ pub(crate) struct Engine<C, H, L, A> {
     pub(crate) status: watch::Sender<EngineStatus>,
     /// Each `/system/state` read, for the connections that watch it (IPC v9).
     pub(crate) system: watch::Sender<SystemStateFeed>,
+    /// The turns running in every conversation (IPC v24).
+    pub(crate) activity: watch::Sender<Vec<RunningTurn>>,
     /// The approvals tray as the app draws it (IPC v10).
     pub(crate) approvals: watch::Sender<ApprovalsView>,
     /// The alerts nobody has seen, and the active timers and reminders (IPC v20); `None` = this
@@ -409,6 +452,12 @@ enum Job {
     List,
     Me,
     Agents,
+    /// Whether the turn of `conv` still runs after a resync (`last`: its latest event then).
+    Running {
+        conv: String,
+        last: u64,
+        seq: u64,
+    },
     /// An older page of `conv`; the waiting replies are in `State`.
     Older {
         conv: String,
@@ -631,6 +680,10 @@ struct State {
     /// One `/auth/me` at a time (`queues`); one asked meanwhile runs after it.
     me_in_flight: bool,
     me_again: bool,
+    /// The one in flight may bring what was before a `MeUpdated`: it is asked again instead.
+    me_stale: bool,
+    /// The last one asked for could not start (no link): asked when the link resumes.
+    me_missing: bool,
     /// One `GET /conversations/agents` at a time; one asked meanwhile runs after it.
     agents_in_flight: bool,
     agents_again: bool,
@@ -664,11 +717,25 @@ struct State {
     listen_tx: mpsc::Sender<(u64, listen::Piece)>,
     /// The last `/auth/me` said the account is an administrator (`None`: not known yet).
     admin: Option<bool>,
+    /// The same answer let this account read the home's state (`None`: not known yet).
+    sees_state: Option<bool>,
     /// The connections watching the home's state (one owner each, ≤ `IPC_MAX_CONNS`).
     sys_watchers: Vec<oneshot::Receiver<Infallible>>,
     /// One `/system/state` read at a time; the next is due at `sys_at`.
     sys_in_flight: bool,
     sys_at: Option<Mono>,
+    /// The conversations still to ask whether their turn runs, after a resync; bumped with each
+    /// one, so the replies of an older round are dropped.
+    checks: VecDeque<(String, u64)>,
+    check_seq: u64,
+    checking: bool,
+    /// The ones that got no answer, when they are asked again and the wait after that.
+    check_again: VecDeque<(String, u64)>,
+    check_at: Option<Mono>,
+    check_wait: Duration,
+    /// The `Chat::activity_rev` the app was told, and when it may be told again.
+    activity_rev: u64,
+    activity_at: Option<Mono>,
     /// Every pending approval the account sees, and the just-closed ones (`approvals.rs`).
     tray: Tray,
     /// One `GET /approvals` at a time; one asked meanwhile runs after it.
@@ -790,6 +857,8 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink, A: AppOpener> Engine<C, H, L, A> 
             list_missing: false,
             me_in_flight: false,
             me_again: false,
+            me_stale: false,
+            me_missing: false,
             agents_in_flight: false,
             agents_again: false,
             me_retry: Retry::Unused,
@@ -810,9 +879,18 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink, A: AppOpener> Engine<C, H, L, A> 
             listen_rx,
             listen_tx,
             admin: None,
+            sees_state: None,
             sys_watchers: Vec::new(),
             sys_in_flight: false,
             sys_at: None,
+            checks: VecDeque::new(),
+            check_seq: 0,
+            checking: false,
+            check_again: VecDeque::new(),
+            check_at: None,
+            check_wait: CHECK_RETRY_AFTER,
+            activity_rev: 0,
+            activity_at: None,
             tray: Tray::default(),
             appr_in_flight: false,
             appr_again: false,
@@ -852,7 +930,10 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink, A: AppOpener> Engine<C, H, L, A> 
                         self.listen_poll(&st),
                     ),
                     min_opt(
-                        st.tray.next_at(),
+                        min_opt(
+                            st.tray.next_at(),
+                            min_opt(st.check_at, self.activity_due(&st)),
+                        ),
                         min_opt(self.alerts_wake(&st), self.open_app_at(&st)),
                     ),
                 ),
@@ -892,6 +973,12 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink, A: AppOpener> Engine<C, H, L, A> 
                     let nobody = *self.watching.borrow_and_update() == 0;
                     st.unwatched = (ipc_open && nobody).then(|| self.clock.now());
                 }
+                // The first one in: `push_activity` below. Without IPC the branch is off.
+                Ok(()) = self.activity_watching.changed() => {}
+                () = self.me_owed.notified() => {
+                    st.me_stale = st.me_in_flight;
+                    self.refresh_me(&mut st);
+                }
                 ev = self.in_rx.recv() => match ev {
                     None => break,
                     Some(ev) => self.on_inbound(&mut st, ev),
@@ -905,6 +992,7 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink, A: AppOpener> Engine<C, H, L, A> 
                 }
             }
             self.listen_tick(&mut st);
+            self.push_activity(&mut st);
             self.check_ringing(&mut st);
             self.open_app(&mut st);
         }
@@ -979,14 +1067,14 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink, A: AppOpener> Engine<C, H, L, A> 
     /// `/auth/me` (or its `PATCH`) said who is signed in and who the notification device is.
     fn on_me(&self, st: &mut State, me: &Me) {
         let info = account_info(me);
-        let admin = info.admin;
-        st.admin = Some(admin);
+        st.admin = Some(info.admin);
+        st.sees_state = Some(sees_state(me));
         self.status.send_if_modified(|s| {
             let changed = s.account.as_ref() != Some(&info);
             s.account = Some(info);
             changed
         });
-        if !admin {
+        if st.sees_state == Some(false) {
             self.stop_system_state(st);
         }
         self.publish_approvals(st);
@@ -1037,6 +1125,20 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink, A: AppOpener> Engine<C, H, L, A> 
         }
     }
 
+    /// `MeUpdated`: only for the account (and its version) this engine works with.
+    fn me_updated(&self, st: &mut State, me: &Me, account: &watch::Receiver<SignedIn>) {
+        let same = !account.has_changed().unwrap_or(true)
+            && st.api.as_ref().is_some_and(|api| {
+                account.borrow().as_ref().is_some_and(|(addr, token)| {
+                    *addr == api.addr && token.expose_secret() == api.token.expose_secret()
+                })
+            });
+        if same {
+            st.me_stale = st.me_in_flight;
+            self.on_me(st, me);
+        }
+    }
+
     fn set_orchestrator(&self, s: ServiceState) {
         self.status.send_if_modified(|v| {
             let changed = v.orchestrator != s;
@@ -1054,12 +1156,24 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink, A: AppOpener> Engine<C, H, L, A> 
         self.conv
             .send_if_modified(|v| conversation::clear_learned(v) | conversation::take_started(v));
         st.admin = None;
+        st.sees_state = None;
         self.stop_system_state(st);
         st.tray.clear();
         self.publish_approvals(st);
         st.alerts = Alerts::default();
         self.publish_alerts(st);
         self.status.send_if_modified(|s| s.account.take().is_some());
+    }
+
+    /// The store starts empty, and the app hears at once that nothing it was told runs.
+    fn forget_chat(&self, st: &mut State) {
+        self.store(|c| ((), c.clear()));
+        st.check_seq += 1;
+        st.checks.clear();
+        st.check_again.clear();
+        st.checking = false;
+        st.check_at = None;
+        st.activity_at = None;
     }
 
     fn push_system(&self, u: SystemStateUpdate) {
@@ -1082,7 +1196,7 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink, A: AppOpener> Engine<C, H, L, A> 
         owner: oneshot::Receiver<Infallible>,
         reply: oneshot::Sender<Result<(), ActionRefusal>>,
     ) {
-        let refusal = match st.admin {
+        let refusal = match st.sees_state {
             Some(true) => None,
             Some(false) => Some(ActionRefusal::MissingScope),
             None => Some(ActionRefusal::NotReady),
@@ -1121,7 +1235,7 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink, A: AppOpener> Engine<C, H, L, A> 
         }
     }
 
-    /// The reads stop for every watcher (401/403, a sign-out, not an administrator): they are
+    /// The reads stop for every watcher (401/403, a sign-out, no permission any more): they are
     /// told `Forbidden` and must ask again.
     fn stop_system_state(&self, st: &mut State) {
         let had = !st.sys_watchers.is_empty();
@@ -1175,6 +1289,72 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink, A: AppOpener> Engine<C, H, L, A> 
             }
         }
         st.sys_at = Some(self.clock.now().saturating_add(SYSTEM_STATE_EVERY));
+    }
+
+    /// When a change of the running turns that waits its turn goes out.
+    fn activity_due(&self, st: &State) -> Option<Mono> {
+        st.activity_at.filter(|_| self.activity_waits(st))
+    }
+
+    /// Something to tell and someone to hear it (an empty set is always told: the account's).
+    fn activity_waits(&self, st: &State) -> bool {
+        let chat = self.chat.borrow();
+        chat.activity_rev() != st.activity_rev
+            && (chat.idle() || *self.activity_watching.borrow() > 0)
+    }
+
+    /// The running turns, when they changed: at once, then at most every [`ACTIVITY_EVERY`].
+    fn push_activity(&self, st: &mut State) {
+        let now = self.clock.now();
+        if !self.activity_waits(st) || st.activity_at.is_some_and(|t| t.0 > now.0) {
+            return;
+        }
+        let chat = self.chat.borrow();
+        st.activity_rev = chat.activity_rev();
+        let turns = chat.activity();
+        let changed = self.activity.send_if_modified(|v| {
+            let changed = *v != turns;
+            *v = turns;
+            changed
+        });
+        st.activity_at = changed.then(|| now.saturating_add(ACTIVITY_EVERY));
+    }
+
+    /// Asks the next conversation that had a turn running whether it still does, one at a time.
+    /// Offline they wait for the next `Up`: what was last known stays.
+    fn next_check(&self, st: &mut State) {
+        while !st.checking && st.online {
+            let Some((conv, last)) = st.checks.pop_front() else {
+                if !st.check_again.is_empty() && st.check_at.is_none() {
+                    st.check_at = Some(self.clock.now().saturating_add(st.check_wait));
+                    st.check_wait = (st.check_wait * 2).min(CHECK_RETRY_MAX);
+                }
+                return;
+            };
+            // It ended, or an event said it runs.
+            if !self.chat.borrow().unsure(&conv, last) {
+                continue;
+            }
+            let Some(id) = PathId::new(&conv) else {
+                self.store(|c| ((), c.check_refused(&conv, last)));
+                continue;
+            };
+            let job = Job::Running {
+                conv,
+                last,
+                seq: st.check_seq,
+            };
+            let messages = None;
+            st.checking = self.call(st, job, HttpCall::GetConversation { id, messages }, None);
+        }
+    }
+
+    /// The ones that got no answer, now.
+    fn check_again(&self, st: &mut State) {
+        st.check_at = None;
+        let mut again = std::mem::take(&mut st.check_again);
+        st.checks.append(&mut again);
+        self.next_check(st);
     }
 
     /// The tray as the app draws it; `can_approve_high` follows `/auth/me` (interface only:
@@ -1772,6 +1952,7 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink, A: AppOpener> Engine<C, H, L, A> 
             return;
         }
         st.me_in_flight = self.call(st, Job::Me, HttpCall::Me, None);
+        st.me_missing = !st.me_in_flight;
     }
 
     /// `GET /conversations/agents`; folded like `/auth/me`.
@@ -1952,6 +2133,9 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink, A: AppOpener> Engine<C, H, L, A> 
         }
         if st.sys_at.is_some_and(|t| t.0 <= now.0) {
             self.read_system_state(st);
+        }
+        if st.check_at.is_some_and(|t| t.0 <= now.0) {
+            self.check_again(st);
         }
         if st.appr_retry.due(now) {
             self.read_approvals(st);
@@ -2264,6 +2448,10 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink, A: AppOpener> Engine<C, H, L, A> 
                 if !reply.is_closed() {
                     self.set_notify(st, on, reply);
                 }
+            }
+            Command::MeUpdated(me, account, reply) => {
+                self.me_updated(st, &me, &account);
+                let _ = reply.send(());
             }
             Command::New(agent, reply) => {
                 if reply.is_closed() {
@@ -2832,6 +3020,7 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink, A: AppOpener> Engine<C, H, L, A> 
                     st.groups_retry = Retry::Unused;
                     st.me_in_flight = false;
                     st.me_again = false;
+                    st.me_stale = false;
                     st.agents_in_flight = false;
                     st.agents_again = false;
                     st.me_retry = Retry::Unused;
@@ -2851,7 +3040,7 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink, A: AppOpener> Engine<C, H, L, A> 
                     // Nothing shown may come from before (another account, a lost place): the
                     // store starts empty and the open conversation is fetched again.
                     let open = self.chat.borrow().open_id().map(str::to_owned);
-                    self.store(|c| ((), c.clear()));
+                    self.forget_chat(st);
                     self.publish_read_only(st);
                     self.refresh_me(st);
                     self.refresh_agents(st);
@@ -2867,6 +3056,10 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink, A: AppOpener> Engine<C, H, L, A> 
                     // change (§14): both lists are read again on every reconnect.
                     st.list_missing = false;
                     self.refresh_list(st);
+                    self.check_again(st);
+                    if st.me_missing {
+                        self.refresh_me(st);
+                    }
                     // The stream does not repeat an event it delivered: a read it asked for and
                     // that never came is still owed.
                     if st.alerts.notices.owed() {
@@ -2927,6 +3120,7 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink, A: AppOpener> Engine<C, H, L, A> 
                 self.groups.send_if_modified(|g| g.take().is_some());
                 st.me_in_flight = false;
                 st.me_again = false;
+                st.me_stale = false;
                 st.agents_in_flight = false;
                 st.agents_again = false;
                 st.me_retry = Retry::Unused;
@@ -2951,19 +3145,20 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink, A: AppOpener> Engine<C, H, L, A> 
                 self.set_audio(None);
                 self.conv
                     .send_if_modified(|v| conversation::set_agents(v, None));
-                self.store(|c| ((), c.clear()));
+                self.forget_chat(st);
             }
             Inbound::Resync => {
-                // Missed `turn_end`s would leave marks for good; the open one's state marks it
-                // again.
-                self.store(|c| {
-                    let changed = c.forget_running();
-                    ((), changed)
-                });
+                // Missed `turn_end`s would leave marks for good: each one is asked.
+                st.check_seq += 1;
+                st.checks = self.chat.borrow().running();
+                st.check_again.clear();
+                st.check_at = None;
+                st.check_wait = CHECK_RETRY_AFTER;
+                self.next_check(st);
                 // A scope granted meanwhile shows on `/auth/me` (once per resync, only then); an
-                // administrator asks too: a role taken away cuts `/events` and must stop the
-                // home's state (`on_me`).
-                if st.write_denied || st.admin == Some(true) {
+                // administrator and who sees the home's state ask too: a role taken away cuts
+                // `/events` and must stop that state (`on_me`).
+                if st.write_denied || st.admin == Some(true) || st.sees_state == Some(true) {
                     self.refresh_me(st);
                 }
                 self.refresh_agents(st);
@@ -3028,7 +3223,7 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink, A: AppOpener> Engine<C, H, L, A> 
                     _ => {}
                 }
                 let fx = self.store(|c| {
-                    let fx = c.on_event_sized(id, ev, bytes);
+                    let fx = c.on_event_sized(id, ev, bytes, self.clock.unix_ms());
                     (fx, fx.view || fx.list)
                 });
                 // The store copied what it keeps: the queued bytes are released.
@@ -3273,6 +3468,10 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink, A: AppOpener> Engine<C, H, L, A> 
             }
             Job::Me => {
                 st.me_in_flight = false;
+                if std::mem::take(&mut st.me_stale) {
+                    self.refresh_me(st);
+                    return;
+                }
                 // Unknown scopes (an old gateway, an odd body) deny nothing.
                 if let Some(me) = reply.as_ref().and_then(decode::<Me>) {
                     if !me.scopes.is_empty() {
@@ -3385,6 +3584,26 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink, A: AppOpener> Engine<C, H, L, A> 
                     }
                     None => self.open_failed(st, class),
                 }
+            }
+            Job::Running { conv, last, seq } if seq == st.check_seq => {
+                st.checking = false;
+                match reply.as_ref().and_then(decode::<ConversationState>) {
+                    Some(state) => self.store(|c| ((), c.on_check(&conv, &state))),
+                    // Only a running turn (its text and steps) makes a state that long.
+                    None if too_large => {}
+                    // No answer, or not one we can read: what was last known stays, and it is
+                    // asked again after the others.
+                    None if ok || class == HttpClass::Retry => {
+                        st.check_again.push_back((conv, last));
+                    }
+                    None => self.store(|c| ((), c.check_refused(&conv, last))),
+                }
+                self.next_check(st);
+            }
+            // Of an older resync: the newest one's round goes on.
+            Job::Running { .. } => {
+                st.checking = false;
+                self.next_check(st);
             }
             // A newer open replaced it.
             Job::State { .. } | Job::History { .. } => {}

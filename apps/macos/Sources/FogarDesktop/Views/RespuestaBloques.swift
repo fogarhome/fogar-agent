@@ -216,6 +216,7 @@ struct BotonCopiar: View {
     let texto: String
     /// What it copies, for the tooltip and VoiceOver: «el código».
     let que: String
+    var enReposo = false
     @State private var copiado = 0
 
     var body: some View {
@@ -225,7 +226,7 @@ struct BotonCopiar: View {
             copiado += 1
             AccessibilityNotification.Announcement("Copiado").post()
         }
-        .buttonStyle(AccionTexto(fondoEnReposo: false))
+        .buttonStyle(AccionTexto(fondoEnReposo: enReposo))
         .help("Copiar \(que)")
         .accessibilityLabel("Copiar \(que)")
         .task(id: copiado) {

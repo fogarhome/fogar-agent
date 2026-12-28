@@ -84,7 +84,7 @@ impl Script {
     fn event(&mut self, v: Value) {
         let text = v.to_string();
         self.chat
-            .on_event_sized(None, decode_event(&text), text.len());
+            .on_event_sized(None, decode_event(&text), text.len(), 0);
         self.show();
     }
 

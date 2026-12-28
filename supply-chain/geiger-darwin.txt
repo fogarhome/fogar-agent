@@ -39,7 +39,7 @@ unsafe proc-macro2 17
 unsafe rand 35
 unsafe ring 389
 unsafe rtrb 206
-unsafe rustix 1761
+unsafe rustix 1755
 unsafe rustls-pki-types 2
 unsafe rustls-platform-verifier 1
 unsafe security-framework 2114
@@ -51,7 +51,7 @@ unsafe slab 32
 unsafe socket2 674
 unsafe subtle 8
 unsafe syn 93
-unsafe tokio 2496
+unsafe tokio 2556
 unsafe tokio-util 38
 unsafe tungstenite 8
 unsafe unicode-ident 4

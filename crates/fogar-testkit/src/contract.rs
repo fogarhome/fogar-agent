@@ -1137,13 +1137,15 @@ pub mod ipc_server {
     //! `$make` evaluates (inside the runtime) to `(server, connect)` where `connect().await`
     //! yields a client speaking the adapter's wire format through [`IpcTestClient`].
     use fogar_ports::audio::MicPermission;
+    use fogar_ports::gateway_http::GatewayOp;
     use fogar_ports::ipc::{
         ActionRefusal, AlertKind, AlertView, AutomationView, CaptureGesture, CaptureMode,
-        CaptureThen, ConversationList, ConversationSummary, ConversationView, GatewayInfo,
-        GithubState, GroupFailure, GroupNames, IpcConn, IpcRequest, IpcResponse, IpcServer,
-        LinkPhase, ListState, ListenState, LoginFailure, LoginForm, MessageState, MessageView,
-        OlderPage, OrderOutcome, Password, PeerCheck, StatusReport, TurnOutcome, TurnView,
-        UserText, ViewEntry, Weekday,
+        CaptureThen, ConversationList, ConversationSummary, ConversationView,
+        GATEWAY_BODY_MAX_BYTES, GATEWAY_PART_MAX_BYTES, GatewayInfo, GatewayText, GithubState,
+        GroupFailure, GroupNames, IpcConn, IpcRequest, IpcResponse, IpcServer, LinkPhase,
+        ListState, ListenState, LoginFailure, LoginForm, MessageState, MessageView, OlderPage,
+        OrderOutcome, Password, PeerCheck, ProgressKind, RunningTurn, StatusReport, StepState,
+        StepView, TurnOutcome, TurnView, UserText, ViewEntry, Weekday,
     };
     use std::{future::Future, time::Duration};
 
@@ -1284,6 +1286,20 @@ pub mod ipc_server {
                     IpcResponse::GithubState(Some(GithubState::Merged))
                 }
                 IpcRequest::AskGithubState { .. } => IpcResponse::GithubState(None),
+                // v24
+                IpcRequest::WatchActivity { on } => {
+                    conn.send(IpcResponse::ActivityWatch { on })
+                        .await
+                        .expect("send");
+                    if on {
+                        for turns in [running(), Vec::new()] {
+                            conn.send(IpcResponse::Activity(turns))
+                                .await
+                                .expect("push the activity");
+                        }
+                    }
+                    continue;
+                }
                 // v20
                 IpcRequest::WatchAlerts => {
                     for r in [
@@ -1457,6 +1473,24 @@ pub mod ipc_server {
         l
     }
 
+    fn running() -> Vec<RunningTurn> {
+        let mut s = StepView::default();
+        s.step = 7;
+        s.name = Some("exec".into());
+        s.state = StepState::Failed;
+        s.ms = Some(12);
+        s.detail = Some(USER_TEXT.into());
+        let mut t = RunningTurn::default();
+        t.conversation = "c-9".into();
+        t.turn_id = "t-9".into();
+        t.since_ms = Some(1_798_221_600_000);
+        t.progress = Some(ProgressKind::Tool);
+        t.tool = Some("exec".into());
+        t.steps = vec![s];
+        t.steps_left_out = 6;
+        vec![t, RunningTurn::default()]
+    }
+
     fn groups() -> GroupNames {
         GroupNames(vec![USER_TEXT.into(), "Casa".into()])
     }
@@ -1548,6 +1582,17 @@ pub mod ipc_server {
             ] {
                 assert_eq!(c.request(req).await, Some(want));
             }
+            // v24: the activity's pushes, until it is turned off.
+            assert_eq!(
+                c.request(IpcRequest::WatchActivity { on: true }).await,
+                Some(IpcResponse::ActivityWatch { on: true })
+            );
+            assert_eq!(c.next().await, Some(IpcResponse::Activity(running())));
+            assert_eq!(c.next().await, Some(IpcResponse::Activity(Vec::new())));
+            assert_eq!(
+                c.request(IpcRequest::WatchActivity { on: false }).await,
+                Some(IpcResponse::ActivityWatch { on: false })
+            );
             let user = || UserText(USER_TEXT.into());
             for (req, want) in [
                 (
@@ -1772,6 +1817,88 @@ pub mod ipc_server {
         bounded(async { tokio::join!(serve, client) }).await;
     }
 
+    /// v24: the largest body of a `GatewayCall` crosses intact, its parts come in order, an
+    /// agent that goes away between two parts is a close (never a made-up `last`), and so is the
+    /// app going away for the agent.
+    pub async fn gateway_parts_cross_in_order_until_a_close<S, F, Fut, K>(server: S, connect: F)
+    where
+        S: IpcServer,
+        F: FnOnce() -> Fut,
+        Fut: Future<Output = K>,
+        K: IpcTestClient,
+    {
+        let call = || IpcRequest::GatewayCall {
+            op: GatewayOp::DeviceToolSet,
+            id: Some("d-1".into()),
+            sub: Some("tv.on".into()),
+            body: Some(GatewayText::new(format!(
+                "\"{}\"",
+                "ñ".repeat(GATEWAY_BODY_MAX_BYTES / 2 - 1)
+            ))),
+        };
+        let part = |c: &str, last| IpcResponse::GatewayPart {
+            status: 200,
+            text: GatewayText::new(c.repeat(GATEWAY_PART_MAX_BYTES / c.len())),
+            last,
+        };
+        let serve = async {
+            let (_peer, mut conn) = server.accept().await.expect("accept");
+            assert_eq!(conn.recv().await.expect("recv"), Some(call()));
+            for (c, last) in [("a", false), ("\"", false), ("🔥", true), ("b", false)] {
+                conn.send(part(c, last)).await.expect("part");
+            }
+            assert_eq!(conn.recv().await.expect("recv"), Some(IpcRequest::Status));
+            drop(conn);
+        };
+        let client = async {
+            let mut c = connect().await;
+            assert_eq!(c.request(call()).await, Some(part("a", false)));
+            assert_eq!(c.next().await, Some(part("\"", false)));
+            assert_eq!(c.next().await, Some(part("🔥", true)));
+            assert_eq!(c.next().await, Some(part("b", false)));
+            assert_eq!(c.request(IpcRequest::Status).await, None);
+        };
+        bounded(async { tokio::join!(serve, client) }).await;
+    }
+
+    /// The app going away in the middle of an answer: the agent hears it at once.
+    pub async fn the_app_leaving_between_parts_is_heard<S, F, Fut, K>(server: S, connect: F)
+    where
+        S: IpcServer,
+        F: FnOnce() -> Fut,
+        Fut: Future<Output = K>,
+        K: IpcTestClient,
+    {
+        let serve = async {
+            let (_peer, mut conn) = server.accept().await.expect("accept");
+            let asked = conn.recv().await.expect("recv");
+            assert!(matches!(asked, Some(IpcRequest::GatewayCall { .. })));
+            conn.send(IpcResponse::GatewayPart {
+                status: 200,
+                text: GatewayText::new("a".into()),
+                last: false,
+            })
+            .await
+            .expect("part");
+            assert!(matches!(conn.recv().await, Ok(None)), "the app is gone");
+        };
+        let client = async {
+            let mut c = connect().await;
+            let call = IpcRequest::GatewayCall {
+                op: GatewayOp::HouseStream,
+                id: None,
+                sub: None,
+                body: None,
+            };
+            assert!(matches!(
+                c.request(call).await,
+                Some(IpcResponse::GatewayPart { last: false, .. })
+            ));
+            drop(c);
+        };
+        bounded(async { tokio::join!(serve, client) }).await;
+    }
+
     fn req_clone() -> IpcRequest {
         login("green-house", PASSWORD)
     }
@@ -1837,6 +1964,20 @@ pub mod ipc_server {
                     $crate::run_async(async {
                         let (server, connect) = $make;
                         c::recv_is_cancel_safe_around_pushes(server, connect).await
+                    })
+                }
+                #[test]
+                fn gateway_parts_cross_in_order_until_a_close() {
+                    $crate::run_async(async {
+                        let (server, connect) = $make;
+                        c::gateway_parts_cross_in_order_until_a_close(server, connect).await
+                    })
+                }
+                #[test]
+                fn the_app_leaving_between_parts_is_heard() {
+                    $crate::run_async(async {
+                        let (server, connect) = $make;
+                        c::the_app_leaving_between_parts_is_heard(server, connect).await
                     })
                 }
                 #[test]
@@ -1952,7 +2093,7 @@ pub mod gateway_http {
         gateway::GatewayAddr,
         gateway_http::{
             GatewayHttp, HttpCall, HttpError, MAX_AUTOMATIONS_BODY_BYTES, MAX_BODY_BYTES,
-            MAX_LIST_BODY_BYTES, PathId, SYSTEM_STATE_MAX_BODY_BYTES,
+            MAX_HOUSE_BODY_BYTES, MAX_LIST_BODY_BYTES, PathId, SYSTEM_STATE_MAX_BODY_BYTES,
         },
     };
     use secrecy::{SecretString, zeroize::Zeroizing};
@@ -2375,6 +2516,100 @@ pub mod gateway_http {
         assert!(routes.seen().is_empty(), "nothing reached the wire");
     }
 
+    /// What the app's screens ask (IPC v24): the write that needs `If-Match` carries it quoted and
+    /// no other call does; an error's body comes back whole; 1 MiB answers fit where they may.
+    pub async fn screen_calls_and_replies<H: GatewayHttp>(
+        h: &H,
+        addr: &GatewayAddr,
+        routes: &HttpRoutes,
+    ) {
+        let tok = SecretString::from("t");
+        let ask = |call: HttpCall, body: Option<&[u8]>| {
+            let body = body.map(|b| Zeroizing::new(b.to_vec()));
+            let tok = &tok;
+            async move { bounded(h.request(addr, &call, Some(tok), body)).await }
+        };
+        let conflict = r#"{"detail":{"code":"config_changed"}}"#;
+        routes.set("PUT", "/system/config/voice", 409, conflict);
+        let call = HttpCall::UpdateVoice {
+            etag: PathId::new("ab12").unwrap(),
+        };
+        let r = ask(call, Some(b"{}")).await.expect("voice");
+        assert_eq!((r.status, &r.body[..]), (409, conflict.as_bytes()));
+        let seen = routes.seen().pop().unwrap();
+        assert_eq!(seen.if_match.as_deref(), Some("\"ab12\""));
+        assert_eq!(seen.body, b"{}");
+        routes.set("POST", "/system/restart", 202, "{}");
+        let r = ask(HttpCall::RestartSystem, None).await.expect("restart");
+        assert_eq!(r.status, 202);
+        assert_eq!(routes.seen().pop().unwrap().if_match, None);
+        routes.set(
+            "GET",
+            "/home/ha/controls",
+            200,
+            vec![b' '; MAX_HOUSE_BODY_BYTES],
+        );
+        let r = ask(HttpCall::HouseControls, None).await.expect("controls");
+        assert_eq!(r.body.len(), MAX_HOUSE_BODY_BYTES);
+        routes.set(
+            "GET",
+            "/home/ha/controls",
+            200,
+            vec![b' '; MAX_HOUSE_BODY_BYTES + 1],
+        );
+        assert!(matches!(
+            ask(HttpCall::HouseControls, None).await,
+            Err(HttpError::TooLarge { .. })
+        ));
+        let id = |s: &str| PathId::new(s).unwrap();
+        let offline = r#"{"detail":{"code":"device_offline"}}"#;
+        for (call, body, route, status, reply) in [
+            (
+                HttpCall::SetHousePolicy {
+                    id: id("lock.entrada"),
+                },
+                Some(&br#"{"mode":"blocked"}"#[..]),
+                "/home/ha/policies/lock.entrada",
+                200,
+                r#"{"ok":true}"#,
+            ),
+            (
+                HttpCall::ListHouseActions { before: Some(812) },
+                None,
+                "/home/ha/actions?limit=30&before=812",
+                200,
+                r#"{"actions":[]}"#,
+            ),
+            (
+                HttpCall::SayThroughDevice { id: id("d-1") },
+                Some(&br#"{"text":"A cenar"}"#[..]),
+                "/home/devices/d-1/say",
+                409,
+                offline,
+            ),
+            (
+                HttpCall::DeleteHomeTerm {
+                    home: id("home"),
+                    id: 7,
+                },
+                None,
+                "/homes/home/vocabulary/7",
+                204,
+                "",
+            ),
+        ] {
+            routes.set(call.method(), route, status, reply);
+            let r = ask(call.clone(), body).await.expect(route);
+            assert_eq!((r.status, &r.body[..]), (status, reply.as_bytes()));
+            let seen = routes.seen().pop().unwrap();
+            assert_eq!(
+                (seen.method.as_str(), seen.path.as_str()),
+                (call.method(), route)
+            );
+            assert_eq!(seen.body, body.unwrap_or_default(), "{route}");
+        }
+    }
+
     /// §20 (gateway 5.11 / 5.16): the three approval calls reach their route with their method,
     /// the answer's body goes out as is, and every documented reply of `POST /approvals/{id}` comes
     /// back as a reply (status and body intact), never a transport error.
@@ -2661,6 +2896,13 @@ pub mod gateway_http {
                     })
                 }
                 #[test]
+                fn screen_calls_and_replies() {
+                    $crate::run_async(async {
+                        let (h, s) = $make;
+                        c::screen_calls_and_replies(&h, &s.addr(), &s.routes()).await
+                    })
+                }
+                #[test]
                 fn query_reaches_the_server() {
                     $crate::run_async(async {
                         let (h, s) = $make;
@@ -2830,6 +3072,24 @@ pub mod gateway_stream {
         );
     }
 
+    /// A body whose connection breaks before its end is an error, never a clean end.
+    pub async fn a_broken_body_is_an_error<H: GatewayHttp>(
+        h: &H,
+        addr: &GatewayAddr,
+        routes: &HttpRoutes,
+    ) {
+        let script = vec![StreamStep::Bytes(b": hi\n\n".to_vec()), StreamStep::Break];
+        routes.set_stream("GET", "/events", 200, script);
+        let mut s = bounded(h.open_stream(addr, &EVENTS, &tok(), None, None))
+            .await
+            .expect("open");
+        assert_eq!(
+            bounded(s.body.chunk()).await.expect("chunk").as_deref(),
+            Some(&b": hi\n\n"[..])
+        );
+        assert!(bounded(s.body.chunk()).await.is_err());
+    }
+
     /// `HoldOpen`: the server keeps the stream open; dropping the reply closes the socket.
     pub async fn drop_closes_the_socket<H: GatewayHttp>(
         h: &H,
@@ -2969,6 +3229,13 @@ pub mod gateway_stream {
                     $crate::run_async(async {
                         let (h, s) = $make;
                         c::drop_closes_the_socket(&h, &s.addr(), &s.routes()).await
+                    })
+                }
+                #[test]
+                fn a_broken_body_is_an_error() {
+                    $crate::run_async(async {
+                        let (h, s) = $make;
+                        c::a_broken_body_is_an_error(&h, &s.addr(), &s.routes()).await
                     })
                 }
                 #[test]

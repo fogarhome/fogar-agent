@@ -78,6 +78,8 @@ enum Textos {
             case .connecting:
                 return Titular(titulo: nombre.map { "Conectando con \($0)…" } ?? "Conectando…",
                                sub: "El agente está abriendo la sesión con el gateway.", tono: .off)
+            case .reconnecting where s.link == "backoff_insecure":
+                return sinTailscale(nombre)
             case .reconnecting:
                 return Titular(titulo: nombre.map { "Reconectando con \($0)" } ?? "Reconectando",
                                sub: "El gateway no responde. El agente lo vuelve a intentar solo, cada vez más espaciado.", tono: .warn)
@@ -128,7 +130,7 @@ enum Textos {
         }
     }
 
-    /// A service behind the gateway, as the lienzo and the headline name it.
+    /// A service behind the gateway, as the headlines name it.
     struct Servicio: Equatable, Identifiable {
         let id: String
         let nombre: String
@@ -185,13 +187,13 @@ enum Textos {
         }
     }
 
-    /// The account block's name: the person's name, else their user, else a plain «Tu cuenta».
+    /// The account's name: the person's name, else their user, else a plain «Tu cuenta».
     static func nombreCuenta(_ s: WireStatus) -> String {
         [s.account?.display_name, s.account?.username, s.gateway?.user]
             .compactMap { $0 }.first { !$0.isEmpty } ?? "Tu cuenta"
     }
 
-    /// The account block's second line: the home (or the gateway) and the role.
+    /// The account's second line: the home (or the gateway) and the role.
     static func detalleCuenta(_ s: WireStatus) -> String {
         let casa = s.account.flatMap { $0.home.isEmpty ? nil : $0.home } ?? s.gateway?.name
         let papel = s.account.map { Textos.rol($0.role) }
@@ -210,22 +212,9 @@ enum Textos {
     /// The watch was refused (`action_refused`).
     static func rechazoCasa(_ r: WireActionRefusal) -> String {
         switch r {
-        case .missingScope, .agentNotAllowed: "Este Mac no tiene permiso para ver el estado del gateway."
+        case .missingScope, .agentNotAllowed: "El agente de este Mac no enseña el estado del gateway con esta cuenta."
         case .notReady: "El estado del gateway llegará cuando el agente esté conectado."
         case .busy, .noHistoryId, .limitReached, .notWaiting: "El agente está ocupado. Vuelve a esta pantalla en un momento."
-        }
-    }
-
-    /// What the gateway node says under its name.
-    static func estadoGateway(_ s: WireStatus) -> String {
-        let v = s.gateway.map { "\($0.version) · " } ?? ""
-        switch s.phase {
-        case .ready: return v + "conectado"
-        case .connecting: return v + "conectando"
-        case .reconnecting: return v + "no responde, reintentando"
-        case .notPaired: return "sin sesión"
-        case .parked: return v + "en pausa"
-        case .stopping: return v + "deteniéndose"
         }
     }
 
@@ -233,27 +222,6 @@ enum Textos {
         switch check {
         case .sameSigner: "Firmada por el mismo firmante que el agente"
         case .uidOnly: "Solo por tu usuario del Mac (sin comprobar la firma)"
-        }
-    }
-
-    /// The short form under the app's node.
-    static func autenticacionCorta(_ check: WirePeerCheck) -> String {
-        switch check {
-        case .sameSigner: "firmada como el agente"
-        case .uidOnly: "solo tu usuario, sin comprobar la firma"
-        }
-    }
-
-    /// What the hub says about the agent itself.
-    static func agente(_ state: AgentState) -> String {
-        switch state {
-        case .live: "Agente · en marcha"
-        case .looking: "Agente · llamando…"
-        case .notRunning: "Agente · sin respuesta"
-        case .versionMismatch: "Agente · otra versión"
-        case .refused: "Agente · rechaza la app"
-        case .noLiveStatus, .unintelligible: "Agente · desactualizado"
-        case .noVerificado: "Agente · sin verificar"
         }
     }
 
@@ -293,7 +261,7 @@ enum Textos {
     static func sesionCerrada(gatewayAlcanzado: Bool) -> String {
         gatewayAlcanzado
             ? "Sesión cerrada."
-            : "Sesión cerrada en este Mac. El gateway no contestó: retira este aparato desde la web si hace falta."
+            : "Sesión cerrada en este Mac. El gateway no contestó: quita este dispositivo desde la web si hace falta."
     }
 
     static func fallo(_ e: CommandError) -> String {
@@ -326,6 +294,12 @@ enum Textos {
 
     static func fallo(_ e: any Error) -> String {
         fallo((e as? CommandError) ?? .unexpected)
+    }
+
+    /// The agent sent nothing: this Mac's key would have travelled in clear text.
+    static func sinTailscale(_ nombre: String?) -> Titular {
+        Titular(titulo: "Sin conexión con \(nombre ?? "Fogar")",
+                sub: "Tailscale no encuentra el equipo de Fogar. Mira que ese equipo esté encendido y que Tailscale esté activo en él y en este Mac. Mientras tanto no se envía tu clave: iría sin cifrar.", tono: .bad)
     }
 
     /// «desde hace 5 min»

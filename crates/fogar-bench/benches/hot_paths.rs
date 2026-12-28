@@ -53,7 +53,7 @@ fn main() {
     );
     bench("token+render(open conversation ~45 KiB)", 2_000, || {
         let (ev, bytes) = tokens.next().unwrap();
-        chat.on_event_sized(None, ev, bytes);
+        chat.on_event_sized(None, ev, bytes, 0);
         black_box(chat.render(&mut shown));
     });
     let mut vad = fogar_core::vad::EnergyVad::new(fogar_core::vad::VadConfig::default());
@@ -121,7 +121,7 @@ fn streaming_chat(
     let start = json!({"type":"turn_start","turn_id":"t-x","conversation":"c-1","origin":"user",
         "by":{"device_id":"d","name":"Cocina","self":false}})
     .to_string();
-    chat.on_event_sized(None, decode_event(&start), start.len());
+    chat.on_event_sized(None, decode_event(&start), start.len(), 0);
     let tokens: Vec<_> = (0..n)
         .map(|i| {
             let t = json!({"type":"token","turn_id":"t-x","conversation":"c-1",

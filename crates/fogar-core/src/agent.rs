@@ -87,6 +87,8 @@ pub struct HealthProbe {
     pub(crate) status: watch::Receiver<crate::engine::EngineStatus>,
     /// The home's state reads, for the connections that watch them (IPC v9).
     pub(crate) system: watch::Receiver<crate::engine::SystemStateFeed>,
+    /// The turns running in every conversation, for the connections that watch them (IPC v24).
+    pub(crate) activity: watch::Receiver<Vec<fogar_ports::ipc::RunningTurn>>,
     /// The approvals tray, for the connections that watch it (IPC v10).
     pub(crate) approvals: watch::Receiver<fogar_ports::ipc::ApprovalsView>,
     /// The alerts nobody has seen, and the active timers and reminders (IPC v20).
@@ -208,9 +210,11 @@ impl<C: Clock> Agent<C> {
             state: LinkState::Starting,
             last_close: None,
             gateway: None,
+            outages: Vec::new(),
+            lost: None,
         });
         // Account generation (`queues`: watch, coalescing): IPC login/logout -> link.
-        let (account_tx, account_rx) = watch::channel(());
+        let (account_tx, account_rx) = watch::channel(None);
         // IPC reconnect -> parked link (`queues`: watch, coalescing).
         let (reconnect_tx, reconnect_rx) = watch::channel(());
         // This Mac is the notification device -> `/events?audio=1` (`queues`: watch, coalescing).
@@ -232,6 +236,8 @@ impl<C: Clock> Agent<C> {
         let (status_tx, status_rx) = watch::channel(crate::engine::EngineStatus::default());
         // The home's state reads (`queues`: watch, coalescing, numbered).
         let (system_tx, system_rx) = watch::channel((0, None));
+        // The running turns (`queues`: watch, coalescing).
+        let (activity_tx, activity_rx) = watch::channel(Vec::new());
         // The approvals tray (`queues`: watch, coalescing).
         let (approvals_tx, approvals_rx) = watch::channel(Default::default());
         // The alerts and the timers (`queues`: watch, coalescing).
@@ -240,6 +246,8 @@ impl<C: Clock> Agent<C> {
         // How many connections watch the alerts (`queues`: watch, coalescing). Without IPC the
         // sender goes at once: no app could show anything.
         let (watching_tx, watching) = watch::channel(0);
+        // And how many the running turns.
+        let (activity_watching_tx, activity_watching) = watch::channel(0);
         let health = HealthProbe {
             stats: stats.clone(),
             view: view_rx,
@@ -249,6 +257,7 @@ impl<C: Clock> Agent<C> {
             groups: groups_rx,
             status: status_rx,
             system: system_rx,
+            activity: activity_rx,
             approvals: approvals_rx,
             alerts: alerts_rx,
             automations: automations_rx,
@@ -269,6 +278,8 @@ impl<C: Clock> Agent<C> {
         let heartbeat = Arc::new(Heartbeat::new(ms(&*ports.clock)));
 
         let http = Arc::new(ports.http);
+        // A `me_update` the engine was not told of (`queues`: one permit, coalescing).
+        let me_owed = Arc::new(tokio::sync::Notify::new());
         let engine = Engine {
             clock: ports.clock.clone(),
             cfg: cfg.clone(),
@@ -277,6 +288,8 @@ impl<C: Clock> Agent<C> {
             link: Arc::new(ports.link),
             app: Arc::new(ports.app),
             watching,
+            activity_watching,
+            me_owed: me_owed.clone(),
             in_rx,
             cmd_rx,
             conv: conv_tx,
@@ -286,6 +299,7 @@ impl<C: Clock> Agent<C> {
             audio: audio_tx.clone(),
             status: status_tx,
             system: system_tx,
+            activity: activity_tx,
             approvals: approvals_tx,
             alerts: alerts_tx,
             automations: automations_tx,
@@ -296,6 +310,7 @@ impl<C: Clock> Agent<C> {
         let playback = PlaybackGate::new(ports.audio_out, stats.clone());
         data.spawn(engine.run(capture, playback, ingress.clone()));
 
+        let tailnet = Arc::new(ports.tailnet);
         let link = LinkCtx {
             clock: ports.clock.clone(),
             http: http.clone(),
@@ -306,11 +321,12 @@ impl<C: Clock> Agent<C> {
             view: view_tx.clone(),
             budget: queues::ByteBudget::new(queues::INBOUND_BYTES),
             account: account_rx,
-            _account_keep: account_tx.clone(),
+            signed_in: account_tx.clone(),
             reconnect: reconnect_rx,
             _reconnect_keep: reconnect_tx.clone(),
             audio: audio_rx,
             _audio_keep: audio_tx,
+            tailnet: tailnet.clone(),
         };
         io.spawn(link.run(in_tx, egress.clone()));
 
@@ -318,7 +334,7 @@ impl<C: Clock> Agent<C> {
             let account = Account {
                 clock: ports.clock.clone(),
                 http,
-                tailnet: Arc::new(ports.tailnet),
+                tailnet,
                 secrets: ports.secrets,
                 random: ports.random,
                 cfg: cfg.clone(),
@@ -326,7 +342,10 @@ impl<C: Clock> Agent<C> {
                 changed: account_tx,
                 reconnect: reconnect_tx,
                 watching: watching_tx,
+                activity_watching: activity_watching_tx,
                 lock: Arc::new(Semaphore::new(queues::ACCOUNT)),
+                relay: Arc::new(Semaphore::new(queues::RELAY_IN_FLIGHT)),
+                me_owed,
             };
             edge.spawn(crate::ipc::run(
                 server,
@@ -451,15 +470,16 @@ pub(crate) fn start_for_test(
     secrets: Arc<dyn SecretStore>,
     mic: fogar_testkit::FakeMic,
     speaker: fogar_testkit::FakeSpeaker,
+    ipc: Option<fogar_testkit::FakeIpc>,
 ) -> Agent<fogar_testkit::TestClock> {
-    let ports: AgentPorts<_, _, NoIpc, _> = AgentPorts {
+    let ports = AgentPorts {
         clock: Arc::new(fogar_testkit::TestClock::new()),
         // The dictation's key is the account's (`"k"` in the engine tests).
         link: fogar_testkit::FakeGatewayLink::new(fogar_testkit::MockConfig {
             client_key: "k".into(),
             ..fogar_testkit::MockConfig::default()
         }),
-        ipc: None,
+        ipc,
         http,
         tailnet: NoTailnet,
         app: NoAppOpener,

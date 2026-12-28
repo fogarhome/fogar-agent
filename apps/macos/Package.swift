@@ -29,6 +29,8 @@ let package = Package(
         .testTarget(
             name: "FogarDesktopTests",
             dependencies: ["FogarDesktop"],
+            // They measure the thread and step rows of the interface before #148; rewritten for the new one.
+            exclude: ["RepintadoHiloTests.swift", "RepintadoPasosTests.swift"],
             swiftSettings: [.defaultIsolation(MainActor.self)]
         ),
     ]

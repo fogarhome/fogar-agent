@@ -39,7 +39,7 @@ use fogar_proto::{
 use secrecy::zeroize::Zeroizing;
 use serde::{Deserialize, Serialize};
 use std::{borrow::Cow, net::IpAddr, sync::Arc};
-use tokio::sync::{Semaphore, watch};
+use tokio::sync::{Notify, Semaphore, watch};
 
 /// Longest token we keep (it travels in the 4096-char handshake).
 const MAX_TOKEN_LEN: usize = 1024;
@@ -47,10 +47,18 @@ const MAX_TOKEN_LEN: usize = 1024;
 const MAX_USERNAME_CHARS: usize = 64;
 const RECORD_VERSION: u8 = 1;
 /// What this agent asks for: `/ws/stream` needs `conversations:write` (else 4011); `home:read`
-/// lets later slices show the home; `home:admin` lets an owner or admin see the home's state
-/// (IPC v9, `/system/state`). The gateway grants the ask ∩ the person's role, so a member is
-/// simply not given `home:admin` (no error).
-const SCOPES: [Scope; 3] = [Scope::ConversationsWrite, Scope::HomeRead, Scope::HomeAdmin];
+/// shows the home; `home:control` acts on the house and `home:announce` speaks through its devices
+/// (IPC v24; a gateway before 5.2 knows neither and refuses the sign-in, one before 5.33 never
+/// gives a person `home:announce`); `home:admin` lets an owner or admin see the home's state (IPC
+/// v9, `/system/state`). The gateway grants the ask ∩ the person's role, so a member is simply not
+/// given `home:admin` (no error).
+const SCOPES: [Scope; 5] = [
+    Scope::ConversationsWrite,
+    Scope::HomeRead,
+    Scope::HomeControl,
+    Scope::HomeAnnounce,
+    Scope::HomeAdmin,
+];
 
 /// The stored account. `Debug` never shows the token (`SecretString`).
 #[derive(Debug)]
@@ -118,6 +126,9 @@ impl AccountRecord {
     /// The link's newer reading (never stored: see `LinkCtx::gateway_version`).
     pub(crate) fn set_gateway_version(&mut self, version: String) {
         self.gateway_version = version;
+    }
+    pub(crate) fn signed_in(&self) -> SignedIn {
+        Some((self.address.clone(), self.token.clone()))
     }
     /// This device's id at the gateway (empty for the development key).
     pub(crate) fn client_id(&self) -> &str {
@@ -193,6 +204,10 @@ fn token_is_usable(t: &SecretString) -> bool {
     t.expose_secret().len() <= MAX_TOKEN_LEN && token_is_sendable(t)
 }
 
+/// Whom the relay asks for: the account's address and token, as the link last read them. `None`:
+/// signed out, or not known. It is in memory so that nothing but the link reads the store.
+pub(crate) type SignedIn = Option<(GatewayAddr, SecretString)>;
+
 /// The stored account; a corrupt or unknown one counts as none.
 pub(crate) fn load(secrets: &dyn SecretStore) -> Result<Option<AccountRecord>, SecretError> {
     Ok(secrets
@@ -239,6 +254,45 @@ pub fn adopt_stored_token(secrets: &dyn SecretStore, addr: GatewayAddr) -> Resul
     Ok(())
 }
 
+/// Option B, without sending anything to `addr`: `https` (a `.ts.net` name too); or a tailnet IP
+/// literal that Tailscale lists as a peer (CGNAT operators use 100.64/10 too). This machine
+/// (loopback literal or `localhost`) only with `loopback`: a sign-in passes
+/// `Config::login_over_loopback` (development), because
+/// another local user can listen on 127.0.0.1:8004 and receive the password and the token.
+/// The link asks again when it connects, and the relay before a call with a secret, for the
+/// gateway they are signed in to.
+/// Anything else (LAN, `.local`, bare names, public IPs) would carry the password in clear.
+pub(crate) async fn secure_enough<C: Clock, T: TailnetPeers>(
+    clock: &C,
+    cfg: &Config,
+    tailnet: &T,
+    addr: &GatewayAddr,
+    loopback: bool,
+) -> bool {
+    if addr.scheme() == Scheme::Tls {
+        return true;
+    }
+    // A `.ts.net` name in clear is refused: with Tailscale DNS off the LAN's resolver answers
+    // it. Names go over `https` (above); clear text only to a listed tailnet IP (below).
+    let host = addr.host();
+    if host == "localhost" {
+        return loopback;
+    }
+    let Ok(ip) = host.parse::<IpAddr>().map(unmap_ipv4) else {
+        return false;
+    };
+    if ip.is_loopback() {
+        return loopback;
+    }
+    if !is_tailnet_ip(ip) || !tailnet.capabilities().is_available() {
+        return false;
+    }
+    deadline(clock, cfg.tailnet_timeout, tailnet.peers())
+        .await
+        .and_then(Result::ok)
+        .is_some_and(|peers| peers.into_iter().any(|p| unmap_ipv4(p.ip()) == ip))
+}
+
 /// Account and discovery operations of the IPC service. Cheap to clone (all shared).
 pub(crate) struct Account<C, H, T> {
     pub(crate) clock: Arc<C>,
@@ -249,14 +303,21 @@ pub(crate) struct Account<C, H, T> {
     pub(crate) random: Arc<dyn Random>,
     pub(crate) cfg: Arc<Config>,
     pub(crate) stats: Arc<Stats>,
-    /// Bumped after every account write/delete; the link restarts on it.
-    pub(crate) changed: watch::Sender<()>,
+    /// The account the relay uses. Its version is bumped after every write/delete: the link
+    /// restarts on it and the relay drops what is in flight.
+    pub(crate) changed: watch::Sender<SignedIn>,
     /// Bumped by an IPC `Reconnect`; the parked link makes one new attempt on it.
     pub(crate) reconnect: watch::Sender<()>,
     /// How many IPC connections watch the alerts now.
     pub(crate) watching: watch::Sender<usize>,
+    /// And how many the running turns.
+    pub(crate) activity_watching: watch::Sender<usize>,
     /// One permit (`queues::ACCOUNT`).
     pub(crate) lock: Arc<Semaphore>,
+    /// The app's calls through the relay (`queues::RELAY_IN_FLIGHT`).
+    pub(crate) relay: Arc<Semaphore>,
+    /// Told when the engine's queue did not take a `Command::MeUpdated`: it reads `/auth/me`.
+    pub(crate) me_owed: Arc<Notify>,
 }
 
 impl<C, H, T> Clone for Account<C, H, T> {
@@ -272,40 +333,18 @@ impl<C, H, T> Clone for Account<C, H, T> {
             changed: self.changed.clone(),
             reconnect: self.reconnect.clone(),
             watching: self.watching.clone(),
+            activity_watching: self.activity_watching.clone(),
             lock: self.lock.clone(),
+            relay: self.relay.clone(),
+            me_owed: self.me_owed.clone(),
         }
     }
 }
 
 impl<C: Clock, H: GatewayHttp, T: TailnetPeers> Account<C, H, T> {
-    /// Option B, without sending anything to `addr`: `https` (a `.ts.net` name too); or a tailnet IP
-    /// literal that Tailscale lists as a peer (CGNAT operators use 100.64/10 too). This machine
-    /// (loopback literal or `localhost`) only with `Config::login_over_loopback` (development):
-    /// another local user can listen on 127.0.0.1:8004 and receive the password and the token.
-    /// Anything else (LAN, `.local`, bare names, public IPs) would carry the password in clear.
-    async fn secure_enough(&self, addr: &GatewayAddr) -> bool {
-        if addr.scheme() == Scheme::Tls {
-            return true;
-        }
-        // A `.ts.net` name in clear is refused: with Tailscale DNS off the LAN's resolver answers
-        // it. Names go over `https` (above); clear text only to a listed tailnet IP (below).
-        let host = addr.host();
-        if host == "localhost" {
-            return self.cfg.login_over_loopback;
-        }
-        let Ok(ip) = host.parse::<IpAddr>().map(unmap_ipv4) else {
-            return false;
-        };
-        if ip.is_loopback() {
-            return self.cfg.login_over_loopback;
-        }
-        if !is_tailnet_ip(ip) || !self.tailnet.capabilities().is_available() {
-            return false;
-        }
-        deadline(&*self.clock, self.cfg.tailnet_timeout, self.tailnet.peers())
-            .await
-            .and_then(Result::ok)
-            .is_some_and(|peers| peers.into_iter().any(|p| unmap_ipv4(p.ip()) == ip))
+    /// [`secure_enough`] for this account's ports.
+    pub(crate) async fn secure_enough(&self, addr: &GatewayAddr, loopback: bool) -> bool {
+        secure_enough(&*self.clock, &self.cfg, &*self.tailnet, addr, loopback).await
     }
 
     pub(crate) async fn login(
@@ -315,7 +354,10 @@ impl<C: Clock, H: GatewayHttp, T: TailnetPeers> Account<C, H, T> {
         password: Option<&Password>,
     ) -> Result<GatewayInfo, LoginFailure> {
         let addr = GatewayAddr::parse(address).map_err(|_| LoginFailure::BadAddress)?;
-        if !self.secure_enough(&addr).await {
+        if !self
+            .secure_enough(&addr, self.cfg.login_over_loopback)
+            .await
+        {
             return Err(LoginFailure::NeedsSecureAddress);
         }
         let username = username.trim();
@@ -414,7 +456,7 @@ impl<C: Clock, H: GatewayHttp, T: TailnetPeers> Account<C, H, T> {
             return Err(e);
         }
         self.delete_legacy();
-        self.changed.send_replace(());
+        self.changed.send_replace(record.signed_in());
         Ok(record.info())
     }
 
@@ -453,7 +495,7 @@ impl<C: Clock, H: GatewayHttp, T: TailnetPeers> Account<C, H, T> {
                 // Never leave a half-stored record behind; if even that fails, let the link
                 // look at whatever the store holds now instead of a stale idea of it.
                 if self.secrets.delete(SecretKey::GatewayAccount).is_err() {
-                    self.changed.send_replace(());
+                    self.changed.send_replace(None);
                 }
                 Err(LoginFailure::StorageFailed)
             }
@@ -489,7 +531,9 @@ impl<C: Clock, H: GatewayHttp, T: TailnetPeers> Account<C, H, T> {
         let _permit = self.lock.acquire().await;
         let record = load(&*self.secrets).ok().flatten();
         let mut reached = false;
-        if let Some(r) = &record {
+        if let Some(r) = &record
+            && self.secure_enough(&r.address, true).await
+        {
             let reply = deadline(
                 &*self.clock,
                 self.cfg.account_timeout,
@@ -501,7 +545,7 @@ impl<C: Clock, H: GatewayHttp, T: TailnetPeers> Account<C, H, T> {
         }
         self.delete_legacy();
         let deleted = self.secrets.delete(SecretKey::GatewayAccount);
-        self.changed.send_replace(());
+        self.changed.send_replace(None);
         deleted.map(|()| reached)
     }
 }

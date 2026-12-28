@@ -3,7 +3,8 @@
 //!
 //! - ASYNC: the macOS adapter asks the Tailscale app (a child process, ~100 ms). Desugared
 //!   `fn -> impl Future + Send`, generic like `GatewayHttp`.
-//! - ON DEMAND ONLY: called when the user asks to discover; never polled (idle cost 0).
+//! - ON DEMAND ONLY: called when the user asks to discover, signs in or out or sends a secret, and
+//!   when the link connects anew (for the gateway's planned rotations, every ten minutes at most).
 //! - NOT a select branch: the core wraps the call in its own deadline and drops it on expiry.
 //!   Dropping an in-flight call must not leave anything behind (the adapter kills its child).
 //! - Answers are data, not trust: every address is checked with [`is_tailnet_ip`] by the

@@ -26,7 +26,7 @@ final class Avisos {
     /// Requests on their way, and the last one that failed, by alert, timer or reminder.
     private(set) var ocupados: Set<String> = []
     private(set) var fallos: [String: String] = [:]
-    /// The window's popover (the toolbar pill, ⌘⇧A).
+    /// The window's popover (the top band's pill, ⌘⇧A).
     var mostrar = false
     /// Brings the window to the conversation of a clicked alert.
     @ObservationIgnored var alAbrir: (String) -> Void = { _ in }

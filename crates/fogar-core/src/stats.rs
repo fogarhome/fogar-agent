@@ -20,6 +20,8 @@ pub enum LinkState {
     Backoff {
         attempt: u32,
         last_close: Option<CloseAction>,
+        /// Nothing was sent: Tailscale does not vouch for the way to the gateway.
+        insecure: bool,
     },
     /// No account: the agent is signed out (the name predates accounts; on the wire
     /// `not_paired`). Waits (no timer) for an account change.
@@ -68,6 +70,7 @@ impl LinkState {
             LinkState::Starting => "starting",
             LinkState::Connecting { .. } => "connecting",
             LinkState::Ready { .. } => "ready",
+            LinkState::Backoff { insecure: true, .. } => "backoff_insecure",
             LinkState::Backoff { .. } => "backoff",
             LinkState::NotPaired => "not_paired",
             LinkState::Parked {
@@ -127,7 +130,7 @@ counters! {
     stream_audio_switches: "`/events` streams reopened with or without `?audio=1` (notification device switched)",
     rest_calls: "conversation REST calls made by the engine (list, open, history, older pages, agents, send, create, cancel, withdraw, GET/PATCH /auth/me)",
     rest_failures: "engine REST calls that failed: transport, deadline, non-2xx or undecodable body",
-    rest_busy: "sends, creates or cancels refused because `REST_IN_FLIGHT` writes were in flight",
+    rest_busy: "sends, creates, cancels or relay calls refused because `REST_IN_FLIGHT` (`RELAY_IN_FLIGHT`) were in flight",
     rest_stale_writes: "write results that arrived after a sign-out or a fresh link (dropped, not shown)",
     writes_missing_scope: "writes answered `403 missing_scope` (later sends are refused without a call)",
     open_overflows: "open/create buffers that overflowed (the conversation is opened again)",

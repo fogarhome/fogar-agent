@@ -35,11 +35,13 @@ impl Random for SeededRandom {
     }
 }
 
-/// In-memory secret store. `fail_next` injects `Unavailable` (locked keychain).
+/// In-memory secret store. `fail_next` injects `Unavailable` (locked keychain); `reads`
+/// counts every read (a real one blocks the thread that asks).
 #[derive(Debug, Default)]
 pub struct MemorySecretStore {
     map: Mutex<HashMap<SecretKey, SecretString>>,
     fail: Mutex<u32>,
+    pub reads: AtomicU64,
 }
 
 impl MemorySecretStore {
@@ -67,6 +69,7 @@ impl SecretStore for MemorySecretStore {
         c
     }
     fn get(&self, key: SecretKey) -> Result<Option<SecretString>, SecretError> {
+        self.reads.fetch_add(1, Ordering::SeqCst);
         {
             let mut f = self.fail.lock().unwrap();
             if *f > 0 {
@@ -187,17 +190,24 @@ impl AppOpener for FakeAppOpener {
     }
 }
 
-/// Scripted tailnet: a fixed answer, or one that never comes (`hanging`, for the core's deadline).
-#[derive(Debug)]
+/// Scripted tailnet: an answer, or one that never comes (`hanging`, for the core's deadline).
+#[derive(Debug, Clone)]
 pub struct FakeTailnet {
-    /// `None` = never answers.
-    answer: Option<Result<Vec<TailnetPeer>, TailnetError>>,
+    /// `None` = never answers. Shared by the clones, to change it once the agent runs.
+    answer: std::sync::Arc<std::sync::Mutex<TailnetAnswer>>,
     caps: Support,
     /// Shared: keep a clone before moving the fake into the agent.
     pub calls: std::sync::Arc<AtomicU64>,
 }
 
+type TailnetAnswer = Option<Result<Vec<TailnetPeer>, TailnetError>>;
+
 impl FakeTailnet {
+    /// From now on answers like `other`, in every clone.
+    pub fn becomes(&self, other: &Self) {
+        let new = other.answer.lock().expect("lock").clone();
+        *self.answer.lock().expect("lock") = new;
+    }
     /// Peers without a name (reachable by IP only).
     pub fn with_peers(ips: &[&str]) -> Self {
         let peers: Vec<_> = ips.iter().map(|ip| (*ip, None)).collect();
@@ -211,28 +221,30 @@ impl FakeTailnet {
             .map(|(ip, name)| TailnetPeer::new(ip.parse().expect("ip"), *name))
             .collect();
         Self {
-            answer: Some(Ok(peers)),
+            answer: std::sync::Arc::new(std::sync::Mutex::new(Some(Ok(peers)))),
             caps: Support::Native,
             calls: std::sync::Arc::default(),
         }
     }
     pub fn unsupported() -> Self {
         Self {
-            answer: Some(Err(TailnetError::Unavailable)),
+            answer: std::sync::Arc::new(std::sync::Mutex::new(Some(Err(
+                TailnetError::Unavailable,
+            )))),
             caps: Support::Unsupported,
             calls: std::sync::Arc::default(),
         }
     }
     pub fn not_running() -> Self {
         Self {
-            answer: Some(Err(TailnetError::NotRunning)),
+            answer: std::sync::Arc::new(std::sync::Mutex::new(Some(Err(TailnetError::NotRunning)))),
             caps: Support::Native,
             calls: std::sync::Arc::default(),
         }
     }
     pub fn hanging() -> Self {
         Self {
-            answer: None,
+            answer: std::sync::Arc::new(std::sync::Mutex::new(None)),
             caps: Support::Native,
             calls: std::sync::Arc::default(),
         }
@@ -245,8 +257,9 @@ impl TailnetPeers for FakeTailnet {
     }
     async fn peers(&self) -> Result<Vec<TailnetPeer>, TailnetError> {
         self.calls.fetch_add(1, Ordering::Relaxed);
-        match &self.answer {
-            Some(a) => a.clone(),
+        let now = self.answer.lock().expect("lock").clone();
+        match now {
+            Some(a) => a,
             None => std::future::pending().await,
         }
     }

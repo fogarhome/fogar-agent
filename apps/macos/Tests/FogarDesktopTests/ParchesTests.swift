@@ -78,6 +78,10 @@ nonisolated func parcheAlFinal(_ seq: UInt32, _ append: String, cola: [WireEntry
         let (link, _) = try await conectar(agent)
         defer { link.stop() }
         #expect(await esperar { link.vista == inicial })
+        // The watches asked on connecting are answered first: this fake answers the Cancel out of
+        // order, and one of them in between would take its place.
+        #expect(await esperar { registro.pedidos.contains(.watchAlerts) })
+        _ = try await link.pedir(.stopListening)
         #expect(try await link.pedir(.cancelTurn) == .turnCancelSent)
         #expect(await esperar { link.vista == despues })
         #expect(registro.cuantos(.subscribeConversation) == 2)

@@ -44,6 +44,8 @@ pub struct SeenRequest {
     pub last_event_id: Option<String>,
     /// The `Accept` header. The in-memory fake sees no headers: always `None` there.
     pub accept: Option<String>,
+    /// The `If-Match` header.
+    pub if_match: Option<String>,
     pub body: Vec<u8>,
 }
 
@@ -54,6 +56,8 @@ pub enum StreamStep {
     Wait(Duration),
     /// Keep the stream open until the client closes it (counted by `disconnects`).
     HoldOpen,
+    /// The connection breaks here, before the end of the body.
+    Break,
 }
 
 /// Depth of the fake's stream channel.
@@ -318,6 +322,7 @@ impl GatewayHttp for FakeGatewayHttp {
             authorization: token.map(|t| format!("Bearer {}", t.expose_secret())),
             last_event_id: None,
             accept: None,
+            if_match: call.if_match().map(|e| format!("\"{}\"", e.as_str())),
             body: body.map(|b| b.to_vec()).unwrap_or_default(),
         }) {
             Answered::Reply(r) => r,
@@ -363,6 +368,7 @@ impl GatewayHttp for FakeGatewayHttp {
             authorization: Some(format!("Bearer {}", token.expose_secret())),
             last_event_id: last_event_id.map(Into::into),
             accept: None,
+            if_match: call.if_match().map(|e| format!("\"{}\"", e.as_str())),
             body: body.map(|b| b.to_vec()).unwrap_or_default(),
         }) {
             Answered::Reply(r) => r,
@@ -384,7 +390,7 @@ impl GatewayHttp for FakeGatewayHttp {
                 match step {
                     StreamStep::Bytes(b) => {
                         for piece in b.chunks(MAX_CHUNK_BYTES) {
-                            if tx.send(piece.to_vec()).await.is_err() {
+                            if tx.send(Ok(piece.to_vec())).await.is_err() {
                                 return;
                             }
                         }
@@ -393,6 +399,11 @@ impl GatewayHttp for FakeGatewayHttp {
                     StreamStep::HoldOpen => {
                         tx.closed().await;
                         disconnects.fetch_add(1, Ordering::SeqCst);
+                        return;
+                    }
+                    StreamStep::Break => {
+                        let e = std::io::Error::from(std::io::ErrorKind::ConnectionReset);
+                        let _ = tx.send(Err(HttpError::Transport(e.into()))).await;
                         return;
                     }
                 }
@@ -411,7 +422,7 @@ pub struct FakeStreamBody(Inner);
 
 #[derive(Debug)]
 enum Inner {
-    Script(tokio::sync::mpsc::Receiver<Vec<u8>>),
+    Script(tokio::sync::mpsc::Receiver<Result<Vec<u8>, HttpError>>),
     Live(LiveStream),
 }
 
@@ -419,7 +430,7 @@ impl ResponseBody for FakeStreamBody {
     async fn chunk(&mut self) -> Result<Option<Vec<u8>>, HttpError> {
         // Both `recv` and `LiveStream::next` are cancel-safe.
         match &mut self.0 {
-            Inner::Script(rx) => Ok(rx.recv().await),
+            Inner::Script(rx) => rx.recv().await.transpose(),
             Inner::Live(live) => Ok(live.next().await),
         }
     }
@@ -550,6 +561,7 @@ async fn serve_stream(
             }
             StreamStep::Bytes(_) => {}
             StreamStep::Wait(d) => tokio::time::sleep(d).await,
+            StreamStep::Break => return,
             StreamStep::HoldOpen => {
                 // EOF or a reset (unread data on the client side): the client closed.
                 let _ = sock.read(&mut [0u8; 1]).await;
@@ -600,6 +612,7 @@ async fn read_request(sock: &mut TcpStream) -> Option<SeenRequest> {
     let mut authorization = None;
     let mut last_event_id = None;
     let mut accept = None;
+    let mut if_match = None;
     for l in lines {
         if let Some((k, v)) = l.split_once(':') {
             match k.trim().to_ascii_lowercase().as_str() {
@@ -608,6 +621,7 @@ async fn read_request(sock: &mut TcpStream) -> Option<SeenRequest> {
                 "authorization" => authorization = Some(v.trim().to_owned()),
                 "last-event-id" => last_event_id = Some(v.trim().to_owned()),
                 "accept" => accept = Some(v.trim().to_owned()),
+                "if-match" => if_match = Some(v.trim().to_owned()),
                 _ => {}
             }
         }
@@ -626,6 +640,7 @@ async fn read_request(sock: &mut TcpStream) -> Option<SeenRequest> {
         authorization,
         last_event_id,
         accept,
+        if_match,
         body,
     })
 }

@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-// The dashboard's components (FgBoton, FgEstado, FgCampo, the lienzo nodes) as native SwiftUI.
+// The dashboard's components (FgBoton, FgEstado, FgCampo) as native SwiftUI.
 
 /// FgBoton: a pill. `principal` is the inverted ink (one per screen); `discreto`, a bone veil.
 /// Presses to 97 % in 120 ms; disabled at 42 % opacity.
@@ -81,6 +81,25 @@ struct AccionTexto: ButtonStyle {
                 .fill(fondo(hover: hover, pulsado: pulsado, activo: activo, fondoEnReposo: fondoEnReposo)))
             .contentShape(RoundedRectangle(cornerRadius: 6))
             .opacity(activo ? 1 : Medida.apagado)
+    }
+}
+
+/// An icon alone (28 pt), quiet until the pointer is on it. Its label is the name VoiceOver reads.
+struct BotonIcono: ButtonStyle {
+    @Environment(\.isEnabled) private var isEnabled
+    @State private var hover = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .labelStyle(.iconOnly)
+            .font(.system(size: 14, weight: .medium))
+            .foregroundStyle(isEnabled && (hover || configuration.isPressed) ? Color.hueso : Color.huesoSuave)
+            .frame(width: 28, height: 28)
+            .background(RoundedRectangle(cornerRadius: 8)
+                .fill(AccionTexto.fondo(hover: hover, pulsado: configuration.isPressed, activo: isEnabled, fondoEnReposo: false)))
+            .contentShape(RoundedRectangle(cornerRadius: 8))
+            .opacity(isEnabled ? 1 : Medida.apagado)
+            .onHover { hover = $0 }
     }
 }
 
@@ -175,38 +194,7 @@ struct Estado: View {
     }
 }
 
-/// The lienzo node: thin glass over the living background, hairline inner border and top reflection.
-struct Nodo: ViewModifier {
-    var encendido = false
-    var punteado = false
-    func body(content: Content) -> some View {
-        content
-            .padding(.horizontal, 14)
-            .padding(.vertical, 8)
-            .frame(minHeight: 56, alignment: .leading)
-            .background {
-                RoundedRectangle(cornerRadius: Medida.radioNodo)
-                    .fill(punteado ? Color.clear : Color.vidrioFino)
-            }
-            .overlay {
-                RoundedRectangle(cornerRadius: Medida.radioNodo)
-                    .strokeBorder(encendido ? Color.llama.opacity(0.42) : Color.vidrioBorde,
-                                  style: StrokeStyle(lineWidth: 1, dash: punteado ? [5, 6] : []))
-            }
-            .overlay(alignment: .top) {
-                if !punteado {
-                    Rectangle().fill(Color.vidrioReflejo).frame(height: 1)
-                        .padding(.horizontal, Medida.radioNodo / 2)
-                }
-            }
-    }
-}
-
 extension View {
-    func nodo(encendido: Bool = false, punteado: Bool = false) -> some View {
-        modifier(Nodo(encendido: encendido, punteado: punteado))
-    }
-
     /// `fg-meta`
     func meta() -> some View { font(Tipo.meta).foregroundStyle(Color.huesoTenue) }
     /// `fg-suave`

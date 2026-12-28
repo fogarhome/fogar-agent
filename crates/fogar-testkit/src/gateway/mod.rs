@@ -26,23 +26,24 @@
 //! `dictation_incomplete`, 5.22), the 10 s / 310 s ends of a take and one dictation per device; both
 //! transports pick it by route.
 //! Approvals (§20, 5.11+; `GET /approvals` 5.16) are served by [`EventsHub`] too.
-//! Timers, reminders and notices (`automations.rs`, contract of 2026-12-25) are served by it as well.
+//! Timers, reminders and notices (`automations.rs`, §21) are served by it as well.
 //! NOT modelled: STT/barge-in from audio partials, conversations, tool calls, pipeline events,
 //! `phrase_interrupted`, `turn_step` (5.9; the turn's and the history's `steps` are always
 //! empty: the mock runs no tools), `vocabulary_learned` (5.17, §16 «Learning»), the optional
 //! `dictation_id` of `transcription` / `send` / `POST …/messages` and `applied_replacements` of
 //! `transcription` (5.17), the login's `installation_id` (the same device again), the title the
-//! gateway gives a conversation on its own (#451).
+//! gateway gives a conversation on its own (#451), what an order does besides its notice (creating,
+//! changing and running it, 5.32) and the `notices` capability of the handshake (5.29).
 //!
 //! The spec this mock follows is pinned below; `tests/spec_pin.rs` fails when a gateway checkout
 //! (`FOGAR_GATEWAY_DIR`) has a different `docs/client-protocol.md`: review the diff, update the
 //! mock, then bump both constants.
 
-/// fogar-gateway commit (tag `v5.22.1`) whose `docs/client-protocol.md` this mock
+/// fogar-gateway commit (tag `v5.34.0`) whose `docs/client-protocol.md` this mock
 /// was last checked against.
-pub const SPEC_GATEWAY_COMMIT: &str = "ddd01ad1fff84fc38db6dba2b0d5dd626d6e8cea";
+pub const SPEC_GATEWAY_COMMIT: &str = "8a1d6145fb62e6705389713e446aadecd16cf27a";
 /// `git hash-object docs/client-protocol.md` at [`SPEC_GATEWAY_COMMIT`].
-pub const SPEC_BLOB: &str = "2df32d9d4869e9645db80aa64d6c4ecb539bf3fc";
+pub const SPEC_BLOB: &str = "4a035468a58b80a3fc9f3e30b969be85d14d134c";
 
 mod automations;
 mod dictation;

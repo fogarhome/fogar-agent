@@ -64,6 +64,42 @@ import Testing
         #expect(Bandeja.cuentaAtras(a, ahora: a.addingTimeInterval(3)) == "Caducando…")
     }
 
+    static func cerrado(_ id: String, en c: String = "c1") -> WireApproval {
+        WireApproval(id: id, conversation: c, kind: .exec, title: "Ejecutar un comando", summary: "rm secreto", risk: .normal,
+                     expires_at: nil, resolved: WireApprovalResolution(decision: .approved, by: "Ana"), cut: false)
+    }
+
+    @Test func losRecibosGuardanLoCerradoSinElComando() throws {
+        let r = Recibo.sumar([Self.permiso(), Self.cerrado("a")], a: [])
+        #expect(r.map(\.permiso.id) == ["a"]) // a pending one is not kept
+        #expect(r[0].permiso.summary.isEmpty && r[0].permiso.resolved?.by == "Ana")
+        #expect(Recibo.sumar([Self.cerrado("a")], a: r) == r)
+        let muchos = Recibo.sumar((1...25).map { Self.cerrado("n\($0)") }, a: Recibo.sumar([Self.cerrado("otro", en: "c2")], a: r))
+        #expect(muchos.count == Recibo.tope + 1 && muchos.first?.permiso.id == "otro" && muchos.last?.permiso.id == "n25")
+    }
+
+    @Test func cadaReciboQuedaEnSuTurno() {
+        func deHistoria(_ id: String, vivo: String = "") -> WireTurn {
+            WireTurn(turn_id: vivo, source: .mine, by_name: nil, by_self: true, reply: "", progress: nil, tool: nil,
+                     outcome: .done, error_code: nil, history_id: id, steps: [])
+        }
+        func sitio(_ r: Recibo, _ t: [WireTurn]) -> Int? { Recibo.repartir([r], en: t.map { .turn($0) }).keys.first }
+        // Closed with its chat not on screen: opened later, or pushed again, it takes no turn.
+        for v in [nil, vista([turno("x")], id: "c2"), vista([turno("x")], carga: .loading)] {
+            var r = Recibo.sumar([Self.cerrado("a")], a: [], vista: v)
+            r[0].situar(en: vista([turno("t1")]))
+            r = Recibo.sumar([Self.cerrado("a")], a: r, vista: vista([turno("t1")]))
+            #expect(sitio(r[0], [turno("t1"), turno("t2")]) == 2)
+        }
+        var r = Recibo.sumar([Self.cerrado("a")], a: [], vista: vista([turno("t1")]))[0]
+        r.situar(en: vista([turno("t1"), turno("t2")]))
+        #expect(sitio(r, [turno("t1"), turno("t2")]) == 0)
+        // Read again: only the history's id is left.
+        r.situar(en: vista([deHistoria("h1", vivo: "t1"), turno("t2")]))
+        #expect(sitio(r, [deHistoria("h0"), deHistoria("h1"), deHistoria("h2")]) == 1)
+        #expect(sitio(r, [deHistoria("h2")]) == nil) // further up, not loaded
+    }
+
     @Test func cadaRespuestaDiceAlgo() {
         #expect(Bandeja.texto(.done) == nil)
         for o in [WireApprovalOutcome.alreadyResolved, .gone, .forbidden, .retry, .notReady] {

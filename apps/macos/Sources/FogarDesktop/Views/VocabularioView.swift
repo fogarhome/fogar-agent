@@ -69,8 +69,7 @@ private struct FilaAprendido: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(Textos.aprendidoExplicacion).meta().fixedSize(horizontal: false, vertical: true)
                     Button(Textos.aprendidoAbrir) {
-                        nav.verVocabulario = true
-                        nav.seccion = .ajustes
+                        nav.abrirAjustes(.vocabulario)
                     }
                     .buttonStyle(EnlaceBoton())
                     .font(Tipo.texto(13))
