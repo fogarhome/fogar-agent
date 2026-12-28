@@ -23,6 +23,9 @@ pub enum Scope {
     /// Acting on the house (gateway 5.2).
     #[serde(rename = "home:control")]
     HomeControl,
+    /// Speaking through a device of the home (gateway 5.2).
+    #[serde(rename = "home:announce")]
+    HomeAnnounce,
     #[serde(rename = "home:admin")]
     HomeAdmin,
     #[serde(other, skip_serializing)]

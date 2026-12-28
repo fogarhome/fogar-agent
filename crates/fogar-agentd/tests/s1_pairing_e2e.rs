@@ -1148,12 +1148,21 @@ async fn pairing_lifecycle_against_the_real_gateway() {
     gw.stop().await;
 }
 
-/// The relay against the real gateway: people read, an invented one created and
-/// deleted, a refusal with its body, and the house's stream.
+/// The relay against the real gateway: people read, an invented one created and deleted, a refusal
+/// with its body, the home's vocabulary, the sessions, and the house's record and stream.
 async fn screens_for_real(ipc: &FakeIpc) {
     let (status, me) = relay(ipc, Op::Me, None, None).await.unwrap();
     assert_eq!(status, 200);
     assert!(me.contains("\"home:control\""), "{me}");
+    // Before 5.33 only the Home Assistant bridge could speak through a device, never a person.
+    let speaks = me.contains("\"house.announce\"");
+    assert_eq!(me.contains("\"home:announce\""), speaks, "{me}");
+    let after = |json: &str, key: &str| {
+        let rest = json.split(key).nth(1).unwrap_or_else(|| panic!("{json}"));
+        rest.split(['"', ',', '}']).next().unwrap().to_owned()
+    };
+    let home = after(&me, "\"home\":{\"id\":\"");
+    let home = home.as_str();
 
     let people = || async {
         let (status, body) = relay(ipc, Op::Users, None, None).await.unwrap();
@@ -1178,6 +1187,75 @@ async fn screens_for_real(ipc: &FakeIpc) {
     let (status, voice) = relay(ipc, Op::Voice, None, None).await.unwrap();
     assert_eq!(status, 200, "{voice}");
     assert!(voice.contains("\"etag\""), "{voice}");
+
+    for (list, add, delete, body) in [
+        (
+            Op::HomeTerms,
+            Op::HomeTermAdd,
+            Op::HomeTermDelete,
+            r#"{"term":"Fogarín"}"#,
+        ),
+        (
+            Op::HomeRules,
+            Op::HomeRuleAdd,
+            Op::HomeRuleDelete,
+            r#"{"from":"fogarin","to":"Fogarín"}"#,
+        ),
+    ] {
+        let (status, row) = relay(ipc, add, Some(home), Some(body)).await.unwrap();
+        assert_eq!(status, 201, "{row}");
+        let (status, rows) = relay(ipc, list, Some(home), None).await.unwrap();
+        assert!(status == 200 && rows.contains("Fogarín"), "{rows}");
+        let mut app = ipc.client().await;
+        let gone = app
+            .request(IpcRequest::GatewayCall {
+                op: delete,
+                id: Some(home.into()),
+                sub: Some(after(&row, "\"id\":")),
+                body: None,
+            })
+            .await;
+        assert!(
+            matches!(gone, Some(IpcResponse::GatewayPart { status: 204, .. })),
+            "{gone:?}"
+        );
+        let (_, rows) = relay(ipc, list, Some(home), None).await.unwrap();
+        assert_eq!(rows, "[]");
+    }
+    let (status, sessions) = relay(ipc, Op::Sessions, None, None).await.unwrap();
+    assert_eq!(status, 200, "{sessions}");
+    let (status, done) = relay(ipc, Op::HouseActivity, None, None).await.unwrap();
+    assert_eq!((status, done.as_str()), (200, r#"{"actions":[]}"#));
+    // No Home Assistant and no such device here: the refusals of who may do it.
+    for (op, id, body, code) in [
+        (
+            Op::HousePolicyDelete,
+            "lock.entrada",
+            None,
+            "entity_not_found",
+        ),
+        (
+            Op::HousePolicySet,
+            "lock.entrada",
+            Some(r#"{"mode":"blocked"}"#),
+            "ha_unavailable",
+        ),
+        (
+            Op::DeviceSay,
+            "d-9",
+            Some(r#"{"text":"hola"}"#),
+            if speaks {
+                "device_not_found"
+            } else {
+                "missing_scope"
+            },
+        ),
+        // No voice session was opened here.
+        (Op::Session, "s-9", None, "Session not found"),
+    ] {
+        let (status, body) = relay(ipc, op, Some(id), body).await.unwrap();
+        assert!(body.contains(code), "{op:?} {status} {body}");
+    }
 
     let mut house = ipc.client().await;
     let first = house

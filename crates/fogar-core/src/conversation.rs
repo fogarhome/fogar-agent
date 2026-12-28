@@ -2460,6 +2460,40 @@ mod tests {
         );
     }
 
+    /// Each chat says its agent and the device it began on, cleaned and cut; the list goes out
+    /// again when one of them changes, and `Debug` never shows the device's name.
+    #[test]
+    fn the_list_names_the_agent_and_the_device() {
+        let named = |agent: &str, device: &str| {
+            let mut c = conv("c-1");
+            c.agent = agent.into();
+            c.client_name = device.into();
+            c
+        };
+        let mut c = Chat::default();
+        let mut l = ConversationList::default();
+        let mut show = |c: &mut Chat, of: Conversation| {
+            c.set_list(&[of]);
+            let pushed = c.render_list(&mut l);
+            let s = l.conversations[0].clone();
+            assert!(!format!("{:?} {s:?}", c.list[0]).contains("Tele"));
+            (pushed, s.agent, s.device)
+        };
+        let some = |s: &str| Some(s.to_owned());
+        let want = (true, some("main"), some("Tele del salón"));
+        assert_eq!(show(&mut c, named("main", "Tele\u{202e} del salón")), want);
+        assert!(!show(&mut c, named("main", "Tele del salón")).0, "the same");
+        assert!(show(&mut c, named("casa", "Tele del salón")).0);
+        // A gateway that does not say the device.
+        assert_eq!(show(&mut c, named("casa", "")), (true, some("casa"), None));
+        let (_, agent, device) = show(&mut c, named(&"a".repeat(999), &"ñ".repeat(999)));
+        assert_eq!(agent.unwrap().len(), AGENT_MAX_BYTES);
+        assert_eq!(device.unwrap().len(), ID_MAX_BYTES);
+        c.created(&named("main", "Mac"), false);
+        assert!(c.render_list(&mut l));
+        assert_eq!(l.conversations[0].device, some("Mac"));
+    }
+
     /// Sito: a conversation where any device talks shows running and moves to the top; the
     /// marks survive a refresh of the list; events of other conversations keep no text.
     #[test]

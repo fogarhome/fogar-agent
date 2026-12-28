@@ -5182,6 +5182,8 @@ mod tests {
                 let mut c = ConversationSummary::default();
                 c.id = format!("{i:0>128}");
                 c.title = Some(title.clone());
+                c.agent = Some("a".repeat(64));
+                c.device = Some(title[..128].into());
                 c
             })
             .collect();

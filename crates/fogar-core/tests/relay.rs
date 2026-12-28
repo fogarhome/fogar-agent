@@ -176,6 +176,8 @@ async fn what_the_gateway_could_not_take_never_leaves() {
         call(Op::UserDelete, None, None),
         call(Op::UserDelete, Some("../devices/d-1"), None),
         call(Op::VoiceUpdate, None, Some("{}")),
+        call(Op::DeviceSay, None, Some(r#"{"text":"hola"}"#)),
+        call(Op::Sessions, None, Some("{}")),
     ] {
         assert_eq!(ask(&rig, req.clone()).await, Err(F::Invalid), "{req:?}");
     }
@@ -187,6 +189,13 @@ async fn what_the_gateway_could_not_take_never_leaves() {
         (Op::DeviceDelete, Some("d-1"), Some("p-1")),
         (Op::Users, None, Some("u-1")),
         (Op::ToolCalls, Some("x"), None),
+        (Op::HouseActivity, Some("x"), None),
+        (Op::HousePolicySet, None, None),
+        (Op::HomeTerms, None, None),
+        (Op::HomeTermDelete, Some("home"), None),
+        (Op::HomeTermDelete, Some("home"), Some("replacements")),
+        (Op::HomeRuleDelete, Some("../home"), Some("7")),
+        (Op::Session, None, None),
     ] {
         let req = with_sub(call(op, id, None), sub);
         assert_eq!(ask(&rig, req.clone()).await, Err(F::Invalid), "{req:?}");

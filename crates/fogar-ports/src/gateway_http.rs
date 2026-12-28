@@ -1045,11 +1045,9 @@ impl GatewayOp {
     }
 }
 
-/// A row's number: digits only.
+/// A row's number: digits only (a `PathId` has no `+`).
 fn row(id: &PathId) -> Option<u64> {
-    let id = id.as_str();
-    id.bytes().all(|b| b.is_ascii_digit()).then_some(())?;
-    id.parse().ok()
+    id.as_str().parse().ok()
 }
 
 /// A complete HTTP response. The body is zeroized on drop.
@@ -1821,6 +1819,71 @@ mod tests {
                 256 * K,
                 0,
             ),
+            (
+                Op::HousePolicySet,
+                true,
+                "PUT",
+                "/home/ha/policies/x.1",
+                16 * K,
+                0,
+            ),
+            (
+                Op::HousePolicyDelete,
+                true,
+                "DELETE",
+                "/home/ha/policies/x.1",
+                16 * K,
+                0,
+            ),
+            (
+                Op::DeviceSay,
+                true,
+                "POST",
+                "/home/devices/x.1/say",
+                16 * K,
+                20,
+            ),
+            (
+                Op::HomeTerms,
+                true,
+                "GET",
+                "/homes/x.1/vocabulary",
+                256 * K,
+                0,
+            ),
+            (
+                Op::HomeTermAdd,
+                true,
+                "POST",
+                "/homes/x.1/vocabulary",
+                16 * K,
+                0,
+            ),
+            (
+                Op::HomeRules,
+                true,
+                "GET",
+                "/homes/x.1/vocabulary/replacements",
+                256 * K,
+                0,
+            ),
+            (
+                Op::HomeRuleAdd,
+                true,
+                "POST",
+                "/homes/x.1/vocabulary/replacements",
+                16 * K,
+                0,
+            ),
+            (Op::Sessions, false, "GET", "/system/sessions", 256 * K, 0),
+            (
+                Op::Session,
+                true,
+                "GET",
+                "/system/sessions/x.1",
+                1024 * K,
+                0,
+            ),
         ];
         for (op, takes_id, method, path, max, secs) in cases {
             let call = op.call(takes_id.then_some("x.1"), None).unwrap();
@@ -1873,20 +1936,48 @@ mod tests {
                 assert!(op.call(id, sub).is_none(), "{op:?} {id:?} {sub:?}");
             }
         }
-        let page = |id| Op::ToolCalls.call(id, None).map(|c| c.path());
-        assert_eq!(page(None).unwrap(), "/home/tools/calls?limit=30");
-        assert_eq!(
-            page(Some("42")).unwrap(),
-            "/home/tools/calls?limit=30&before=42"
-        );
-        for bad in ["", "x", "-1", "4.2", "99999999999999999999"] {
-            assert!(page(Some(bad)).is_none(), "{bad:?}");
+        let not_rows = [
+            "",
+            "x",
+            "-1",
+            "+1",
+            "4.2",
+            "replacements",
+            "99999999999999999999",
+        ];
+        for (op, path) in [
+            (Op::ToolCalls, "/home/tools/calls?limit=30"),
+            (Op::HouseActivity, "/home/ha/actions?limit=30"),
+        ] {
+            let first = op.call(None, None).unwrap();
+            assert_eq!((first.method(), first.path().as_str()), ("GET", path));
+            assert_eq!(first.max_body(), MAX_LIST_BODY_BYTES);
+            let next = op.call(Some("42"), None).unwrap();
+            assert_eq!(next.path(), format!("{path}&before=42"));
+            for bad in not_rows {
+                assert!(op.call(Some(bad), None).is_none(), "{op:?} {bad:?}");
+            }
+            assert!(op.call(None, Some("1")).is_none());
         }
-        assert!(Op::ToolCalls.call(None, Some("1")).is_none());
-        assert_eq!(
-            Op::ToolCalls.call(None, None).unwrap().max_body(),
-            MAX_LIST_BODY_BYTES
-        );
+        // A row of the home's vocabulary is a number: `replacements` would be another route.
+        for (op, path) in [
+            (Op::HomeTermDelete, "/homes/x.1/vocabulary/42"),
+            (Op::HomeRuleDelete, "/homes/x.1/vocabulary/replacements/42"),
+        ] {
+            let call = op.call(Some("x.1"), Some("42")).unwrap();
+            assert_eq!((call.method(), call.path().as_str()), ("DELETE", path));
+            assert_eq!((call.max_body(), call.deadline()), (16 * K, None));
+            for bad in not_rows {
+                assert!(op.call(Some("x.1"), Some(bad)).is_none(), "{op:?} {bad:?}");
+            }
+            for (id, sub) in [
+                (None, Some("42")),
+                (Some("x.1"), None),
+                (Some("a/b"), Some("42")),
+            ] {
+                assert!(op.call(id, sub).is_none(), "{op:?} {id:?} {sub:?}");
+            }
+        }
     }
 
     /// A group name stays inside its one path segment whatever it holds, and never shows in
