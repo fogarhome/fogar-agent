@@ -62,6 +62,7 @@ struct AjustesConexion: View {
                 DesdeQueSeEncendio()
             }
             EsteMac()
+            UltimosCortes()
             Plegable(titulo: "Detalles técnicos") {
                 DetallesTecnicos()
             }
@@ -390,6 +391,22 @@ private struct EsteMac: View {
 }
 
 // MARK: Detalles técnicos
+
+/// The times this Mac was without the gateway: over, and long enough to have been noticed.
+private struct UltimosCortes: View {
+    @Environment(AgentLink.self) private var link
+
+    var body: some View {
+        if let s = link.state.status, !s.outages.isEmpty {
+            Grupo(titulo: "Últimos cortes", pie: "Los de un minuto o más, desde que arrancó el agente.") {
+                ForEach(s.outages, id: \.self) { o in
+                    if o != s.outages.first { Separador() }
+                    FilaDato(titulo: "Conexión con \(s.gateway?.name ?? "Fogar")", valor: Textos.corte(o))
+                }
+            }
+        }
+    }
+}
 
 private struct DetallesTecnicos: View {
     @Environment(AgentLink.self) private var link

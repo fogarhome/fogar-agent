@@ -1,8 +1,16 @@
+import FogarWire
 import Foundation
 
 /// What Conexión says of the gateway while it runs: what fails, who is connected and what they do,
 /// and what it has done since it was turned on.
 extension Textos {
+    /// «ayer, 23:10 · 4 min»
+    static func corte(_ o: WireOutage, ahora: Date = Date(), calendario: Calendar = .current) -> String {
+        let m = o.secs / 60
+        let dura = m < 60 ? "\(m) min" : m % 60 == 0 ? "\(m / 60) h" : "\(m / 60) h \(m % 60) min"
+        return "\(cuando(Date(timeIntervalSince1970: Double(o.at_ms) / 1000), ahora: ahora, calendario: calendario)) · \(dura)"
+    }
+
     // MARK: What fails
 
     struct Averia: Equatable, Identifiable {

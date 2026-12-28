@@ -64,7 +64,7 @@ import Testing
         WireStatus(link: "ready", phase: phase,
                    gateway: WireGateway(address: "https://green-house.ts.net", name: "green-house", version: "5.2.1", client_name: "Mac", user: "sito"),
                    sessions: 1, turns_completed: 0, boot_mode: "normal", peer_check: .sameSigner,
-                   transcriber: transcriber, tts: tts, read_only: false, account: account, orchestrator: orchestrator)
+                   transcriber: transcriber, tts: tts, read_only: false, account: account, orchestrator: orchestrator, outages: [])
     }
 
     static let admin = WireAccount(display_name: "Sito", username: "sito", role: "owner", home: "Casa de Sito", admin: true, permissions: [])

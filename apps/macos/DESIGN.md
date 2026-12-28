@@ -313,7 +313,8 @@ A reply is read as blocks (`Model/BloquesMarkdown.swift`, like the dashboard) an
 - **Conexión is alive.** Under that line, every connected device stands on another, in `llama` only while
   Fogar works for it, and again as a table with its numbers; opening one shows its turns stage by
   stage. The state is read every few seconds: say so, never «en vivo». Services show only when they fail
-  («Qué falla»), and then OpenClaw takes the speaker's place in the drawing.
+  («Qué falla»), and then OpenClaw takes the speaker's place in the drawing. «Últimos cortes» tells
+  only the ones that are over and lasted a minute.
 - **A correction is written on one line**: what it hears waves, what it writes comes out straight.
 - **Personas** is the dashboard's page: each role with its people under it, on a hairline, and beside
   them the page of the one chosen (one's own at first). Each column scrolls by itself, at 940 too; no

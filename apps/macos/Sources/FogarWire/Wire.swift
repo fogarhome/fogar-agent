@@ -1096,6 +1096,18 @@ public struct WireOpen: Codable, Sendable, Equatable, Hashable {
 	}
 }
 
+public struct WireOutage: Codable, Sendable, Equatable, Hashable {
+	/// ms since 1970 on this Mac's clock.
+	public let at_ms: Int
+	/// Not counting while the Mac slept.
+	public let secs: Int
+
+	public init(at_ms: Int, secs: Int) {
+		self.at_ms = at_ms
+		self.secs = secs
+	}
+}
+
 public struct WireRefused: Codable, Sendable, Equatable, Hashable {
 	public let reason: String
 
@@ -1242,8 +1254,10 @@ public struct WireStatus: Codable, Sendable, Equatable, Hashable {
 	public let account: WireAccount?
 	/// v9: OpenClaw (`up`, `reconnecting`, `down`), `unknown` while nobody watches the state.
 	public let orchestrator: WireService
+	/// v24: the last times without the gateway that are over, newest first.
+	public let outages: [WireOutage]
 
-	public init(link: String, phase: WirePhase, gateway: WireGateway?, sessions: Int, turns_completed: Int, boot_mode: String, peer_check: WirePeerCheck, transcriber: WireService, tts: WireService, read_only: Bool, account: WireAccount?, orchestrator: WireService) {
+	public init(link: String, phase: WirePhase, gateway: WireGateway?, sessions: Int, turns_completed: Int, boot_mode: String, peer_check: WirePeerCheck, transcriber: WireService, tts: WireService, read_only: Bool, account: WireAccount?, orchestrator: WireService, outages: [WireOutage]) {
 		self.link = link
 		self.phase = phase
 		self.gateway = gateway
@@ -1256,6 +1270,7 @@ public struct WireStatus: Codable, Sendable, Equatable, Hashable {
 		self.read_only = read_only
 		self.account = account
 		self.orchestrator = orchestrator
+		self.outages = outages
 	}
 }
 

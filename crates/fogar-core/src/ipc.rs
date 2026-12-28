@@ -240,6 +240,7 @@ fn report(health: &HealthProbe, v: &LinkView, peer_check: PeerCheck) -> StatusRe
     // Who is signed in is for the signed app only, like the conversation (IPC-4).
     .with_account(account.filter(|_| peer_check == PeerCheck::SameSigner))
     .with_orchestrator(orchestrator)
+    .with_outages(v.outages.clone())
 }
 
 impl<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers> Conn<K, C, H, T> {

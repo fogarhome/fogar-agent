@@ -185,6 +185,15 @@ import Testing
                         retirado: false, voz: voz, casa: casa)
     }
 
+    @Test func unCorteDiceCuandoYCuanto() throws {
+        var c = Calendar(identifier: .gregorian)
+        c.timeZone = try #require(TimeZone(identifier: "Europe/Madrid"))
+        let ahora = try #require(Textos.fecha("2026-12-26T09:00:00Z")), at = 1_766_700_600_000 + 365 * 86_400_000
+        func t(_ horas: Int, _ secs: Int) -> String { Textos.corte(WireOutage(at_ms: at - horas * 3_600_000, secs: secs), ahora: ahora, calendario: c) }
+        #expect(t(0, 240) == "ayer, 23:10 · 4 min" && t(-8, 119) == "hoy, 7:10 · 1 min")
+        #expect(t(24, 3600) == "24 de diciembre, 23:10 · 1 h" && t(24, 4500) == "24 de diciembre, 23:10 · 1 h 15 min")
+    }
+
     @Test func soloPrometeLoQueSeSabe() {
         #expect(t().titulo == "Todo funciona")
         #expect(t().sub == "Puedes escribir, dictar, escuchar y manejar la casa.")

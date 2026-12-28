@@ -197,6 +197,11 @@ actor StandIn {
 
     private func olvidar(_ id: Int) { tareas[id] = nil }
 
+    /// Two that are over: one short, one of over an hour.
+    private static let cortes = [(26.0, 240), (75, 4_500)].map { horas, secs in
+        WireOutage(at_ms: Int((Date().timeIntervalSince1970 - horas * 3600) * 1000), secs: secs)
+    }
+
     var status: WireStatus {
         let phase: WirePhase = switch link {
         case "ready": .ready
@@ -212,7 +217,8 @@ actor StandIn {
             boot_mode: options.boot, peer_check: options.peer,
             transcriber: phase == .ready ? sim.transcriber : .unknown, tts: phase == .ready ? sim.tts : .unknown,
             read_only: sim.soloLectura, account: cuenta,
-            orchestrator: phase == .ready && admin && !vigias.isEmpty ? openclaw : .unknown)
+            orchestrator: phase == .ready && admin && !vigias.isEmpty ? openclaw : .unknown,
+            outages: gateway == nil ? [] : Self.cortes)
     }
 
     /// Like the core's `/auth/me`: known while signed in.

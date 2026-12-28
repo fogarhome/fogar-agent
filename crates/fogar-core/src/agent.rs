@@ -210,6 +210,8 @@ impl<C: Clock> Agent<C> {
             state: LinkState::Starting,
             last_close: None,
             gateway: None,
+            outages: Vec::new(),
+            lost: None,
         });
         // Account generation (`queues`: watch, coalescing): IPC login/logout -> link.
         let (account_tx, account_rx) = watch::channel(None);

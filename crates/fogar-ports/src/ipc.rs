@@ -786,9 +786,27 @@ pub struct StatusReport {
     /// The gateway's orchestrator (OpenClaw), from the last `/system/state` read: `Up`,
     /// `Reconnecting` or `Down`; `Unknown` whenever nobody watches the state (v9).
     pub orchestrator: ServiceState,
+    /// The last times this Mac lost the gateway and got it back, newest first (v24, at most
+    /// [`OUTAGES_MAX`]); since the agent started and for this account only.
+    pub outages: Vec<Outage>,
 }
 
+/// A time without the gateway that is over (v24).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Outage {
+    /// When it was lost, in ms since 1970 on this Mac's clock.
+    pub at_ms: u64,
+    /// How long, not counting while the Mac slept.
+    pub secs: u64,
+}
+
+pub const OUTAGES_MAX: usize = 5;
+
 impl StatusReport {
+    pub fn with_outages(mut self, outages: Vec<Outage>) -> Self {
+        self.outages = outages;
+        self
+    }
     pub fn with_account(mut self, account: Option<AccountInfo>) -> Self {
         self.account = account.map(Box::new);
         self
@@ -828,6 +846,7 @@ impl StatusReport {
             read_only: false,
             account: None,
             orchestrator: ServiceState::Unknown,
+            outages: Vec::new(),
         }
     }
 }
@@ -1049,8 +1068,8 @@ pub enum IpcResponse {
 /// `ContinueOrder`, `ActionRefusal::NotWaiting`). 21 is taken by another change under way.
 /// 24 = the gateway's operations for the app's own screens (`GatewayCall`, `GatewayPart`,
 /// `GatewayFailed`), the person's permissions (`AccountInfo::permissions`) and the turns running
-/// in every conversation (`WatchActivity`, `ActivityWatch`, `Activity`). 23 is taken by another
-/// change under way.
+/// in every conversation (`WatchActivity`, `ActivityWatch`, `Activity`) and the last times
+/// without the gateway (`StatusReport::outages`). 23 is taken by another change under way.
 pub const IPC_VERSION: u32 = 24;
 
 /// The most `CaptureLevel` pushes a second (v11): enough for a wave, cheap for the app.

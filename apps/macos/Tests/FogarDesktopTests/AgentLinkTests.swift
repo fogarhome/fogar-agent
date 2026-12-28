@@ -68,7 +68,7 @@ nonisolated final class FakeAgent: @unchecked Sendable {
 
 nonisolated let ready = WireStatus(link: "ready", phase: .ready,
                        gateway: WireGateway(address: "http://green-house:8004", name: "green-house", version: "1.29.0", client_name: "Mac", user: ""),
-                       sessions: 1, turns_completed: 2, boot_mode: "normal", peer_check: .sameSigner, transcriber: .unknown, tts: .unknown, read_only: false, account: nil, orchestrator: .unknown)
+                       sessions: 1, turns_completed: 2, boot_mode: "normal", peer_check: .sameSigner, transcriber: .unknown, tts: .unknown, read_only: false, account: nil, orchestrator: .unknown, outages: [])
 
 func answers(version: UInt32 = ipcVersion, login: WireResponse = .loggedIn(ready.gateway!),
              logout: WireResponse = .loggedOut(WireLoggedOut(gateway_reached: true))) -> @Sendable (WireRequest) -> [WireResponse] {
@@ -263,7 +263,7 @@ extension AgentLinkOverASocket {
     @Test func readyNamesThePersonAndTheHome() {
         let conPersona = WireGateway(address: "https://casa.ts.net", name: "green-house", version: "5.0.0", client_name: "Mac", user: "Sito")
         let s = WireStatus(link: "ready", phase: .ready, gateway: conPersona, sessions: 1, turns_completed: 0,
-                           boot_mode: "normal", peer_check: .sameSigner, transcriber: .up, tts: .up, read_only: false, account: nil, orchestrator: .unknown)
+                           boot_mode: "normal", peer_check: .sameSigner, transcriber: .up, tts: .up, read_only: false, account: nil, orchestrator: .unknown, outages: [])
         let t = Textos.titular(.live(s))
         #expect(t.titulo == "Conectado a green-house")
         #expect(t.sub.contains("Sito"))
@@ -273,7 +273,7 @@ extension AgentLinkOverASocket {
     @Test func everyPhaseHasAHeadline() {
         for phase: WirePhase in [.notPaired, .connecting, .ready, .reconnecting, .parked, .stopping] {
             let s = WireStatus(link: phase.rawValue, phase: phase, gateway: ready.gateway, sessions: 0,
-                               turns_completed: 0, boot_mode: "normal", peer_check: .uidOnly, transcriber: .unknown, tts: .unknown, read_only: false, account: nil, orchestrator: .unknown)
+                               turns_completed: 0, boot_mode: "normal", peer_check: .uidOnly, transcriber: .unknown, tts: .unknown, read_only: false, account: nil, orchestrator: .unknown, outages: [])
             #expect(!Textos.titular(.live(s)).titulo.isEmpty)
         }
         #expect(Textos.titular(.versionMismatch(agent: 1)).titulo == "Actualiza el agente de Fogar")
@@ -281,14 +281,14 @@ extension AgentLinkOverASocket {
 
     @Test func upgradeParkSaysToUpdate() {
         let s = WireStatus(link: "parked_upgrade_client", phase: .parked, gateway: ready.gateway, sessions: 0,
-                           turns_completed: 0, boot_mode: "normal", peer_check: .sameSigner, transcriber: .unknown, tts: .unknown, read_only: false, account: nil, orchestrator: .unknown)
+                           turns_completed: 0, boot_mode: "normal", peer_check: .sameSigner, transcriber: .unknown, tts: .unknown, read_only: false, account: nil, orchestrator: .unknown, outages: [])
         #expect(Textos.titular(.live(s)).sub == "El gateway habla una versión nueva. Actualiza Fogar Desktop; si ya lo hiciste, pulsa Reconectar.")
     }
 
     /// Gateway 5.0 close 4011: the key still works; the admin grants the scope, then Reconectar.
     @Test func missingScopeParkSaysToAskForPermission() {
         let s = WireStatus(link: "parked_missing_scope", phase: .parked, gateway: ready.gateway, sessions: 0,
-                           turns_completed: 0, boot_mode: "normal", peer_check: .sameSigner, transcriber: .unknown, tts: .unknown, read_only: false, account: nil, orchestrator: .unknown)
+                           turns_completed: 0, boot_mode: "normal", peer_check: .sameSigner, transcriber: .unknown, tts: .unknown, read_only: false, account: nil, orchestrator: .unknown, outages: [])
         #expect(Textos.titular(.live(s)).sub == "Este Mac no tiene permiso para conversar con Fogar. Pide a quien administra Fogar que se lo dé y pulsa Reconectar.")
     }
 
@@ -296,7 +296,7 @@ extension AgentLinkOverASocket {
     @Test func pausesWithReconnectSayReconectar() {
         for link in ["parked_missing_scope", "parked_agent_refused", "parked_upgrade_client"] {
             let s = WireStatus(link: link, phase: .parked, gateway: ready.gateway, sessions: 0,
-                               turns_completed: 0, boot_mode: "normal", peer_check: .sameSigner, transcriber: .unknown, tts: .unknown, read_only: false, account: nil, orchestrator: .unknown)
+                               turns_completed: 0, boot_mode: "normal", peer_check: .sameSigner, transcriber: .unknown, tts: .unknown, read_only: false, account: nil, orchestrator: .unknown, outages: [])
             let sub = Textos.titular(.live(s)).sub
             #expect(sub.contains("Reconectar"))
             #expect(!sub.contains("einicia"))
@@ -305,10 +305,10 @@ extension AgentLinkOverASocket {
 }
 
 nonisolated let notPaired = WireStatus(link: "not_paired", phase: .notPaired, gateway: nil, sessions: 1,
-                                       turns_completed: 2, boot_mode: "normal", peer_check: .sameSigner, transcriber: .unknown, tts: .unknown, read_only: false, account: nil, orchestrator: .unknown)
+                                       turns_completed: 2, boot_mode: "normal", peer_check: .sameSigner, transcriber: .unknown, tts: .unknown, read_only: false, account: nil, orchestrator: .unknown, outages: [])
 
 nonisolated let porRevocar = WireStatus(link: "parked_repair", phase: .parked, gateway: nil, sessions: 1,
-                                        turns_completed: 2, boot_mode: "normal", peer_check: .sameSigner, transcriber: .unknown, tts: .unknown, read_only: false, account: nil, orchestrator: .unknown)
+                                        turns_completed: 2, boot_mode: "normal", peer_check: .sameSigner, transcriber: .unknown, tts: .unknown, read_only: false, account: nil, orchestrator: .unknown, outages: [])
 
 /// Revocation (gateway 4200/4010): the agent goes from signed in to `not_paired` by itself.
 @Suite struct AccesoRetirado {
@@ -325,7 +325,7 @@ nonisolated let porRevocar = WireStatus(link: "parked_repair", phase: .parked, g
         #expect(!AgentLink.retirado(antes: .notRunning, despues: .live(notPaired), cerrandoSesion: false, yaRetirado: false))
         // Keychain error at boot: `reconnecting` with no gateway, then `not_paired`.
         let sinClave = WireStatus(link: "backoff", phase: .reconnecting, gateway: nil, sessions: 0,
-                                  turns_completed: 0, boot_mode: "normal", peer_check: .sameSigner, transcriber: .unknown, tts: .unknown, read_only: false, account: nil, orchestrator: .unknown)
+                                  turns_completed: 0, boot_mode: "normal", peer_check: .sameSigner, transcriber: .unknown, tts: .unknown, read_only: false, account: nil, orchestrator: .unknown, outages: [])
         #expect(!AgentLink.retirado(antes: .live(sinClave), despues: .live(notPaired), cerrandoSesion: false, yaRetirado: false))
     }
 

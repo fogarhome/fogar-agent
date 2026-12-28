@@ -24,7 +24,7 @@ use fogar_ports::{
         GatewayFailure, GatewayInfo, GatewayText, GithubState, GroupFailure, GroupNames,
         IncompleteReason, IpcError, IpcRequest, IpcResponse, LearnedView, LinkPhase, ListState,
         ListenState, ListenView, LoginFailure, LoginForm, MAX_FRAME_BYTES, MessageState,
-        MessageView, Notice, OlderPage, OrderOutcome, Password, PeerCheck, ProgressKind,
+        MessageView, Notice, OlderPage, OrderOutcome, Outage, Password, PeerCheck, ProgressKind,
         RunningTurn, ServiceState, StatusReport, StepIo, StepState, StepView, SystemStateError,
         SystemStateUpdate, TextRefusal, TurnOutcome, TurnSource, TurnView, UserActivity, UserText,
         ViewEntry, VocabularyEntry, VocabularyFailure, VocabularyKind, VocabularyList, Weekday,
@@ -1682,6 +1682,20 @@ pub struct WireStatus {
     pub account: Option<WireAccount>,
     /// v9: OpenClaw (`up`, `reconnecting`, `down`), `unknown` while nobody watches the state.
     pub orchestrator: WireService,
+    /// v24: the last times without the gateway that are over, newest first.
+    pub outages: Vec<WireOutage>,
+}
+
+#[cfg_attr(typeshare, typeshare)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WireOutage {
+    /// ms since 1970 on this Mac's clock.
+    #[cfg_attr(typeshare, typeshare(serialized_as = "Int"))]
+    pub at_ms: u64,
+    /// Not counting while the Mac slept.
+    #[cfg_attr(typeshare, typeshare(serialized_as = "Int"))]
+    pub secs: u64,
 }
 
 #[cfg_attr(typeshare, typeshare)]
@@ -3118,6 +3132,14 @@ fn status_to_wire(s: StatusReport) -> WireStatus {
         read_only: s.read_only,
         account: s.account.map(|a| account_to_wire(*a)),
         orchestrator: service_to_wire(s.orchestrator),
+        outages: s
+            .outages
+            .into_iter()
+            .map(|o| WireOutage {
+                at_ms: o.at_ms,
+                secs: o.secs,
+            })
+            .collect(),
     }
 }
 
@@ -3138,6 +3160,15 @@ fn status_from_wire(s: WireStatus) -> StatusReport {
     .with_read_only(s.read_only)
     .with_account(s.account.map(account_from_wire))
     .with_orchestrator(service_from_wire(s.orchestrator))
+    .with_outages(
+        s.outages
+            .into_iter()
+            .map(|o| Outage {
+                at_ms: o.at_ms,
+                secs: o.secs,
+            })
+            .collect(),
+    )
 }
 
 fn approval_to_wire(a: ApprovalView) -> WireApproval {
@@ -3859,6 +3890,10 @@ mod tests {
                 .with_permissions(vec!["house.view".into(), "people".into()]),
             ))
             .with_orchestrator(ServiceState::Reconnecting)
+            .with_outages(vec![Outage {
+                at_ms: 1_766_700_600_000,
+                secs: 240,
+            }])
     }
 
     fn v12_requests() -> Vec<IpcRequest> {
@@ -5445,7 +5480,7 @@ mod tests {
         let s = String::from_utf8(encode_plain(IpcResponse::Event(report())).unwrap()).unwrap();
         assert_eq!(
             s,
-            r#"{"type":"event","data":{"link":"ready","phase":"ready","gateway":{"address":"http://green-house:8004","name":"green-house","version":"1.29.0","client_name":"Mac de Sito","user":"Sito"},"sessions":3,"turns_completed":7,"boot_mode":"normal","peer_check":"same_signer","transcriber":"up","tts":"down","read_only":false,"account":null,"orchestrator":"unknown"}}"#
+            r#"{"type":"event","data":{"link":"ready","phase":"ready","gateway":{"address":"http://green-house:8004","name":"green-house","version":"1.29.0","client_name":"Mac de Sito","user":"Sito"},"sessions":3,"turns_completed":7,"boot_mode":"normal","peer_check":"same_signer","transcriber":"up","tts":"down","read_only":false,"account":null,"orchestrator":"unknown","outages":[]}}"#
         );
         let s = String::from_utf8(encode_plain(IpcResponse::Conversation(conversation())).unwrap())
             .unwrap();
@@ -5567,7 +5602,7 @@ mod tests {
         // v9: the account, the orchestrator and the home's state.
         assert_eq!(
             String::from_utf8(encode_plain(IpcResponse::Event(report_v9())).unwrap()).unwrap(),
-            r#"{"type":"event","data":{"link":"ready","phase":"ready","gateway":{"address":"http://green-house:8004","name":"green-house","version":"1.29.0","client_name":"Mac de Sito","user":"Sito"},"sessions":3,"turns_completed":7,"boot_mode":"normal","peer_check":"same_signer","transcriber":"up","tts":"down","read_only":false,"account":{"display_name":"Sito","username":"sito","role":"owner","home":"green-house","admin":true,"permissions":["house.view","people"]},"orchestrator":"reconnecting"}}"#
+            r#"{"type":"event","data":{"link":"ready","phase":"ready","gateway":{"address":"http://green-house:8004","name":"green-house","version":"1.29.0","client_name":"Mac de Sito","user":"Sito"},"sessions":3,"turns_completed":7,"boot_mode":"normal","peer_check":"same_signer","transcriber":"up","tts":"down","read_only":false,"account":{"display_name":"Sito","username":"sito","role":"owner","home":"green-house","admin":true,"permissions":["house.view","people"]},"orchestrator":"reconnecting","outages":[{"at_ms":1766700600000,"secs":240}]}}"#
         );
         for (resp, json) in [
             (
