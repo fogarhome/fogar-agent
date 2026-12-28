@@ -234,7 +234,7 @@ final class ReservaToma {
     private let socketPath: String
     private let verificacion: VerificacionPar
     private var activa = false
-    private var lista: LineaToma?
+    private(set) var lista: LineaToma?
     private var enUso = 0
 
     init(socketPath: String = AgentLink.defaultSocketPath, verificacion: VerificacionPar = AgentLink.verificacionPorDefecto) {
