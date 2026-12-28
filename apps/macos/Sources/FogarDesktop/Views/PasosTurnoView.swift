@@ -23,6 +23,7 @@ struct PasosTurno: View {
     @State private var abiertos: Set<UInt32> = []
 
     var body: some View {
+        let _ = cuerpo("PasosTurno")
         let id = Pasos.turno(turno)
         VStack(alignment: .leading, spacing: 0) {
             ForEach(Pasos.filas(pasos), id: \.first?.step) { tramo in
@@ -49,6 +50,7 @@ private struct PasosHechos: View {
     @State private var hover = false
 
     var body: some View {
+        let _ = cuerpo("PasosHechos")
         let ms = pasos.compactMap(\.ms)
         // A total only when every step has its own.
         let total = ms.count == pasos.count ? Pasos.duracion(ms.reduce(0) { $0 &+ $1 }) : nil
@@ -77,6 +79,7 @@ private struct PasosHechos: View {
 private struct Galon: View {
     let abierto: Bool
     var body: some View {
+        let _ = cuerpo("Galon")
         Image(systemName: "chevron.right")
             .font(.system(size: 11, weight: .semibold))
             .foregroundStyle(Color.huesoSuave)
@@ -94,6 +97,7 @@ private struct HiloPaso: View {
     @Environment(\.hilo) private var hilo
 
     var body: some View {
+        let _ = cuerpo("HiloPaso")
         Canvas { ctx, size in
             let x = hilo.x, y = CGFloat(14), f = size.height
             func p(_ dx: CGFloat, _ dy: CGFloat) -> CGPoint { .init(x: x + dx, y: y + dy) }
@@ -148,6 +152,7 @@ private struct FilaPaso: View {
     @State private var textos: TextosPaso?
 
     var body: some View {
+        let _ = cuerpo("FilaPaso")
         let estado = signo == .espera ? "en espera" : Pasos.estado(paso, fin: turno.outcome)
         let duracion = paso.ms.map(Pasos.duracion)
         let etiqueta = ["Paso", Pasos.nombre(paso), estado, duracion, paso.detail].compactMap { $0 }.joined(separator: ", ")
@@ -236,6 +241,7 @@ private struct Detalle: View {
     let cabecera: String?
 
     var body: some View {
+        let _ = cuerpo("Detalle")
         switch textos {
         case nil:
             ProgressView().controlSize(.small).accessibilityLabel("Cargando la entrada y la salida")

@@ -6,6 +6,7 @@ struct AjustesGeneral: View {
     @AppStorage("apariencia") private var apariencia = Apariencia.sistema
 
     var body: some View {
+        let _ = cuerpo("AjustesGeneral")
         VStack(alignment: .leading, spacing: 8) {
             Text("Apariencia").font(Tipo.texto(14, peso: 600)).foregroundStyle(Color.hueso).padding(.leading, 16)
                 .accessibilityAddTraits(.isHeader)
@@ -40,6 +41,7 @@ private struct CeldaTema: View {
     private static let marco = "M-600 196H0Q8 196 8 188V120Q8 112 16 112H104Q112 112 112 120V188Q112 196 120 196H720"
 
     var body: some View {
+        let _ = cuerpo("CeldaTema")
         let si = apariencia == elegida, viva = si || hover, e = Self.alto / Self.caja.height
         Button { elegida = apariencia } label: {
             VStack(alignment: .leading, spacing: 0) {
@@ -96,6 +98,7 @@ private struct FilaInicioSesion: View {
     @State private var error: String?
 
     var body: some View {
+        let _ = cuerpo("FilaInicioSesion")
         VStack(spacing: 0) {
             FilaInterruptor(titulo: "Abrir Fogar al iniciar sesión", detalle: "Solo esta ventana: lo que va en segundo plano arranca aparte.", fallo: error,
                             encendido: Binding(get: { estado == .enabled }, set: { cambiar($0) }))
@@ -132,6 +135,7 @@ private struct FilaAvisos: View {
     @Environment(Avisos.self) private var avisos
 
     var body: some View {
+        let _ = cuerpo("FilaAvisos")
         let estado = conv.vivo ? conv.cabecera?.notify_device : nil
         FilaInterruptor(titulo: Textos.avisosEnEsteMac,
                         detalle: estado == nil ? Textos.avisosSinSaber : Textos.avisosDetalle(suenan: avisos.disponible),

@@ -10,6 +10,7 @@ struct PanelCaja: View {
     @Environment(Bandeja.self) private var bandeja
 
     var body: some View {
+        let _ = cuerpo("PanelCaja")
         let permisos = bandeja.de(conversacion: conv.vista?.id).filter { $0.resolved == nil }
         let cola = Conversacion.pendientes(conv.vista?.entries ?? [])
         if !permisos.isEmpty || !cola.isEmpty {
@@ -35,6 +36,7 @@ private struct PermisoEnChat: View {
     @State private var elegido: String?
 
     var body: some View {
+        let _ = cuerpo("PermisoEnChat")
         let i = permisos.firstIndex { $0.id == elegido } ?? 0
         let a = permisos[i]
         VStack(alignment: .leading, spacing: 8) {
@@ -82,6 +84,7 @@ private struct Pendientes: View {
     @Environment(\.accessibilityReduceMotion) private var reduce
 
     var body: some View {
+        let _ = cuerpo("Pendientes")
         VStack(alignment: .leading, spacing: 2) {
             Text(Textos.pendientesCabecera(lista.count)).meta()
                 .padding(.leading, 38)
@@ -131,6 +134,7 @@ private struct FilaPendiente: View {
     @Environment(Conversacion.self) private var conv
 
     var body: some View {
+        let _ = cuerpo("FilaPendiente")
         let quitando = conv.quitando.contains(mensaje.id)
         let enCamino = conv.reenvios[mensaje.id] != nil
         let conId = !mensaje.id.isEmpty

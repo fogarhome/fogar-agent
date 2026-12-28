@@ -12,6 +12,7 @@ struct ContenidoAviso: View {
     private enum Parte { case mensaje, hecho, posponer, voz }
 
     var body: some View {
+        let _ = cuerpo("ContenidoAviso")
         // Nothing is drawn at rest: the hidden panel must cost nothing.
         if let a = modelo.dibujado {
             VStack(alignment: .leading, spacing: 14) {
@@ -126,6 +127,7 @@ private struct BotonVozAviso: View {
     let modelo: Avisos
 
     var body: some View {
+        let _ = cuerpo("BotonVozAviso")
         let habla = modelo.hablando(aviso)
         Button { Task { if habla { await modelo.parar(aviso.id) } else { await modelo.escuchar(aviso.id) } } } label: {
             Label(habla ? "Parar" : "Escuchar", systemImage: habla ? "stop.fill" : "speaker.wave.2.fill")
@@ -139,6 +141,7 @@ private struct LineaFallo: View {
     let texto: String
 
     var body: some View {
+        let _ = cuerpo("LineaFallo")
         HStack(alignment: .firstTextBaseline, spacing: 7) {
             EstadoIcono(tono: .bad, tam: 12)
             Text(texto).foregroundStyle(Color.hueso).fixedSize(horizontal: false, vertical: true)
@@ -154,6 +157,7 @@ struct ListaAvisos: View {
     @Environment(Avisos.self) private var avisos
 
     var body: some View {
+        let _ = cuerpo("ListaAvisos")
         if avisos.vacio {
             VStack(alignment: .leading, spacing: 2) {
                 Text(Textos.avisosVacio).font(Tipo.texto(13)).foregroundStyle(Color.huesoSuave)
@@ -195,6 +199,7 @@ private struct FilaAviso: View {
     @Environment(Avisos.self) private var avisos
 
     var body: some View {
+        let _ = cuerpo("FilaAviso")
         VStack(alignment: .leading, spacing: 6) {
             if aviso.conversation != nil {
                 Button { avisos.abrir(aviso) } label: { texto }
@@ -250,6 +255,7 @@ private struct FilaAutomatizacion: View {
     @Environment(Avisos.self) private var avisos
 
     var body: some View {
+        let _ = cuerpo("FilaAutomatizacion")
         let nombre = Textos.texto(cosa)
         VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .firstTextBaseline, spacing: 10) {
@@ -282,6 +288,7 @@ private struct CuentaAtrasTemporizador: View {
     @Environment(\.ventanaVisible) private var visible
 
     var body: some View {
+        let _ = cuerpo("CuentaAtrasTemporizador")
         if visible {
             TimelineView(.periodic(from: .now, by: 1)) { ctx in cifra(ctx.date) }
         } else {
@@ -303,6 +310,7 @@ struct PildoraAvisos: View {
     @Environment(Avisos.self) private var avisos
 
     var body: some View {
+        let _ = cuerpo("PildoraAvisos")
         @Bindable var avisos = avisos
         let n = avisos.alertas.count
         Button { avisos.mostrar.toggle() } label: {

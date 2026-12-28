@@ -6,7 +6,7 @@ import Testing
 
 /// Where the open chat stands, in a real window that is never shown (tests run while someone uses the Mac): at its last message whatever history it has,
 /// and still while the person reads further up.
-@Suite(.serialized) struct HiloEnSuSitio {
+@Suite(.serialized, .sinCompetir) struct HiloEnSuSitio {
     /// History «1»…«n» of which the view has the last `enVista`; the rest comes in pages of 20.
     nonisolated static func entradas(_ n: ClosedRange<Int>) -> [WireEntry] {
         n.map { pasado("\($0)") }

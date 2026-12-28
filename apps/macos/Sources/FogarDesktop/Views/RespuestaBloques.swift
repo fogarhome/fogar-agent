@@ -9,6 +9,7 @@ struct RespuestaBloques: View {
     var tarjetas = false
 
     var body: some View {
+        let _ = cuerpo("RespuestaBloques")
         VStack(alignment: .leading, spacing: 0) {
             // By position: a reply only grows at its end.
             ForEach(Array(bloques.enumerated()), id: \.offset) { n, b in
@@ -96,6 +97,7 @@ private struct ProsaBloque: View {
     let tarjetas: Bool
 
     var body: some View {
+        let _ = cuerpo("ProsaBloque")
         let p = RespuestaBloques.pintado(markdown, tarjetas: tarjetas)
         return RespuestaTexto(md: p.md, tarjetas: tarjetas)
             .accessibilityLabel(p.hablado)
@@ -108,6 +110,7 @@ private struct BloqueCodigo: View {
     let codigo: String
 
     var body: some View {
+        let _ = cuerpo("BloqueCodigo")
         VStack(alignment: .leading, spacing: 0) {
             HStack {
                 Text(lenguaje ?? "Código").font(Tipo.texto(12, peso: 550)).foregroundStyle(Color.huesoTenue)
@@ -135,6 +138,7 @@ private struct BloqueTabla: View {
     @Environment(\.openURL) private var openURL
 
     var body: some View {
+        let _ = cuerpo("BloqueTabla")
         Desplazable {
             Grid(alignment: .topLeading, horizontalSpacing: 0, verticalSpacing: 0) {
                 fila(cabecera, peso: 600)
@@ -195,6 +199,7 @@ private struct AnchoMaximo: Layout {
 private struct Desplazable<Content: View>: View {
     @ViewBuilder let content: Content
     var body: some View {
+        let _ = cuerpo("Desplazable")
         ViewThatFits(in: .horizontal) {
             content
             ScrollView(.horizontal) { content }
@@ -220,6 +225,7 @@ struct BotonCopiar: View {
     @State private var copiado = 0
 
     var body: some View {
+        let _ = cuerpo("BotonCopiar")
         Button(copiado > 0 ? "Copiado" : "Copiar") {
             NSPasteboard.general.clearContents()
             guard NSPasteboard.general.setString(texto, forType: .string) else { return }
@@ -257,6 +263,7 @@ struct RespuestaTexto: View {
     }
 
     var body: some View {
+        let _ = cuerpo("RespuestaTexto")
         let estados = conv.github.estados
         let peticion = Self.peticion(md, tarjetas: tarjetas)
         return md.runs[Pieza.self].reduce(Text("")) { t, par in

@@ -23,6 +23,7 @@ struct AjustesConexion: View {
     private var veEstado: Bool { link.puede("status") && link.state.status?.phase == .ready }
 
     var body: some View {
+        let _ = cuerpo("AjustesConexion")
         Group {
             if sesiones { PaginaSesiones(nombres: nombres) { sesiones = false } } else { pagina }
         }
@@ -96,6 +97,7 @@ private struct Situacion: View {
     private var openClawCae: Bool { link.puede("settings") && [.down, .reconnecting].contains(link.state.status?.orchestrator) }
 
     var body: some View {
+        let _ = cuerpo("Situacion")
         HStack(alignment: .center, spacing: 16) {
             VStack(alignment: .leading, spacing: 4) {
                 Text(titular.titulo).font(Tipo.texto(18, peso: 600)).foregroundStyle(Color.hueso).accessibilityAddTraits(.isHeader)
@@ -146,6 +148,7 @@ private struct Situacion: View {
 
 private struct ModoSeguro: View {
     var body: some View {
+        let _ = cuerpo("ModoSeguro")
         Grupo {
             // Odd, not failed: said in words, no mark (status-marks).
             FilaAjuste(titulo: "El agente arrancó en modo seguro",
@@ -209,6 +212,7 @@ private struct DibujoConexion: View {
     }
 
     var body: some View {
+        let _ = cuerpo("DibujoConexion")
         VStack(spacing: 0) {
             ZStack {
                 trazo(openClawCae ? Self.openclaw : Self.altavoz, tramoVoz)
@@ -322,6 +326,7 @@ private struct EsteMac: View {
     @State private var confirmar = false
 
     var body: some View {
+        let _ = cuerpo("EsteMac")
         Grupo(titulo: "Este Mac") {
             microfono
             Separador()
@@ -397,6 +402,7 @@ private struct UltimosCortes: View {
     @Environment(AgentLink.self) private var link
 
     var body: some View {
+        let _ = cuerpo("UltimosCortes")
         if let s = link.state.status, !s.outages.isEmpty {
             Grupo(titulo: "Últimos cortes", pie: "Los de un minuto o más, desde que Fogar arrancó en este Mac.") {
                 ForEach(s.outages, id: \.self) { o in
@@ -413,6 +419,7 @@ private struct DetallesTecnicos: View {
     @Environment(Conversacion.self) private var conv
 
     var body: some View {
+        let _ = cuerpo("DetallesTecnicos")
         let casa = conv.link.casa
         VStack(alignment: .leading, spacing: 24) {
             if let s = link.state.status, s.gateway != nil || casa != nil {

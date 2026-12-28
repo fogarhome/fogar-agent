@@ -10,6 +10,7 @@ struct RootView: View {
     @Environment(Navegacion.self) private var nav
 
     var body: some View {
+        let _ = cuerpo("RootView")
         HStack(spacing: 0) {
             TiraPrincipal()
             Rectangle().fill(Color.velo).frame(width: 1)

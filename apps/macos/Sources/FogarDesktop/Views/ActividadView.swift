@@ -13,6 +13,7 @@ struct ActividadView: View {
     @FocusState private var conTeclado: String?
 
     var body: some View {
+        let _ = cuerpo("ActividadView")
         let listo = link.state.status?.phase == .ready
         let trabajos = Trabajo.lista(conv.lista, corren: conv.link.enMarcha, piden: bandeja.pendientes, permite: bandeja.permite)
         let orden = Trabajo.Estado.allCases.flatMap { e in trabajos.filter { $0.estado == e } }
@@ -77,6 +78,7 @@ private struct ResumenActividad: View {
     @Environment(Navegacion.self) private var nav
 
     var body: some View {
+        let _ = cuerpo("ResumenActividad")
         VStack(alignment: .leading, spacing: 4) {
             switch aviso {
             case .sinAgente?, .sinGateway?, .fallida?:
@@ -110,6 +112,7 @@ private struct FilaTrabajo: View {
     @State private var hover = false
 
     var body: some View {
+        let _ = cuerpo("FilaTrabajo")
         // What is looked at joins the detail: its veil goes to the edge.
         let forma = UnevenRoundedRectangle(topLeadingRadius: 12, bottomLeadingRadius: 12,
                                            bottomTrailingRadius: activa ? 0 : 12, topTrailingRadius: activa ? 0 : 12)
@@ -153,7 +156,10 @@ private struct TituloTrabajo: View {
     let trabajo: Trabajo
     @Environment(Conversacion.self) private var conv
 
-    var body: some View { Text(Self.texto(trabajo, conv)) }
+    var body: some View {
+        let _ = cuerpo("TituloTrabajo")
+        Text(Self.texto(trabajo, conv))
+    }
 
     static func texto(_ t: Trabajo, _ conv: Conversacion) -> String {
         guard let c = t.chat else { return "Un chat que no está en la lista" }
@@ -168,6 +174,7 @@ private struct PieTrabajo: View {
     let viva: Bool
 
     var body: some View {
+        let _ = cuerpo("PieTrabajo")
         let fin = trabajo.estado == .espera ? Bandeja.caduca(trabajo.permisos.first?.expires_at) : nil
         let desde = trabajo.estado == .marcha && viva ? trabajo.desde : nil
         if fin != nil || desde != nil || trabajo.chat?.group != nil {
@@ -188,6 +195,7 @@ private struct CadaMinuto<C: View>: View {
     @Environment(\.ventanaVisible) private var visible
 
     var body: some View {
+        let _ = cuerpo("CadaMinuto")
         if let de, visible {
             // Half a second past each whole minute, so the count has already changed.
             let resto = (Date.now.timeIntervalSince(de) - 0.5).truncatingRemainder(dividingBy: 60)
@@ -208,6 +216,7 @@ private struct SelloTrabajo: View {
     var late = false
 
     var body: some View {
+        let _ = cuerpo("SelloTrabajo")
         ZStack {
             switch estado {
             case .espera:
@@ -242,6 +251,7 @@ private struct DetalleTrabajo: View {
     private static let hilo = MedidaHilo(x: 31, ancho: 74)
 
     var body: some View {
+        let _ = cuerpo("DetalleTrabajo")
         let pasos = trabajo.pasos
         Pagina(titulo: TituloTrabajo.texto(trabajo, conv)) {
             if let c = trabajo.chat {

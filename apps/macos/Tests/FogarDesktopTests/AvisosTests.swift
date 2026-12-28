@@ -197,7 +197,7 @@ nonisolated private func encargo(_ id: String = "e", _ resultado: WireOrderOutco
     }
 
     /// The panel is as big as its card, and never reaches the dictation's on the smallest screen.
-    @Test func elPanelNoPisaElDelDictado() {
+    @Test(.sinCompetir) func elPanelNoPisaElDelDictado() {
         let r = Reloj(), m = modelo(r)
         llegan(m, [aviso("a", String(repeating: "palabra ", count: 62), late: true)])
         let t = NSHostingView(rootView: ContenidoAviso(modelo: m)).fittingSize

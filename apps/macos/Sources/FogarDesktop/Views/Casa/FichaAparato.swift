@@ -36,6 +36,7 @@ struct FichaAparato: View {
     }
 
     var body: some View {
+        let _ = cuerpo("FichaAparato")
         Group {
             if forma == .sola {
                 ZStack(alignment: .topLeading) {
@@ -102,6 +103,7 @@ private struct MandosDibujo: View {
     @Environment(Casa.self) private var casa
 
     var body: some View {
+        let _ = cuerpo("MandosDibujo")
         let e = a.e
         switch a.dibujo {
         case .clima:
@@ -218,6 +220,7 @@ private struct Transporte: View {
     @Environment(Casa.self) private var casa
 
     var body: some View {
+        let _ = cuerpo("Transporte")
         let suena = a.e.estado == "playing", accion = suena ? "media_pause" : "media_play"
         if !corto, casa.puede(a, "media_previous_track") { BotonCasa(titulo: "Anterior", icono: "backward.end.fill", lado: lado) { casa.mandar(a, Orden(accion: "media_previous_track")) } }
         if casa.puede(a, accion) { BotonCasa(titulo: suena ? "Pausar" : "Reproducir", icono: suena ? "pause.fill" : "play.fill", lado: lado) { casa.mandar(a, Orden(accion: accion)) } }
@@ -233,6 +236,7 @@ struct BotonesAparato: View {
     @Environment(Casa.self) private var casa
 
     var body: some View {
+        let _ = cuerpo("BotonesAparato")
         if a.pregunta != nil { SiONo(a: a) } else if a.e.responde { HStack(spacing: 6) { botones } }
     }
 
@@ -302,6 +306,7 @@ struct FilaAparatos: View {
     @Environment(\.displayScale) private var escala
 
     var body: some View {
+        let _ = cuerpo("FilaAparatos")
         let l = ids.compactMap(casa.aparato)
         let bordes = Reparto.bordes(l.map { Reparto.peso($0.dibujo) }, ancho: ancho, escala: escala)
         let alto = l.map { DibujoAparato.alto($0.dibujo) }.max() ?? 0

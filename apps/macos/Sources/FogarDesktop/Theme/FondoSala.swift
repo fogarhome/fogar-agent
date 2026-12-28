@@ -4,6 +4,7 @@ import SwiftUI
 /// at the top right and night at the bottom. Never animated: it costs one drawing.
 struct FondoSala: View {
     var body: some View {
+        let _ = cuerpo("FondoSala")
         GeometryReader { g in
             EllipticalGradient(stops: [.init(color: .salaAlta, location: 0), .init(color: .salaMedia, location: 0.45),
                                        .init(color: .salaBaja, location: 0.78), .init(color: .noche, location: 1)],

@@ -27,6 +27,7 @@ struct ListaConversaciones: View {
     private var escribe: Bool { agente.state.status?.read_only != true }
 
     var body: some View {
+        let _ = cuerpo("ListaConversaciones")
         let abierta = conv.vista?.id
         let listo = agente.state.status?.phase == .ready
         VStack(alignment: .leading, spacing: 4) {
@@ -262,6 +263,7 @@ struct BotonNueva: View {
     @Environment(Conversacion.self) private var conv
 
     var body: some View {
+        let _ = cuerpo("BotonNueva")
         let agentes = conv.agentes
         let predeterminado = conv.vista?.default_agent
         HStack(spacing: 2) {
@@ -332,6 +334,7 @@ private struct FilaConversacion: View {
     let primerMensaje: String?
 
     var body: some View {
+        let _ = cuerpo("FilaConversacion")
         let titulo = Textos.tituloConversacion(conversacion, primerMensaje: primerMensaje)
         let fecha = conversacion.last_turn_at.flatMap { Textos.cuando($0, ahora: hoy) }
         let pasa: String? = switch seccion {

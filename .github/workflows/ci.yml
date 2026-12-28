@@ -83,6 +83,7 @@ jobs:
           swift build -c release --product FogarDesktop
           bin="$(swift build -c release --show-bin-path)/FogarDesktop"
           if grep -q FOGAR_AGENT_UNSIGNED "$bin"; then echo "release binary contains FOGAR_AGENT_UNSIGNED"; exit 1; fi
+          if grep -q FOGAR_CUERPOS "$bin"; then echo "release binary contains the body counter"; exit 1; fi
       # S2 PR 6: the app with the agent inside, signed with the temporary certificate of the
       # signed-agents step, so the "same certificate" check compares real signatures. The
       # script itself checks the layout, the signatures and the entitlements; then the packaged
