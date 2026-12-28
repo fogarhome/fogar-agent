@@ -1,13 +1,14 @@
 import FogarWire
 import SwiftUI
 
-/// The gateway's own state (`/system/state`) only while a page that shows it is on screen, for an
+/// The gateway's own state (`/system/state`) only while a page that shows it is in sight, for an
 /// account that may see it, on the conversation connection (the one the agent pushes it to); a new
 /// connection needs a new watch. The reads arrive in `conv.link.casa`.
 struct VigilaCasa: ViewModifier {
     @Binding var rechazo: WireActionRefusal?
     @Environment(AgentLink.self) private var link
     @Environment(Conversacion.self) private var conv
+    @Environment(\.ventanaVisible) private var visible
     /// One new watch after a `forbidden`, until a read gets through again (never a loop).
     @State private var reintentado = false
     /// The watch turn of the `.task` that is running; `nil` once it ended.
@@ -16,13 +17,14 @@ struct VigilaCasa: ViewModifier {
     private struct Clave: Equatable {
         let puede: Bool
         let viva: Bool
+        let visible: Bool
     }
 
     private var puede: Bool { link.puede("status") }
 
     func body(content: Content) -> some View {
         content
-            .task(id: Clave(puede: puede, viva: conv.vivo)) { await vigilar() }
+            .task(id: Clave(puede: puede, viva: conv.vivo, visible: visible)) { await vigilar() }
             .onChange(of: conv.link.casaError) { _, e in
                 guard let e else { reintentado = false; return }
                 // `forbidden`: the agent stopped the watch. Asked again once if the account still
@@ -42,7 +44,7 @@ struct VigilaCasa: ViewModifier {
 
     private func vigilar() async {
         rechazo = nil
-        guard puede, conv.vivo else { return }
+        guard puede, conv.vivo, visible else { return }
         let enlace = conv.link
         let turno = enlace.nuevoTurnoCasa()
         turnoVista = turno

@@ -3,8 +3,7 @@ import SwiftUI
 
 /// The sessions the gateway remembers, by how they ended; each opens its turns where it is.
 struct PaginaSesiones: View {
-    /// The home's devices by id, for their names; `nil` when the account may not see them.
-    let aparatos: [String: AparatoHogar]?
+    let nombres: NombresAparatos?
     let volver: () -> Void
     @Environment(AgentLink.self) private var link
     @Environment(Conversacion.self) private var conv
@@ -48,10 +47,11 @@ struct PaginaSesiones: View {
             modelo = m
             if visible { await m.seguir() }
         }
+        .modifier(BuscaNombres(nombres: nombres, ids: Set((modelo?.lista ?? []).compactMap(\.client_id))))
     }
 
     private func nombre(_ s: SesionGuardada) -> String {
-        Textos.nombreSesion(s, aparatos: aparatos, vivas: conv.link.casa?.sessions)
+        Textos.nombreSesion(s, aparatos: nombres?.aparatos, borrados: nombres?.borrados ?? [], vivas: conv.link.casa?.sessions)
     }
 
     private func filtros(_ m: Sesiones, _ filtro: FiltroSesiones) -> some View {
@@ -74,6 +74,26 @@ struct PaginaSesiones: View {
             }
         }
         .fixedSize()
+    }
+}
+
+/// Looks for the devices of `ids` as they show up.
+struct BuscaNombres: ViewModifier {
+    let nombres: NombresAparatos?
+    let ids: Set<String>
+    @Environment(AgentLink.self) private var link
+
+    private struct Clave: Equatable {
+        let ids: Set<String>
+        let puede: Bool
+        let de: ObjectIdentifier?
+    }
+
+    func body(content: Content) -> some View {
+        content.onChange(of: Clave(ids: ids, puede: link.puede("devices"), de: nombres.map(ObjectIdentifier.init)), initial: true) { _, k in
+            // On its own: more ids must not cut the read that is on its way.
+            if k.puede, let nombres { Task { await nombres.buscar(k.ids) } }
+        }
     }
 }
 
@@ -131,7 +151,7 @@ private struct FilaGuardada: View {
             .accessibilityLabel([nombre, Textos.estadoSesion(sesion.status), modos?.replacingOccurrences(of: "→", with: "a"), "empezó el \(Textos.empezo(sesion.started_at))",
                                  sesion.turn_count.map { $0 == 1 ? "1 turno" : "\($0) turnos" }].compactMap { $0 }.joined(separator: ", "))
             .accessibilityValue(abierta ? "Desplegado" : "Plegado")
-            if abierta { TurnosSesion(id: sesion.id, version: sesion.turn_count ?? 0, tiempos: sesion.last_latencies).padding(.horizontal, 16).padding(.top, 4).padding(.bottom, 16) }
+            if abierta { TurnosSesion(id: sesion.id, viva: sesion.status == "active", tiempos: sesion.last_latencies).padding(.horizontal, 16).padding(.top, 4).padding(.bottom, 16) }
         }
     }
 }
@@ -147,16 +167,19 @@ struct FlechaFila: View {
 /// three times the list already has.
 struct TurnosSesion: View {
     let id: String
-    /// Changes when there is something new to read.
-    let version: Int
+    /// Still open: more is to come.
+    let viva: Bool
     let tiempos: EstadoSistema.Sesion.Tiempos?
     @Environment(AgentLink.self) private var link
-    @State private var detalle: DetalleSesion?
-    @State private var fallo: String?
+    @Environment(\.ventanaVisible) private var visible
+    @State private var lectura: LecturaSesion?
     /// The turn being looked at; `nil`, the last one, whichever it is.
     @State private var turno: Int?
 
+    private struct Clave: Equatable { let viva, visible: Bool }
+
     var body: some View {
+        let detalle = lectura?.detalle
         VStack(alignment: .leading, spacing: 12) {
             if let detalle, let i = detalle.turnos.firstIndex(where: { $0.id == turno }) ?? detalle.turnos.indices.last {
                 EtapasTurno(turno: detalle.turnos[i], numero: i + 1, de: detalle.turnos.count, media: Textos.mediaSesion(detalle.summary)) { paso in
@@ -168,18 +191,13 @@ struct TurnosSesion: View {
                 Text("Esta sesión aún no tiene turnos.").meta()
             } else {
                 TiemposTurno(tiempos: tiempos)
-                if let fallo { Text(fallo).meta() }
+                if let f = lectura?.fallo { Text(f).meta() }
             }
         }
-        .task(id: version) {
-            do throws(FalloPasarela) {
-                let d = try await link.pasarela.leer(DetalleSesion.self, .session, id: id)
-                if d != detalle { detalle = d }
-                fallo = nil
-            } catch {
-                guard !Task.isCancelled else { return }
-                fallo = if case .rechazado(404, _) = error { "Esa sesión ya no está en la memoria del gateway." } else { "No se han podido leer sus turnos. \(error.texto)" }
-            }
+        .task(id: Clave(viva: viva, visible: visible)) {
+            let l = lectura ?? LecturaSesion(link.pasarela, id: id)
+            lectura = l
+            if visible { await l.seguir(viva: viva) }
         }
     }
 }

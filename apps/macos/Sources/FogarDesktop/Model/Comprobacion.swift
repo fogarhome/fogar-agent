@@ -100,7 +100,17 @@ extension Textos {
             return Titular(titulo: quien.prefix(1).uppercased() + quien.dropFirst() + (flojos.count > 1 ? " van" : " va") + " con problemas",
                            sub: "Puede fallar o tardar. Lo demás funciona.", tono: .warn)
         }
-        return Titular(titulo: "Todo funciona", sub: puedes, tono: .ok)
+        // «Todo» only when all of it answers: without the permission to see the state, OpenClaw is not known.
+        let seguro = s.orchestrator == .up && (sttFuera || s.transcriber == .up) && (ttsFuera || s.tts == .up)
+        return Titular(titulo: seguro ? "Todo funciona" : "Conectado a \(nombre)", sub: puedes, tono: .ok)
+    }
+
+    /// Home Assistant's state: the live one over `leido`, which is from when the page opened.
+    static func estadoCasa(vivo: EstadoSistema.HomeAssistant?, leido: String?) -> String? {
+        guard let conectada = vivo?.connected else { return leido }
+        guard conectada else { return "disconnected" }
+        // A gateway that does not tell the tunnel: connected now wins over a cut read before.
+        return vivo?.tunnel?.valor?.status ?? (leido == "disconnected" ? nil : leido) ?? "syncing"
     }
 
     /// Under the home's name in the drawing.

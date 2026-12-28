@@ -179,7 +179,7 @@ import Testing
     private static let cuenta = WireAccount(display_name: "Ana", username: "ana", role: "member", home: "Casa", admin: false,
                                             permissions: ["house.view", "house.control"])
 
-    private func t(tts: WireService = .up, stt: WireService = .up, openclaw: WireService = .unknown, voz: Comprobacion.Voz? = nil,
+    private func t(tts: WireService = .up, stt: WireService = .up, openclaw: WireService = .up, voz: Comprobacion.Voz? = nil,
                    casa: String? = "ready", fase: WirePhase = .ready) -> Textos.Titular {
         Textos.conexion(.live(TextosDeServicios.status(tts: tts, transcriber: stt, orchestrator: openclaw, account: Self.cuenta, phase: fase)),
                         retirado: false, voz: voz, casa: casa)
@@ -190,6 +190,40 @@ import Testing
         #expect(t().sub == "Puedes escribir, dictar, escuchar y manejar la casa.")
         #expect(t(tts: .unknown, casa: nil).sub == "Puedes escribir y dictar.")
         #expect(t(casa: "disconnected").titulo == "Todo funciona") // it may never have had one
+        // OpenClaw or a service not known: what is known, and no alarm.
+        #expect(t(openclaw: .unknown).titulo == "Conectado a green-house" && t(openclaw: .unknown).tono == .ok)
+        #expect(t(openclaw: .unknown).sub == t().sub && t(tts: .unknown).titulo == "Conectado a green-house")
+    }
+
+    /// The live state wins both ways over the one read when the page opened.
+    @Test func laCasaVivaMandaEnLosDosSentidos() throws {
+        func casa(_ ha: String, leido: String?) throws -> String? {
+            let e = try #require(EstadoSistema.leer("{\"home_assistant\":\(ha)}"))
+            #expect(e.home_assistant != nil)
+            return Textos.estadoCasa(vivo: e.home_assistant, leido: leido)
+        }
+        #expect(try casa(#"{"connected":true,"tunnel":{"status":"unavailable"}}"#, leido: "ready") == "unavailable")
+        #expect(try casa(#"{"connected":true,"tunnel":{"status":"ready"}}"#, leido: "unavailable") == "ready")
+        #expect(try casa(#"{"connected":false}"#, leido: "ready") == "disconnected")
+        #expect(try casa(#"{"connected":true}"#, leido: "disconnected") == "syncing")
+        #expect(try casa(#"{"connected":true,"tunnel":7}"#, leido: "ready") == "ready")
+        #expect(Textos.estadoCasa(vivo: nil, leido: "ready") == "ready" && Textos.estadoCasa(vivo: nil, leido: nil) == nil)
+    }
+
+    /// An agent that restarts does not close the sessions; another account, or the permission gone, does.
+    @Test func deSesionesSoloSaleOtraCuenta() {
+        func s(_ permisos: [String]?, fase: WirePhase = .ready) -> AgentState {
+            .live(TextosDeServicios.status(account: permisos.map { WireAccount(display_name: "Ana", username: "ana", role: "member", home: "Casa", admin: false, permissions: $0) }, phase: fase))
+        }
+        let ana = AgentLink.duena(s(["status"]))
+        #expect(ana != nil && AjustesConexion.sigueEnSesiones(s(["status"]), de: ana))
+        #expect(AjustesConexion.sigueEnSesiones(.notRunning, de: ana) && AjustesConexion.sigueEnSesiones(s(nil, fase: .connecting), de: ana))
+        #expect(!AjustesConexion.sigueEnSesiones(s(["chat"]), de: ana) && !AjustesConexion.sigueEnSesiones(s(["status"]), de: "otra"))
+        #expect(!AjustesConexion.sigueEnSesiones(s(nil, fase: .notPaired), de: ana))
+    }
+
+    @Test func nadieConectadoSoloSiSeSabe() {
+        #expect(Textos.sinConectados(0).hasPrefix("Nadie conectado") && !Textos.sinConectados(nil).contains("Nadie") && !Textos.sinConectados(2).contains("Nadie"))
     }
 
     @Test func diceQueFallaYQueSePuedeHacer() {
@@ -279,13 +313,29 @@ import Testing
         #expect(Textos.resumenSesiones(abiertas: 1, conError: 2, total: 31) == "1 abierta ahora; 2 con error en las 31 últimas.")
     }
 
+    /// What is heard is noted with the number of the turn before; what Fogar says unasked, with the last one's.
+    @Test func loOidoVaConSuTurno() throws {
+        func d(_ cuantos: Int) throws -> [TurnoSesion] {
+            try JSONDecoder().decode(DetalleSesion.self, from: Data(#"""
+            {"turn_count":\#(cuantos),"events":[
+             {"stage":"transcription_final","ts_ms":1000,"turn":0},{"stage":"transcription_final","ts_ms":2000,"turn":0},{"stage":"llm_start","ts_ms":2040,"turn":1},
+             {"stage":"tts_done","ts_ms":5000,"turn":1,"meta":{}},{"stage":"tts_start","ts_ms":90000,"turn":1,"meta":{"origin":"push"}},{"stage":"push_tts","ts_ms":95000,"turn":1},
+             {"stage":"transcription_final","ts_ms":300000,"turn":1},{"stage":"session_revoked","ts_ms":900000,"turn":1}]}
+            """#.utf8)).turnos
+        }
+        let uno = try d(1)
+        #expect(uno.map(\.id) == [1] && uno[0].etapas.map(\.stage) == ["transcription_final", "llm_start", "tts_done"] && uno[0].total == 3000)
+        // A turn that failed at once has only what was heard.
+        #expect(try d(2).map { $0.etapas.count } == [3, 1])
+    }
+
     @Test func soloEsBorradoElQueYaNoEstaYNadaTieneAbierto() throws {
         func s(_ e: String) throws -> SesionGuardada { try JSONDecoder().decode(SesionGuardada.self, from: Data(#"{"session_id":"s","client_id":"d","status":"\#(e)"}"#.utf8)) }
         let viva = try JSONDecoder().decode(EstadoSistema.Sesion.self, from: Data(#"{"session_id":"s","client_id":"d","client_name":"Reloj"}"#.utf8))
-        #expect(try Textos.nombreSesion(s("completed"), aparatos: [:], vivas: []) == "Dispositivo borrado")
-        #expect(try Textos.nombreSesion(s("completed"), aparatos: nil, vivas: nil) == "Sin nombre")
-        #expect(try Textos.nombreSesion(s("active"), aparatos: [:], vivas: nil) == "Sin nombre")
-        #expect(try Textos.nombreSesion(s("active"), aparatos: [:], vivas: [viva]) == "Reloj")
+        #expect(try Textos.nombreSesion(s("completed"), aparatos: [:], borrados: ["d"], vivas: []) == "Dispositivo borrado")
+        #expect(try Textos.nombreSesion(s("completed"), aparatos: [:], borrados: [], vivas: nil) == "Dispositivo sin identificar")
+        #expect(try Textos.nombreSesion(s("active"), aparatos: [:], borrados: ["d"], vivas: nil) == "Dispositivo sin identificar")
+        #expect(try Textos.nombreSesion(s("active"), aparatos: [:], borrados: ["d"], vivas: [viva]) == "Reloj")
     }
 
     @Test func fogarQueNoArrancaSoloSeMarca() {

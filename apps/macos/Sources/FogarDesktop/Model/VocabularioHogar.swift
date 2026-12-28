@@ -36,6 +36,8 @@ final class VocabularioHogar: Lexico {
     let cuenta: Int
     @ObservationIgnored private let pasarela: Pasarela
     @ObservationIgnored private var hogar: String?
+    /// What was added and deleted here, in order: put again over a read that began before it.
+    @ObservationIgnored private var cambios: [(fila: WireVocabularyEntry, alta: Bool)] = []
 
     init(_ p: Pasarela, cuenta: Int) { (pasarela, self.cuenta) = (p, cuenta) }
 
@@ -56,8 +58,21 @@ final class VocabularioHogar: Lexico {
     private func leer() async throws(FalloPasarela) {
         let id: String
         if let hogar { id = hogar } else { id = try await pasarela.leer(Yo.self, .me).home.id; hogar = id }
+        let desde = cambios.count
         let p = try await filas(.homeTerms, .term, id), r = try await filas(.homeRules, .rule, id)
         (palabras, reglas, estado) = (p, r, .listo)
+        for c in cambios[desde...] { poner(c.fila, alta: c.alta) }
+    }
+
+    private func cambiar(_ e: WireVocabularyEntry, alta: Bool) {
+        cambios.append((e, alta))
+        poner(e, alta: alta)
+    }
+
+    private func poner(_ e: WireVocabularyEntry, alta: Bool) {
+        let k = e.kind == .term ? \VocabularioHogar.palabras : \.reglas
+        self[keyPath: k].removeAll { $0.id == e.id }
+        if alta { self[keyPath: k] = (self[keyPath: k] + [e]).sorted { $0.id < $1.id } }
     }
 
     private func filas(_ op: WireGatewayOp, _ k: WireVocabularyKind, _ id: String) async throws(FalloPasarela) -> [WireVocabularyEntry] {
@@ -85,7 +100,9 @@ final class VocabularioHogar: Lexico {
         aviso = nil
         defer { anadiendo = false }
         do {
-            try await pasarela.pedir(op, id: hogar, cuerpo: cuerpo)
+            let d = try await pasarela.pedir(op, id: hogar, cuerpo: cuerpo)
+            // Its row now, not only if the read after it gets through.
+            if let e = (try? JSONDecoder().decode(Fila.self, from: d))?.entrada(op == .homeTermAdd ? .term : .rule), Textos.entrada(e) != nil { cambiar(e, alta: true) }
             await cargar()
             return nil
         } catch {
@@ -108,8 +125,7 @@ final class VocabularioHogar: Lexico {
                 return
             }
         }
-        palabras.removeAll { $0 == e }
-        reglas.removeAll { $0 == e }
+        cambiar(e, alta: false)
     }
 
     private static func texto(_ f: FalloPasarela) -> String {

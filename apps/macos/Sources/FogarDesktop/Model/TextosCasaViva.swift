@@ -58,6 +58,15 @@ extension Textos {
         return salida.isEmpty ? entra : "\(entra) → \(enumerar(salida))"
     }
 
+    /// No device to draw: `n` is how many the gateway counts, `nil` when it does not say.
+    static func sinConectados(_ n: Int?) -> String {
+        switch n {
+        case nil: "El gateway no ha dicho quién está conectado."
+        case 0?: "Nadie conectado. Aquí aparecen la tele, los altavoces y el resto de dispositivos mientras tengan una sesión abierta."
+        default: "Tu cuenta puede ver cuántos hay, pero no cuáles son."
+        }
+    }
+
     static func ahora(_ s: EstadoSistema.Sesion) -> String {
         s.trabaja ? s.turn?.kind == "push" ? "Fogar habla" : "Fogar contesta" : "En espera"
     }

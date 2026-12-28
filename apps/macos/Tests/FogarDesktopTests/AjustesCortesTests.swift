@@ -29,6 +29,13 @@ private nonisolated final class Cortes: @unchecked Sendable {
     }
 }
 
+private nonisolated final class Cuenta: @unchecked Sendable {
+    private let candado = NSLock()
+    private var n = 0
+    var va: Int { candado.withLock { n } }
+    func sube() -> Int { candado.withLock { n += 1; return n } }
+}
+
 @Suite struct AjustesCortesTests {
     private func pasarela(_ a: FakeAgent) async -> Pasarela {
         for _ in 0..<100 where !FileManager.default.fileExists(atPath: a.path) { try? await Task.sleep(for: .milliseconds(20)) }
@@ -67,6 +74,80 @@ private nonisolated final class Cortes: @unchecked Sendable {
         #expect(v.aviso?.id == 1 && v.palabras.count == 2)
         await v.borrar(v.palabras[0])
         #expect(v.palabras.map(\.term) == ["Zigbee"] && v.aviso == nil)
+    }
+
+    /// Read while open and once closed, again after a failure, and then no more.
+    @Test func losTurnosSeReleenHastaElFinal() async throws {
+        let n = Cuenta()
+        let a = try FakeAgent { req in
+            if case .hello = req { return [.hello(WireHello(version: ipcVersion))] }
+            let i = n.sube()
+            if i == 2 || i == 4 { return [.gatewayFailed(WireGatewayFailed(reason: .offline))] }
+            return [.gatewayPart(WireGatewayPart(status: 200, text: #"{"turn_count":1,"events":[{"stage":"llm_start","ts_ms":0,"turn":1},{"stage":"tts_done","ts_ms":\#(i),"turn":1}]}"#, last: true))]
+        }
+        let l = LecturaSesion(await pasarela(a), id: "s")
+        let viva = Task { await l.seguir(viva: true, cada: .milliseconds(100)) }
+        #expect(await esperar { l.detalle?.turnos.first?.total == 3 && l.fallo == nil })
+        viva.cancel()
+        await viva.value
+        await l.seguir(viva: false, cada: .milliseconds(20)) // ends by itself
+        let fin = n.va
+        #expect(l.detalle?.turnos.first?.total == Double(fin) && fin >= 5 && l.fallo == nil)
+        await l.seguir(viva: false)
+        #expect(n.va == fin)
+    }
+
+    /// An id nobody knew asks for the devices once, and only then is it said to be gone.
+    @Test func unAparatoDesconocidoSeBuscaUnaVez() async throws {
+        let n = Cuenta()
+        let a = try FakeAgent { req in
+            if case .hello = req { return [.hello(WireHello(version: ipcVersion))] }
+            func ap(_ id: String) -> String { #"{"id":"\#(id)","name":"N\#(id)","key_fp":"x","is_active":true}"# }
+            return switch n.sube() {
+            case 1: [.gatewayPart(WireGatewayPart(status: 200, text: "[\(ap("a"))]", last: true))]
+            case 2: [.gatewayPart(WireGatewayPart(status: 200, text: "[\(ap("a")),\(ap("b")),{}]", last: true))]
+            default: [.gatewayFailed(WireGatewayFailed(reason: .offline))]
+            }
+        }
+        let m = NombresAparatos(await pasarela(a))
+        await m.buscar(["a", "x"])
+        #expect(m.aparatos?["a"]?.name == "Na" && m.borrados == ["x"])
+        await m.buscar(["a", "x"])
+        #expect(n.va == 1)
+        await m.buscar(["b", "y"]) // one of the rows could not be read: maybe that one
+        #expect(m.aparatos?["b"] != nil && m.borrados == ["x"] && n.va == 2)
+        await m.buscar(["z"])
+        #expect(m.aparatos?["b"] != nil && m.borrados == ["x"] && n.va == 3)
+    }
+
+    /// A read that began before a delete does not bring the row back, and what was added stays
+    /// though the read after it fails.
+    @Test func elVocabularioDelHogarNoVuelveAtras() async throws {
+        let n = Cuenta()
+        let a = try FakeAgent(pausa: { if case .gatewayCall(let g) = $0, g.op == .homeRules, n.va == 1 { .milliseconds(600) } else { nil } }) { req in
+            if case .hello = req { return [.hello(WireHello(version: ipcVersion))] }
+            guard case .gatewayCall(let g) = req else { return [.refused(WireRefused(reason: "not here"))] }
+            func va(_ s: UInt16, _ t: String) -> [WireResponse] { [.gatewayPart(WireGatewayPart(status: s, text: t, last: true))] }
+            switch g.op {
+            case .me: return va(200, #"{"home":{"id":"h1"}}"#)
+            case .homeTerms: return n.va < 2 ? va(200, #"[{"id":1,"term":"Uno"},{"id":2,"term":"Dos"}]"#) : [.gatewayFailed(WireGatewayFailed(reason: .offline))]
+            case .homeRules: return va(200, "[]")
+            case .homeTermAdd: return va(201, #"{"id":3,"term":"Tres","source":"manual"}"#)
+            default: return va(204, "")
+            }
+        }
+        let v = VocabularioHogar(await pasarela(a), cuenta: 1)
+        await v.cargar()
+        _ = n.sube()
+        async let relectura: Void = v.cargar()
+        try await Task.sleep(for: .milliseconds(250)) // the words are read, the corrections on their way
+        await v.borrar(v.palabras[0])
+        #expect(v.palabras.map(\.term) == ["Dos"])
+        await relectura
+        #expect(v.palabras.map(\.term) == ["Dos"])
+        _ = n.sube()
+        #expect(await v.anadirPalabra("Tres") == nil)
+        #expect(v.palabras.map(\.term) == ["Dos", "Tres"])
     }
 
     @Test func soloEsInciertoLoQuePudoSalir() {

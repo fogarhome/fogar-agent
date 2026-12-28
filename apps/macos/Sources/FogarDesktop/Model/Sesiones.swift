@@ -37,9 +37,18 @@ nonisolated enum FiltroSesiones: String, CaseIterable, Identifiable, Sendable {
 /// One session with everything that happened in it (`session`).
 nonisolated struct DetalleSesion: Decodable, Equatable, Sendable {
     struct Suceso: Decodable, Equatable, Sendable {
+        struct Meta: Decodable, Equatable, Sendable { let origin: String? }
         let stage: String
         let ts_ms: Double
         let turn: Int
+        let meta: Meta?
+        /// What was heard is noted before its turn opens, with the number of the one before.
+        var oido: Bool { stage == "transcription_final" || stage == "transcription_incomplete" }
+        /// Not of any turn: the partials, how the session ended, and what Fogar said unasked (it
+        /// carries the number of the last turn, maybe from long before).
+        var suelto: Bool {
+            ["transcription_partial", "session_end", "session_revoked", "agent_revoked", "scope_revoked", "push_tts"].contains(stage) || meta?.origin == "push"
+        }
     }
 
     struct Resumen: Decodable, Equatable, Sendable {
@@ -51,11 +60,11 @@ nonisolated struct DetalleSesion: Decodable, Equatable, Sendable {
     let turnos: [TurnoSesion]
     let summary: Resumen?
 
-    private enum CodingKeys: CodingKey { case events, summary }
+    private enum CodingKeys: CodingKey { case events, summary, turn_count }
 
     init(from d: any Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
-        turnos = TurnoSesion.agrupar(try c.decode([Suelto<Suceso>].self, forKey: .events).compactMap(\.valor))
+        turnos = TurnoSesion.agrupar(try c.decode([Suelto<Suceso>].self, forKey: .events).compactMap(\.valor), cuantos: try? c.decodeIfPresent(Int.self, forKey: .turn_count))
         summary = try? c.decodeIfPresent(Resumen.self, forKey: .summary)
     }
 }
@@ -74,12 +83,17 @@ nonisolated struct TurnoSesion: Equatable, Identifiable, Sendable {
     let etapas: [Etapa]
     var total: Double { etapas.last?.hasta ?? 0 }
 
-    static func agrupar(_ sucesos: [DetalleSesion.Suceso]) -> [TurnoSesion] {
-        // The partials say nothing here, and the end of the session belongs to no turn.
-        Dictionary(grouping: sucesos.filter { $0.stage != "transcription_partial" && $0.stage != "session_end" }, by: \.turn)
+    /// `cuantos`: the turns opened so far; what was heard and never sent opens none.
+    static func agrupar(_ sucesos: [DetalleSesion.Suceso], cuantos: Int?) -> [TurnoSesion] {
+        let suyos = sucesos.filter { !$0.suelto }
+        let ultimo = cuantos ?? suyos.filter { !$0.oido }.map(\.turn).max() ?? 0
+        return Dictionary(grouping: suyos) { $0.oido ? $0.turn + 1 : $0.turn }
+            .filter { $0.key > 0 && $0.key <= ultimo }
             .sorted { $0.key < $1.key }
             .map { n, l in
-                let orden = l.enumerated().sorted { ($0.element.ts_ms, $0.offset) < ($1.element.ts_ms, $1.offset) }.map(\.element)
+                // The turn counts from the last thing heard, as the gateway's own times do.
+                let oido = l.lastIndex(where: \.oido)
+                let orden = l.enumerated().filter { !$0.element.oido || $0.offset == oido }.sorted { ($0.element.ts_ms, $0.offset) < ($1.element.ts_ms, $1.offset) }.map(\.element)
                 let t0 = orden[0].ts_ms
                 var previo = 0.0
                 return TurnoSesion(id: n, etapas: orden.map { s in
@@ -87,6 +101,80 @@ nonisolated struct TurnoSesion: Equatable, Identifiable, Sendable {
                     return Etapa(stage: s.stage, desde: previo, hasta: s.ts_ms - t0)
                 })
             }
+    }
+}
+
+/// One session's turns: read again while it is open, once more when it closes, and until that last
+/// read gets through.
+@Observable
+final class LecturaSesion {
+    private(set) var detalle: DetalleSesion?
+    private(set) var fallo: String?
+    @ObservationIgnored private let pasarela: Pasarela
+    @ObservationIgnored private let id: String
+    /// Read once closed: nothing more to come.
+    @ObservationIgnored private var acabada = false
+
+    init(_ p: Pasarela, id: String) { (pasarela, self.id) = (p, id) }
+
+    /// The view stops it by going away.
+    func seguir(viva: Bool, cada: Duration = .seconds(5)) async {
+        var fallos = 0
+        while !acabada, !Task.isCancelled {
+            do throws(FalloPasarela) {
+                let d = try await pasarela.leer(DetalleSesion.self, .session, id: id)
+                if d != detalle { detalle = d }
+                if fallo != nil { fallo = nil }
+                fallos = 0
+                acabada = !viva
+            } catch {
+                guard !Task.isCancelled else { return }
+                if case .rechazado(404, _) = error {
+                    fallo = "Esa sesión ya no está en la memoria del gateway."
+                    acabada = true
+                } else {
+                    let t = "No se han podido leer sus turnos. \(error.texto)"
+                    if fallo != t { fallo = t }
+                    fallos += 1
+                }
+            }
+            if !acabada { try? await Task.sleep(for: cada * min(1 << min(fallos, 4), 12)) }
+        }
+    }
+}
+
+/// The home's devices, for the names and the kinds of the sessions'. One per account.
+@Observable
+final class NombresAparatos {
+    /// By id; `nil`, not read (or not allowed).
+    private(set) var aparatos: [String: AparatoHogar]?
+    /// Looked for after they were seen, and not there.
+    private(set) var borrados: Set<String> = []
+    @ObservationIgnored private let pasarela: Pasarela
+    /// Each id asks for one read, whatever comes of it.
+    @ObservationIgnored private var pedidos: Set<String> = []
+    @ObservationIgnored private var pendientes: Set<String> = []
+    @ObservationIgnored private var leyendo = false
+
+    init(_ p: Pasarela) { pasarela = p }
+
+    /// Reads when one of `ids` is not known yet; those seen meanwhile wait for the next read.
+    func buscar(_ ids: some Sequence<String>) async {
+        pendientes.formUnion(ids)
+        guard !leyendo else { return }
+        leyendo = true
+        defer { leyendo = false }
+        while true {
+            let tanda = pendientes.subtracting(pedidos).filter { aparatos?[$0] == nil }
+            pendientes = []
+            guard !tanda.isEmpty else { return }
+            pedidos.formUnion(tanda)
+            guard let l = try? await pasarela.leer([Suelto<AparatoHogar>].self, .devices) else { continue }
+            let leidos = l.compactMap(\.valor)
+            aparatos = Dictionary(leidos.map { ($0.id, $0) }) { a, _ in a }
+            // One that could not be read may be the one missing.
+            if leidos.count == l.count { borrados.formUnion(tanda.filter { aparatos?[$0] == nil }) }
+        }
     }
 }
 
@@ -133,18 +221,15 @@ extension Textos {
         case "tts_first_chunk": "Primer sonido"
         case "tts_done": "Voz terminada"
         case "client_slow": "Dispositivo lento"
-        case "session_revoked": "Acceso retirado"
-        case "agent_revoked": "Agente retirado"
-        case "scope_revoked": "Permiso retirado"
         default: "Otro paso"
         }
     }
 
-    /// Gone only when the devices are read, it is not among them and nothing of it is open.
-    static func nombreSesion(_ s: SesionGuardada, aparatos: [String: AparatoHogar]?, vivas: [EstadoSistema.Sesion]?) -> String {
-        guard let id = s.client_id else { return "Sin nombre" }
-        return aparatos?[id]?.name ?? vivas?.first { $0.client_id == id }?.nombre
-            ?? (aparatos == nil || s.status == "active" ? "Sin nombre" : "Dispositivo borrado")
+    /// Gone only when it was looked for and nothing of it is open; not known is told as such.
+    static func nombreSesion(_ s: SesionGuardada, aparatos: [String: AparatoHogar]?, borrados: Set<String>, vivas: [EstadoSistema.Sesion]?) -> String {
+        let nada = "Dispositivo sin identificar"
+        guard let id = s.client_id else { return nada }
+        return aparatos?[id]?.name ?? vivas?.first { $0.client_id == id }?.nombre ?? (borrados.contains(id) && s.status != "active" ? "Dispositivo borrado" : nada)
     }
 
     static func estadoSesion(_ s: String?) -> String {

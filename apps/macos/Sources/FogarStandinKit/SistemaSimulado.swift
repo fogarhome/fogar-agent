@@ -148,7 +148,7 @@ struct SistemaSimulado: AreaSimulada {
         var sucesos: [[String: Any]] = []
         for t in 0..<n {
             let ritmo = 1 + Double(t % 5) / 5
-            for (e, ms) in etapas { sucesos.append(["stage": e, "ts_ms": Double(t) * 60_000 + ms * ritmo, "elapsed_ms": 0, "turn": t + 1, "meta": [String: Any]()]) }
+            for (e, ms) in etapas { sucesos.append(["stage": e, "ts_ms": Double(t) * 60_000 + ms * ritmo, "elapsed_ms": 0, "turn": e == "transcription_final" ? t : t + 1, "meta": [String: Any]()]) }
         }
         var resumen: [String: Any] = ["turn_count": n, "duration_s": 740]
         if n > 0 { (resumen["avg_llm_first_token_ms"], resumen["avg_turn_e2e_ms"]) = (990, 3810) }

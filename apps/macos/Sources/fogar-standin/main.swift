@@ -373,7 +373,7 @@ actor StandIn {
             "sessions": sesiones,
             "home_assistant": ["connected": true, "ha_version": "2026.11.3",
                                "since": ISO8601DateFormatter().string(from: Date(timeIntervalSinceNow: -26 * 3600)),
-                               "device": ["id": "ha-1", "name": "Home Assistant"]] as [String: Any],
+                               "tunnel": ["status": "ready"], "device": ["id": "ha-1", "name": "Home Assistant"]] as [String: Any],
         ]
         let datos = (try? JSONSerialization.data(withJSONObject: cuerpo)) ?? Data("{}".utf8)
         return WireSystemState(json: String(decoding: datos, as: UTF8.self), error: nil)

@@ -96,9 +96,12 @@ nonisolated struct EstadoSistema: Decodable, Equatable, Sendable {
     }
 
     nonisolated struct HomeAssistant: Decodable, Equatable, Sendable {
+        nonisolated struct Tunel: Decodable, Equatable, Sendable { let status: String? }
         let connected: Bool?
         let ha_version: String?
         let since: String?
+        /// Only while connected: `ready`, `syncing`, `unavailable`… (the states of `house`).
+        let tunnel: Suelto<Tunel>?
     }
 
     let gateway: Gateway?

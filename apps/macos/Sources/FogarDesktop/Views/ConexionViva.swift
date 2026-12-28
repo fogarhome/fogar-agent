@@ -86,8 +86,7 @@ struct ConectadosAhora: View {
                 }
             } else if casa != nil {
                 Grupo {
-                    Text((casa?.sesionesActivas ?? 0) > 0 ? "Tu cuenta puede ver cuántos hay, pero no cuáles son."
-                        : "Nadie conectado. Aquí aparecen la tele, los altavoces y el resto de dispositivos mientras tengan una sesión abierta.")
+                    Text(Textos.sinConectados(casa?.sesionesActivas))
                         .font(Tipo.cuerpo).foregroundStyle(Color.huesoSuave).fixedSize(horizontal: false, vertical: true).modifier(EnFila())
                 }
             } else if rechazo == nil, conv.link.casaError == nil {
@@ -182,8 +181,7 @@ private struct FilaSesion: View {
 
     @ViewBuilder private var detalle: some View {
         if let id = sesion.session_id {
-            // Read again when a turn opens or closes.
-            TurnosSesion(id: id, version: (sesion.turn_count ?? 0) * 2 + (sesion.trabaja ? 1 : 0), tiempos: sesion.last_latencies)
+            TurnosSesion(id: id, viva: true, tiempos: sesion.last_latencies)
         } else { TiemposTurno(tiempos: sesion.last_latencies) }
     }
 
