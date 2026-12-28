@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.29.1](https://github.com/fogarhome/fogar-agent/compare/v1.29.0...v1.29.1) (2026-12-28)
+
+### Bug Fixes
+
+* **agent:** la credencial solo sale si Tailscale reconoce el gateway ([#156](https://github.com/fogarhome/fogar-agent/issues/156)) ([fd66025](https://github.com/fogarhome/fogar-agent/commit/fd66025d92467d9805d826d23d0cd4ca387bb091))
+
 ## [1.29.0](https://github.com/fogarhome/fogar-agent/compare/v1.28.0...v1.29.0) (2026-12-28)
 
 ### Features
