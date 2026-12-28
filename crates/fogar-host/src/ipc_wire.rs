@@ -157,10 +157,12 @@ impl From<WireGatewayText> for GatewayText {
 }
 
 /// `gateway_call`. `id` only for the operations on one thing (a person, a device, an entity…);
-/// for `voice_update` it is the `etag` of the last `voice` read; for `tool_calls`, optional, the
-/// `id` of the last row (the next page). `sub` is the second id, only for `device_tool_set` (the
-/// tool), `device_profile_set` and `device_profile_delete` (the profile). `body` is JSON, at most
-/// 16 KiB, and never goes with a read.
+/// for `voice_update` it is the `etag` of the last `voice` read; for `tool_calls` and
+/// `house_activity`, optional, the `id` of the last row (the next page); for `home_term*` and
+/// `home_rule*`, the home's (`home.id` of `me`). `sub` is the second id, only for
+/// `device_tool_set` (the tool), `device_profile_set` and `device_profile_delete` (the profile),
+/// `home_term_delete` and `home_rule_delete` (the row's `id`). `body` is JSON, at most 16 KiB, and
+/// never goes with a read.
 #[cfg_attr(typeshare, typeshare)]
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -230,6 +232,18 @@ pub enum WireGatewayOp {
     HouseControls,
     HouseAction,
     HousePolicies,
+    HousePolicySet,
+    HousePolicyDelete,
+    HouseActivity,
+    DeviceSay,
+    HomeTerms,
+    HomeTermAdd,
+    HomeTermDelete,
+    HomeRules,
+    HomeRuleAdd,
+    HomeRuleDelete,
+    Sessions,
+    Session,
 }
 
 /// Both directions from one list; a name missing here does not compile.
@@ -300,6 +314,18 @@ gateway_ops! {
     HouseControls
     HouseAction
     HousePolicies
+    HousePolicySet
+    HousePolicyDelete
+    HouseActivity
+    DeviceSay
+    HomeTerms
+    HomeTermAdd
+    HomeTermDelete
+    HomeRules
+    HomeRuleAdd
+    HomeRuleDelete
+    Sessions
+    Session
 }
 
 /// `gateway_part`: the gateway's status (the same in every part, also for an error) and a piece
@@ -1549,6 +1575,10 @@ pub struct WireSummary {
     pub running: bool,
     /// v15: its group as the agent shows it; `null` = none.
     pub group: Option<String>,
+    /// v24: the agent that answers in it, named as in `agents`.
+    pub agent: Option<String>,
+    /// v24: the name of the device it was started from.
+    pub device: Option<String>,
 }
 
 impl std::fmt::Debug for WireSummary {
@@ -2521,6 +2551,8 @@ fn summary_to_wire(c: ConversationSummary) -> WireSummary {
         last_turn_at: c.last_turn_at,
         running: c.running,
         group: c.group,
+        agent: c.agent,
+        device: c.device,
     }
 }
 
@@ -2532,6 +2564,8 @@ fn summary_from_wire(c: WireSummary) -> ConversationSummary {
     s.last_turn_at = c.last_turn_at;
     s.running = c.running;
     s.group = c.group;
+    s.agent = c.agent;
+    s.device = c.device;
     s
 }
 
@@ -4194,6 +4228,8 @@ mod tests {
         a.last_turn_at = Some("2026-11-27T10:00:00Z".into());
         a.running = true;
         a.group = Some("Casa / 2026".into());
+        a.agent = Some("main".into());
+        a.device = Some("Tele del salón".into());
         let mut b = ConversationSummary::default();
         b.id = "c-2".into();
         b.private = true;
@@ -5462,7 +5498,7 @@ mod tests {
             ),
             (
                 IpcResponse::Conversations(list()),
-                r#"{"type":"conversations","data":{"conversations":[{"id":"0b9d","title":"La serie","private":false,"last_turn_at":"2026-11-27T10:00:00Z","running":true,"group":"Casa / 2026"},{"id":"c-2","title":null,"private":true,"last_turn_at":null,"running":false,"group":null}],"state":"ready"}}"#,
+                r#"{"type":"conversations","data":{"conversations":[{"id":"0b9d","title":"La serie","private":false,"last_turn_at":"2026-11-27T10:00:00Z","running":true,"group":"Casa / 2026","agent":"main","device":"Tele del salón"},{"id":"c-2","title":null,"private":true,"last_turn_at":null,"running":false,"group":null,"agent":null,"device":null}],"state":"ready"}}"#,
             ),
             (
                 IpcResponse::TextRefused(TextRefusal::MissingScope),
@@ -5937,6 +5973,18 @@ mod tests {
             "house_controls",
             "house_action",
             "house_policies",
+            "house_policy_set",
+            "house_policy_delete",
+            "house_activity",
+            "device_say",
+            "home_terms",
+            "home_term_add",
+            "home_term_delete",
+            "home_rules",
+            "home_rule_add",
+            "home_rule_delete",
+            "sessions",
+            "session",
         ];
         assert_eq!(names.len(), GATEWAY_OPS.len());
         for (op, name) in GATEWAY_OPS.iter().zip(names) {

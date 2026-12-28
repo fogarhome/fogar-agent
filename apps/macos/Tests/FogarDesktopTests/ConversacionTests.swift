@@ -35,7 +35,7 @@ nonisolated func pasado(_ texto: String) -> WireEntry {
 }
 
 nonisolated func resumen(_ id: String, _ titulo: String?, enMarcha: Bool = false) -> WireSummary {
-    WireSummary(id: id, title: titulo, private: true, last_turn_at: nil, running: enMarcha, group: nil)
+    WireSummary(id: id, title: titulo, private: true, last_turn_at: nil, running: enMarcha, group: nil, agent: nil, device: nil)
 }
 
 /// «Escuchar» (v8): which replies offer it, and which one the view's `listen` names.
@@ -1237,7 +1237,7 @@ nonisolated func agenteConversacion(_ registro: Registro, inicial: WireConversat
 /// app has it, else the day of its last turn, never «sin título».
 @Suite struct TituloSinTitulo {
     func sinTitulo(_ cuando: String?) -> WireSummary {
-        WireSummary(id: "w", title: nil, private: true, last_turn_at: cuando, running: false, group: nil)
+        WireSummary(id: "w", title: nil, private: true, last_turn_at: cuando, running: false, group: nil, agent: nil, device: nil)
     }
     let utc = TimeZone(identifier: "UTC")!
 
@@ -1611,7 +1611,7 @@ nonisolated func agenteConversacion(_ registro: Registro, inicial: WireConversat
 /// IPC v15: the list by OpenClaw's groups.
 @Suite struct Grupos {
     private func c(_ id: String, _ g: String?, cuando: String? = "t") -> WireSummary {
-        WireSummary(id: id, title: id, private: true, last_turn_at: cuando, running: false, group: g)
+        WireSummary(id: id, title: id, private: true, last_turn_at: cuando, running: false, group: g, agent: nil, device: nil)
     }
 
     @Test func sinGruposEsLaListaDeSiempre() {
@@ -1633,7 +1633,7 @@ nonisolated func agenteConversacion(_ registro: Registro, inicial: WireConversat
 
     @Test func loQueEsperaYLoQueMarchaArribaYUnaSolaVez() {
         func m(_ id: String, _ g: String?, _ corre: Bool) -> WireSummary {
-            WireSummary(id: id, title: id, private: true, last_turn_at: "t", running: corre, group: g)
+            WireSummary(id: id, title: id, private: true, last_turn_at: "t", running: corre, group: g, agent: nil, device: nil)
         }
         let l = [m("a", nil, true), m("b", "Casa", true), m("c", "Casa", false), m("d", "Trabajo", false)]
         let s = Conversacion.seccionesChats(l, catalogo: ["Casa", "Trabajo", "Vacío"], piden: ["b": 1, "d": 2, "fuera": 1], enLinea: true)
