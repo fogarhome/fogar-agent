@@ -63,6 +63,22 @@ import Testing
         #expect(d.state == .delivered)
     }
 
+    @Test func enMarchaCuentaLosTurnosDeTodosLosChats() {
+        var c = ConversacionSimulada(ejemplos: true)
+        c.listo = true
+        #expect(c.enMarcha.isEmpty)
+        _ = c.abrir("conv-serie")
+        let t = c.abrirTurno(source: .mine, en: "conv-compra")
+        c.inicios[t] = 5
+        for n in 1...34 as ClosedRange<UInt32> { c.paso(t, n, .done, nombre: "x", detalle: "d", entrada: "secreto") }
+        let m = c.enMarcha
+        #expect(m.map(\.conversation) == ["conv-compra"] && m[0].since_ms == 5)
+        #expect(m[0].steps.count == 32 && m[0].steps_left_out == 2 && m[0].steps.first?.step == 3)
+        #expect(m[0].steps.allSatisfy { !$0.io && $0.at == 0 })
+        c.cerrar(t, .done)
+        #expect(c.enMarcha.isEmpty)
+    }
+
     @Test func cancelarRetiraLoPendiente() {
         var c = ConversacionSimulada(ejemplos: true)
         _ = c.abrir("conv-serie")

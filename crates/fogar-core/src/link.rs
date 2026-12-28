@@ -25,7 +25,7 @@
 //! connection closes) when the stream ends. Cancellation: `egress` drops the stream and stops.
 
 use crate::{
-    account::{self, AccountRecord},
+    account::{self, AccountRecord, SignedIn},
     config::Config,
     discovery::{FOGAR_SERVICES, label},
     queues::{ByteBudget, Charge},
@@ -35,8 +35,8 @@ use crate::{
 use fogar_ports::{
     clock::{Clock, Mono},
     gateway::GatewayAddr,
-    gateway_http::{GatewayHttp, HttpCall, MAX_BODY_BYTES, ResponseBody},
-    ipc::GatewayInfo,
+    gateway_http::{GatewayHttp, HttpCall, HttpError, MAX_BODY_BYTES, ResponseBody},
+    ipc::{GatewayInfo, OUTAGES_MAX, Outage},
     random::Random,
     secrets::{SecretError, SecretStore, SecretString},
 };
@@ -96,7 +96,22 @@ pub struct LinkView {
     pub last_close: Option<(u16, CloseAction)>,
     /// The gateway of the account the link is using; `None` = signed out.
     pub gateway: Option<GatewayInfo>,
+    /// Newest first, at most `OUTAGES_MAX`, of this account.
+    pub outages: Vec<Outage>,
+    /// Since when it is without a gateway it had: this clock, and the wall's.
+    pub(crate) lost: Option<(Mono, u64)>,
 }
+
+impl LinkView {
+    fn forget_outages(&mut self) {
+        self.lost = None;
+        self.outages.clear();
+    }
+}
+
+/// Shorter ones are not told: a Mac that wakes up loses its stream for a moment every time.
+/// Counted from when the link notices, up to `events_read_timeout` after a silent loss.
+const OUTAGE_MIN: Duration = Duration::from_secs(60);
 
 /// What a REST status means for the caller (the link and, in Task 4, the engine's calls).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -135,24 +150,25 @@ pub(crate) fn classify_http(status: u16, body: Option<&[u8]>) -> HttpClass {
 }
 
 /// Reads a whole (non-2xx) body of at most `max` bytes, every `chunk()` inside the one deadline
-/// `d`. `None`: larger, broken or too slow.
+/// `d`. `None`: too slow.
 pub(crate) async fn read_capped<C: Clock, B: ResponseBody>(
     clock: &C,
     body: &mut B,
     max: usize,
     d: Duration,
-) -> Option<Vec<u8>> {
+) -> Option<Result<Vec<u8>, HttpError>> {
     let read = async {
         let mut out = Vec::new();
         loop {
             match body.chunk().await {
                 Ok(Some(c)) if out.len() + c.len() <= max => out.extend_from_slice(&c),
-                Ok(Some(_)) | Err(_) => return None,
-                Ok(None) => return Some(out),
+                Ok(Some(_)) => return Err(HttpError::TooLarge { max }),
+                Err(e) => return Err(e),
+                Ok(None) => return Ok(out),
             }
         }
     };
-    deadline(clock, d, read).await.flatten()
+    deadline(clock, d, read).await
 }
 
 pub(crate) struct LinkCtx<C, H> {
@@ -167,19 +183,20 @@ pub(crate) struct LinkCtx<C, H> {
     pub(crate) budget: ByteBudget,
     /// Bumped whenever the account is written or deleted: the link drops what it is
     /// doing (stream, backoff, park) and starts over from the stored account.
-    pub(crate) account: watch::Receiver<()>,
-    /// Keeps the account channel open while the link runs: a closed `watch` would make every
-    /// `changed()` branch above resolve at once (a hot loop).
-    pub(crate) _account_keep: watch::Sender<()>,
+    pub(crate) account: watch::Receiver<SignedIn>,
+    /// Where the link leaves the account it read, for the relay. It also keeps the channel open
+    /// while the link runs: a closed `watch` would make every `changed()` branch above resolve
+    /// at once (a hot loop).
+    pub(crate) signed_in: watch::Sender<SignedIn>,
     /// Bumped by an IPC `Reconnect`; wakes `park` only for [`LinkState::user_may_reconnect`].
     pub(crate) reconnect: watch::Receiver<()>,
-    /// Same reason as `_account_keep` (and there is no IPC sender at all without an IPC port).
+    /// Same reason as `signed_in` (and there is no IPC sender at all without an IPC port).
     pub(crate) _reconnect_keep: watch::Sender<()>,
     /// The notification device's `client_id` (set by the engine): `/events?audio=1` only when it
     /// names the account the stream is for, so a choice left from another account never
     /// carries over. A change reopens the stream like a planned rotation (no `Down`).
     pub(crate) audio: watch::Receiver<Option<String>>,
-    /// Same reason as `_account_keep`.
+    /// Same reason as `signed_in`.
     pub(crate) _audio_keep: watch::Sender<Option<String>>,
 }
 
@@ -258,7 +275,50 @@ enum ReadEnd {
 
 impl<C: Clock, H: GatewayHttp> LinkCtx<C, H> {
     fn set_state(&self, state: LinkState) {
-        self.view.send_modify(|v| v.state = state);
+        let up = |s: &LinkState| matches!(s, LinkState::Ready { .. });
+        self.view.send_modify(|v| {
+            if up(&state) {
+                if let Some((since, at_ms)) = v.lost.take() {
+                    let lasted = self.clock.now().saturating_since(since);
+                    if lasted >= OUTAGE_MIN {
+                        v.outages.insert(
+                            0,
+                            Outage {
+                                at_ms,
+                                secs: lasted.as_secs(),
+                            },
+                        );
+                        v.outages.truncate(OUTAGES_MAX);
+                    }
+                }
+            } else if matches!(state, LinkState::Parked { .. }) {
+                // The gateway is there and says no: not an outage, however long it takes to fix.
+                v.lost = None;
+            } else if up(&v.state) {
+                v.lost = Some((self.clock.now(), self.clock.unix_ms()));
+            }
+            v.state = state;
+        });
+    }
+
+    /// Leaves `now` for the relay, unless somebody signed in or out since the link read the
+    /// account (what they left stands). Losing the account cuts the relay's calls in flight, and
+    /// that bump does not wake the link itself. This supposes one thread (fogar-agentd's runtime)
+    /// between the bump and `mark_unchanged()`: with more, a sign-in right there would wait for one
+    /// backoff.
+    fn leave_account(&mut self, now: SignedIn) {
+        let seen = &self.account;
+        let lost = self.signed_in.send_if_modified(|v| {
+            if seen.has_changed().unwrap_or(true) {
+                return false;
+            }
+            let lost = v.is_some() && now.is_none();
+            *v = now;
+            lost
+        });
+        if lost {
+            self.account.mark_unchanged();
+        }
     }
 
     /// `false` = shutdown. Returns early (`true`) when the account changes.
@@ -325,15 +385,20 @@ impl<C: Clock, H: GatewayHttp> LinkCtx<C, H> {
             // Changes from here on interrupt whatever the link does with this record.
             self.account.borrow_and_update();
             let record = match account::load(&*self.secrets) {
-                Ok(Some(r)) => r,
+                Ok(Some(r)) => {
+                    self.leave_account(r.signed_in());
+                    r
+                }
                 // A store this build cannot use (e.g. a stub) will not start working by
                 // retrying: show "signed out" instead of "reconnecting" forever.
                 Ok(None) | Err(SecretError::Unsupported(_)) => {
+                    self.leave_account(None);
                     owner = None;
                     last_id = None;
                     self.view.send_modify(|v| {
                         v.state = LinkState::NotPaired;
                         v.gateway = None;
+                        v.forget_outages();
                     });
                     signed_out_owed = !self.forward(&in_tx, Inbound::SignedOut, &egress).await;
                     if signed_out_owed
@@ -411,12 +476,18 @@ impl<C: Clock, H: GatewayHttp> LinkCtx<C, H> {
                     }
                 }
             }
-            if same.is_none() {
+            let other = same.is_none();
+            if other {
                 last_id = None;
             }
             let record = owner.insert(record);
             let info = record.info();
             self.view.send_modify(|v| {
+                if other {
+                    v.forget_outages();
+                } else if matches!(v.state, LinkState::Ready { .. }) {
+                    v.lost = Some((self.clock.now(), self.clock.unix_ms()));
+                }
                 v.state = LinkState::Connecting { attempt };
                 if v.gateway.as_ref() != Some(&info) {
                     v.gateway = Some(info);
@@ -442,10 +513,13 @@ impl<C: Clock, H: GatewayHttp> LinkCtx<C, H> {
                 }
                 Outcome::Revoked => {
                     let deleted = account::revoke_if_current(&*self.secrets, record);
+                    // Also when it could not be deleted: that token is dead.
+                    self.leave_account(None);
                     if deleted {
                         self.view.send_modify(|v| {
                             v.state = LinkState::NotPaired;
                             v.gateway = None;
+                            v.forget_outages();
                             // The status log names the revocation (as it did for WS 4010/4200).
                             v.last_close = Some((401, CloseAction::Repair));
                         });
@@ -655,7 +729,7 @@ impl<C: Clock, H: GatewayHttp> LinkCtx<C, H> {
             let bytes = tokio::select! {
                 biased;
                 () = egress.cancelled() => return Err(Outcome::Shutdown),
-                b = read => b,
+                b = read => b.and_then(Result::ok),
             };
             return Err(match classify_http(reply.status, bytes.as_deref()) {
                 HttpClass::Revoked => Outcome::Revoked,
@@ -946,7 +1020,7 @@ mod tests {
         tasks: tokio_util::task::TaskTracker,
         view_rx: watch::Receiver<LinkView>,
         /// Signals "the account changed" (as `Login` does).
-        account: watch::Sender<()>,
+        account: watch::Sender<SignedIn>,
         /// The engine's push-audio choice.
         audio: watch::Sender<Option<String>>,
         routes: HttpRoutes,
@@ -965,8 +1039,10 @@ mod tests {
             state: LinkState::Starting,
             last_close: None,
             gateway: None,
+            outages: Vec::new(),
+            lost: None,
         });
-        let (account_keep, account) = watch::channel(());
+        let (signed_in, account) = watch::channel(None);
         let (reconnect_keep, reconnect) = watch::channel(());
         let (audio_keep, audio) = watch::channel(None);
         let ctx = LinkCtx {
@@ -981,11 +1057,11 @@ mod tests {
             view,
             budget: budget.clone(),
             account,
-            _account_keep: account_keep,
+            signed_in,
             reconnect,
             _reconnect_keep: reconnect_keep,
         };
-        let account_tx = ctx._account_keep.clone();
+        let account_tx = ctx.signed_in.clone();
         let audio_tx = ctx._audio_keep.clone();
         let (in_tx, in_rx) = mpsc::channel(in_cap);
         for _ in 0..prefill {
@@ -1029,7 +1105,7 @@ mod tests {
             "k".to_owned().into(),
         );
         account::store_for_test(&*store, &record);
-        r.account.send_replace(());
+        r.account.send_replace(None);
         while !matches!(r.in_rx.recv().await, Some(Inbound::Up { .. })) {}
         let version = |r: &Run| {
             r.view_rx
@@ -1054,7 +1130,7 @@ mod tests {
             "k2".to_owned().into(),
         );
         account::store_for_test(&*store, &other);
-        r.account.send_replace(());
+        r.account.send_replace(None);
         loop {
             let up = matches!(r.in_rx.recv().await, Some(Inbound::Up { .. }));
             if up && version(&r).as_deref() != Some("5.18.0") {
@@ -1062,6 +1138,129 @@ mod tests {
             }
         }
         assert_eq!(version(&r).as_deref(), Some(""));
+    }
+
+    /// `/events` answers 503 until `back`.
+    fn cut(r: &Run) {
+        r.routes.set("GET", "/events", 503, "");
+        r.hub.drop_streams();
+    }
+
+    async fn back(r: &mut Run) -> Vec<Outage> {
+        r.routes.unset("GET", "/events");
+        ready(r).await
+    }
+
+    async fn ready(r: &mut Run) -> Vec<Outage> {
+        let up = |v: &LinkView| matches!(v.state, LinkState::Ready { .. });
+        let v = tokio::time::timeout(Duration::from_secs(600), r.view_rx.wait_for(up));
+        v.await.unwrap().unwrap().outages.clone()
+    }
+
+    /// Many failed tries are one outage; its time does not count the Mac's sleep.
+    #[tokio::test(start_paused = true)]
+    async fn an_outage_is_told_once_it_is_over() {
+        let mut r = start(INBOUND, 0, signed_in());
+        assert!(
+            ready(&mut r).await.is_empty(),
+            "connecting at first is none"
+        );
+        r.clock.sleep(Duration::from_secs(300)).await;
+        let at = r.clock.unix_ms();
+        cut(&r);
+        r.clock.sleep(Duration::from_secs(600)).await;
+        assert!(r.stats.snapshot().connect_failures > 1);
+        assert!(r.view_rx.borrow().outages.is_empty(), "not over yet");
+        r.clock.suspend(Duration::from_secs(9 * 3600));
+        let got = back(&mut r).await;
+        assert_eq!(got.len(), 1, "{got:?}");
+        // The link first spends `rotation_grace` trying to replace the stream unseen.
+        assert!(got[0].at_ms.abs_diff(at) < 30_000, "{got:?} at {at}");
+        assert!((600..900).contains(&got[0].secs), "{got:?}");
+        stop(r).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn short_outages_are_not_told_and_only_the_last_are_kept() {
+        let mut r = start(INBOUND, 0, signed_in());
+        ready(&mut r).await;
+        r.hub.drop_streams();
+        r.view_rx
+            .wait_for(|v| !matches!(v.state, LinkState::Ready { .. }))
+            .await
+            .unwrap();
+        assert!(ready(&mut r).await.is_empty(), "back in a moment");
+        let mut last = Vec::new();
+        for n in 1..=OUTAGES_MAX + 2 {
+            cut(&r);
+            r.clock.sleep(Duration::from_secs(120)).await;
+            last = back(&mut r).await;
+            assert_eq!(last.len(), n.min(OUTAGES_MAX));
+            r.clock.sleep(Duration::from_secs(300)).await;
+        }
+        assert!(last.windows(2).all(|w| w[0].at_ms > w[1].at_ms), "{last:?}");
+        stop(r).await;
+    }
+
+    /// Without the scope the gateway is there: an hour like that is not an outage.
+    #[tokio::test(start_paused = true)]
+    async fn being_refused_is_not_an_outage() {
+        let mut r = start(INBOUND, 0, signed_in());
+        ready(&mut r).await;
+        r.hub.missing_scope(fogar_testkit::Scope::Read);
+        r.hub.drop_streams();
+        r.clock.sleep(Duration::from_secs(3600)).await;
+        assert!(matches!(r.view_rx.borrow().state, LinkState::Parked { .. }));
+        r.hub.restore();
+        r.account.send_replace(None); // the same account: it tries again
+        assert!(ready(&mut r).await.is_empty());
+        stop(r).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn signing_out_or_a_revoked_key_forgets_the_outages() {
+        for revoked in [false, true] {
+            let store = Arc::new(paired_store("127.0.0.1:8004", "k"));
+            let mut r = start(INBOUND, 0, store.clone());
+            ready(&mut r).await;
+            cut(&r);
+            r.clock.sleep(Duration::from_secs(120)).await;
+            assert_eq!(back(&mut r).await.len(), 1);
+            if revoked {
+                r.hub.revoke();
+            } else {
+                let mine = account::load(&*store).unwrap().unwrap();
+                account::revoke_if_current(&*store, &mine);
+                r.account.send_replace(None);
+            }
+            let out = |v: &LinkView| v.state == LinkState::NotPaired;
+            let v = r.view_rx.wait_for(out).await.unwrap().outages.clone();
+            assert!(v.is_empty(), "revoked {revoked}: {v:?}");
+            stop(r).await;
+        }
+    }
+
+    /// Neither the ones told nor one under way pass to the next account.
+    #[tokio::test(start_paused = true)]
+    async fn another_account_starts_without_outages() {
+        let store = Arc::new(paired_store("127.0.0.1:8004", "k"));
+        let mut r = start(INBOUND, 0, store.clone());
+        ready(&mut r).await;
+        cut(&r);
+        r.clock.sleep(Duration::from_secs(120)).await;
+        assert_eq!(back(&mut r).await.len(), 1);
+        r.clock.sleep(Duration::from_secs(300)).await;
+        cut(&r);
+        r.clock.sleep(Duration::from_secs(120)).await;
+        let other = AccountRecord::new(
+            GatewayAddr::parse("127.0.0.1:8004").unwrap(),
+            "dev-2".into(),
+            "k2".to_owned().into(),
+        );
+        account::store_for_test(&*store, &other);
+        r.account.send_replace(None);
+        assert!(back(&mut r).await.is_empty());
+        stop(r).await;
     }
 
     /// PR 4c: push audio is asked for the device the engine names, never another: a choice
@@ -1078,7 +1277,7 @@ mod tests {
             "k".to_owned().into(),
         );
         account::store_for_test(&*store, &record);
-        r.account.send_replace(());
+        r.account.send_replace(None);
         while !matches!(r.in_rx.recv().await, Some(Inbound::Up { .. })) {}
         let events = |r: &Run| -> Vec<String> {
             r.routes
@@ -1114,7 +1313,7 @@ mod tests {
             .unwrap();
         account::adopt_stored_token(&*store, GatewayAddr::parse("127.0.0.1:8004").unwrap())
             .unwrap();
-        r.account.send_replace(());
+        r.account.send_replace(None);
         assert!(matches!(r.in_rx.recv().await, Some(Inbound::SignedOut)));
         assert!(matches!(r.in_rx.recv().await, Some(Inbound::Up { .. })));
         stop(r).await;
@@ -1137,7 +1336,7 @@ mod tests {
             "k-b".to_owned().into(),
         );
         account::store_for_test(&*store, &b);
-        r.account.send_replace(());
+        r.account.send_replace(None);
         loop {
             match r.in_rx.recv().await {
                 Some(Inbound::SignedOut) => break,
@@ -1177,6 +1376,49 @@ mod tests {
         })
         .await;
         assert!(got.is_ok(), "A's conversation stays in the engine");
+        stop(r).await;
+    }
+
+    /// Revoked, and the store says it deleted the account but did not: losing the account cuts the
+    /// relay, but it does not wake the link, or it would ask again without a pause (NET-4).
+    #[tokio::test(start_paused = true)]
+    async fn a_revocation_the_store_forgets_still_backs_off() {
+        struct Liar(MemorySecretStore);
+        impl SecretStore for Liar {
+            fn capabilities(&self) -> fogar_ports::secrets::SecretCaps {
+                self.0.capabilities()
+            }
+            fn get(&self, k: SecretKey) -> Result<Option<SecretString>, SecretError> {
+                self.0.get(k)
+            }
+            fn put(&self, k: SecretKey, v: SecretString) -> Result<(), SecretError> {
+                self.0.put(k, v)
+            }
+            fn delete(&self, _: SecretKey) -> Result<(), SecretError> {
+                Ok(())
+            }
+        }
+        let store = Arc::new(Liar(paired_store("127.0.0.1:8004", "k")));
+        let mut r = start(8, 0, store);
+        while !matches!(r.in_rx.recv().await, Some(Inbound::Up { .. })) {}
+        let mut relay = r.account.subscribe();
+        r.hub.revoke();
+        while !matches!(r.in_rx.recv().await, Some(Inbound::SignedOut)) {}
+        assert!(relay.has_changed().unwrap(), "the relay hears it");
+        assert!(relay.borrow_and_update().is_none());
+        let tries = |r: &Run| {
+            r.routes
+                .seen()
+                .iter()
+                .filter(|q| q.path == "/events")
+                .count()
+        };
+        let before = tries(&r);
+        // No time passes: a link that does not wait shows here.
+        for _ in 0..1000 {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(tries(&r), before);
         stop(r).await;
     }
 
@@ -1327,6 +1569,7 @@ mod tests {
         assert_eq!(
             read_capped(&clock, &mut b, 100, Duration::from_secs(1))
                 .await
+                .and_then(Result::ok)
                 .map(|v| v.len()),
             Some(100)
         );
@@ -1335,10 +1578,10 @@ mod tests {
             .await
             .unwrap()
             .body;
-        assert_eq!(
+        assert!(matches!(
             read_capped(&clock, &mut b, 99, Duration::from_secs(1)).await,
-            None
-        );
+            Some(Err(HttpError::TooLarge { max: 99 }))
+        ));
         routes.set_stream(
             "GET",
             "/events",
@@ -1350,9 +1593,10 @@ mod tests {
             .await
             .unwrap()
             .body;
-        assert_eq!(
-            read_capped(&clock, &mut b, 99, Duration::from_secs(1)).await,
-            None
+        assert!(
+            read_capped(&clock, &mut b, 99, Duration::from_secs(1))
+                .await
+                .is_none()
         );
     }
 }

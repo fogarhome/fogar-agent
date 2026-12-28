@@ -158,9 +158,13 @@ actor StandIn {
     private var vigias: [Int: FramedConnection] = [:]
     private var latido: Task<Void, Never>?
     private let arranque = Date()
+    private var pasarela = PasarelaSimulada()
     /// The approvals tray (IPC v10, synthetic) and the connections that watch it.
     private var permisos: PermisosSimulados
     private var vigiasPermisos: [Int: FramedConnection] = [:]
+    /// The connections that watch the running turns (v24), and what they were last sent.
+    private var vigiasActividad: [Int: FramedConnection] = [:]
+    private var ultimaActividad: [WireRunningTurn] = []
     /// The connections that watch the alerts, and what they were last sent.
     private var vigiasAvisos: [Int: FramedConnection] = [:]
     private var ultimosAvisos: AvisosSimulados?
@@ -170,6 +174,7 @@ actor StandIn {
         self.options = options
         admin = options.admin
         openclaw = options.openclaw
+        pasarela.poner(openclaw: options.openclaw)
         casa = options.casa
         permisos = PermisosSimulados(admin: options.admin, ahora: Date(), muchos: options.muchosPermisos)
         link = options.phase
@@ -192,6 +197,11 @@ actor StandIn {
 
     private func olvidar(_ id: Int) { tareas[id] = nil }
 
+    /// Two that are over: one short, one of over an hour.
+    private static let cortes = [(26.0, 240), (75, 4_500)].map { horas, secs in
+        WireOutage(at_ms: Int((Date().timeIntervalSince1970 - horas * 3600) * 1000), secs: secs)
+    }
+
     var status: WireStatus {
         let phase: WirePhase = switch link {
         case "ready": .ready
@@ -207,14 +217,18 @@ actor StandIn {
             boot_mode: options.boot, peer_check: options.peer,
             transcriber: phase == .ready ? sim.transcriber : .unknown, tts: phase == .ready ? sim.tts : .unknown,
             read_only: sim.soloLectura, account: cuenta,
-            orchestrator: phase == .ready && admin && !vigias.isEmpty ? openclaw : .unknown)
+            orchestrator: phase == .ready && admin && !vigias.isEmpty ? openclaw : .unknown,
+            outages: gateway == nil ? [] : Self.cortes)
     }
 
     /// Like the core's `/auth/me`: known while signed in.
     private var cuenta: WireAccount? {
         guard gateway != nil else { return nil }
         return WireAccount(display_name: "Sito", username: "sito", role: admin ? "owner" : "member",
-                           home: "Casa de Sito", admin: admin)
+                           home: "Casa de Sito", admin: admin,
+                           permissions: admin ? ["house.view", "house.control", "house.open", "house.announce", "chat", "chat.approve", "chat.groups",
+                                                 "people", "roles", "devices", "status", "audit", "settings"]
+                               : ["house.view", "house.control", "chat"])
     }
 
     // MARK: The home's state (IPC v9)
@@ -269,6 +283,26 @@ actor StandIn {
         guard options.peer == .sameSigner, !options.old else { return soloAppFirmada }
         vigiasPermisos[id] = c
         return .approvalsSubscribed
+    }
+
+    /// `watch_activity` from connection `id`: like the core, signed app only.
+    func vigilarActividad(_ on: Bool, conexion id: Int, _ c: FramedConnection) -> WireResponse {
+        guard options.peer == .sameSigner, !options.old else { return soloAppFirmada }
+        vigiasActividad[id] = on ? c : nil
+        return .activityWatch(WireWatchActivity(on: on))
+    }
+
+    func vistaActividad() -> WireResponse { .activity(WireRunningTurns(turns: sim.enMarcha)) }
+
+    private func difundirActividad() async {
+        guard sim.enMarcha != ultimaActividad else { return }
+        ultimaActividad = sim.enMarcha
+        for (id, c) in vigiasActividad {
+            do { try await enviar(c, vistaActividad()) } catch {
+                vigiasActividad[id] = nil
+                c.cancel()
+            }
+        }
     }
 
     func vistaPermisos() -> WireResponse { .approvals(permisos.vista) }
@@ -327,18 +361,45 @@ actor StandIn {
             return d
         }
         let encendido = Date().timeIntervalSince(arranque) + 3 * 3600 + 17 * 60
+        // `openclaw down`: it waits for its approval on OpenClaw's machine.
+        let acceso: [String: Any] = openclaw == .down
+            ? ["pairing": "pending", "approve_command": "openclaw devices approve 7f3a-ejemplo", "scopes": NSNull()]
+            : ["pairing": "paired", "scopes": ["operator.read", "operator.write", "operator.admin"]]
+        /// `casa vacia`: nobody; `casa llena`: more than fit on the line.
+        let sesiones = casa == "vacia" ? [] : Self.sesiones(encendido) + (casa == "llena" ? (1...6).map { Self.sesion("d-9\($0)", "Altavoz de la habitación del fondo a la derecha \($0)", hace: 40 * Double($0)) } : [])
         let cuerpo: [String: Any] = [
             "gateway": ["started_at": ISO8601DateFormatter().string(from: Date(timeIntervalSinceNow: -encendido)),
                         "uptime_s": encendido, "version": "5.2.1", "dashboards": 1] as [String: Any],
-            "services": ["orchestrator": servicio(openclaw, nil), "stt": servicio(sim.transcriber, "whisper"),
+            "services": ["orchestrator": servicio(openclaw, nil).merging(acceso) { a, _ in a }, "stt": servicio(sim.transcriber, "whisper"),
                          "tts": servicio(sim.tts, "piper")] as [String: Any],
-            "totals": ["sessions_active": 5, "sessions_opened": 41] as [String: Any],
-            "sessions": ["Mac de Sito", "Cocina", "Salón", "Móvil de Ana", "Tele"].map { ["client_name": $0, "input_mode": "text"] },
+            "totals": ["sessions_active": sesiones.count, "sessions_opened": 41,
+                       "sessions_closed": ["client_disconnect": 21, "idle_timeout": 13, "error": 1],
+                       "handshake_rejected": ["invalid_key": 3], "turns": ["normal": 1204, "push": 9],
+                       "turn_errors": ["orchestrator_timeout": 2, "turn_cancelled": 1]] as [String: Any],
+            "sessions": sesiones,
             "home_assistant": ["connected": true, "ha_version": "2026.11.3",
-                               "device": ["id": "ha-1", "name": "Home Assistant"]] as [String: Any],
+                               "since": ISO8601DateFormatter().string(from: Date(timeIntervalSinceNow: -26 * 3600)),
+                               "tunnel": ["status": "ready"], "device": ["id": "ha-1", "name": "Home Assistant"]] as [String: Any],
         ]
         let datos = (try? JSONSerialization.data(withJSONObject: cuerpo)) ?? Data("{}".utf8)
         return WireSystemState(json: String(decoding: datos, as: UTF8.self), error: nil)
+    }
+
+    /// The ids are those of `DispositivosSimulados`, except the last: a device of unknown type.
+    private static func sesiones(_ encendido: Double) -> [[String: Any]] {
+        let ciclo = encendido.truncatingRemainder(dividingBy: 40)
+        return [sesion("d-1", "Altavoz de la cocina", salida: ["audio", "text"], hace: 11_520, turno: ("normal", 4 + ciclo), turnos: 34, tiempos: (820, 240, 3200)),
+                sesion("d-2", "Pantalla del salón", salida: ["audio", "text"], hace: 9_800, turnos: 12, tiempos: (1140, 310, 5480)),
+                sesion("d-4", "MacBook Air de Sito", hace: 4_300, turnos: 7, tiempos: (690, nil, nil)),
+                sesion("d-6", "Teléfono de Marta", salida: ["audio"], hace: 610, turno: ("push", 1 + ciclo), turnos: 1),
+                sesion("d-90", "Reloj de la entrada", salida: ["status"], hace: 45)]
+    }
+
+    private static func sesion(_ id: String, _ nombre: String, salida: [String] = ["text"], hace: Double, turno: (String, Double)? = nil, turnos: Int = 0,
+                               tiempos: (Double?, Double?, Double?) = (nil, nil, nil)) -> [String: Any] {
+        ["session_id": "s-\(id)", "client_id": id, "client_name": nombre, "input_mode": salida.contains("audio") ? "audio" : "text", "output_mode": salida,
+         "age_s": hace, "turn": ["kind": turno?.0 ?? "idle", "since_s": turno?.1 ?? 0] as [String: Any], "turn_count": turnos,
+         "last_latencies": ["llm_first_token_ms": tiempos.0 ?? NSNull(), "tts_first_chunk_ms": tiempos.1 ?? NSNull(), "turn_e2e_ms": tiempos.2 ?? NSNull()] as [String: Any]]
     }
 
     func set(link: String) async {
@@ -348,6 +409,27 @@ actor StandIn {
         await broadcast()
         await difundir()
     }
+
+    // MARK: The gateway's settings and house (`gateway_call`)
+
+    var puedePasar: Bool { options.peer == .sameSigner && !options.old && link == "ready" && pasarela.fallo == nil }
+
+    func pasar(_ g: WireGatewayCall) async -> [WireResponse] {
+        guard options.peer == .sameSigner, !options.old else { return [soloAppFirmada] }
+        guard link == "ready" else { return [.gatewayFailed(WireGatewayFailed(reason: .offline))] }
+        if pasarela.fallo == "lento" { try? await Task.sleep(for: .seconds(3)) }
+        return pasarela.contestar(g)
+    }
+
+    /// What each open house stream has yet to be sent: every one gets every change, like the gateway's.
+    private var porMandar: [UUID: String] = [:]
+    func aperturaCasa(_ id: UUID) -> String { porMandar[id] = ""; return pasarela.apertura() }
+    func latidoCasa(_ id: UUID) -> String? {
+        if let t = pasarela.latido() { for k in porMandar.keys { porMandar[k]! += t } }
+        defer { porMandar[id] = "" }
+        return porMandar[id].flatMap { $0.isEmpty ? nil : $0 }
+    }
+    func cierraCasa(_ id: UUID) { porMandar[id] = nil }
 
     func subscribe(_ c: FramedConnection) { subscribers[ObjectIdentifier(c)] = c }
     func drop(_ c: FramedConnection) { subscribers[ObjectIdentifier(c)] = nil }
@@ -430,7 +512,8 @@ actor StandIn {
              .watchApprovals, .answerApproval,
              .listVocabulary, .addVocabularyTerm, .addVocabularyRule, .deleteVocabulary, .stepIo,
              .createGroup, .moveToGroup, .renameGroup, .deleteGroup, .askGithubState,
-             .watchAlerts, .alertShown, .listenAlert, .alertSeen, .snoozeAlert, .cancelAutomation, .continueOrder:
+             .watchAlerts, .alertShown, .listenAlert, .alertSeen, .snoozeAlert, .cancelAutomation, .continueOrder,
+             .gatewayCall, .watchActivity:
             // Like the core: the conversation is strictly for the signed app (no dev opt-in);
             // `serve` sends these to `conversar` before they get here. The approvals (v10) are
             // served by `serve` before this too (signed app only).
@@ -596,6 +679,7 @@ actor StandIn {
         conversacion[id] = nil
         listas[id] = nil
         vigiasPermisos[id] = nil
+        vigiasActividad[id] = nil
         vigiasAvisos[id] = nil
         if vigias.removeValue(forKey: id) != nil { pararLatido(); await broadcast() }
         sim.conexionPerdida(id)
@@ -614,6 +698,7 @@ actor StandIn {
             }
         }
         await difundirAvisos()
+        await difundirActividad()
         var cambios: [WireResponse] = []
         if sim.grupos != ultimosGrupos {
             ultimosGrupos = sim.grupos
@@ -701,7 +786,10 @@ actor StandIn {
             defer { olvidar(n) }
             try? await Task.sleep(for: .milliseconds(push ? 0 : 400))
             var abierto = ""
-            await cambiar { abierto = $0.abrirTurno(source: push ? .push : .mine, en: conv, por: nombre) }
+            await cambiar {
+                abierto = $0.abrirTurno(source: push ? .push : .mine, en: conv, por: nombre)
+                $0.inicios[abierto] = Int(Date().timeIntervalSince1970 * 1000)
+            }
             let id = abierto
             let minusculas = texto.lowercased()
             if !push {
@@ -892,6 +980,8 @@ actor StandIn {
                 let hay = !sim.live.isEmpty
                 await cambiar { $0.cortarToma(.incomplete(WireIncomplete(reason: motivo, has_text: hay))) }
             }
+        // `gateway 403|409|offline|timeout|busy|lento`: every settings and house call; `gateway ok`, back.
+        case ("gateway", let e?): pasarela.fallo = e == "ok" ? nil : String(e)
         case ("aprende", let primera?):
             // `aprende main` learns a word; `aprende mina main` a rule (heard → written).
             let resto = palabras.dropFirst(2).joined(separator: " ")
@@ -932,7 +1022,10 @@ actor StandIn {
         case ("voz_avisos", let e?):
             await cambiar { $0.avisos.fallaVoz = WireListenState(rawValue: e) }
         case ("cuenta", let e?): await cambiarAdmin(e == "admin")
-        case ("openclaw", let e?): openclaw = WireService(rawValue: e) ?? openclaw; await broadcast()
+        case ("openclaw", let e?): 
+            openclaw = WireService(rawValue: e) ?? openclaw
+            pasarela.poner(openclaw: openclaw)
+            await broadcast()
         case ("casa", let e?): casa = e
         default: return false
         }
@@ -965,10 +1058,32 @@ func serve(_ c: FramedConnection, _ agent: StandIn) async {
             if case .hello = request { saludado = true } else if !saludado { return }
             let response: WireResponse
             var conversacion = false
-            if case .watchSystemState(let w) = request {
+            if case .gatewayCall(let g) = request {
+                if g.op == .houseStream, await agent.puedePasar {
+                    // Like the gateway: the whole house, its changes, and the end after 25 s.
+                    // In parts: a frame holds 64 KiB and a big house does not fit.
+                    let id = UUID()
+                    defer { Task { await agent.cierraCasa(id) } }
+                    var queda = Substring(await agent.aperturaCasa(id))
+                    while !queda.isEmpty {
+                        try await enviar(c, .gatewayPart(WireGatewayPart(status: 200, text: String(queda.prefix(6000)), last: false)))
+                        queda = queda.dropFirst(6000)
+                    }
+                    for _ in 0..<25 {
+                        try await Task.sleep(for: .seconds(1))
+                        if let t = await agent.latidoCasa(id) { try await enviar(c, .gatewayPart(WireGatewayPart(status: 200, text: t, last: false))) }
+                    }
+                    try await enviar(c, .gatewayPart(WireGatewayPart(status: 200, text: "", last: true)))
+                } else {
+                    for p in await agent.pasar(g) { try await enviar(c, p) }
+                }
+                continue
+            } else if case .watchSystemState(let w) = request {
                 response = await agent.vigilar(w.on, conexion: id, c)
             } else if case .watchApprovals = request {
                 response = await agent.vigilarPermisos(conexion: id, c)
+            } else if case .watchActivity(let w) = request {
+                response = await agent.vigilarActividad(w.on, conexion: id, c)
             } else if case .watchAlerts = request {
                 response = await agent.vigilarAvisos(conexion: id, c)
             } else if case .answerApproval(let a) = request {
@@ -984,6 +1099,7 @@ func serve(_ c: FramedConnection, _ agent: StandIn) async {
             // Like the core: the first read soon after the watch starts.
             if case .systemStateWatch(let w) = response, w.on { await agent.empujarCasa() }
             if case .approvalsSubscribed = response { try await enviar(c, await agent.vistaPermisos()) }
+            if case .activityWatch(let w) = response, w.on { try await enviar(c, await agent.vistaActividad()) }
             if case .alertsSubscribed = response {
                 for v in await agent.vistaAvisos() { try await enviar(c, v) }
             }

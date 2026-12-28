@@ -94,7 +94,7 @@ extension Textos {
     /// `suenan`: this gateway has reminders. They ring on the notification device; a timer, where it was asked.
     static func avisosDetalle(suenan: Bool) -> String {
         "Cuando Fogar te escriba por su cuenta, lo verás en la conversación."
-            + (suenan ? " Tus recordatorios suenan aquí; un temporizador, en el aparato donde lo pides." : "")
+            + (suenan ? " Tus recordatorios suenan aquí; un temporizador, en el dispositivo donde lo pides." : "")
     }
     static let avisosSinSaber = "Sin conexión con Fogar no se sabe si este Mac recibe los avisos."
 
@@ -132,20 +132,21 @@ extension Textos {
             : "No se ha podido cargar esta conversación. Fogar lo vuelve a intentar."
     }
 
-    static func avisoLista(_ a: AvisoLista) -> String {
+    /// `casa`: the home's name, when known.
+    static func avisoLista(_ a: AvisoLista, casa: String?) -> String {
         switch a {
         case .ninguna: "Aún no hay conversaciones. Escribe y empieza una."
         case .cargando: "Cargando tus conversaciones…"
         case .fallida: "No se han podido cargar tus conversaciones."
-        case .sinAgente: "Sin conexión con el agente."
-        case .sinGateway: "Sin conexión con el gateway."
+        case .sinAgente: "El agente de Fogar no contesta"
+        case .sinGateway: "Sin conexión con \(casa ?? "tu casa")"
         }
     }
 
     /// The line under the box when the conversation itself is not available.
     static func enlace(_ e: EnlaceConversacion, listo: Bool) -> String? {
         switch e {
-        case .viva: listo ? nil : "Fogar no está conectado al gateway. Lo que escribas se queda en la caja hasta que vuelva."
+        case .viva: listo ? nil : "Sin conexión. Puedes leer lo que ya está aquí. Lo que escribas se queda en la caja hasta que vuelva."
         case .buscando: "Conectando con el agente…"
         case .sinAgente: "El agente no está en marcha. Arráncalo y la conversación vuelve sola."
         case .soloAppFirmada: "El agente solo abre la conversación a la app de Fogar firmada como él. Instala la app que va con el agente."
@@ -260,7 +261,9 @@ extension Textos {
     }()
 
     /// Over the pending messages, above the box.
-    static let pendientesCabecera = "En cola: van cuando Fogar termine"
+    static func pendientesCabecera(_ n: Int) -> String {
+        "En cola: \(n == 1 ? "va" : "van") cuando Fogar termine"
+    }
 
     /// The open conversation went away (deleted elsewhere, or the agent started again) with text in
     /// the box.
@@ -306,6 +309,13 @@ extension Textos {
     static func nombreDispositivo(_ s: String) -> String? {
         let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
         return t.isEmpty ? nil : String(t.prefix(40))
+    }
+    /// What the open chat's header says beside its name: who sees it, its group, from which device
+    /// it was started and with which agent. What is not known is not said.
+    static func datosChat(_ c: WireSummary, aparato: String? = nil, agente: String? = nil) -> String {
+        [c.private ? nil : "De toda la casa", c.group,
+         aparato.flatMap(nombreDispositivo).map { "desde \($0)" }, agente.flatMap(nombreDispositivo).map { "con \($0)" }]
+            .compactMap { $0 }.joined(separator: " · ")
     }
     static let soloLectura = "Tu cuenta puede leer las conversaciones, pero no escribir. Pídeselo a quien administra Fogar."
 }

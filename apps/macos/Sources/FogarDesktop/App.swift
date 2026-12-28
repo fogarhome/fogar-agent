@@ -2,8 +2,8 @@ import AppKit
 import FogarWire
 import SwiftUI
 
-/// Fogar Desktop: the main window (sidebar + sections; Ajustes opens in it with ⌘, from the account
-/// menu, one place only) and the menu bar quick view.
+/// Fogar Desktop: the main window (main strip + sections; Ajustes opens in it, also with ⌘,,
+/// one place only) and the menu bar quick view.
 /// One `AgentLink` for all of them: one subscription to the agent, no polling. One
 /// `ConversationLink` too, alive as long as the app (the menu bar icon): closing the window does
 /// not end the conversation, and my own turns are still confirmed visible (the icon says «hablando»).
@@ -56,11 +56,23 @@ struct FogarDesktopApp: App {
     /// menu bar item hidden there is none that could open it.
     private func conectarVentana() {
         delegado.abridor = { openWindow(id: "main") }
-        avisos.alAbrir = { id in
-            nav.seccion = .conversacion
+        delegado.alSalir = {
+            // Later: the question is still closing when it is answered.
+            if nav.salir(deVerdad: {
+                DispatchQueue.main.async {
+                    // By default a dialog not yet gone would swallow this.
+                    NSApp.windows.forEach { $0.preventsApplicationTerminationWhenModal = false }
+                    NSApp.terminate(nil)
+                }
+            }) { return true }
             delegado.abrirVentana()
             NSApp.activate()
-            conversacion.abrirAhora(id)
+            return false
+        }
+        avisos.alAbrir = { id in
+            delegado.abrirVentana()
+            NSApp.activate()
+            nav.ir(.conversacion) { conversacion.abrirAhora(id) }
         }
     }
 
@@ -119,15 +131,14 @@ struct FogarDesktopApp: App {
     }
 }
 
-/// `iniciarSesion` and `ajustes` are screens, not sections of the sidebar: the account block at its
-/// foot opens them (like Linear, Slack or the web panel); Ajustes is also ⌘,, the macOS convention.
-/// The sidebar and the ⌘ shortcuts list `barra`.
+/// `iniciarSesion` and `ajustes` are screens at the foot of the main strip, not places of the
+/// app; Ajustes is also ⌘,, the macOS convention. The strip and the ⌘ shortcuts list `barra`.
 enum Seccion: String, CaseIterable, Identifiable {
-    case conversacion, estado, iniciarSesion, ajustes
+    case conversacion, casa, actividad, iniciarSesion, ajustes
     var id: Self { self }
 
-    /// The sidebar's sections with their ⌘ key, in order (the sign-in screen has none: the
-    /// account block opens it). The one list the sidebar, the menu and `atajo` read.
+    /// The strip's sections with their ⌘ key, in order (the sign-in screen has none: «Entrar»
+    /// opens it). The one list the strip, the menu and `atajo` read.
     struct Atajo: Identifiable {
         let seccion: Seccion
         let tecla: KeyEquivalent
@@ -136,14 +147,16 @@ enum Seccion: String, CaseIterable, Identifiable {
 
     static let atajos: [Atajo] = [
         Atajo(seccion: .conversacion, tecla: "1"),
-        Atajo(seccion: .estado, tecla: "2"),
+        Atajo(seccion: .casa, tecla: "2"),
+        Atajo(seccion: .actividad, tecla: "3"),
     ]
     static let barra: [Seccion] = atajos.map(\.seccion)
 
     var titulo: String {
         switch self {
-        case .conversacion: "Conversación"
-        case .estado: "Estado"
+        case .conversacion: "Chats"
+        case .casa: "Casa"
+        case .actividad: "Actividad"
         case .iniciarSesion: "Iniciar sesión"
         case .ajustes: "Ajustes"
         }
@@ -152,9 +165,19 @@ enum Seccion: String, CaseIterable, Identifiable {
     var icono: String {
         switch self {
         case .conversacion: "bubble.left.and.bubble.right"
-        case .estado: "point.3.connected.trianglepath.dotted"
+        case .casa: "house"
+        case .actividad: "waveform.path.ecg"
         case .iniciarSesion: "person.crop.circle"
         case .ajustes: "gearshape"
+        }
+    }
+
+    /// What the account needs to see it (`WireAccount.permissions`); `nil`, nothing.
+    var permiso: String? {
+        switch self {
+        case .casa: "house.view"
+        case .conversacion, .actividad: "chat"
+        case .iniciarSesion, .ajustes: nil
         }
     }
 
@@ -164,27 +187,75 @@ enum Seccion: String, CaseIterable, Identifiable {
 /// The selected section, shared by the window, the menus and the menu bar view. Restored at launch.
 @Observable
 final class Navegacion {
-    var seccion: Seccion {
+    private(set) var seccion: Seccion {
         didSet { UserDefaults.standard.set(seccion.rawValue, forKey: "seccion") }
     }
 
-    /// «Cerrar sesión…» from the account block: Ajustes opens its own confirmation (and keeps
+    /// The list beside a section (chats, the pages of Ajustes…); the main strip is never hidden. Restored at launch.
+    var columna: Bool {
+        didSet { UserDefaults.standard.set(columna, forKey: "columnaChats") }
+    }
+
+    /// «Cerrar sesión…» from the strip's account menu: Ajustes opens its own confirmation (and keeps
     /// its notice of how it went), then clears this. Not restored at launch.
     var pedirCierre = false
 
-    /// The learned notice's link: Ajustes opens «Mi vocabulario», then clears this. Not restored
-    /// at launch.
-    var verVocabulario = false
+    /// The page of Ajustes. Restored at launch.
+    private(set) var apartado: ApartadoAjustes {
+        didSet { UserDefaults.standard.set(apartado.rawValue, forKey: "apartadoAjustes") }
+    }
 
-    /// «Ir a Ajustes» from a sentence about the account: Ajustes opens Cuenta (without asking to
-    /// sign out), then clears this.
-    var verCuenta = false
+    struct Salto {
+        let seccion: Seccion
+        let apartado: ApartadoAjustes?
+        /// What only makes sense once there (open that chat, ask to sign out).
+        let luego: () -> Void
+    }
 
-    /// The menu bar's «Activar el dictado…»: Ajustes opens Voz, then clears this.
-    var verVoz = false
+    /// The jump that waits while the person is asked about what they have not saved.
+    private(set) var salto: Salto?
+    /// The pages on screen with something unsaved. By identity: a new page appears before the old one goes.
+    /// True, a key is changing there: leaving loses the new one, and the old one may no longer work.
+    @ObservationIgnored private var sinGuardar: [UUID: Bool] = [:]
+    var cambiaClave: Bool { sinGuardar.values.contains(true) }
+
+    /// The one way to another section or page of Ajustes. It asks first if the page would lose something.
+    func ir(_ s: Seccion, _ a: ApartadoAjustes? = nil, luego: @escaping () -> Void = {}) {
+        let nuevo = Salto(seccion: s, apartado: a, luego: luego)
+        let sale = s != seccion || s == .ajustes && a != nil && a != apartado
+        // Already there: the page stays, and so does what it has unsaved.
+        if !sale { luego() } else if sinGuardar.isEmpty { saltar(nuevo) } else { salto = nuevo }
+    }
+
+    func abrirAjustes(_ a: ApartadoAjustes, luego: @escaping () -> Void = {}) { ir(.ajustes, a, luego: luego) }
+
+    /// Without asking: «Salir sin guardar», or a session that is already gone.
+    func saltar(_ s: Salto) {
+        (salto, sinGuardar) = (nil, [:])
+        if let a = s.apartado { apartado = a }
+        seccion = s.seccion
+        s.luego()
+    }
+
+    func quedarse() { salto = nil }
+
+    /// Quitting is one more way out of a page. False: it waits for the answer, then `deVerdad`.
+    func salir(deVerdad: @escaping () -> Void) -> Bool {
+        if sinGuardar.isEmpty { return true }
+        salto = Salto(seccion: seccion, apartado: nil, luego: deVerdad)
+        return false
+    }
+
+    /// A page says whether it has something unsaved. Saved meanwhile, the jump no longer has to wait.
+    func declarar(_ pagina: UUID, sinGuardar hay: Bool, cambiaClave: Bool = false) {
+        sinGuardar[pagina] = hay ? cambiaClave : nil
+        if sinGuardar.isEmpty, let salto { saltar(salto) }
+    }
 
     init() {
-        seccion = UserDefaults.standard.string(forKey: "seccion").flatMap(Seccion.init(rawValue:)) ?? .estado
+        seccion = UserDefaults.standard.string(forKey: "seccion").flatMap(Seccion.init(rawValue:)) ?? .conversacion
+        apartado = UserDefaults.standard.string(forKey: "apartadoAjustes").flatMap(ApartadoAjustes.init(rawValue:)) ?? .general
+        columna = UserDefaults.standard.object(forKey: "columnaChats") as? Bool ?? true
     }
 
     /// The account just went away: go where the person can sign in again. A revocation jumps
@@ -195,11 +266,11 @@ final class Navegacion {
         return seccion != .ajustes || retirado
     }
 
-    /// The sign-in screen is not a row of the sidebar: with a session already there (restored at
-    /// launch, or just opened) the person goes to Estado, so the bar always marks a row.
+    /// The sign-in screen is not a place of the strip: with a session already there (restored at
+    /// launch, or just opened) the person goes to Chats, so the strip always marks one.
     static func salidaDeIniciarSesion(en seccion: Seccion, fase: WirePhase?) -> Seccion? {
         guard seccion == .iniciarSesion, let fase, fase != .notPaired else { return nil }
-        return .estado
+        return .conversacion
     }
 }
 
@@ -237,7 +308,7 @@ struct FogarCommands: Commands {
         // ⌘, opens Ajustes in the main window: there is no separate Settings window.
         CommandGroup(replacing: .appSettings) {
             Button("Ajustes…") {
-                nav.seccion = .ajustes
+                nav.ir(.ajustes)
                 openWindow(id: "main")
             }
             .keyboardShortcut(",", modifiers: .command)
@@ -245,16 +316,20 @@ struct FogarCommands: Commands {
         CommandGroup(before: .sidebar) {
             ForEach(Seccion.atajos) { a in
                 Button(a.seccion.titulo) {
-                    nav.seccion = a.seccion
+                    nav.ir(a.seccion)
                     openWindow(id: "main")
                 }
                 .keyboardShortcut(a.tecla, modifiers: .command)
+                .disabled(!TiraPrincipal.visible(a.seccion, link))
             }
             Divider()
+            Button(BotonColumna.titulo(nav.columna)) { nav.columna.toggle() }
+                .keyboardShortcut("s", modifiers: [.command, .control])
+                .disabled(nav.seccion == .iniciarSesion)
             Button("Volver a llamar al agente") { link.retryNow() }
                 .keyboardShortcut("r", modifiers: .command)
             Button("Permisos pendientes") {
-                nav.seccion = nav.seccion == .iniciarSesion ? .estado : nav.seccion
+                nav.ir(nav.seccion == .iniciarSesion ? .conversacion : nav.seccion)
                 openWindow(id: "main")
                 bandeja.mostrar = true
             }
@@ -262,7 +337,7 @@ struct FogarCommands: Commands {
             .disabled(bandeja.items.isEmpty)
             if avisos.disponible {
                 Button("Avisos y temporizadores") {
-                    nav.seccion = nav.seccion == .iniciarSesion ? .estado : nav.seccion
+                    nav.ir(nav.seccion == .iniciarSesion ? .conversacion : nav.seccion)
                     openWindow(id: "main")
                     avisos.mostrar = true
                 }

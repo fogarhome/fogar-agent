@@ -20,6 +20,12 @@ pub enum Scope {
     ConversationsWrite,
     #[serde(rename = "home:read")]
     HomeRead,
+    /// Acting on the house (gateway 5.2).
+    #[serde(rename = "home:control")]
+    HomeControl,
+    /// Speaking through a device of the home (gateway 5.2).
+    #[serde(rename = "home:announce")]
+    HomeAnnounce,
     #[serde(rename = "home:admin")]
     HomeAdmin,
     #[serde(other, skip_serializing)]
@@ -126,6 +132,10 @@ pub struct Me {
     /// odd element never costs the rest of `/auth/me`. `None`: a gateway before 5.4.
     #[serde(default)]
     pub levels: Option<Vec<Value>>,
+    /// What the person may see and do (`house.view`, `people`…), raw like `levels`. `None`: a
+    /// gateway without them.
+    #[serde(default)]
+    pub permissions: Option<Vec<Value>>,
 }
 
 /// `PATCH /auth/me`: choose this person's notification device (`422 invalid_notify_device`).

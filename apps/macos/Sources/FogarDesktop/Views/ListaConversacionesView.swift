@@ -2,14 +2,19 @@ import FogarWire
 import SwiftUI
 
 /// The conversations, newest first, as the agent pushes them: «Nueva» on top, then a native
-/// sidebar list (its selection, arrows, focus and VoiceOver are the system's, in the app's accent),
-/// with «en marcha» on any where Fogar is answering now, on this Mac or another device (it also
-/// moves to the top). With groups (IPC v15, OpenClaw's), one section per group; «Mover a grupo» in
+/// sidebar list (its selection, arrows, focus and VoiceOver are the system's; its veil is ours),
+/// with what waits for the person and where Fogar is answering now (on this Mac or another device)
+/// in sections of their own on top. With groups (IPC v15, OpenClaw's), one section per group; «Mover a grupo» in
 /// each row's menu; renaming and deleting a group, in its header's menu, only for an administrator
 /// (the gateway's `manage`). Nothing is kept by the app.
 struct ListaConversaciones: View {
     @Environment(Conversacion.self) private var conv
     @Environment(AgentLink.self) private var agente
+    @Environment(Bandeja.self) private var bandeja
+    @Environment(Navegacion.self) private var nav
+    @FocusState private var enLista: Bool
+    /// The dates of the rows count from here: moved on at midnight.
+    @State private var hoy = Date.now
     /// The dialog open now, and what went wrong with the last change.
     @State private var dialogo: DialogoGrupo?
     @State private var nombre = ""
@@ -23,91 +28,54 @@ struct ListaConversaciones: View {
 
     var body: some View {
         let abierta = conv.vista?.id
-        let agentes = conv.agentes
-        let predeterminado = conv.vista?.default_agent
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 6) {
-                // The title never wraps nor gives way: «Nueva» is an icon (named for VoiceOver and
-                // in its tooltip), so they all fit the list's fixed width (280).
-                Text("Conversaciones").font(Tipo.etiqueta).suave()
+        let listo = agente.state.status?.phase == .ready
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 2) {
+                Text("Chats").titularFogar(18)
                     .lineLimit(1)
                     .fixedSize()
-                    .accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 8)
-                Button { conv.nuevaAhora() } label: {
-                    Label("Nueva conversación", systemImage: "square.and.pencil")
-                        .labelStyle(.iconOnly)
-                }
-                .buttonStyle(Pildora(pequena: true))
-                // Already new: nothing open and nothing shown (a failed create still can be cleared).
-                // With agents but no default this device may use, one has to be chosen (the menu).
-                .disabled(!conv.vivo || abierta == nil && (conv.vista?.entries.isEmpty ?? true)
-                          || !agentes.isEmpty && predeterminado == nil)
-                .help("Empezar una conversación nueva")
-                if !agentes.isEmpty {
-                    // Also while already new: choosing another agent is the point.
-                    Menu {
-                        ForEach(agentes, id: \.self) { a in
-                            Button { conv.nuevaAhora(agente: a) } label: {
-                                if a == predeterminado {
-                                    Label("\(a) (predeterminado)", systemImage: "checkmark")
-                                } else {
-                                    Text(a)
-                                }
-                            }
-                        }
-                    } label: {
-                        Image(systemName: "chevron.down")
-                    }
-                    .menuStyle(.borderlessButton)
-                    .menuIndicator(.hidden)
-                    .fixedSize()
-                    .disabled(!conv.vivo)
-                    .help("Empezar una conversación nueva con otro agente")
-                    .accessibilityLabel("Nueva con un agente")
-                }
+                BotonNueva()
                 if conv.grupos != nil && escribe {
                     Button { pedirNombre(.crear(mover: nil)) } label: {
                         Label("Nuevo grupo", systemImage: "folder.badge.plus")
-                            .labelStyle(.iconOnly)
                     }
-                    .buttonStyle(Pildora(pequena: true))
+                    .buttonStyle(BotonIcono())
                     .disabled(!conv.vivo)
-                    .help("Crear un grupo de conversaciones")
+                    .help("Crear un grupo de chats")
                 }
+                BotonColumna()
             }
-            .padding(.horizontal, 14)
+            .padding(.leading, 20)
+            .padding(.trailing, 10)
+            .frame(height: RootView.cabecera)
             List(selection: seleccion) {
-                if let aviso = conv.avisoLista(listo: agente.state.status?.phase == .ready) {
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        if aviso == .cargando {
-                            Giro().frame(width: 12, height: 12).foregroundStyle(Color.huesoSuave)
-                        } else if aviso == .fallida {
-                            EstadoIcono(tono: .bad, tam: 12)
-                        }
-                        Text(Textos.avisoLista(aviso)).meta()
-                            .lineLimit(nil) // a sidebar list cuts its rows at one line
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    .accessibilityElement(children: .combine)
-                    .selectionDisabled()
-                }
-                let secciones = Conversacion.secciones(conv.lista, catalogo: conv.grupos)
+                if let aviso = conv.avisoLista(listo: listo) { filaAviso(aviso) }
+                let piden = Dictionary(grouping: bandeja.pendientes, by: \.conversation).mapValues(\.count)
+                let secciones = Conversacion.seccionesChats(conv.lista, catalogo: conv.grupos, piden: piden,
+                                                            enLinea: conv.vivo && listo)
                 ForEach(secciones) { seccion in
                     // One unnamed section is the list as it was: no header.
-                    if secciones.count > 1 || seccion.grupo != nil {
-                        Section { filas(seccion.conversaciones, abierta: abierta) } header: { encabezado(seccion.grupo) }
+                    if secciones.count > 1 || seccion.tipo != .grupo(nil) {
+                        Section {
+                            filas(seccion, abierta: abierta, piden: piden)
+                            if seccion.conversaciones.isEmpty {
+                                Text("Sin conversaciones").font(Tipo.texto(12.5)).foregroundStyle(Color.huesoTenue)
+                                    .selectionDisabled()
+                            }
+                        } header: { encabezado(seccion.tipo) }
                     } else {
-                        filas(seccion.conversaciones, abierta: abierta)
+                        filas(seccion, abierta: abierta, piden: piden)
                     }
                 }
             }
             .listStyle(.sidebar)
+            .focused($enLista)
             .scrollContentBackground(.hidden)
         }
-        .padding(.top, 20)
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("Conversaciones")
+        .accessibilityLabel("Chats")
+        .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged).receive(on: RunLoop.main)) { _ in hoy = .now }
         .alert(dialogo?.titulo ?? "", isPresented: abierto($dialogo)) {
             // Read now: the alert clears `dialogo` as it closes.
             let d = dialogo
@@ -147,11 +115,40 @@ struct ListaConversaciones: View {
         return nueva
     }
 
-    @ViewBuilder
-    private func filas(_ conversaciones: [WireSummary], abierta: String?) -> some View {
-        ForEach(conversaciones, id: \.id) { c in
-            FilaConversacion(conversacion: c, primerMensaje: c.id == abierta ? conv.primerMensaje : nil)
+    /// Why the list is not what it should be. Offline, with the way to see what is wrong.
+    private func filaAviso(_ aviso: AvisoLista) -> some View {
+        let caida = aviso == .sinAgente || aviso == .sinGateway
+        return HStack(alignment: .firstTextBaseline, spacing: 8) {
+            if aviso == .cargando {
+                Giro().frame(width: 12, height: 12).foregroundStyle(Color.huesoSuave)
+            } else if caida || aviso == .fallida {
+                EstadoIcono(tono: .bad, tam: 12)
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                let s = agente.state.status
+                let casa = [s?.account?.home, s?.gateway?.name].compactMap { $0 }.first { !$0.isEmpty }
+                Text(Textos.avisoLista(aviso, casa: casa))
+                    .font(Tipo.texto(13, peso: caida ? 600 : 400))
+                    .foregroundStyle(caida ? Color.hueso : Color.huesoTenue)
+                    .lineLimit(nil) // a sidebar list cuts its rows at one line
+                    .fixedSize(horizontal: false, vertical: true)
+                if caida {
+                    Button("Ver conexión") { nav.abrirAjustes(.conexion) }.buttonStyle(EnlaceBoton()).font(Tipo.meta)
+                }
+            }
+        }
+        .accessibilityElement(children: caida ? .contain : .combine)
+        .selectionDisabled()
+    }
+
+    private func filas(_ seccion: SeccionChats, abierta: String?, piden: [String: Int]) -> some View {
+        ForEach(seccion.conversaciones, id: \.id) { c in
+            FilaConversacion(conversacion: c, seccion: seccion.tipo, permisos: piden[c.id] ?? 0,
+                             conGrupos: conv.grupos != nil, hoy: hoy,
+                             primerMensaje: c.id == abierta ? conv.primerMensaje : nil)
                 .tag(c.id)
+                .background(SinResalte())
+                .listRowBackground(velo(c.id == (conv.abriendo ?? abierta)))
                 .selectionDisabled(!conv.vivo)
                 // Offline: dimmed, as the rows will not open.
                 .opacity(conv.vivo ? 1 : Medida.apagado)
@@ -159,15 +156,24 @@ struct ListaConversaciones: View {
         }
     }
 
-    /// A group's name over its conversations (or «Sin grupo»); its menu renames and deletes it.
+    /// The chosen row, as in every other list of the app; with the keyboard in the list, outlined.
+    private func velo(_ elegida: Bool) -> some View {
+        let forma = RoundedRectangle(cornerRadius: Medida.radioNodo)
+        return forma.fill(elegida ? Color.veloAlto : .clear)
+            .overlay { if elegida && enLista { forma.strokeBorder(Color.bordeControl, lineWidth: 1.5) } }
+            .padding(.horizontal, 10)
+    }
+
+    /// A section's name over its chats; a group's menu renames and deletes it.
     @ViewBuilder
-    private func encabezado(_ grupo: String?) -> some View {
-        let texto = Text(grupo ?? Textos.sinGrupo).font(Tipo.etiqueta).suave()
+    private func encabezado(_ tipo: SeccionChats.Tipo) -> some View {
+        let nombre = Textos.seccion(tipo, conGrupos: conv.grupos != nil)
+        let texto = Text(nombre).font(Tipo.texto(12, peso: 600)).foregroundStyle(Color.huesoTenue)
             .lineLimit(1)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .help(grupo ?? Textos.sinGrupo)
+            .help(nombre)
             .accessibilityAddTraits(.isHeader)
-        if let grupo, admin {
+        if case .grupo(let grupo?) = tipo, admin {
             texto.contextMenu {
                 Button("Renombrar grupo…") { pedirNombre(.renombrar(grupo), inicial: grupo) }
                 Button("Borrar grupo…", role: .destructive) { borrando = grupo }
@@ -234,6 +240,65 @@ struct ListaConversaciones: View {
     }
 }
 
+/// Turns off the system's own highlight (tinted with the accent) of the list this row is in: the
+/// selection, the arrows and VoiceOver stay the table's.
+private struct SinResalte: NSViewRepresentable {
+    final class Vista: NSView {
+        override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); quitar() }
+        func quitar() {
+            var v = superview
+            while let w = v, !(w is NSTableView) { v = w.superview }
+            if let t = v as? NSTableView, t.selectionHighlightStyle != .none { t.selectionHighlightStyle = .none }
+        }
+    }
+
+    func makeNSView(context: Context) -> Vista { Vista() }
+    func updateNSView(_ v: Vista, context: Context) { v.quitar() }
+}
+
+/// «Nueva conversación» with the default agent and, when the gateway offers agents, the menu to
+/// choose another. Together wherever they are: without a default, only the menu can start one.
+struct BotonNueva: View {
+    @Environment(Conversacion.self) private var conv
+
+    var body: some View {
+        let agentes = conv.agentes
+        let predeterminado = conv.vista?.default_agent
+        HStack(spacing: 2) {
+            Button { conv.nuevaAhora() } label: { Label("Nueva conversación", systemImage: "square.and.pencil") }
+                .buttonStyle(BotonIcono())
+                // Already new: nothing open and nothing shown (a failed create still can be cleared).
+                // With agents but no default this device may use, one has to be chosen (the menu).
+                .disabled(!conv.vivo || conv.vista?.id == nil && (conv.vista?.entries.isEmpty ?? true)
+                          || !agentes.isEmpty && predeterminado == nil)
+                .help("Empezar una conversación nueva")
+            if !agentes.isEmpty {
+                // Also while already new: choosing another agent is the point.
+                Menu {
+                    ForEach(agentes, id: \.self) { a in
+                        Button { conv.nuevaAhora(agente: a) } label: {
+                            if a == predeterminado {
+                                Label("\(a) (predeterminado)", systemImage: "checkmark")
+                            } else {
+                                Text(a)
+                            }
+                        }
+                    }
+                } label: {
+                    Label("Nueva con un agente", systemImage: "chevron.down")
+                }
+                .menuStyle(.button)
+                .buttonStyle(BotonIcono())
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .disabled(!conv.vivo)
+                .help("Empezar una conversación nueva con otro agente")
+                .accessibilityLabel("Nueva con un agente")
+            }
+        }
+    }
+}
+
 /// Which name the dialog asks for.
 private enum DialogoGrupo: Equatable {
     /// `mover`: the conversation that goes into it once created.
@@ -255,31 +320,51 @@ private enum DialogoGrupo: Equatable {
     }
 }
 
-/// A row: the title, and under it «en marcha» or «De toda la casa». Hierarchical colours, so the
-/// system's selection (accent fill, white text) restyles them.
+/// A row: the title and when it last moved; in the two sections on top, instead of when, what is
+/// going on and its group.
 private struct FilaConversacion: View {
     let conversacion: WireSummary
+    let seccion: SeccionChats.Tipo
+    let permisos: Int
+    let conGrupos: Bool
+    let hoy: Date
     /// Names it while the gateway has no title (the open one only).
     let primerMensaje: String?
 
     var body: some View {
         let titulo = Textos.tituloConversacion(conversacion, primerMensaje: primerMensaje)
+        let fecha = conversacion.last_turn_at.flatMap { Textos.cuando($0, ahora: hoy) }
+        let pasa: String? = switch seccion {
+        case .espera: Textos.pidePermiso(permisos)
+        case .marcha: "en marcha"
+        case .grupo: nil
+        }
+        let grupo = conGrupos ? conversacion.group ?? Textos.sinGrupo : nil
         VStack(alignment: .leading, spacing: 3) {
-            Text(titulo)
-                .font(Tipo.texto(14, peso: 550))
-                .lineLimit(1)
-                .foregroundStyle(.primary)
-            if conversacion.running {
-                HStack(spacing: 6) {
-                    Brasa(tam: 6)
-                    Text("en marcha").font(Tipo.meta).foregroundStyle(.secondary)
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(titulo).font(Tipo.texto(14, peso: 600)).foregroundStyle(.primary).lineLimit(1)
+                Spacer(minLength: 0)
+                if !conversacion.private {
+                    Image(systemName: "person.2").font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
+                        .help("De toda la casa")
                 }
-            } else if !conversacion.private {
-                Text("De toda la casa").font(Tipo.meta).foregroundStyle(.secondary)
+                if pasa == nil, let fecha {
+                    Text(fecha).font(Tipo.texto(12)).foregroundStyle(.secondary).monospacedDigit().fixedSize()
+                }
+            }
+            if let pasa {
+                HStack(spacing: 7) {
+                    GlifoLinea(signo: seccion == .espera ? .puerta : .marcha)
+                    Text([pasa, grupo].compactMap { $0 }.joined(separator: " · "))
+                        .font(Tipo.texto(13, peso: seccion == .espera ? 600 : 400))
+                        .foregroundStyle(seccion == .espera ? .primary : .secondary)
+                        .lineLimit(1)
+                }
             }
         }
-        .padding(.vertical, 4)
+        .padding(.vertical, 2)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(titulo + (conversacion.running ? ", en marcha" : !conversacion.private ? ", de toda la casa" : ""))
+        .accessibilityLabel([titulo, pasa ?? fecha, conversacion.private ? nil : "de toda la casa"]
+            .compactMap { $0 }.joined(separator: ", "))
     }
 }

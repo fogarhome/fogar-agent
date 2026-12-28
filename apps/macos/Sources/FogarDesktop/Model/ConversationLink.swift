@@ -27,7 +27,7 @@ enum EnlaceConversacion: Equatable {
 ///
 /// No request ids on the wire: the agent answers a connection's requests in order, and the only
 /// frames it sends unasked here are `conversation`, `conversations`, `conversation_groups` and what
-/// each watch pushes (approvals, alerts, the home's state). So every other frame answers the oldest
+/// each watch pushes (approvals, the running turns, alerts, the home's state). So every other frame answers the oldest
 /// request still waiting. A request that gets no answer in time (counted from when its frame was
 /// written) closes the connection (the order could no longer be trusted) and every waiting request
 /// fails; the loop reconnects.
@@ -60,6 +60,12 @@ final class ConversationLink {
     /// the app hides the feature.
     private(set) var alertas: [WireAlert]?
     private(set) var automatizaciones: [WireAutomation]?
+    /// The turns running in every conversation (IPC v24), whole each time, while `mirarActividad`.
+    /// Kept after a stop or a lost connection (shown as the last known until the next push);
+    /// `nil` = not known.
+    private(set) var enMarcha: [WireRunningTurn]?
+    /// Actividad is in sight: asked again on each new connection.
+    @ObservationIgnored private var mirando = false
     /// The latest watch turn taken (`nuevoTurnoCasa`).
     @ObservationIgnored private var turnoCasa = 0
     /// A watch is on (asked, not stopped): a read already on its way when the stop goes is dropped.
@@ -70,6 +76,9 @@ final class ConversationLink {
     @ObservationIgnored var alCambiarAlertas: () -> Void = {}
     /// Called when the connection drops (any take on it ended with `discard` in the agent).
     @ObservationIgnored var alPerder: () -> Void = {}
+
+    /// Called with each approvals push: the agent keeps a closed one for seconds only.
+    @ObservationIgnored var alCambiarPermisos: ([WireApproval]) -> Void = { _ in }
 
     @ObservationIgnored let socketPath: String
     @ObservationIgnored let verificacion: VerificacionPar
@@ -123,6 +132,9 @@ final class ConversationLink {
     /// come back).
     func olvidarCuenta() {
         cuenta += 1
+        // Asked again: what the agent already pushed for whoever is next must not be lost here.
+        enMarcha = nil
+        if mirando { Task { await pedirActividad(true) } }
         olvidoPendiente = enlace == .viva
         olvidoAlertas = olvidoPendiente
         olvidoAutomatizaciones = olvidoPendiente
@@ -195,6 +207,7 @@ final class ConversationLink {
                         recibir(.alerts(WireAlerts(alerts: nil)))
                         recibir(.automations(WireAutomations(automations: nil)))
                     }
+                    if mirando { await pedirActividad(true) }
                 }
                 backoff = .milliseconds(500)
                 defer { soltar(c) }
@@ -232,6 +245,10 @@ final class ConversationLink {
             grupos = g.groups
         case .approvals(let a):
             permisos = a
+            alCambiarPermisos(a.items)
+        case .activity(let a):
+            // One on its way when the watch stopped is dropped.
+            if mirando, enMarcha != a.turns { enMarcha = a.turns }
         case .alerts(let a):
             alertas = a.alerts
             olvidoAlertas = false
@@ -365,6 +382,17 @@ final class ConversationLink {
         return try? await pedir(.watchSystemState(WireWatchSystemState(on: on)))
     }
 
+    /// Actividad comes in sight or leaves it: nothing is pushed while nobody looks.
+    func mirarActividad(_ on: Bool) {
+        guard mirando != on else { return }
+        mirando = on
+        if enlace == .viva { Task { await pedirActividad(on) } }
+    }
+
+    private func pedirActividad(_ on: Bool) async {
+        if case .refused? = try? await pedir(.watchActivity(WireWatchActivity(on: on))) { enMarcha = nil }
+    }
+
     /// One request on a connection of its own (`hello` → request → answer → close), for what may
     /// wait on the person (the microphone permission prompt). Does not need the subscription.
     /// `plazo` counts from when the request was written. `enFila` (withdraw, older pages, the
@@ -397,7 +425,7 @@ final class ConversationLink {
             return try await withDeadline(plazo) {
                 while true {
                     switch try WireCodec.decodeResponseTolerante(await c.receive()) {
-                    case .event, .status, .conversation, .conversations, .conversationGroups, .systemState, .approvals, .alerts, .automations,
+                    case .event, .status, .conversation, .conversations, .conversationGroups, .systemState, .approvals, .activity, .alerts, .automations,
                          .captureLevel, .dictated: continue // never the answer
                     case let answer: return answer
                     }

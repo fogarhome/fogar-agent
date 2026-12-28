@@ -4,6 +4,10 @@
 
 import Foundation
 
+/// A JSON body, as text. In the agent: `Debug` shows its size, wiped on drop. It may carry a
+/// password (up) or a device key or pairing code (down): the app never prints, logs or stores it.
+public typealias WireGatewayText = String
+
 /// The account password on the wire. In the agent: redacted `Debug`, wiped on drop. In the
 /// Swift app it is a plain `String` that is not wiped: never print or log it.
 public typealias WirePassword = String
@@ -18,13 +22,17 @@ public struct WireAccount: Codable, Sendable, Equatable, Hashable {
 	public let home: String
 	/// May watch `/system/state`.
 	public let admin: Bool
+	/// What the person may see and do (`house.view`, `people`…; may grow). Empty with a gateway
+	/// that does not send them.
+	public let permissions: [String]
 
-	public init(display_name: String, username: String, role: String, home: String, admin: Bool) {
+	public init(display_name: String, username: String, role: String, home: String, admin: Bool, permissions: [String]) {
 		self.display_name = display_name
 		self.username = username
 		self.role = role
 		self.home = home
 		self.admin = admin
+		self.permissions = permissions
 	}
 }
 
@@ -648,14 +656,20 @@ public struct WireSummary: Codable, Sendable, Equatable, Hashable {
 	public let running: Bool
 	/// v15: its group as the agent shows it; `null` = none.
 	public let group: String?
+	/// v24: the agent that answers in it, named as in `agents`.
+	public let agent: String?
+	/// v24: the name of the device it was started from.
+	public let device: String?
 
-	public init(id: String, title: String?, private: Bool, last_turn_at: String?, running: Bool, group: String?) {
+	public init(id: String, title: String?, private: Bool, last_turn_at: String?, running: Bool, group: String?, agent: String?, device: String?) {
 		self.id = id
 		self.title = title
 		self.private = `private`
 		self.last_turn_at = last_turn_at
 		self.running = running
 		self.group = group
+		self.agent = agent
+		self.device = device
 	}
 }
 
@@ -725,6 +739,132 @@ public struct WireGateway: Codable, Sendable, Equatable, Hashable {
 		self.version = version
 		self.client_name = client_name
 		self.user = user
+	}
+}
+
+/// The closed list of operations (`fogar_ports::gateway_http::GatewayOp`): never a route.
+public enum WireGatewayOp: String, Codable, Sendable, Equatable, Hashable {
+	case me
+	case meUpdate = "me_update"
+	case myDevices = "my_devices"
+	case myDeviceDelete = "my_device_delete"
+	case users
+	case userCreate = "user_create"
+	case userUpdate = "user_update"
+	case userDelete = "user_delete"
+	case userPassword = "user_password"
+	case userAgentRetry = "user_agent_retry"
+	case agentModels = "agent_models"
+	case roles
+	case roleCreate = "role_create"
+	case roleUpdate = "role_update"
+	case roleDelete = "role_delete"
+	case devices
+	case device
+	case deviceCreate = "device_create"
+	case deviceUpdate = "device_update"
+	case deviceDelete = "device_delete"
+	case deviceRotateKey = "device_rotate_key"
+	case deviceProfiles = "device_profiles"
+	case deviceProfileSet = "device_profile_set"
+	case deviceProfileDelete = "device_profile_delete"
+	case deviceToolSet = "device_tool_set"
+	case toolFamilies = "tool_families"
+	case toolFamilySet = "tool_family_set"
+	case toolCalls = "tool_calls"
+	case pairings
+	case pairingOpen = "pairing_open"
+	case pairing
+	case pairingCancel = "pairing_cancel"
+	case home
+	case homeUpdate = "home_update"
+	case voice
+	case voiceUpdate = "voice_update"
+	case voiceVerify = "voice_verify"
+	case systemRestart = "system_restart"
+	case speech
+	case orchestrator
+	case orchestratorReconnect = "orchestrator_reconnect"
+	case orchestratorAgents = "orchestrator_agents"
+	case isolation
+	case isolationSet = "isolation_set"
+	case plugin
+	case pluginCheck = "plugin_check"
+	case pluginInstall = "plugin_install"
+	case access
+	case conversationAgents = "conversation_agents"
+	case house
+	case houseStream = "house_stream"
+	case houseControls = "house_controls"
+	case houseAction = "house_action"
+	case housePolicies = "house_policies"
+	case housePolicySet = "house_policy_set"
+	case housePolicyDelete = "house_policy_delete"
+	case houseActivity = "house_activity"
+	case deviceSay = "device_say"
+	case homeTerms = "home_terms"
+	case homeTermAdd = "home_term_add"
+	case homeTermDelete = "home_term_delete"
+	case homeRules = "home_rules"
+	case homeRuleAdd = "home_rule_add"
+	case homeRuleDelete = "home_rule_delete"
+	case sessions
+	case session
+}
+
+/// `gateway_call`. `id` only for the operations on one thing (a person, a device, an entity…);
+/// for `voice_update` it is the `etag` of the last `voice` read; for `tool_calls` and
+/// `house_activity`, optional, the `id` of the last row (the next page); for `home_term*` and
+/// `home_rule*`, the home's (`home.id` of `me`). `sub` is the second id, only for
+/// `device_tool_set` (the tool), `device_profile_set` and `device_profile_delete` (the profile),
+/// `home_term_delete` and `home_rule_delete` (the row's `id`). `body` is JSON, at most 16 KiB, and
+/// never goes with a read.
+public struct WireGatewayCall: Codable, Sendable, Equatable, Hashable {
+	public let op: WireGatewayOp
+	public let id: String?
+	public let sub: String?
+	public let body: WireGatewayText?
+
+	public init(op: WireGatewayOp, id: String?, sub: String?, body: WireGatewayText?) {
+		self.op = op
+		self.id = id
+		self.sub = sub
+		self.body = body
+	}
+}
+
+public enum WireGatewayFailure: String, Codable, Sendable, Equatable, Hashable {
+	case offline
+	case timeout
+	case tooLarge = "too_large"
+	case invalid
+	case busy
+	case insecure
+}
+
+/// `gateway_failed`: the gateway gave no (whole) answer; throw away any part received. A write
+/// ended by `offline`, `timeout` or `too_large` may have happened: do not repeat it.
+/// With `invalid`, `busy` or `insecure` (a secret, and Tailscale does not vouch for the address)
+/// nothing was sent.
+public struct WireGatewayFailed: Codable, Sendable, Equatable, Hashable {
+	public let reason: WireGatewayFailure
+
+	public init(reason: WireGatewayFailure) {
+		self.reason = reason
+	}
+}
+
+/// `gateway_part`: the gateway's status (the same in every part, also for an error) and a piece
+/// of its body, at most 24 KiB and never a split character. Join them until `last`.
+public struct WireGatewayPart: Codable, Sendable, Equatable, Hashable {
+	public let status: UInt16
+	public let text: WireGatewayText
+	public let last: Bool
+
+	public init(status: UInt16, text: WireGatewayText, last: Bool) {
+		self.status = status
+		self.text = text
+		self.last = last
 	}
 }
 
@@ -956,6 +1096,18 @@ public struct WireOpen: Codable, Sendable, Equatable, Hashable {
 	}
 }
 
+public struct WireOutage: Codable, Sendable, Equatable, Hashable {
+	/// ms since 1970 on this Mac's clock.
+	public let at_ms: Int
+	/// Not counting while the Mac slept.
+	public let secs: Int
+
+	public init(at_ms: Int, secs: Int) {
+		self.at_ms = at_ms
+		self.secs = secs
+	}
+}
+
 public struct WireRefused: Codable, Sendable, Equatable, Hashable {
 	public let reason: String
 
@@ -972,6 +1124,77 @@ public struct WireRenameGroup: Codable, Sendable, Equatable, Hashable {
 	public init(name: String, to: String) {
 		self.name = name
 		self.to = to
+	}
+}
+
+public enum WireProgress: String, Codable, Sendable, Equatable, Hashable {
+	case preparing
+	case thinking
+	case tool
+	case working
+}
+
+/// `running` once its turn has an `outcome`: it never finished.
+public enum WireStepState: String, Codable, Sendable, Equatable, Hashable {
+	case running
+	case done
+	case failed
+}
+
+/// One step of a turn, folded at `at` (UTF-16 units into `WireTurn::reply`; clamp it).
+public struct WireStep: Codable, Sendable, Equatable, Hashable {
+	public let step: UInt32
+	public let name: String?
+	public let state: WireStepState
+	public let ms: UInt32?
+	public let detail: String?
+	public let at: UInt32
+	/// `step_io` can answer.
+	public let io: Bool
+
+	public init(step: UInt32, name: String?, state: WireStepState, ms: UInt32?, detail: String?, at: UInt32, io: Bool) {
+		self.step = step
+		self.name = name
+		self.state = state
+		self.ms = ms
+		self.detail = detail
+		self.at = at
+		self.io = io
+	}
+}
+
+/// A turn running now in `conversation`, open or not. `since_ms`: when the agent saw it start
+/// (ms since 1970, this Mac's clock), `null` = it was already running when the agent learned of
+/// it. `progress: null` = nothing said yet, or the reply's text is arriving. `steps`: the latest,
+/// in start order, always with `at` 0 and `io` false (`step_io` only answers for the open
+/// conversation); `steps_left_out`: how many older ones are not here.
+public struct WireRunningTurn: Codable, Sendable, Equatable, Hashable {
+	public let conversation: String
+	public let turn_id: String
+	public let since_ms: Int?
+	public let progress: WireProgress?
+	public let tool: String?
+	public let steps: [WireStep]
+	public let steps_left_out: UInt32
+
+	public init(conversation: String, turn_id: String, since_ms: Int?, progress: WireProgress?, tool: String?, steps: [WireStep], steps_left_out: UInt32) {
+		self.conversation = conversation
+		self.turn_id = turn_id
+		self.since_ms = since_ms
+		self.progress = progress
+		self.tool = tool
+		self.steps = steps
+		self.steps_left_out = steps_left_out
+	}
+}
+
+/// `activity`: every running turn the agent knows, the one that started last at the end. It
+/// replaces the one before; empty = nothing runs.
+public struct WireRunningTurns: Codable, Sendable, Equatable, Hashable {
+	public let turns: [WireRunningTurn]
+
+	public init(turns: [WireRunningTurn]) {
+		self.turns = turns
 	}
 }
 
@@ -1031,8 +1254,10 @@ public struct WireStatus: Codable, Sendable, Equatable, Hashable {
 	public let account: WireAccount?
 	/// v9: OpenClaw (`up`, `reconnecting`, `down`), `unknown` while nobody watches the state.
 	public let orchestrator: WireService
+	/// v24: the last times without the gateway that are over, newest first.
+	public let outages: [WireOutage]
 
-	public init(link: String, phase: WirePhase, gateway: WireGateway?, sessions: Int, turns_completed: Int, boot_mode: String, peer_check: WirePeerCheck, transcriber: WireService, tts: WireService, read_only: Bool, account: WireAccount?, orchestrator: WireService) {
+	public init(link: String, phase: WirePhase, gateway: WireGateway?, sessions: Int, turns_completed: Int, boot_mode: String, peer_check: WirePeerCheck, transcriber: WireService, tts: WireService, read_only: Bool, account: WireAccount?, orchestrator: WireService, outages: [WireOutage]) {
 		self.link = link
 		self.phase = phase
 		self.gateway = gateway
@@ -1045,35 +1270,7 @@ public struct WireStatus: Codable, Sendable, Equatable, Hashable {
 		self.read_only = read_only
 		self.account = account
 		self.orchestrator = orchestrator
-	}
-}
-
-/// `running` once its turn has an `outcome`: it never finished.
-public enum WireStepState: String, Codable, Sendable, Equatable, Hashable {
-	case running
-	case done
-	case failed
-}
-
-/// One step of a turn, folded at `at` (UTF-16 units into `WireTurn::reply`; clamp it).
-public struct WireStep: Codable, Sendable, Equatable, Hashable {
-	public let step: UInt32
-	public let name: String?
-	public let state: WireStepState
-	public let ms: UInt32?
-	public let detail: String?
-	public let at: UInt32
-	/// `step_io` can answer.
-	public let io: Bool
-
-	public init(step: UInt32, name: String?, state: WireStepState, ms: UInt32?, detail: String?, at: UInt32, io: Bool) {
-		self.step = step
-		self.name = name
-		self.state = state
-		self.ms = ms
-		self.detail = detail
-		self.at = at
-		self.io = io
+		self.outages = outages
 	}
 }
 
@@ -1112,7 +1309,7 @@ public struct WireStepIoRequest: Codable, Sendable, Equatable, Hashable {
 }
 
 /// `too_large`: did not fit one frame; `unavailable`: no answer, 5xx or an odd body (both: the
-/// next read tries again); `forbidden`: 401/403 or no longer an administrator, the watch
+/// next read tries again); `forbidden`: 401/403 or no longer allowed, the watch
 /// stopped.
 public enum WireSystemStateError: String, Codable, Sendable, Equatable, Hashable {
 	case tooLarge = "too_large"
@@ -1151,13 +1348,6 @@ public struct WireTextRefused: Codable, Sendable, Equatable, Hashable {
 public enum WireSource: String, Codable, Sendable, Equatable, Hashable {
 	case mine
 	case push
-}
-
-public enum WireProgress: String, Codable, Sendable, Equatable, Hashable {
-	case preparing
-	case thinking
-	case tool
-	case working
 }
 
 public enum WireOutcome: String, Codable, Sendable, Equatable, Hashable {
@@ -1231,6 +1421,15 @@ public struct WireVocabularyRefused: Codable, Sendable, Equatable, Hashable {
 	}
 }
 
+/// `watch_activity` (request) and `activity_watch` (its answer).
+public struct WireWatchActivity: Codable, Sendable, Equatable, Hashable {
+	public let on: Bool
+
+	public init(on: Bool) {
+		self.on = on
+	}
+}
+
 /// `watch_system_state` (request) and `system_state_watch` (its answer).
 public struct WireWatchSystemState: Codable, Sendable, Equatable, Hashable {
 	public let on: Bool
@@ -1291,6 +1490,8 @@ public enum WireRequest: Codable, Sendable, Equatable, Hashable {
 	case snoozeAlert(WireAlertId)
 	case cancelAutomation(WireAlertId)
 	case continueOrder(WireAlertId)
+	case gatewayCall(WireGatewayCall)
+	case watchActivity(WireWatchActivity)
 
 	enum CodingKeys: String, CodingKey, Codable {
 		case hello,
@@ -1334,7 +1535,9 @@ public enum WireRequest: Codable, Sendable, Equatable, Hashable {
 			alertSeen = "alert_seen",
 			snoozeAlert = "snooze_alert",
 			cancelAutomation = "cancel_automation",
-			continueOrder = "continue_order"
+			continueOrder = "continue_order",
+			gatewayCall = "gateway_call",
+			watchActivity = "watch_activity"
 	}
 
 	private enum ContainerCodingKeys: String, CodingKey {
@@ -1531,6 +1734,16 @@ public enum WireRequest: Codable, Sendable, Equatable, Hashable {
 					self = .continueOrder(content)
 					return
 				}
+			case .gatewayCall:
+				if let content = try? container.decode(WireGatewayCall.self, forKey: .data) {
+					self = .gatewayCall(content)
+					return
+				}
+			case .watchActivity:
+				if let content = try? container.decode(WireWatchActivity.self, forKey: .data) {
+					self = .watchActivity(content)
+					return
+				}
 			}
 		}
 		throw DecodingError.typeMismatch(WireRequest.self, DecodingError.Context(codingPath: decoder.codingPath, debugDescription: "Wrong type for WireRequest"))
@@ -1653,6 +1866,12 @@ public enum WireRequest: Codable, Sendable, Equatable, Hashable {
 		case .continueOrder(let content):
 			try container.encode(CodingKeys.continueOrder, forKey: .type)
 			try container.encode(content, forKey: .data)
+		case .gatewayCall(let content):
+			try container.encode(CodingKeys.gatewayCall, forKey: .type)
+			try container.encode(content, forKey: .data)
+		case .watchActivity(let content):
+			try container.encode(CodingKeys.watchActivity, forKey: .type)
+			try container.encode(content, forKey: .data)
 		}
 	}
 }
@@ -1692,6 +1911,8 @@ public enum WireResponse: Codable, Sendable, Equatable, Hashable {
 	case listenStopped
 	case systemStateWatch(WireWatchSystemState)
 	case systemState(WireSystemState)
+	case activityWatch(WireWatchActivity)
+	case activity(WireRunningTurns)
 	case vocabularyList(WireVocabularyList)
 	case vocabularyAdded(WireVocabularyEntry)
 	case vocabularyDeleted
@@ -1708,6 +1929,8 @@ public enum WireResponse: Codable, Sendable, Equatable, Hashable {
 	case alerts(WireAlerts)
 	case automations(WireAutomations)
 	case alertDone
+	case gatewayPart(WireGatewayPart)
+	case gatewayFailed(WireGatewayFailed)
 
 	enum CodingKeys: String, CodingKey, Codable {
 		case hello,
@@ -1744,6 +1967,8 @@ public enum WireResponse: Codable, Sendable, Equatable, Hashable {
 			listenStopped = "listen_stopped",
 			systemStateWatch = "system_state_watch",
 			systemState = "system_state",
+			activityWatch = "activity_watch",
+			activity,
 			vocabularyList = "vocabulary_list",
 			vocabularyAdded = "vocabulary_added",
 			vocabularyDeleted = "vocabulary_deleted",
@@ -1759,7 +1984,9 @@ public enum WireResponse: Codable, Sendable, Equatable, Hashable {
 			alertsSubscribed = "alerts_subscribed",
 			alerts,
 			automations,
-			alertDone = "alert_done"
+			alertDone = "alert_done",
+			gatewayPart = "gateway_part",
+			gatewayFailed = "gateway_failed"
 	}
 
 	private enum ContainerCodingKeys: String, CodingKey {
@@ -1910,6 +2137,16 @@ public enum WireResponse: Codable, Sendable, Equatable, Hashable {
 					self = .systemState(content)
 					return
 				}
+			case .activityWatch:
+				if let content = try? container.decode(WireWatchActivity.self, forKey: .data) {
+					self = .activityWatch(content)
+					return
+				}
+			case .activity:
+				if let content = try? container.decode(WireRunningTurns.self, forKey: .data) {
+					self = .activity(content)
+					return
+				}
 			case .vocabularyList:
 				if let content = try? container.decode(WireVocabularyList.self, forKey: .data) {
 					self = .vocabularyList(content)
@@ -1980,6 +2217,16 @@ public enum WireResponse: Codable, Sendable, Equatable, Hashable {
 			case .alertDone:
 				self = .alertDone
 				return
+			case .gatewayPart:
+				if let content = try? container.decode(WireGatewayPart.self, forKey: .data) {
+					self = .gatewayPart(content)
+					return
+				}
+			case .gatewayFailed:
+				if let content = try? container.decode(WireGatewayFailed.self, forKey: .data) {
+					self = .gatewayFailed(content)
+					return
+				}
 			}
 		}
 		throw DecodingError.typeMismatch(WireResponse.self, DecodingError.Context(codingPath: decoder.codingPath, debugDescription: "Wrong type for WireResponse"))
@@ -2075,6 +2322,12 @@ public enum WireResponse: Codable, Sendable, Equatable, Hashable {
 		case .systemState(let content):
 			try container.encode(CodingKeys.systemState, forKey: .type)
 			try container.encode(content, forKey: .data)
+		case .activityWatch(let content):
+			try container.encode(CodingKeys.activityWatch, forKey: .type)
+			try container.encode(content, forKey: .data)
+		case .activity(let content):
+			try container.encode(CodingKeys.activity, forKey: .type)
+			try container.encode(content, forKey: .data)
 		case .vocabularyList(let content):
 			try container.encode(CodingKeys.vocabularyList, forKey: .type)
 			try container.encode(content, forKey: .data)
@@ -2118,6 +2371,12 @@ public enum WireResponse: Codable, Sendable, Equatable, Hashable {
 			try container.encode(content, forKey: .data)
 		case .alertDone:
 			try container.encode(CodingKeys.alertDone, forKey: .type)
+		case .gatewayPart(let content):
+			try container.encode(CodingKeys.gatewayPart, forKey: .type)
+			try container.encode(content, forKey: .data)
+		case .gatewayFailed(let content):
+			try container.encode(CodingKeys.gatewayFailed, forKey: .type)
+			try container.encode(content, forKey: .data)
 		}
 	}
 }

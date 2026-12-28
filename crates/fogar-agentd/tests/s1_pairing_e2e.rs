@@ -17,16 +17,17 @@ mod common;
 use common::*;
 use fogar_core::LinkState;
 use fogar_ports::{
+    gateway_http::GatewayOp as Op,
     ipc::{
-        AlertView, CaptureGesture, CaptureMode, CaptureRefusal, CaptureThen, IpcRequest,
-        IpcResponse, LinkPhase, ListenState, MessageState, ServiceState, TurnOutcome, UserActivity,
-        UserText, ViewEntry, VocabularyEntry, VocabularyFailure, VocabularyKind,
+        AlertView, CaptureGesture, CaptureMode, CaptureRefusal, CaptureThen, GatewayFailure,
+        IpcRequest, IpcResponse, LinkPhase, ListenState, MessageState, ServiceState, TurnOutcome,
+        UserActivity, UserText, ViewEntry, VocabularyEntry, VocabularyFailure, VocabularyKind,
     },
     secrets::{ExposeSecret as _, SecretKey, SecretStore as _},
 };
 use fogar_testkit::{
-    EventsHub, FakeIpcClient, FakeMic, FakeSpeaker, Learn, MockConfig, MockGateway,
-    gateway::Planted, tone_chunks,
+    EventsHub, FakeIpc, FakeIpcClient, FakeMic, FakeSpeaker, Learn, MockConfig, MockGateway,
+    StreamStep, gateway::Planted, tone_chunks,
 };
 use std::{sync::atomic::Ordering, time::Duration};
 
@@ -1123,6 +1124,19 @@ async fn pairing_lifecycle_against_the_real_gateway() {
         "0"
     );
 
+    // An administrator, for what the app's own screens ask (IPC v24).
+    let creds = gw.cmd("admin", "admin", Duration::from_secs(10)).await;
+    let (user, password) = creds.split_once(' ').unwrap();
+    let mut app = ipc.client().await;
+    login(&mut app, &gw.addr, user, password).await;
+    within(
+        Duration::from_secs(10),
+        h.wait_link(|v| matches!(v.state, LinkState::Ready { .. })),
+    )
+    .await;
+    screens_for_real(&ipc).await;
+    assert!(logout(&mut app).await, "the gateway answered the logout");
+
     drop(app);
     assert!(agent.shutdown(Duration::from_secs(5)).await.clean);
     within(Duration::from_secs(5), async {
@@ -1132,4 +1146,227 @@ async fn pairing_lifecycle_against_the_real_gateway() {
     })
     .await;
     gw.stop().await;
+}
+
+/// The relay against the real gateway: people read, an invented one created and deleted, a refusal
+/// with its body, the home's vocabulary, the sessions, and the house's record and stream.
+async fn screens_for_real(ipc: &FakeIpc) {
+    let (status, me) = relay(ipc, Op::Me, None, None).await.unwrap();
+    assert_eq!(status, 200);
+    assert!(me.contains("\"home:control\""), "{me}");
+    // Before 5.33 only the Home Assistant bridge could speak through a device, never a person.
+    let speaks = me.contains("\"house.announce\"");
+    assert_eq!(me.contains("\"home:announce\""), speaks, "{me}");
+    let after = |json: &str, key: &str| {
+        let rest = json.split(key).nth(1).unwrap_or_else(|| panic!("{json}"));
+        rest.split(['"', ',', '}']).next().unwrap().to_owned()
+    };
+    let home = after(&me, "\"home\":{\"id\":\"");
+    let home = home.as_str();
+
+    let people = || async {
+        let (status, body) = relay(ipc, Op::Users, None, None).await.unwrap();
+        assert_eq!(status, 200, "{body}");
+        body
+    };
+    assert!(!people().await.contains("berta"));
+    let berta = r#"{"username":"berta","display_name":"Berta","password":"inventada-1","role":"member","allowed_agents":null}"#;
+    let (status, made) = relay(ipc, Op::UserCreate, None, Some(berta)).await.unwrap();
+    assert_eq!(status, 201, "{made}");
+    let id = made.split("\"id\":\"").nth(1).unwrap();
+    let id = id.split('"').next().unwrap();
+    assert!(people().await.contains("berta"));
+    let (status, twice) = relay(ipc, Op::UserCreate, None, Some(berta)).await.unwrap();
+    assert!((400..500).contains(&status), "{status}");
+    assert!(twice.contains("\"detail\""), "{twice}");
+    let (status, gone) = relay(ipc, Op::UserDelete, Some(id), None).await.unwrap();
+    assert_eq!((status, gone.as_str()), (204, ""));
+    assert!(!people().await.contains("berta"));
+
+    // The voice's configuration carries the `etag` its write asks for.
+    let (status, voice) = relay(ipc, Op::Voice, None, None).await.unwrap();
+    assert_eq!(status, 200, "{voice}");
+    assert!(voice.contains("\"etag\""), "{voice}");
+
+    for (list, add, delete, body) in [
+        (
+            Op::HomeTerms,
+            Op::HomeTermAdd,
+            Op::HomeTermDelete,
+            r#"{"term":"Fogarín"}"#,
+        ),
+        (
+            Op::HomeRules,
+            Op::HomeRuleAdd,
+            Op::HomeRuleDelete,
+            r#"{"from":"fogarin","to":"Fogarín"}"#,
+        ),
+    ] {
+        let (status, row) = relay(ipc, add, Some(home), Some(body)).await.unwrap();
+        assert_eq!(status, 201, "{row}");
+        let (status, rows) = relay(ipc, list, Some(home), None).await.unwrap();
+        assert!(status == 200 && rows.contains("Fogarín"), "{rows}");
+        let mut app = ipc.client().await;
+        let gone = app
+            .request(IpcRequest::GatewayCall {
+                op: delete,
+                id: Some(home.into()),
+                sub: Some(after(&row, "\"id\":")),
+                body: None,
+            })
+            .await;
+        assert!(
+            matches!(gone, Some(IpcResponse::GatewayPart { status: 204, .. })),
+            "{gone:?}"
+        );
+        let (_, rows) = relay(ipc, list, Some(home), None).await.unwrap();
+        assert_eq!(rows, "[]");
+    }
+    let (status, sessions) = relay(ipc, Op::Sessions, None, None).await.unwrap();
+    assert_eq!(status, 200, "{sessions}");
+    let (status, done) = relay(ipc, Op::HouseActivity, None, None).await.unwrap();
+    assert_eq!((status, done.as_str()), (200, r#"{"actions":[]}"#));
+    // No Home Assistant and no such device here: the refusals of who may do it.
+    for (op, id, body, code) in [
+        (
+            Op::HousePolicyDelete,
+            "lock.entrada",
+            None,
+            "entity_not_found",
+        ),
+        (
+            Op::HousePolicySet,
+            "lock.entrada",
+            Some(r#"{"mode":"blocked"}"#),
+            "ha_unavailable",
+        ),
+        (
+            Op::DeviceSay,
+            "d-9",
+            Some(r#"{"text":"hola"}"#),
+            if speaks {
+                "device_not_found"
+            } else {
+                "missing_scope"
+            },
+        ),
+        // No voice session was opened here.
+        (Op::Session, "s-9", None, "Session not found"),
+    ] {
+        let (status, body) = relay(ipc, op, Some(id), body).await.unwrap();
+        assert!(body.contains(code), "{op:?} {status} {body}");
+    }
+
+    let mut house = ipc.client().await;
+    let first = house
+        .request(gateway_call(Op::HouseStream, None, None))
+        .await;
+    let Some(IpcResponse::GatewayPart {
+        status,
+        text,
+        last: false,
+    }) = first
+    else {
+        panic!("{first:?}");
+    };
+    assert_eq!(status, 200);
+    assert!(text.as_str().starts_with("retry:"), "{}", text.as_str());
+}
+
+/// The relay over real sockets: a read, a write, an error with its body, a body of many frames,
+/// the deadline, and the house's stream ended by each side.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn screens_against_the_mock_gateway() {
+    let gw = MockGateway::start(MockConfig::default()).await.unwrap();
+    let hub = EventsHub::new();
+    let routes = gw.routes();
+    hub.install(&routes);
+    routes.set("POST", "/auth/login", 201, login_ok("key-1"));
+    let mut cfg = fast_config();
+    cfg.http_timeout = Duration::from_secs(2);
+    let (agent, _secrets, ipc) = start_agent_with(cfg);
+    let mut h = agent.health();
+    let ask = |op, id, body| relay(&ipc, op, id, body);
+    assert_eq!(
+        ask(Op::Users, None, None).await,
+        Err(GatewayFailure::Offline)
+    );
+    let mut app = ipc.client().await;
+    login(&mut app, &gw.addr().to_string(), "sito", "contraseña-1").await;
+    ready(&mut h, 1).await;
+
+    let big = format!("[\"{}\"]", "ñ\\n🔥".repeat(30_000));
+    routes.set("GET", "/home/devices", 200, big.clone());
+    assert!(ask(Op::Devices, None, None).await == Ok((200, big)));
+
+    routes.set("PUT", "/home/users/u-9/password", 204, "");
+    let body = r#"{"new_password":"inventada-2"}"#;
+    assert_eq!(
+        ask(Op::UserPassword, Some("u-9"), Some(body)).await,
+        Ok((204, String::new()))
+    );
+    let sent = routes.seen().pop().unwrap();
+    assert_eq!(
+        (
+            sent.method.as_str(),
+            sent.path.as_str(),
+            sent.body.as_slice()
+        ),
+        ("PUT", "/home/users/u-9/password", body.as_bytes())
+    );
+    assert_eq!(sent.authorization.as_deref(), Some("Bearer key-1"));
+
+    let no = r#"{"detail":{"code":"last_owner"}}"#;
+    routes.set("DELETE", "/home/users/u-1", 409, no);
+    assert_eq!(
+        ask(Op::UserDelete, Some("u-1"), None).await,
+        Ok((409, no.into()))
+    );
+
+    routes.set_delayed("GET", "/home", 200, "{}", Duration::from_secs(30));
+    assert_eq!(
+        ask(Op::Home, None, None).await,
+        Err(GatewayFailure::Timeout)
+    );
+
+    // The gateway ends it.
+    let sse = |s: &str| StreamStep::Bytes(s.as_bytes().to_vec());
+    routes.set_stream(
+        "GET",
+        "/home/ha/stream",
+        200,
+        vec![sse("event: status\n\n"), sse("event: snapshot\n\n")],
+    );
+    assert_eq!(
+        ask(Op::HouseStream, None, None).await,
+        Ok((200, "event: status\n\nevent: snapshot\n\n".into()))
+    );
+    let sent = routes.seen().pop().unwrap();
+    assert_eq!(sent.accept.as_deref(), Some("text/event-stream"));
+
+    // The app ends it: the socket to the gateway closes.
+    routes.set_stream(
+        "GET",
+        "/home/ha/stream",
+        200,
+        vec![sse(": ping\n\n"), StreamStep::HoldOpen],
+    );
+    let mut house = ipc.client().await;
+    let first = house
+        .request(gateway_call(Op::HouseStream, None, None))
+        .await;
+    assert!(
+        matches!(first, Some(IpcResponse::GatewayPart { last: false, .. })),
+        "{first:?}"
+    );
+    let before = routes.disconnects();
+    drop(house);
+    within(Duration::from_secs(2), async {
+        while routes.disconnects() == before {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await;
+    drop(app);
+    assert!(agent.shutdown(Duration::from_secs(5)).await.clean);
 }

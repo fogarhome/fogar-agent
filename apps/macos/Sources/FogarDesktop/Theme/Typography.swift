@@ -17,17 +17,23 @@ enum Tipo {
 
     /// A variable-font instance at an exact `wght` (the brand uses 550, between medium and semibold).
     static func fuente(_ family: String, _ size: CGFloat, peso: CGFloat) -> Font {
-        let wght: NSNumber = 0x7767_6874 // 'wght'
-        let desc = CTFontDescriptorCreateWithAttributes([
-            kCTFontFamilyNameAttribute: family,
-            kCTFontVariationAttribute: [wght: peso],
-        ] as CFDictionary)
-        let font = CTFontCreateWithFontDescriptor(desc, size, nil)
+        if let f = instancia(family, size, peso: peso) { return Font(f) }
         // Not registered (e.g. a test host): system face at the closest weight.
-        guard (CTFontCopyFamilyName(font) as String) == family else {
-            return .system(size: size, weight: peso >= 590 ? .semibold : peso >= 500 ? .medium : .regular)
+        return .system(size: size, weight: peso >= 590 ? .semibold : peso >= 500 ? .medium : .regular)
+    }
+
+    static func instancia(_ family: String, _ size: CGFloat, peso: CGFloat) -> CTFont? {
+        let wght: NSNumber = 0x7767_6874 // 'wght'
+        // macOS names a variable font's family after its default instance: Figtree is «Figtree Light».
+        for nombre in [family, family + " Light"] {
+            let desc = CTFontDescriptorCreateWithAttributes([
+                kCTFontFamilyNameAttribute: nombre,
+                kCTFontVariationAttribute: [wght: peso],
+            ] as CFDictionary)
+            let font = CTFontCreateWithFontDescriptor(desc, size, nil)
+            if (CTFontCopyFamilyName(font) as String) == nombre { return font }
         }
-        return Font(font)
+        return nil
     }
 
     static func titular(_ size: CGFloat = 32) -> Font { fuente("Unbounded", size, peso: 400) }
@@ -39,7 +45,6 @@ enum Tipo {
     static let cuerpo = texto(15)
     static let etiqueta = texto(14, peso: 550)
     static let meta = texto(13)
-    static let cifra = texto(32, peso: 500)
 }
 
 extension View {

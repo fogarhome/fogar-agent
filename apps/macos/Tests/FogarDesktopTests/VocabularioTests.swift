@@ -270,6 +270,33 @@ nonisolated final class ListasDelGateway: @unchecked Sendable {
         #expect(voc.estado == .error(Textos.vocabulario(.unsupported)) && voc.palabras.isEmpty)
     }
 
+    /// Deleted while a read was on its way: that read still has the row, and it must not come back.
+    @Test func loBorradoDuranteUnaLecturaNoVuelve() async throws {
+        let registro = Registro()
+        let datos = ListasDelGateway(palabras: [palabraDe(1, "main"), palabraDe(3, "Lugo")], reglas: [])
+        let palabras = WireRequest.listVocabulary(WireListVocabulary(kind: .term))
+        let agent = try FakeAgent(agenteVocabulario(registro) { req in
+            guard case .listVocabulary(let l) = req else {
+                datos.poner(palabras: [palabraDe(3, "Lugo")], reglas: [])
+                return .vocabularyDeleted
+            }
+            let filas = datos.lista(l.kind)
+            // The words of the second read are slow and have the row; the delete goes before its rules.
+            if l.kind == .term, registro.cuantos(palabras) == 2 { Thread.sleep(forTimeInterval: 0.5) }
+            return .vocabularyList(WireVocabularyList(kind: l.kind, entries: filas))
+        })
+        let (link, _) = try await conectar(agent)
+        defer { link.stop() }
+        let voc = Vocabulario(link: link)
+        await voc.cargar()
+        let lectura = Task { await voc.cargar(limpiando: false) }
+        #expect(await esperar { registro.cuantos(palabras) == 2 })
+        await voc.borrar(palabraDe(1, "main"))
+        #expect(voc.palabras.map(\.id) == [3])
+        await lectura.value
+        #expect(voc.estado == .listo && voc.palabras.map(\.id) == [3] && registro.cuantos(palabras) == 3)
+    }
+
     /// A read asked while one is on its way is not dropped: it runs right after and shows what the
     /// gateway has by then.
     @Test func unaRecargaPedidaEnMitadDeOtraSeEjecutaDespues() async throws {

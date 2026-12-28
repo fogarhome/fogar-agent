@@ -30,7 +30,7 @@ import Testing
         #expect(e.home_assistant?.connected == true)
         #expect(e.home_assistant?.ha_version == "2026.11.3")
         #expect(e.sesionesActivas == 3)
-        #expect(e.aparatos == ["Cocina", "Salón"])
+        #expect(e.sessions?.map(\.nombre).sorted() == ["Cocina", "Salón", "Sin nombre"])
     }
 
     /// A gateway without some blocks (no session list for a reader without that permission, no
@@ -64,11 +64,18 @@ import Testing
         WireStatus(link: "ready", phase: phase,
                    gateway: WireGateway(address: "https://green-house.ts.net", name: "green-house", version: "5.2.1", client_name: "Mac", user: "sito"),
                    sessions: 1, turns_completed: 0, boot_mode: "normal", peer_check: .sameSigner,
-                   transcriber: transcriber, tts: tts, read_only: false, account: account, orchestrator: orchestrator)
+                   transcriber: transcriber, tts: tts, read_only: false, account: account, orchestrator: orchestrator, outages: [])
     }
 
-    static let admin = WireAccount(display_name: "Sito", username: "sito", role: "owner", home: "Casa de Sito", admin: true)
-    static let miembro = WireAccount(display_name: "Ana", username: "ana", role: "member", home: "Casa de Sito", admin: false)
+    static let admin = WireAccount(display_name: "Sito", username: "sito", role: "owner", home: "Casa de Sito", admin: true, permissions: [])
+    static let miembro = WireAccount(display_name: "Ana", username: "ana", role: "member", home: "Casa de Sito", admin: false, permissions: [])
+
+    /// The agent starting again is not «you are not the owner».
+    @Test func sinCuentaNoSeSabeSiEsDueno() {
+        #expect(AgentLink.esDueno(.live(Self.status(account: Self.admin))) == true)
+        #expect(AgentLink.esDueno(.live(Self.status(account: Self.miembro))) == false)
+        #expect(AgentLink.esDueno(.live(Self.status())) == nil && AgentLink.esDueno(.notRunning) == nil && AgentLink.esDueno(.looking) == nil)
+    }
 
     @Test func allUpIsJustConnected() {
         let t = Textos.titular(.live(Self.status()))

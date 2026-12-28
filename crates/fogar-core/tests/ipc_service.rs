@@ -25,7 +25,7 @@ async fn silent_clients_cannot_lock_out_the_service() {
     let mut c = ipc.client().await;
     let r = tokio::time::timeout(idle + Duration::from_secs(5), c.request(IpcRequest::Status))
         .await
-        .expect("5th client starved by silent connections");
+        .expect("one more client starved by silent connections");
     assert!(matches!(r, Some(IpcResponse::Status(_))), "{r:?}");
     drop(silent);
     assert!(rig.agent.shutdown(Duration::from_secs(4)).await.clean);

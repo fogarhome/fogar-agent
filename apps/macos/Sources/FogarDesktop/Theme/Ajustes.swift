@@ -103,7 +103,7 @@ struct Interruptor: ToggleStyle {
     func makeBody(configuration: Configuration) -> some View {
         let on = configuration.isOn
         Button { configuration.isOn.toggle() } label: {
-            Capsule().fill(on ? Color.accion : Color.velo)
+            RoundedRectangle(cornerRadius: 12, style: .circular).fill(on ? Color.accion : Color.velo)
                 .strokeBorder(on ? Color.clear : Color.bordeControl, lineWidth: 1)
                 .frame(width: 40, height: 24)
                 .overlay(alignment: on ? .trailing : .leading) {
@@ -131,5 +131,59 @@ struct BotonQuitar: View {
             .buttonStyle(AccionTexto(fondoEnReposo: false))
             .help(etiqueta)
             .accessibilityLabel(etiqueta)
+    }
+}
+
+/// What a pill that opens something says: the value and its chevron.
+struct EtiquetaDesplegable: View {
+    let texto: String
+    var body: some View {
+        HStack(spacing: 8) {
+            Text(verbatim: texto).lineLimit(1).truncationMode(.middle).frame(maxWidth: 230, alignment: .leading).fixedSize(horizontal: texto.count < 28, vertical: false)
+            Image(systemName: "chevron.down").font(.system(size: 10, weight: .semibold))
+        }
+    }
+}
+
+extension View {
+    /// What a page says before its first group: aligned with the groups' text, and close to the first.
+    func entrada() -> some View { meta().fixedSize(horizontal: false, vertical: true).padding(.horizontal, 16).padding(.bottom, -14) }
+
+    /// The page's unsaved changes, always in sight at its foot.
+    /// `fallo`: why the last save did not go, where the eye is and not up the page.
+    /// `descartar` `nil`: what waits is only a proposal, with nothing to go back to.
+    /// `aviso`: what saving will change, said before it is pressed.
+    /// `boton`: what saving is called when it makes something new; it is then «Cancelar» that leaves it.
+    func barraGuardar(_ hay: Bool, boton: String = "Guardar", puede: Bool = true, guardando: Bool = false, fallo: String? = nil,
+                      aviso: String? = nil, margen: CGFloat = 28,
+                      guardar: @escaping () -> Void, descartar: (() -> Void)?) -> some View {
+        safeAreaInset(edge: .bottom, spacing: 0) {
+            if hay {
+                VStack(alignment: .leading, spacing: 8) {
+                    if let fallo { FraseFallo(texto: fallo).padding(.top, 4) }
+                    if let aviso {
+                        Text(aviso).font(Tipo.texto(14)).foregroundStyle(Color.hueso).fixedSize(horizontal: false, vertical: true).padding(.top, 4)
+                    }
+                    HStack(spacing: 8) {
+                        Text(boton != "Guardar" || aviso != nil && !guardando ? "" : guardando ? "Guardando…" : descartar == nil ? "Sin guardar todavía" : "Cambios sin guardar").font(Tipo.texto(14)).foregroundStyle(Color.huesoSuave)
+                        Spacer(minLength: 12)
+                        if let descartar { Button(boton == "Guardar" ? "Descartar" : "Cancelar", action: descartar).buttonStyle(Pildora(pequena: true)).disabled(guardando) }
+                        Button(boton, action: guardar)
+                            .buttonStyle(Pildora(variante: .principal, pequena: true, ocupado: guardando))
+                            .keyboardShortcut("s", modifiers: .command)
+                            .disabled(!puede || guardando)
+                    }
+                }
+                .padding(.leading, 16).padding(.trailing, 10).padding(.vertical, 9)
+                .background(RoundedRectangle(cornerRadius: Medida.radioBloque).fill(Color.piedra))
+                .overlay(RoundedRectangle(cornerRadius: Medida.radioBloque).strokeBorder(Color.veta, lineWidth: 1))
+                .frame(maxWidth: 760)
+                .padding(.horizontal, margen).padding(.vertical, 12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                // What scrolls under it fades out instead of showing around it.
+                .background(LinearGradient(colors: [.noche.opacity(0), .noche], startPoint: .top, endPoint: .center))
+                .onChange(of: fallo) { _, f in if let f { AccessibilityNotification.Announcement(f).post() } }
+            }
+        }
     }
 }

@@ -13,14 +13,16 @@ use crate::{
 };
 use fogar_ports::{
     gateway::GatewayAddr,
+    gateway_http::GatewayOp,
     ipc::{
         APPROVAL_SUMMARY_MAX_BYTES, APPROVAL_TITLE_MAX_BYTES, ApprovalRisk, CaptureGesture,
-        ListState, MessageState, TurnOutcome, TurnSource, ViewEntry,
+        GatewayText, IpcRequest, IpcResponse, ListState, MessageState, TurnOutcome, TurnSource,
+        ViewEntry,
     },
 };
 use fogar_proto::events::decode_event;
 use fogar_testkit::{
-    EventsHub, FakeGatewayHttp, FakeGatewayLink, FakeMic, FakeSpeaker, HttpRoutes,
+    EventsHub, FakeGatewayHttp, FakeGatewayLink, FakeIpc, FakeMic, FakeSpeaker, HttpRoutes,
     MemorySecretStore, MockConfig, Scope, TestClock, gateway::SeenRequest,
 };
 use std::convert::Infallible;
@@ -38,6 +40,10 @@ struct Rig {
 }
 
 fn rig_with(setup: impl FnOnce(&EventsHub, &HttpRoutes)) -> Rig {
+    rig_on(None, setup)
+}
+
+fn rig_on(ipc: Option<FakeIpc>, setup: impl FnOnce(&EventsHub, &HttpRoutes)) -> Rig {
     let routes = HttpRoutes::fogar();
     let hub = EventsHub::new();
     hub.install(&routes);
@@ -57,6 +63,7 @@ fn rig_with(setup: impl FnOnce(&EventsHub, &HttpRoutes)) -> Rig {
         Arc::new(secrets),
         mic.clone(),
         speaker.clone(),
+        ipc,
     );
     Rig {
         health: agent.health(),
@@ -848,6 +855,8 @@ struct Alone {
     status: watch::Receiver<EngineStatus>,
     /// The home's state reads (IPC v9).
     system: watch::Receiver<SystemStateFeed>,
+    /// The running turns (IPC v24).
+    activity: watch::Receiver<Vec<fogar_ports::ipc::RunningTurn>>,
     /// The approvals tray (IPC v10).
     approvals: watch::Receiver<ApprovalsView>,
     mic: FakeMic,
@@ -868,6 +877,7 @@ fn alone(routes: &HttpRoutes) -> Alone {
     let (audio_tx, audio) = watch::channel(None);
     let (status_tx, status) = watch::channel(EngineStatus::default());
     let (system_tx, system) = watch::channel((0, None));
+    let (activity_tx, activity) = watch::channel(Vec::new());
     let (approvals_tx, approvals) = watch::channel(ApprovalsView::default());
     let engine = Engine {
         clock: Arc::new(TestClock::new()),
@@ -884,6 +894,8 @@ fn alone(routes: &HttpRoutes) -> Alone {
         })),
         app: Arc::new(crate::NoAppOpener),
         watching: watch::channel(0).1,
+        activity_watching: watch::channel(1).1,
+        me_owed: Arc::default(),
         in_rx,
         cmd_rx,
         conv: conv_tx,
@@ -893,6 +905,7 @@ fn alone(routes: &HttpRoutes) -> Alone {
         audio: audio_tx,
         status: status_tx,
         system: system_tx,
+        activity: activity_tx,
         approvals: approvals_tx,
         alerts: watch::channel(None).0,
         automations: watch::channel(None).0,
@@ -913,6 +926,7 @@ fn alone(routes: &HttpRoutes) -> Alone {
         audio,
         status,
         system,
+        activity,
         approvals,
         mic,
         speaker,
@@ -1174,6 +1188,8 @@ async fn no_gateway_sequence_opens_the_microphone_or_sounds() {
             link: Arc::new(FakeGatewayLink::new(MockConfig::default())),
             app: Arc::new(crate::NoAppOpener),
             watching: watch::channel(0).1,
+            activity_watching: watch::channel(0).1,
+            me_owed: Arc::default(),
             in_rx,
             cmd_rx,
             conv: conv_tx,
@@ -1183,6 +1199,7 @@ async fn no_gateway_sequence_opens_the_microphone_or_sounds() {
             audio: watch::channel(None).0,
             status: watch::channel(EngineStatus::default()).0,
             system: watch::channel((0, None)).0,
+            activity: watch::channel(Vec::new()).0,
             approvals: watch::channel(ApprovalsView::default()).0,
             alerts: watch::channel(None).0,
             automations: watch::channel(None).0,
@@ -1986,6 +2003,123 @@ async fn a_patch_reply_that_does_not_match_is_refused() {
     r.stop().await;
 }
 
+fn me(device: Option<&str>) -> String {
+    serde_json::json!({
+        "user": {"id": "u-1", "username": "sito", "display_name": "Sito", "role": "member"},
+        "scopes": ["conversations:read", "conversations:write"],
+        "notify_client_id": device,
+    })
+    .to_string()
+}
+
+/// The relay's `me_update`: applied at once, over a `/auth/me` asked before it, and only for the
+/// account (and its version) that asked.
+#[tokio::test(start_paused = true)]
+async fn what_the_relay_updated_counts_only_for_its_account() {
+    let slow = Duration::from_secs(5);
+    let mut r = rig_with(|_, routes| {
+        routes.set_delayed("GET", "/auth/me", 200, me(None), slow);
+    });
+    r.ready().await;
+    let signed_in = |token: &str| {
+        let addr = GatewayAddr::parse(GW).unwrap();
+        watch::channel(Some((addr, token.to_owned().into())))
+    };
+    let told = async |device, account| {
+        let new = Box::new(serde_json::from_str(&me(device)).unwrap());
+        r.cmd(|tx| Command::MeUpdated(new, account, tx)).await;
+        r.health.conversation().notify_device
+    };
+    let (tx, rx) = signed_in("k");
+    let (_other, stranger) = signed_in("k-2");
+    assert_eq!(told(Some("dev-mac"), stranger).await, None);
+    assert_eq!(told(Some("dev-mac"), rx.clone()).await, Some(true));
+    // The answer on its way is from before: not used, and asked again.
+    r.routes.set("GET", "/auth/me", 200, me(Some("dev-mac")));
+    tokio::time::sleep(slow).await;
+    assert_eq!(r.calls("GET", "/auth/me").len(), 2);
+    assert_eq!(r.health.conversation().notify_device, Some(true));
+    // The same account signed in again is another version.
+    tx.send_modify(|_| ());
+    assert_eq!(told(Some("otro-mac"), rx.clone()).await, Some(true));
+    let mut seen = rx;
+    seen.mark_unchanged();
+    assert_eq!(told(Some("otro-mac"), seen).await, Some(false));
+    r.stop().await;
+}
+
+/// The engine's queue is full when the answer comes: `/auth/me` is read once it has room.
+#[tokio::test(start_paused = true)]
+async fn an_update_the_engine_could_not_take_is_read_later() {
+    let slow = Duration::from_secs(5);
+    let ipc = FakeIpc::signed();
+    let mut r = rig_on(Some(ipc.clone()), |_, routes| {
+        routes.set_delayed("PATCH", "/auth/me", 200, me(Some("dev-mac")), slow);
+    });
+    r.ready().await;
+    assert_eq!(r.health.conversation().notify_device, Some(false));
+    r.routes.set("GET", "/auth/me", 200, me(Some("dev-mac")));
+    let mut app = ipc.client().await;
+    let t0 = tokio::time::Instant::now();
+    let asked = tokio::spawn(async move {
+        app.request(IpcRequest::GatewayCall {
+            op: GatewayOp::MeUpdate,
+            id: None,
+            sub: None,
+            body: Some(GatewayText::new("{}".into())),
+        })
+        .await
+    });
+    tokio::time::sleep_until(t0 + slow).await;
+    // This task runs before the others of the same instant: the relay finds no room.
+    while r
+        .agent
+        .cmds
+        .try_send(Command::LoadOlder(None, oneshot::channel().0))
+        .is_ok()
+    {}
+    let got = asked.await.unwrap();
+    assert!(
+        matches!(got, Some(IpcResponse::GatewayPart { status: 200, .. })),
+        "{got:?}"
+    );
+    assert_eq!(r.health.snapshot().stats.engine_commands_busy, 1);
+    tokio::time::sleep(Duration::from_millis(10)).await;
+    assert_eq!(r.calls("GET", "/auth/me").len(), 2);
+    assert_eq!(r.health.conversation().notify_device, Some(true));
+    r.stop().await;
+}
+
+/// The old `/auth/me` comes back with the link down: asked again when the stream resumes.
+#[tokio::test(start_paused = true)]
+async fn a_me_that_could_not_be_asked_waits_for_the_link() {
+    let slow = Duration::from_secs(5);
+    let mut r = rig_with(|_, routes| {
+        routes.set_delayed("GET", "/auth/me", 200, me(None), slow);
+    });
+    let t0 = tokio::time::Instant::now();
+    r.ready().await;
+    let (_tx, rx) = watch::channel(Some((
+        GatewayAddr::parse(GW).unwrap(),
+        "k".to_owned().into(),
+    )));
+    let new = Box::new(serde_json::from_str(&me(Some("dev-mac"))).unwrap());
+    r.cmd(|tx| Command::MeUpdated(new, rx, tx)).await;
+    r.routes.set("GET", "/auth/me", 200, me(Some("otro-mac")));
+    tokio::time::sleep_until(t0 + slow - Duration::from_millis(50)).await;
+    r.routes.set("GET", "/events?audio=1", 503, "");
+    r.hub.drop_streams();
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    let link = r.health.snapshot().link;
+    assert!(!matches!(link, LinkState::Ready { .. }), "{link:?}");
+    assert_eq!(r.calls("GET", "/auth/me").len(), 1);
+    r.routes.unset("GET", "/events?audio=1");
+    r.ready().await;
+    assert_eq!(r.calls("GET", "/auth/me").len(), 2);
+    assert_eq!(r.health.conversation().notify_device, Some(false));
+    r.stop().await;
+}
+
 /// The gap of T2: a fresh link's `/auth/me` or agents list that fails is asked once more after
 /// a short delay; never more than that one retry.
 #[tokio::test(start_paused = true)]
@@ -2411,6 +2545,107 @@ async fn rotation_still_invisible_with_notify() {
     r.stop().await;
 }
 
+/// A flood of `resync` asks for one state at a time (`queues`), and the newest round is done.
+#[tokio::test(start_paused = true)]
+async fn a_resync_flood_checks_one_running_turn_at_a_time() {
+    let routes = HttpRoutes::fogar();
+    let hub = EventsHub::new();
+    hub.install(&routes);
+    hub.seed_conversation("c-1", "Serie"); // its state has no turn
+    let state =
+        r#"{"id":"c-1","agent":"main","created_at":"x","turn":null,"pending":[],"as_of":1}"#;
+    let path = "/conversations/c-1";
+    routes.set_delayed("GET", path, 503, state, Duration::from_secs(2));
+    let asked = || routes.seen().iter().filter(|r| r.path == path).count();
+    let a = alone(&routes);
+    a.in_tx.send(fresh_up()).await.unwrap();
+    a.in_tx.send(running_turn()).await.unwrap();
+    for _ in 0..100 {
+        a.in_tx.send(Inbound::Resync).await.unwrap();
+    }
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(asked(), 1, "one in flight");
+    routes.set("GET", path, 200, state);
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(asked(), 2, "the newest round");
+    assert!(a.activity.borrow().is_empty());
+    a.stop().await;
+}
+
+/// A state that never comes is asked ever more rarely and keeps nobody waiting; one that cannot be
+/// read ends nothing.
+#[tokio::test(start_paused = true)]
+async fn a_state_that_never_comes_backs_off_alone() {
+    let routes = HttpRoutes::fogar();
+    EventsHub::new().install(&routes);
+    routes.set("GET", "/conversations/c-1", 503, "{}");
+    routes.set("GET", "/conversations/c-2", 200, "{}");
+    let over = r#"{"id":"c-3","agent":"main","created_at":"x","turn":null,"pending":[],"as_of":1}"#;
+    routes.set("GET", "/conversations/c-3", 200, over);
+    let a = alone(&routes);
+    a.in_tx.send(fresh_up()).await.unwrap();
+    for c in ["c-1", "c-2", "c-3"] {
+        a.in_tx.send(running_turn_of(c)).await.unwrap();
+    }
+    a.in_tx.send(Inbound::Resync).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let runs = |a: &Alone| -> Vec<String> {
+        let turns = a.activity.borrow();
+        turns.iter().map(|t| t.conversation.clone()).collect()
+    };
+    assert_eq!(runs(&a), ["c-1", "c-2"], "c-3 did not wait for the others");
+    let asked = |p: &str| routes.seen().iter().filter(|r| r.path == p).count();
+    tokio::time::sleep(Duration::from_secs(3600)).await;
+    // 0, 15, 45, 105, 225, 465 s, then every 300 s.
+    assert_eq!(asked("/conversations/c-1"), 16);
+    assert_eq!(asked("/conversations/c-2"), 16);
+    assert_eq!(asked("/conversations/c-3"), 1);
+    assert_eq!(runs(&a), ["c-1", "c-2"]);
+    a.stop().await;
+}
+
+fn running_turn() -> Inbound {
+    running_turn_of("c-1")
+}
+
+/// A turn of `conv` starts.
+fn running_turn_of(conv: &str) -> Inbound {
+    let json = &format!(
+        r#"{{"type":"turn_start","turn_id":"t-1","conversation":"{conv}","origin":"user"}}"#
+    );
+    Inbound::Event {
+        ev: decode_event(json),
+        id: Some(1),
+        bytes: json.len(),
+        charge: ByteBudget::new(1 << 20).try_charge(json.len()).unwrap(),
+    }
+}
+
+/// Another account, even with no `SignedOut` in between, never sees what A had running; and it
+/// does not wait for the pace of the pushes. The link down alone keeps it.
+#[tokio::test(start_paused = true)]
+async fn another_account_empties_the_activity_at_once() {
+    let routes = HttpRoutes::fogar();
+    EventsHub::new().install(&routes);
+    let a = alone(&routes);
+    a.in_tx.send(fresh_up()).await.unwrap();
+    a.in_tx.send(running_turn()).await.unwrap();
+    let soon = Duration::from_millis(20);
+    tokio::time::sleep(soon).await;
+    assert_eq!(a.activity.borrow().len(), 1);
+    a.in_tx.send(Inbound::Down).await.unwrap();
+    tokio::time::sleep(soon).await;
+    assert_eq!(a.activity.borrow().len(), 1, "offline: the last known");
+    let mut other = fresh_up();
+    if let Inbound::Up { api, .. } = &mut other {
+        api.token = "t-b".to_owned().into();
+    }
+    a.in_tx.send(other).await.unwrap();
+    tokio::time::sleep(soon).await;
+    assert!(a.activity.borrow().is_empty(), "well before 250 ms");
+    a.stop().await;
+}
+
 /// Review (S4 PR 6, low): a fresh link of ANOTHER account stops the reply being listened to,
 /// even with no `SignedOut` in between; a fresh link of the same account does not.
 #[tokio::test(start_paused = true)]
@@ -2775,6 +3010,83 @@ async fn only_an_administrator_may_watch() {
     }
     tokio::time::sleep(Duration::from_secs(30)).await;
     assert_eq!(reads(&routes), 0);
+    a.stop().await;
+}
+
+/// `/auth/me` of a person with a role of the home's own: never `manage`, these permissions.
+fn own_role_me(permissions: &str) -> String {
+    format!(
+        r#"{{"user":{{"id":"u","username":"ana","display_name":"Ana","role":"member"}},"home":null,"scopes":["conversations:write","home:read","home:admin"],"levels":["read","operate","sensitive"],"permissions":{permissions}}}"#
+    )
+}
+
+/// The home's state is for whoever the gateway lets read it: `status` or `settings`, not the
+/// administrator's level (which still decides the delicate approvals).
+#[tokio::test(start_paused = true)]
+async fn the_state_is_for_who_holds_its_permission() {
+    let manager = |permissions: &str| {
+        own_role_me(permissions).replace(r#""sensitive"]"#, r#""sensitive","manage"]"#)
+    };
+    for (me, admin, sees) in [
+        (own_role_me(r#"["chat","status"]"#), false, true),
+        (own_role_me(r#"["settings"]"#), false, true),
+        (own_role_me(r#"["chat","people",7]"#), false, false),
+        (own_role_me("[]"), false, false),
+        (manager(r#"["people"]"#), true, false),
+        // A gateway without permissions: the administrator, as ever.
+        (manager("null"), true, true),
+        (own_role_me("null"), false, false),
+    ] {
+        let routes = HttpRoutes::fogar();
+        EventsHub::new().install(&routes);
+        routes.set("GET", "/auth/me", 200, me.clone());
+        routes.set("GET", "/system/state", 200, state_json("CONNECTED"));
+        let a = alone(&routes);
+        a.in_tx.send(fresh_up()).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(a.status.borrow().account.as_ref().unwrap().admin, admin);
+        let (r, _owner) = a.watch().await;
+        let want = if sees {
+            Ok(())
+        } else {
+            Err(ActionRefusal::MissingScope)
+        };
+        assert_eq!(r, want, "{me}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(reads(&routes), usize::from(sees), "{me}");
+        a.stop().await;
+    }
+}
+
+/// The permission goes while it is watched: the gateway cuts `/events`, the resync asks who one is
+/// again, and the reads stop with nothing left on show.
+#[tokio::test(start_paused = true)]
+async fn a_permission_taken_away_stops_the_watch() {
+    let routes = HttpRoutes::fogar();
+    EventsHub::new().install(&routes);
+    routes.set("GET", "/auth/me", 200, own_role_me(r#"["status"]"#));
+    // Slow, so that the stop comes from `/auth/me` and not from a refused read.
+    let slow = Duration::from_secs(5);
+    routes.set_delayed("GET", "/system/state", 200, state_json("CONNECTED"), slow);
+    let a = alone(&routes);
+    a.in_tx.send(fresh_up()).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let (r, owner) = a.watch().await;
+    assert_eq!(r, Ok(()));
+    eventually("read", || a.orchestrator() == ServiceState::Up).await;
+
+    routes.set("GET", "/auth/me", 200, own_role_me(r#"["chat"]"#));
+    a.in_tx.send(Inbound::Resync).await.unwrap();
+    eventually("told", || {
+        a.last_read() == Some(SystemStateUpdate::Failed(SystemStateError::Forbidden))
+    })
+    .await;
+    assert!(owner.is_closed());
+    assert_eq!(a.orchestrator(), ServiceState::Unknown);
+    let n = reads(&routes);
+    tokio::time::sleep(Duration::from_secs(30)).await;
+    assert_eq!(reads(&routes), n, "no more reads");
+    assert_eq!(a.watch().await.0, Err(ActionRefusal::MissingScope));
     a.stop().await;
 }
 
@@ -3930,4 +4242,21 @@ async fn a_github_link_state_comes_from_the_gateway() {
     assert_eq!(ask(117).await, Some(Some(GithubState::Draft)));
     assert_eq!(r.health.snapshot().stats.rest_failures, failures);
     r.stop().await;
+}
+
+/// Permissions as the gateway says them: none from an older one, odd or endless ones left out.
+#[test]
+fn permissions_are_read_leniently_and_bounded() {
+    let read = |permissions: serde_json::Value| {
+        let mut me: serde_json::Value = serde_json::from_str(OWNER_ME).unwrap();
+        me["permissions"] = permissions;
+        account_info(&serde_json::from_value(me).unwrap()).permissions
+    };
+    let me: Me = serde_json::from_str(OWNER_ME).unwrap();
+    assert!(account_info(&me).permissions.is_empty());
+    assert!(read(serde_json::Value::Null).is_empty());
+    let odd = serde_json::json!(["people", 7, null, "", "x".repeat(65), "chat"]);
+    assert_eq!(read(odd), ["people", "chat"]);
+    let many: Vec<String> = (0..500).map(|i| format!("p{i}")).collect();
+    assert_eq!(read(serde_json::json!(many)).len(), PERMISSIONS_MAX);
 }

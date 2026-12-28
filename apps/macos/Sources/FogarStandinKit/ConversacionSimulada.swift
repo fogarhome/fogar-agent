@@ -31,6 +31,10 @@ public struct ConversacionSimulada: Sendable {
     public var draft: String?
     /// The conversation on screen; `nil` = none (the next text starts one).
     public private(set) var abierta: String?
+    /// When each turn started (ms since 1970): set by the driver, as there is no clock here.
+    public var inicios: [String: Int] = [:]
+    /// `ACTIVITY_STEPS_MAX`.
+    static let pasosActividadMax = 32
     /// Newest first, like the core's list.
     public private(set) var lista: [WireSummary] = []
     /// Every conversation's entries (the stand-in keeps them all; the core fetches on open).
@@ -154,6 +158,19 @@ public struct ConversacionSimulada: Sendable {
     public func turnoAbierto(en conversacion: String) -> WireTurn? {
         for case .turn(let t) in hilos[conversacion] ?? [] where t.outcome == nil && !t.turn_id.isEmpty { return t }
         return nil
+    }
+
+    /// Every running turn (v24), the one that started last at the end; `since_ms` only for those in `inicios`.
+    public var enMarcha: [WireRunningTurn] {
+        guard listo else { return [] }
+        return lista.reversed().compactMap { c in
+            guard let t = turnoAbierto(en: c.id) else { return nil }
+            let pasos = t.steps.suffix(Self.pasosActividadMax).map {
+                WireStep(step: $0.step, name: $0.name, state: $0.state, ms: $0.ms, detail: $0.detail, at: 0, io: false)
+            }
+            return WireRunningTurn(conversation: c.id, turn_id: t.turn_id, since_ms: inicios[t.turn_id], progress: t.progress,
+                                   tool: t.tool, steps: pasos, steps_left_out: UInt32(t.steps.count - pasos.count))
+        }
     }
 
     /// Where turn `id` runs.
@@ -585,7 +602,7 @@ public struct ConversacionSimulada: Sendable {
     private mutating func agrupar(_ cambio: (String?) -> String?) {
         lista = lista.map {
             WireSummary(id: $0.id, title: $0.title, private: $0.private, last_turn_at: $0.last_turn_at,
-                        running: $0.running, group: cambio($0.group))
+                        running: $0.running, group: cambio($0.group), agent: $0.agent, device: $0.device)
         }
     }
 
@@ -612,7 +629,8 @@ public struct ConversacionSimulada: Sendable {
             g = n
         }
         lista = lista.map { $0.id == id ? WireSummary(id: $0.id, title: $0.title, private: $0.private,
-                                                       last_turn_at: $0.last_turn_at, running: $0.running, group: g) : $0 }
+                                                       last_turn_at: $0.last_turn_at, running: $0.running, group: g,
+                                                       agent: $0.agent, device: $0.device) : $0 }
         return .groupDone
     }
 
@@ -639,7 +657,8 @@ public struct ConversacionSimulada: Sendable {
     // MARK: Helpers
 
     private mutating func crear(_ id: String, titulo: String?, privada: Bool, cuando: String?) {
-        lista.insert(WireSummary(id: id, title: titulo, private: privada, last_turn_at: cuando, running: false, group: nil), at: 0)
+        lista.insert(WireSummary(id: id, title: titulo, private: privada, last_turn_at: cuando, running: false, group: nil,
+                                 agent: "main", device: "MacBook Air de Sito"), at: 0)
         if lista.count > LimitesConversacion.listaMax { lista.removeLast() }
         hilos[id] = hilos[id] ?? []
     }
@@ -649,7 +668,7 @@ public struct ConversacionSimulada: Sendable {
         let c = lista.remove(at: i)
         let nueva = WireSummary(id: c.id, title: c.title, private: c.private,
                                 last_turn_at: enMarcha ? c.last_turn_at : "2026-11-27T12:00:00Z", running: enMarcha,
-                                group: c.group)
+                                group: c.group, agent: c.agent, device: c.device)
         lista.insert(nueva, at: enMarcha ? 0 : i)
     }
 

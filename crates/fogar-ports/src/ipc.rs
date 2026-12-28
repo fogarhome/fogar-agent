@@ -14,7 +14,7 @@
 //! How Windows/Linux would do this: Linux UDS in `$XDG_RUNTIME_DIR` + `SO_PEERCRED`;
 //! Windows named pipe with a user-SID DACL, `reject_remote_clients(true)`. Same port.
 
-use crate::Support;
+use crate::{Support, gateway_http::GatewayOp};
 use std::future::Future;
 
 /// Largest IPC frame an adapter accepts or sends.
@@ -96,6 +96,53 @@ impl std::fmt::Debug for Password {
     }
 }
 
+/// Largest JSON body the app may send with a `GatewayCall`.
+pub const GATEWAY_BODY_MAX_BYTES: usize = 16 * 1024;
+/// Largest text of one `IpcResponse::GatewayPart`. In JSON a quote or a line break takes two
+/// bytes, so half the frame would do; this leaves room for more.
+pub const GATEWAY_PART_MAX_BYTES: usize = 24 * 1024;
+
+/// A body on its way between the app and the gateway: passwords go up, device keys and pairing
+/// codes come down. Wiped on drop; `Debug` shows its size.
+#[derive(Clone, PartialEq, Eq)]
+pub struct GatewayText(secrecy::zeroize::Zeroizing<String>);
+
+impl GatewayText {
+    pub fn new(text: String) -> Self {
+        Self(secrecy::zeroize::Zeroizing::new(text))
+    }
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for GatewayText {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "GatewayText({} B)", self.0.len())
+    }
+}
+
+/// Why a `GatewayCall` got no answer from the gateway (v24). A write that ends in `Offline`,
+/// `Timeout` or `TooLarge` may have happened: nobody repeats it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum GatewayFailure {
+    /// No account, no gateway, or the connection (or the account) went away midway.
+    Offline,
+    /// Over its deadline (a stream: too long without a byte).
+    Timeout,
+    /// The gateway answered, over the operation's cap: what it said, also of a write, is lost.
+    TooLarge,
+    /// Not sent: the id is missing, wrong or not wanted, or the body is not JSON, is over
+    /// `GATEWAY_BODY_MAX_BYTES` or goes with a read.
+    Invalid,
+    /// Not sent: too many calls in flight.
+    Busy,
+    /// Not sent, for sure: the call carries a secret, the address is in clear and Tailscale does
+    /// not say now that it is one of the person's own machines.
+    Insecure,
+}
+
 /// What the person typed to sign in. `password` is `None` when it is empty or over
 /// `PASSWORD_MAX_BYTES`: the core answers `BadCredentialsInput` without calling the gateway.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -106,7 +153,8 @@ pub struct LoginForm {
 }
 
 /// Requests a UI may send. Closed set (no generic "exec"). The address in `Login` is the person's
-/// raw input; the core validates it (`GatewayAddr::parse`).
+/// raw input; the core validates it (`GatewayAddr::parse`). `GatewayCall` names one of a closed
+/// list of operations, never a route.
 ///
 /// Authorization (IPC-4): `Login` and `Logout` change where the agent sends the user's voice and
 /// under whose account, and `Reconnect` makes the agent spend the stored key to take the conversation back from another
@@ -253,15 +301,23 @@ pub enum IpcRequest {
     },
     /// Stop the reply being listened to (idempotent). Answered with `ListenStopped`.
     StopListening,
-    // ---- the home's state for administrators (v9). Same-signer only. ----
-    /// «Estado» opened (`on`) or closed. While on, and while the account is an administrator
-    /// (`AccountInfo::admin`), the agent reads the gateway's `GET /system/state` every
+    // ---- the home's state for who may see it (v9). Same-signer only. ----
+    /// «Estado» opened (`on`) or closed. While on, and while the account may (`status` or
+    /// `settings` among `AccountInfo::permissions`; on a gateway without permissions,
+    /// `AccountInfo::admin`), the agent reads the gateway's `GET /system/state` every
     /// `SYSTEM_STATE_EVERY` (one call at a time, shared by every connection that asked) and
     /// pushes `IpcResponse::SystemState` to this connection. Answered with `SystemStateWatch`,
-    /// or `ActionRefused(MissingScope)` for an account that is not an administrator and
+    /// or `ActionRefused(MissingScope)` for an account that may not and
     /// `ActionRefused(NotReady)` while that is not known yet. It stops with `on: false`, when
     /// this connection closes, when the agent stops, and at a `Failed(Forbidden)`.
     WatchSystemState { on: bool },
+    // ---- the turns running in every conversation (v24). Same-signer only: a step's `detail` is
+    // the command, the query or the path. ----
+    /// «Actividad» opened (`on`) or closed. While on, the agent pushes `IpcResponse::Activity` to
+    /// this connection. Answered with `ActivityWatch`, then (`on`) one `Activity`. While the
+    /// gateway is away the last set stays; it empties at once with the account. It stops with
+    /// `on: false` and when this connection closes.
+    WatchActivity { on: bool },
     // ---- approvals (v10, gateway §20). Same-signer only: they show the commands OpenClaw wants
     // to run and answering one lets it run. ----
     /// From now on the agent pushes `IpcResponse::Approvals` (latest view only, every
@@ -348,6 +404,23 @@ pub enum IpcRequest {
     /// authorized here. Answered with `AlertDone` (the alert goes) or `ActionRefused`
     /// (`NotWaiting`: it had ended, or somebody else went on with it).
     ContinueOrder { id: String },
+    /// One operation of the gateway for the app's own screens (v24), as the signed-in person.
+    /// Same authorization as `Login` (it reads and changes the home). Answered with one or more
+    /// `GatewayPart` in order, or `GatewayFailed`; `HouseStream` keeps answering until the
+    /// gateway ends it. Closing the connection cuts the call at once. One more request may wait
+    /// its turn on the connection; a second one, or any during `HouseStream`, closes it.
+    GatewayCall {
+        op: GatewayOp,
+        /// Only for the operations that take one; for `VoiceUpdate`, the `etag` of the last
+        /// `Voice`; for `ToolCalls` and `HouseActivity`, optional, the last row it has (the next
+        /// page); for `HomeTerm*` and `HomeRule*`, the home's.
+        id: Option<String>,
+        /// The second id, only for `DeviceToolSet` (the tool), `DeviceProfileSet` and
+        /// `DeviceProfileDelete` (the profile), `HomeTermDelete` and `HomeRuleDelete` (the row).
+        sub: Option<String>,
+        /// JSON, sent as is.
+        body: Option<GatewayText>,
+    },
 }
 
 /// Where a GitHub pull request or issue is (v17), as the gateway says it.
@@ -557,7 +630,7 @@ pub enum SystemStateError {
     /// No answer, a missed deadline, a 5xx or a body that is not a JSON object; the next read
     /// tries again.
     Unavailable,
-    /// `401`/`403`, or the account stopped being an administrator: the watch STOPPED (a new
+    /// `401`/`403`, or the account may no longer see it: the watch STOPPED (a new
     /// `WatchSystemState { on: true }` starts it again).
     Forbidden,
 }
@@ -594,6 +667,10 @@ pub struct AccountInfo {
     pub home: String,
     /// `role` is `owner` or `admin` AND this device's effective scopes hold `home:admin`.
     pub admin: bool,
+    /// What the person may see and do, as the gateway says it (`house.view`, `people`…; may
+    /// grow). Empty with a gateway that does not send them. Only to show or hide: the gateway
+    /// checks each call.
+    pub permissions: Vec<String>,
 }
 
 impl AccountInfo {
@@ -604,10 +681,15 @@ impl AccountInfo {
             role,
             home,
             admin: false,
+            permissions: Vec::new(),
         }
     }
     pub fn with_admin(mut self, admin: bool) -> Self {
         self.admin = admin;
+        self
+    }
+    pub fn with_permissions(mut self, permissions: Vec<String>) -> Self {
+        self.permissions = permissions;
         self
     }
 }
@@ -704,9 +786,27 @@ pub struct StatusReport {
     /// The gateway's orchestrator (OpenClaw), from the last `/system/state` read: `Up`,
     /// `Reconnecting` or `Down`; `Unknown` whenever nobody watches the state (v9).
     pub orchestrator: ServiceState,
+    /// The last times this Mac lost the gateway and got it back, newest first (v24, at most
+    /// [`OUTAGES_MAX`]); since the agent started and for this account only.
+    pub outages: Vec<Outage>,
 }
 
+/// A time without the gateway that is over (v24).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Outage {
+    /// When it was lost, in ms since 1970 on this Mac's clock.
+    pub at_ms: u64,
+    /// How long, not counting while the Mac slept.
+    pub secs: u64,
+}
+
+pub const OUTAGES_MAX: usize = 5;
+
 impl StatusReport {
+    pub fn with_outages(mut self, outages: Vec<Outage>) -> Self {
+        self.outages = outages;
+        self
+    }
     pub fn with_account(mut self, account: Option<AccountInfo>) -> Self {
         self.account = account.map(Box::new);
         self
@@ -746,6 +846,7 @@ impl StatusReport {
             read_only: false,
             account: None,
             orchestrator: ServiceState::Unknown,
+            outages: Vec::new(),
         }
     }
 }
@@ -882,6 +983,14 @@ pub enum IpcResponse {
     },
     /// Pushed WITHOUT a request while this connection watches the state (v9): each read.
     SystemState(SystemStateUpdate),
+    /// `WatchActivity` accepted: `on` is what the connection asked.
+    ActivityWatch {
+        on: bool,
+    },
+    /// Pushed WITHOUT a request while this connection watches the activity (v24): every running
+    /// turn the agent knows, the one that started last at the end (≤ `ACTIVITY_TURNS_MAX`). The
+    /// whole set each time, only when it changed, at most four times a second.
+    Activity(Vec<RunningTurn>),
     /// `WatchApprovals` accepted; one `Approvals` follows, then one per change.
     ApprovalsSubscribed,
     /// Pushed WITHOUT a request after `WatchApprovals`: the latest view (watch, no backlog).
@@ -918,6 +1027,16 @@ pub enum IpcResponse {
     Automations(Option<Vec<AutomationView>>),
     /// `AlertShown`, `AlertSeen`, `SnoozeAlert`, `CancelAutomation` or `ContinueOrder` done.
     AlertDone,
+    /// A piece of the gateway's answer to `GatewayCall` (v24): its status (the same in every
+    /// part, also when it is an error) and up to `GATEWAY_PART_MAX_BYTES` of its body, never a
+    /// split character. The answer is whole after `last`.
+    GatewayPart {
+        status: u16,
+        text: GatewayText,
+        last: bool,
+    },
+    /// `GatewayCall` got no answer. After some parts: they are not one, throw them away.
+    GatewayFailed(GatewayFailure),
 }
 
 /// IPC protocol version spoken by this build. 2 = S1 (subscribe, discover, pair, unpair);
@@ -947,7 +1066,11 @@ pub enum IpcResponse {
 /// `AlertsSubscribed`, `Alerts`, `Automations`, `AlertDone`, `ActionRefusal::LimitReached`);
 /// 22 = the alerts of scheduled orders (`AlertKind::Order`, `AlertView::outcome` and `sticky`,
 /// `ContinueOrder`, `ActionRefusal::NotWaiting`). 21 is taken by another change under way.
-pub const IPC_VERSION: u32 = 22;
+/// 24 = the gateway's operations for the app's own screens (`GatewayCall`, `GatewayPart`,
+/// `GatewayFailed`), the person's permissions (`AccountInfo::permissions`) and the turns running
+/// in every conversation (`WatchActivity`, `ActivityWatch`, `Activity`) and the last times
+/// without the gateway (`StatusReport::outages`). 23 is taken by another change under way.
+pub const IPC_VERSION: u32 = 24;
 
 /// The most `CaptureLevel` pushes a second (v11): enough for a wave, cheap for the app.
 pub const CAPTURE_LEVEL_HZ: u32 = 15;
@@ -1643,6 +1766,32 @@ impl std::fmt::Debug for StepView {
     }
 }
 
+/// Most turns in `IpcResponse::Activity` (one per conversation).
+pub const ACTIVITY_TURNS_MAX: usize = 50;
+/// Most steps of each. At these caps they may not fit one frame: fogar-host's encoder leaves out
+/// the oldest steps of the turn that has most (counted in `RunningTurn::steps_left_out`) and only
+/// then the oldest turn.
+pub const ACTIVITY_STEPS_MAX: usize = 32;
+
+/// A turn running now in a conversation, open or not (v24). Never its reply, nor a step's input
+/// or output. `Debug` prints sizes (`StepView`).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub struct RunningTurn {
+    pub conversation: String,
+    pub turn_id: String,
+    /// When the agent saw it start, in ms since 1970 on this Mac's clock; `None`: it was already
+    /// running when the agent learned of it.
+    pub since_ms: Option<u64>,
+    /// `None`: nothing said yet, or the reply's text is arriving.
+    pub progress: Option<ProgressKind>,
+    pub tool: Option<String>,
+    /// In start order; `at` is 0 and `io` false (they belong to the open conversation's view).
+    pub steps: Vec<StepView>,
+    /// Older steps known but not in `steps`.
+    pub steps_left_out: u32,
+}
+
 /// The texts of one step (answer to `IpcRequest::StepIo`): the command and what it printed, as
 /// plain text (never markup). Control, bidi and invisible characters but `\n` and `\t` are
 /// written out as `<U+XXXX>`. `Debug` prints sizes.
@@ -1748,7 +1897,8 @@ pub struct ConversationList {
     pub state: ListState,
 }
 
-/// One conversation of the list. `Debug` hides the title (derived from user text).
+/// One conversation of the list. `Debug` hides the title (derived from user text) and the device's
+/// name (a person chose it).
 #[derive(Clone, PartialEq, Eq, Default)]
 #[non_exhaustive]
 pub struct ConversationSummary {
@@ -1763,6 +1913,10 @@ pub struct ConversationSummary {
     /// Its group (v15), exactly as the gateway names it; `None` = none, or a name the agent does
     /// not show (see `GROUP_NAME_MAX_BYTES`).
     pub group: Option<String>,
+    /// The agent that answers in it (v24), named as in `ConversationView::agents`.
+    pub agent: Option<String>,
+    /// The name of the device it was started from (v24).
+    pub device: Option<String>,
 }
 
 impl std::fmt::Debug for ConversationSummary {

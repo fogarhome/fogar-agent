@@ -5,8 +5,8 @@
 //!
 //! - **List** (`GET /conversations`): at most [`LIST_MAX`] items in the gateway's order. A
 //!   `turn_start` of any conversation marks it running and moves it to the top; its `turn_end`
-//!   clears the mark (Sito, 2026-11-27). `GET /conversations` has no running flag: the marks live
-//!   in their own bounded set and survive a refresh. An event of a conversation the list does not
+//!   clears the mark (Sito, 2026-11-27). `GET /conversations` has no running flag: the marks are
+//!   the running turns kept for «Actividad» (`activity.rs`), bounded, and survive a refresh. An event of a conversation the list does not
 //!   have asks for a refresh ([`Effect::refresh_list`]).
 //! - **The open conversation**: `GET /conversations/{id}` (state + `as_of`), then
 //!   `GET …/messages?limit=50` (history). Its events arriving meanwhile wait in a bounded
@@ -42,7 +42,7 @@ use fogar_ports::{
     ipc::{
         CONVERSATION_MAX_TEXT_BYTES, CONVERSATION_MAX_TURNS, ConversationList, ConversationSummary,
         ConversationView, ListState, MessageState, MessageView, Notice, OlderPage, ProgressKind,
-        TurnOutcome, TurnSource, TurnView, ViewEntry,
+        RunningTurn, TurnOutcome, TurnSource, TurnView, ViewEntry,
     },
 };
 use fogar_proto::{
@@ -52,7 +52,11 @@ use fogar_proto::{
 };
 use std::collections::VecDeque;
 
-use crate::steps::{self, StepEntry};
+use crate::{
+    activity::Live,
+    queues,
+    steps::{self, StepEntry},
+};
 
 /// Longest gateway id, code or device name kept.
 pub const ID_MAX_BYTES: usize = 128;
@@ -126,6 +130,11 @@ pub(crate) fn clean(s: &str, max: usize) -> String {
     cut(&s, max).to_owned()
 }
 
+/// [`clean`]; `None` when nothing is left to show.
+fn shown(s: &str, max: usize) -> Option<String> {
+    Some(clean(s, max)).filter(|s| !s.trim().is_empty())
+}
+
 fn truncate(s: &mut String, max: usize) {
     let n = cut(s, max).len();
     s.truncate(n);
@@ -139,7 +148,8 @@ fn set<T: PartialEq>(slot: &mut T, v: T) -> bool {
 
 // ---- the store --------------------------------------------------------------------------
 
-/// One conversation of the list. `Debug` hides the title (OpenClaw derives it from user text).
+/// One conversation of the list. `Debug` hides the title (OpenClaw derives it from user text) and
+/// the device's name (a person chose it).
 #[derive(Clone, PartialEq, Eq, Default)]
 pub struct ConvItem {
     pub id: String,
@@ -152,6 +162,10 @@ pub struct ConvItem {
     /// Its group, exactly as the gateway names it, when the agent shows that name
     /// (`groups::member`).
     pub group: Option<String>,
+    /// The agent that answers in it, as [`set_agents`] names it.
+    pub agent: Option<String>,
+    /// The name of the device it was started from.
+    pub device: Option<String>,
 }
 
 impl std::fmt::Debug for ConvItem {
@@ -401,8 +415,10 @@ pub struct Chat {
     /// What the conversations left last showed, newest last (≤ [`RECENT_MAX`]). Only in memory;
     /// a sign-out forgets it.
     recent: Vec<OpenConv>,
-    /// Conversations with a turn running, newest last (≤ `LIST_MAX`).
-    running: VecDeque<String>,
+    /// The turn running in each conversation, newest last (≤ `queues::ACTIVITY_TURNS`).
+    running: VecDeque<Live>,
+    /// Moves whenever `running` does, so a token costs no comparison.
+    activity_rev: u64,
     /// Events of unknown conversations while a `POST /conversations` is in flight.
     creating: Option<Buffer>,
     /// The list's ids when that create started (≤ `LIST_MAX`).
@@ -1123,15 +1139,140 @@ impl Chat {
             .is_some_and(|o| o.entries.iter().any(Entry::is_history))
     }
 
-    /// Forgets every running mark (`GET /conversations` has none; after a resync or a fresh
-    /// link the marks may be stale; the open one's state marks it again).
-    pub fn forget_running(&mut self) -> bool {
-        self.running.clear();
-        let mut changed = false;
-        for c in &mut self.list {
-            changed |= set(&mut c.running, false);
+    /// Moves whenever [`Chat::activity`] may have changed.
+    pub fn activity_rev(&self) -> u64 {
+        self.activity_rev
+    }
+
+    /// No turn runs anywhere.
+    pub fn idle(&self) -> bool {
+        self.running.is_empty()
+    }
+
+    /// Every running turn, the one that started last at the end.
+    pub fn activity(&self) -> Vec<RunningTurn> {
+        self.running.iter().map(Live::view).collect()
+    }
+
+    /// The conversations with a running turn and the SSE id of its latest event: after a resync
+    /// each may be over, and `GET /conversations` does not say.
+    pub fn running(&self) -> VecDeque<(String, u64)> {
+        let id = |l: &Live| (l.conversation.clone(), l.last);
+        self.running.iter().map(id).collect()
+    }
+
+    /// The state of a conversation of [`Chat::running`]. `true` = the list changed.
+    pub fn on_check(&mut self, id: &str, st: &ConversationState) -> bool {
+        // Not there any more: it ended meanwhile, and this state may be from before.
+        self.live(id).is_some() && self.settle(id, st.as_of, st.turn.as_ref())
+    }
+
+    /// Nothing came of `id` since `last`: only its state can say whether it still runs.
+    pub fn unsure(&self, id: &str, last: u64) -> bool {
+        self.live(id).is_some_and(|i| self.running[i].last <= last)
+    }
+
+    /// Its state is refused (it is gone): forgotten, unless an event came after `last`.
+    pub fn check_refused(&mut self, id: &str, last: u64) -> bool {
+        self.unsure(id, last) && self.stop_running(id)
+    }
+
+    fn live(&self, id: &str) -> Option<usize> {
+        self.running.iter().position(|l| l.conversation == id)
+    }
+
+    /// `true` = the list changed.
+    fn start_running(&mut self, l: Live) -> bool {
+        self.running.retain(|x| x.conversation != l.conversation);
+        let gone = (self.running.len() >= queues::ACTIVITY_TURNS)
+            .then(|| self.running.pop_front())
+            .flatten();
+        let id = l.conversation.clone();
+        self.running.push_back(l);
+        self.activity_rev += 1;
+        // The list says it runs exactly when the activity has it.
+        gone.is_some_and(|g| self.mark(&g.conversation, false)) | self.mark(&id, true)
+    }
+
+    fn stop_running(&mut self, id: &str) -> bool {
+        if let Some(i) = self.live(id) {
+            self.running.remove(i);
+            self.activity_rev += 1;
         }
-        changed
+        self.mark(id, false)
+    }
+
+    /// The running turn of `id` as its state of `as_of` has it. `true` = the list changed.
+    fn settle(&mut self, id: &str, as_of: u64, turn: Option<&TurnStartEv>) -> bool {
+        let live = self.live(id);
+        // One that ended since: then nothing runs, not even the one held (it came before).
+        let turn = turn.filter(|t| {
+            live.is_none_or(|i| self.running[i].ended.as_deref() != Some(bounded(&t.turn_id)))
+        });
+        match (live, turn) {
+            (Some(i), Some(t)) if self.running[i].turn_id == bounded(&t.turn_id) => {
+                self.activity_rev += u64::from(self.running[i].merge(&t.steps));
+            }
+            // An event the state does not have yet already said what runs.
+            (Some(i), _) if self.running[i].last > as_of => {}
+            (_, Some(t)) => {
+                let mut l = Live::new(id, bounded(&t.turn_id), None, as_of);
+                l.merge(&t.steps);
+                return self.start_running(l);
+            }
+            (_, None) => return self.stop_running(id),
+        }
+        false
+    }
+
+    /// A turn event of `conv`, open or not. `true` = the list changed.
+    fn track(&mut self, id: Option<u64>, conv: &str, ev: &Event, now_ms: u64) -> bool {
+        let Some(turn) = turn_id_of(ev).map(bounded) else {
+            return false;
+        };
+        let live = self.live(conv);
+        let same = live.is_some_and(|i| self.running[i].turn_id == turn);
+        let last = id.unwrap_or(0);
+        let held = live.and_then(|i| self.running.get_mut(i));
+        match (ev, held) {
+            (Event::TurnStart(_), Some(l)) if same => {
+                l.last = l.last.max(last);
+                self.activity_rev += u64::from(l.started(now_ms));
+                return self.raise(conv);
+            }
+            (Event::TurnStart(_), _) => {
+                return self.start_running(Live::new(conv, turn, Some(now_ms), last))
+                    | self.raise(conv);
+            }
+            // Of an older turn (its voice ends after the next one started), or of a newer one
+            // whose start a resync lost.
+            (Event::TurnEnd(_), Some(l)) if !same => {
+                l.ended = Some(turn.to_owned());
+                return false;
+            }
+            (Event::TurnEnd(_), _) => return self.stop_running(conv),
+            // Late: that turn is over.
+            (_, Some(l)) if l.ended.as_deref() == Some(turn) => return false,
+            _ => {}
+        }
+        match ev {
+            Event::Token(_) | Event::TurnProgress(_) | Event::TurnStep(_) => {}
+            _ => return false,
+        }
+        // It started before the agent could see it (a resync, a first connection).
+        let list = !same && self.start_running(Live::new(conv, turn, None, last));
+        if let Some(l) = self.live(conv).and_then(|i| self.running.get_mut(i)) {
+            l.last = l.last.max(last);
+            let changed = match ev {
+                Event::TurnProgress(p) => {
+                    l.set_progress(Some(progress(p.phase)), p.tool.as_deref())
+                }
+                Event::TurnStep(s) => l.step(s),
+                _ => l.set_progress(None, None),
+            };
+            self.activity_rev += u64::from(changed);
+        }
+        list
     }
 
     /// Nothing open any more (a new conversation, or this one is gone).
@@ -1154,45 +1295,31 @@ impl Chat {
             || self.open.is_some()
             || !self.recent.is_empty()
             || !self.unsent.is_empty();
-        *self = Chat::default();
+        let activity_rev = self.activity_rev + u64::from(!self.running.is_empty());
+        *self = Chat {
+            activity_rev,
+            ..Chat::default()
+        };
         changed
     }
 
-    fn set_running(&mut self, id: &str, on: bool) -> bool {
-        let id = bounded(id);
-        self.running.retain(|r| r != id);
-        if on {
-            if self.running.len() >= LIST_MAX {
-                self.running.pop_front();
-            }
-            self.running.push_back(id.to_owned());
-        }
-        match self.list.iter().position(|c| c.id == id) {
-            None => false,
-            Some(i) => {
-                let mut changed = set(&mut self.list[i].running, on);
-                if on && i > 0 {
-                    self.list[..=i].rotate_right(1);
-                    changed = true;
-                }
-                changed
-            }
-        }
-    }
-
-    /// Marks `id` running where it is in the list. `true` = the list changed.
-    fn mark_running(&mut self, id: &str) -> bool {
-        if self.running.iter().any(|r| r == id) {
-            return false;
-        }
-        if self.running.len() >= LIST_MAX {
-            self.running.pop_front();
-        }
-        self.running.push_back(id.to_owned());
+    /// The list's running mark of `id`. `true` = the list changed.
+    fn mark(&mut self, id: &str, on: bool) -> bool {
         self.list
             .iter_mut()
             .find(|c| c.id == id)
-            .is_some_and(|c| set(&mut c.running, true))
+            .is_some_and(|c| set(&mut c.running, on))
+    }
+
+    /// Moves `id` to the top of the list. `true` = it was not there.
+    fn raise(&mut self, id: &str) -> bool {
+        match self.list.iter().position(|c| c.id == id) {
+            None | Some(0) => false,
+            Some(i) => {
+                self.list[..=i].rotate_right(1);
+                true
+            }
+        }
     }
 
     /// The list asked for did not come. `true` = that changes what is shown.
@@ -1212,8 +1339,10 @@ impl Chat {
                 title: c.title.as_deref().map(|t| clean(t, TITLE_MAX_BYTES)),
                 private: c.owner_user_id.is_some(),
                 last_turn_at: c.last_turn_at.as_deref().map(|t| bounded(t).to_owned()),
-                running: self.running.iter().any(|r| *r == bounded(&c.id)),
+                running: self.live(bounded(&c.id)).is_some(),
                 group: crate::groups::member(c.group.as_deref()),
+                agent: shown(&c.agent, AGENT_MAX_BYTES),
+                device: shown(&c.client_name, ID_MAX_BYTES),
             })
             .collect();
         set(&mut self.list, list) | set(&mut self.list_state, ListState::Ready)
@@ -1231,6 +1360,14 @@ impl Chat {
         let mut buf = std::mem::take(buf);
         let as_of = st.as_of;
         buf.evs.retain(|(id, _)| id.is_none_or(|i| i > as_of));
+        let ended: Vec<String> = buf
+            .evs
+            .iter()
+            .filter_map(|(_, e)| match e {
+                Event::TurnEnd(t) => Some(t.turn_id.clone()),
+                _ => None,
+            })
+            .collect();
         let mut pending: Vec<MsgEntry> = st
             .pending
             .iter()
@@ -1244,8 +1381,13 @@ impl Chat {
             pending,
             buf,
         };
-        let running = st.turn.is_some();
-        self.set_running(id, running);
+        // A turn whose end came before this state is over.
+        let turn = st.turn.as_ref().filter(|t| !ended.contains(&t.turn_id));
+        let id = bounded(id);
+        self.settle(id, as_of, turn);
+        if self.live(id).is_some() {
+            self.raise(id);
+        }
         true
     }
 
@@ -1353,8 +1495,10 @@ impl Chat {
             title: c.title.as_deref().map(|t| clean(t, TITLE_MAX_BYTES)),
             private: c.owner_user_id.is_some(),
             last_turn_at: c.last_turn_at.as_deref().map(|t| bounded(t).to_owned()),
-            running: self.running.contains(&id),
+            running: self.live(&id).is_some(),
             group: crate::groups::member(c.group.as_deref()),
+            agent: shown(&c.agent, AGENT_MAX_BYTES),
+            device: shown(&c.client_name, ID_MAX_BYTES),
         }];
         list.extend(self.list.drain(..).filter(|x| x.id != id));
         list.truncate(LIST_MAX);
@@ -1451,12 +1595,19 @@ impl Chat {
     #[cfg(test)]
     pub fn on_event(&mut self, id: Option<u64>, ev: Event) -> Effect {
         let n = ev_bytes(&ev);
-        self.on_event_sized(id, ev, n)
+        self.on_event_sized(id, ev, n, 0)
     }
 
     /// One `/events` event whose SSE data was `bytes` long: a buffered event is charged that
-    /// (at least), so the buffers really stay within [`BUFFER_BYTES`] of wire data.
-    pub fn on_event_sized(&mut self, id: Option<u64>, mut ev: Event, bytes: usize) -> Effect {
+    /// (at least), so the buffers really stay within [`BUFFER_BYTES`] of wire data. `now_ms`: this
+    /// machine's date and time.
+    pub fn on_event_sized(
+        &mut self,
+        id: Option<u64>,
+        mut ev: Event,
+        bytes: usize,
+        now_ms: u64,
+    ) -> Effect {
         // A step is held with its texts already cut (D2), and charged what it keeps: a long
         // output must not overflow the open buffer.
         let n = if let Event::TurnStep(s) = &mut ev {
@@ -1469,16 +1620,7 @@ impl Chat {
         let Some(conv) = conv_of(&ev).map(|c| bounded(c).to_owned()) else {
             return fx;
         };
-        match &ev {
-            Event::TurnStart(_) => fx.list = self.set_running(&conv, true),
-            Event::TurnEnd(_) => fx.list = self.set_running(&conv, false),
-            // A turn runs (its `turn_start` came before a resync forgot the marks): marked
-            // again, without moving it (two streaming conversations must not swap per token).
-            Event::Token(_) | Event::TurnProgress(_) | Event::TurnStep(_) => {
-                fx.list = self.mark_running(&conv);
-            }
-            _ => {}
-        }
+        fx.list = self.track(id, &conv, &ev, now_ms);
         let is_open = self.open_id() == Some(conv.as_str());
         let known = self.list.iter().any(|c| c.id == conv);
         fx.refresh_list = !known && !is_open;
@@ -1547,6 +1689,8 @@ impl Chat {
                     && a.last_turn_at == b.last_turn_at
                     && a.running == b.running
                     && a.group == b.group
+                    && a.agent == b.agent
+                    && a.device == b.device
             });
         if same {
             return false;
@@ -1563,6 +1707,8 @@ impl Chat {
                 s.last_turn_at = c.last_turn_at.clone();
                 s.running = c.running;
                 s.group = c.group.clone();
+                s.agent = c.agent.clone();
+                s.device = c.device.clone();
                 s
             })
             .collect();
@@ -2314,6 +2460,40 @@ mod tests {
         );
     }
 
+    /// Each chat says its agent and the device it began on, cleaned and cut; the list goes out
+    /// again when one of them changes, and `Debug` never shows the device's name.
+    #[test]
+    fn the_list_names_the_agent_and_the_device() {
+        let named = |agent: &str, device: &str| {
+            let mut c = conv("c-1");
+            c.agent = agent.into();
+            c.client_name = device.into();
+            c
+        };
+        let mut c = Chat::default();
+        let mut l = ConversationList::default();
+        let mut show = |c: &mut Chat, of: Conversation| {
+            c.set_list(&[of]);
+            let pushed = c.render_list(&mut l);
+            let s = l.conversations[0].clone();
+            assert!(!format!("{:?} {s:?}", c.list[0]).contains("Tele"));
+            (pushed, s.agent, s.device)
+        };
+        let some = |s: &str| Some(s.to_owned());
+        let want = (true, some("main"), some("Tele del salón"));
+        assert_eq!(show(&mut c, named("main", "Tele\u{202e} del salón")), want);
+        assert!(!show(&mut c, named("main", "Tele del salón")).0, "the same");
+        assert!(show(&mut c, named("casa", "Tele del salón")).0);
+        // A gateway that does not say the device.
+        assert_eq!(show(&mut c, named("casa", "")), (true, some("casa"), None));
+        let (_, agent, device) = show(&mut c, named(&"a".repeat(999), &"ñ".repeat(999)));
+        assert_eq!(agent.unwrap().len(), AGENT_MAX_BYTES);
+        assert_eq!(device.unwrap().len(), ID_MAX_BYTES);
+        c.created(&named("main", "Mac"), false);
+        assert!(c.render_list(&mut l));
+        assert_eq!(l.conversations[0].device, some("Mac"));
+    }
+
     /// Sito: a conversation where any device talks shows running and moves to the top; the
     /// marks survive a refresh of the list; events of other conversations keep no text.
     #[test]
@@ -2701,21 +2881,205 @@ mod tests {
         assert_eq!(order(&c), ["hola"]);
     }
 
-    /// Review M1: `GET /conversations` has no running flag; a resync forgets the marks.
+    fn state_of(as_of: u64, turn: serde_json::Value) -> ConversationState {
+        serde_json::from_value(json!({"id":"c","agent":"main","created_at":"x","turn":turn,
+            "pending":[],"as_of":as_of}))
+        .unwrap()
+    }
+
+    /// What «Actividad» shows: `(conversation, turn, since, steps)`.
+    fn activity(c: &Chat) -> Vec<(String, String, Option<u64>, usize)> {
+        c.activity()
+            .into_iter()
+            .map(|t| (t.conversation, t.turn_id, t.since_ms, t.steps.len()))
+            .collect()
+    }
+
+    fn running(
+        conv: &str,
+        turn: &str,
+        since: Option<u64>,
+        n: usize,
+    ) -> (String, String, Option<u64>, usize) {
+        (conv.into(), turn.into(), since, n)
+    }
+
+    /// Two at once, one of them open: both are followed, dated only when seen to start, and an
+    /// old turn's late end does not take the new one away.
+    #[test]
+    fn every_running_turn_is_followed() {
+        let mut c = opened(1, &[]);
+        c.on_event_sized(Some(2), start("c-1", "t-1"), 9, 1_000);
+        c.on_event_sized(Some(3), start("c-2", "t-2"), 9, 2_000);
+        c.on_event_sized(Some(4), step("c-2", "t-2", 1, "running"), 9, 3_000);
+        // Joined half way: no date.
+        c.on_event_sized(Some(5), step("c-3", "t-3", 4, "done"), 9, 4_000);
+        assert_eq!(
+            activity(&c),
+            [
+                running("c-1", "t-1", Some(1_000), 0),
+                running("c-2", "t-2", Some(2_000), 1),
+                running("c-3", "t-3", None, 1)
+            ]
+        );
+        assert!(!format!("{:?}{c:?}", c.activity()).contains("\"ls\""));
+        let s = &c.activity()[1].steps[0];
+        assert_eq!(s.detail.as_deref(), Some("ls"));
+        assert_eq!((s.at, s.io), (0, false));
+        // Tokens move nothing once the progress is gone.
+        let rev = c.activity_rev();
+        c.on_event(Some(6), token("c-2", "t-2", "x"));
+        c.on_event(Some(7), token("c-2", "t-2", "y"));
+        assert_eq!(c.activity_rev(), rev);
+        c.on_event_sized(Some(8), start("c-2", "t-4"), 9, 5_000);
+        c.on_event(Some(9), end_ev("c-2", "t-2"));
+        assert_eq!(activity(&c)[2], running("c-2", "t-4", Some(5_000), 0));
+        c.on_event(Some(10), end_ev("c-2", "t-4"));
+        assert_eq!(activity(&c).len(), 2);
+        let rev = c.activity_rev();
+        c.clear();
+        assert!(c.activity().is_empty() && c.activity_rev() != rev);
+    }
+
+    #[test]
+    fn the_activity_is_bounded() {
+        let mut c = Chat::default();
+        c.on_event(Some(1), start("c-1", "t-1"));
+        c.on_event(Some(2), step("c-1", "t-1", 1, "running"));
+        for n in 2..=queues::ACTIVITY_STEPS + 3 {
+            c.on_event(Some(3), step("c-1", "t-1", n as u32, "done"));
+        }
+        c.on_event(Some(4), step("c-1", "t-1", 2, "failed")); // left out: not back
+        let t = &c.activity()[0];
+        let kept: Vec<_> = t.steps.iter().map(|s| s.step).collect();
+        assert_eq!(
+            (t.steps.len(), t.steps_left_out),
+            (queues::ACTIVITY_STEPS, 3)
+        );
+        assert_eq!(kept[..2], [1, 5], "the one that still runs stays");
+        for n in 0..queues::ACTIVITY_TURNS {
+            c.on_event(Some(5), start(&format!("d-{n}"), "t"));
+        }
+        assert_eq!(c.activity().len(), queues::ACTIVITY_TURNS);
+        assert_eq!(c.activity()[0].conversation, "d-0");
+    }
+
+    /// A state read says what a resync lost; one older than the events already applied never
+    /// brings a finished turn back.
+    #[test]
+    fn a_state_settles_what_still_runs() {
+        let mut c = Chat::default();
+        for (n, t) in ["t-1", "t-2", "t-3", "t-4"].into_iter().enumerate() {
+            let conv = format!("c-{}", n + 1);
+            c.on_event_sized(Some(1), start(&conv, t), 9, 1_000);
+        }
+        c.on_event(Some(2), step("c-1", "t-1", 1, "running"));
+        let t1 = json!({"type":"turn_start","turn_id":"t-1","steps":[
+            {"type":"turn_step","turn_id":"t-1","step":1,"name":"exec","state":"done","ms":9},
+            {"type":"turn_step","turn_id":"t-1","step":2,"name":"exec","state":"running"}]});
+        // Steps from before the agent looked say nothing of what it does now; a missed end does.
+        let tool = |c: &Chat| c.activity()[0].tool.clone();
+        c.on_event(
+            Some(3),
+            ev(
+                json!({"type":"turn_progress","turn_id":"t-1","conversation":"c-1",
+                "phase":"tool","tool":"exec"}),
+            ),
+        );
+        let earlier = json!({"type":"turn_start","turn_id":"t-1","steps":[
+            {"type":"turn_step","turn_id":"t-1","step":2,"name":"exec","state":"running"}]});
+        c.on_check("c-1", &state_of(4, earlier));
+        assert_eq!(tool(&c).as_deref(), Some("exec"));
+        c.on_check("c-1", &state_of(50, t1));
+        assert_eq!(tool(&c), None);
+        c.on_check("c-2", &state_of(50, json!(null)));
+        c.on_event(Some(60), end_ev("c-3", "t-3"));
+        c.on_check(
+            "c-3",
+            &state_of(50, json!({"type":"turn_start","turn_id":"t-3"})),
+        );
+        c.on_event(Some(61), step("c-4", "t-4", 1, "done"));
+        c.on_check("c-4", &state_of(50, json!(null)));
+        assert_eq!(
+            activity(&c),
+            [
+                running("c-1", "t-1", Some(1_000), 2),
+                running("c-4", "t-4", Some(1_000), 1)
+            ]
+        );
+        assert_eq!(
+            c.activity()[0].steps[0].state,
+            fogar_ports::ipc::StepState::Done
+        );
+        c.check_refused("c-4", 1); // an event came since
+        c.check_refused("c-1", 3);
+        assert_eq!(activity(&c).len(), 1);
+    }
+
+    /// The resync lost the end of t-1 and the start of t-2, and t-2's end came before the state
+    /// that still has it running: neither runs, and no late event brings t-2 back.
+    #[test]
+    fn a_turn_that_ended_during_the_check_is_no_ghost() {
+        let mut c = Chat::default();
+        c.set_list(&[conv("c-1")]);
+        c.on_event(Some(1), start("c-1", "t-1"));
+        c.on_event(Some(20), end_ev("c-1", "t-2"));
+        c.on_event(Some(21), step("c-1", "t-2", 1, "done"));
+        assert_eq!(c.activity()[0].turn_id, "t-1");
+        let t2 = json!({"type":"turn_start","turn_id":"t-2"});
+        c.on_check("c-1", &state_of(15, t2));
+        assert!(c.activity().is_empty() && !c.list[0].running);
+        // An older turn's end does not take away the one that started after the state.
+        c.on_event(Some(30), start("c-1", "t-4"));
+        c.on_event(Some(31), end_ev("c-1", "t-3"));
+        let t3 = json!({"type":"turn_start","turn_id":"t-3"});
+        c.on_check("c-1", &state_of(29, t3));
+        assert_eq!(c.activity()[0].turn_id, "t-4");
+    }
+
+    /// Something of the turn came first: its start still dates it, once.
+    #[test]
+    fn a_late_start_dates_the_turn() {
+        let mut c = Chat::default();
+        c.on_event_sized(Some(1), step("c-1", "t-1", 1, "running"), 9, 1_000);
+        let rev = c.activity_rev();
+        c.on_event_sized(Some(2), start("c-1", "t-1"), 9, 2_000);
+        c.on_event_sized(Some(3), start("c-1", "t-1"), 9, 3_000);
+        assert_eq!(activity(&c), [running("c-1", "t-1", Some(2_000), 1)]);
+        assert_eq!(c.activity_rev(), rev + 1);
+    }
+
+    /// Opening: the end that came before the (older) state wins.
+    #[test]
+    fn an_older_state_does_not_bring_back_a_finished_turn() {
+        let mut c = Chat::default();
+        c.set_list(&[conv("c-1")]);
+        c.open("c-1");
+        c.on_event(Some(8), start("c-1", "t-1"));
+        c.on_event(Some(9), end_ev("c-1", "t-1"));
+        c.on_state(
+            "c-1",
+            state_of(8, json!({"type":"turn_start","turn_id":"t-1"})),
+        );
+        assert!(c.activity().is_empty() && !c.list[0].running);
+    }
+
+    /// Review M1: `GET /conversations` has no running flag; a mark goes once its state says so.
     #[test]
     fn running_marks_can_be_forgotten() {
         let mut c = Chat::default();
         c.set_list(&[conv("c-1"), conv("c-2")]);
         c.on_event(Some(1), start("c-2", "t-1"));
         assert!(c.list[0].running);
-        assert!(c.forget_running());
+        assert_eq!(c.running(), [("c-2".to_owned(), 1)]);
+        assert!(c.on_check("c-2", &state_of(5, json!(null))));
         assert!(c.list.iter().all(|i| !i.running));
         c.set_list(&[conv("c-2"), conv("c-1")]);
         assert!(
             c.list.iter().all(|i| !i.running),
             "not back after a refresh"
         );
-        assert!(!c.forget_running());
+        assert!(c.running().is_empty());
     }
 
     /// Review L1: a created conversation that the list learnt about before the 201 still gets
@@ -2827,7 +3191,8 @@ mod tests {
         c.set_list(&[conv("c-1"), conv("c-2"), conv("c-3")]);
         c.on_event(Some(1), start("c-3", "t-1"));
         c.on_event(Some(2), start("c-2", "t-2"));
-        c.forget_running();
+        c.check_refused("c-3", 1);
+        c.check_refused("c-2", 2);
         let fx = c.on_event(Some(3), token("c-3", "t-1", "x"));
         assert!(fx.list);
         let progress = ev(
@@ -2872,7 +3237,7 @@ mod tests {
         let small = token("c-1", "t", "x");
         let mut reopen = false;
         for i in 0..20 {
-            reopen |= c.on_event_sized(Some(i), small.clone(), 8 * 1024).reopen;
+            reopen |= c.on_event_sized(Some(i), small.clone(), 8 * 1024, 0).reopen;
         }
         assert!(reopen, "20 x 8 KiB of data overflow 64 KiB");
     }

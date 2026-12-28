@@ -44,6 +44,8 @@ struct TarjetaPermiso: View {
     let permiso: WireApproval
     var enfocar = false
     var atajo = false
+    /// Said instead of the request's own title, without its glyph (in a chat, beside its door).
+    var titulo: String?
     @Environment(Bandeja.self) private var bandeja
     @FocusState private var enDenegar: Bool
     @State private var abierto = false
@@ -57,9 +59,9 @@ struct TarjetaPermiso: View {
         let permite = bandeja.permite(a)
         let ocupada = bandeja.ocupadas.contains(a.id)
         return HStack(alignment: .top, spacing: 10) {
-            GlifoPermiso(kind: a.kind).frame(width: 14, height: 14).padding(.top, 3)
+            if titulo == nil { GlifoPermiso(kind: a.kind).frame(width: 14, height: 14).padding(.top, 3) }
             VStack(alignment: .leading, spacing: 8) {
-                Text(a.title)
+                Text(titulo ?? a.title)
                     .font(Tipo.texto(15, peso: 600)).foregroundStyle(Color.hueso)
                     .lineLimit(3)
                     .fixedSize(horizontal: false, vertical: true)
@@ -145,7 +147,7 @@ struct TarjetaPermiso: View {
 /// The summary as sent, all of it reachable (the core caps it at 2000 characters): a command in
 /// monospace and selectable, so every character is read before approving. Past a few lines it
 /// folds, with «Ver entero» to unfold it. Hidden characters show as ⟨U+202E⟩ in the warning colour.
-private struct Resumen: View {
+struct Resumen: View {
     let texto: String
     let comando: Bool
     @Binding var abierto: Bool
@@ -234,7 +236,7 @@ private struct CuentaAtras: View {
     }
 }
 
-/// The toolbar's «N permisos»: opens the tray in a popover (also ⌘⇧P).
+/// The top band's «N permisos»: opens the tray in a popover (also ⌘⇧P).
 struct PildoraPermisos: View {
     @Environment(Bandeja.self) private var bandeja
 

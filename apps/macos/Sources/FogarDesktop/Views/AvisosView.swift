@@ -298,7 +298,7 @@ private struct CuentaAtrasTemporizador: View {
     }
 }
 
-/// The toolbar's «N avisos»: opens the list in a popover (also ⌘⇧A).
+/// The top band's «N avisos»: opens the list in a popover (also ⌘⇧A).
 struct PildoraAvisos: View {
     @Environment(Avisos.self) private var avisos
 

@@ -143,7 +143,7 @@ async fn login_stores_the_account_and_connects() {
             "password": PASSWORD,
             "device_name": test_config().client_name,
             "client_type": "app",
-            "scopes": ["conversations:write", "home:read", "home:admin"],
+            "scopes": ["conversations:write", "home:read", "home:control", "home:announce", "home:admin"],
         })
     );
 

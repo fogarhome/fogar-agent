@@ -21,19 +21,22 @@ not yet voted in fogar-brand.
 
 | Token | Dark | Light | Use |
 |---|---|---|---|
-| `noche` | #0B1012 | #F1ECE3 | the thread |
+| `noche` | #0B1012 | #F1ECE3 | the strip, popovers, the bottom of the room |
 | `piedra` | #12191B | #E7E1D6 | box, code, table header |
-| `piedraAlta` | #1A2325 | #DDD6C9 | person's bubble, the account block while its screen is open |
-| `veta` | #252F32 | #CBC3B4 | decorative lines |
-| `bordeControl` | #5E6A70 | #7D776C | outline of a control whose outline identifies it (≥3:1) |
-| `hueso` / `huesoSuave` / `huesoTenue` | #ECE6DC / #B8BEC2 / #8B969F | #0B1012 / #353F43 / #4E5961 | text, secondary, meta |
+| `piedraAlta` | #1A2325 | #DDD6C9 | keys and samples in Ajustes |
+| `burbuja` | #34403D | #DDD6C9 | person's bubble |
+| `salaAlta` / `salaMedia` / `salaBaja` | #20332C / #16231F / #0F1818 | #DFE8D9 / #E8EADD / #EEEBE0 | the room's green behind every section (`FondoSala`), still |
+| `columna` | #0D1314 | #EAE5DA | the chat list |
+| `veta` | #2F3B3A | #CBC3B4 | decorative lines |
+| `bordeControl` | #6E7B81 | #7D776C | outline of a control whose outline identifies it (≥3:1) |
+| `hueso` / `huesoSuave` / `huesoTenue` | #ECE6DC / #C2C9C8 / #A3AEB1 | #0B1012 / #353F43 / #4E5961 | text, secondary, meta |
 | `enlace` | #78B8F0 | #1A5C96 | links, and only links |
 | `error` | #FF8DB4 | #A51F55 | only what failed |
 | `llama` | #EE6A2C | #EE6A2C | light for «happening now»; never text |
 
 Rules:
 
-- **Text contrast.** Text is at least 4.5:1 on `noche`, `piedra` and `piedraAlta` [Norma, WCAG 1.4.3].
+- **Text contrast.** Text is at least 4.5:1 on `noche`, `piedra`, `piedraAlta` and `salaAlta` [Norma, WCAG 1.4.3].
 - **Control contrast.** An outline or state indicator is at least 3:1 [Norma, WCAG 1.4.11].
 - **One colour, one meaning** [Plataforma, HIG Color]:
   - blue is a link;
@@ -42,6 +45,61 @@ Rules:
 - **High contrast.** HIG Color asks for a high-contrast variant of each custom colour. Today
   `dyn(…, alto:)` strengthens `veta`, the veils and `bordeControl` under Increase Contrast
   [Plataforma].
+
+## The window (Sito, 2026-12-27, from the approved prototype)
+
+- **Two levels.** The main strip (76 pt, icon over its name) is always in sight. The chat list
+  beside it (260 pt) hides from its header or with ⌃⌘S, and the app remembers it.
+- **Only what works is in the strip.** No place is announced before it exists.
+- **The strip is buttons, not a sidebar list** [Plataforma, deviation]: a native list has no compact
+  form with names. Each one says its name, whether it is selected and what waits.
+- **The top band** (52 pt) holds the open chat's name, small beside it who sees it, its group, device and agent, and what waits in the whole window. There is
+  no toolbar: its height would come and go with the pills.
+
+## The chat and Fogar's line (Sito, 2026-12-27, from the approved prototype)
+
+- **The line is the box's edge** (`LineaViva/LineaChat.swift`). It runs along the floor, climbs
+  around the box and goes on. Its shape says the state, never only its colour [WCAG 1.4.1]:
+  - a door for each permission this chat waits for (five at most), beside its card, one card at a time
+    (answered, one quiet line under its turn says what and by whom, while the app is open; closed
+    with its chat not on screen, its turn is not known and the line goes at the thread's end);
+  - a cut and dashes with no connection;
+  - in a new chat, the F's loop, and then all around the box.
+- **Flame only while Fogar works.** Then a light travels along it and embers show under the box.
+  Waiting for a permission, it is bone: it is the person's turn. Core Animation moves it, so it
+  costs next to nothing, and nothing at all when still, out of sight or under Reduce Motion.
+- **The queue and the permission** rise from the box in one panel (`Views/PanelCaja.swift`).
+- **The list** (`Model/SeccionesChats.swift`): «Te espera», «En marcha», then the groups. A chat is
+  in one place only; an empty section is not there; offline there are only groups.
+- **An open chat stands at its last message** (`Views/SitioHilo.swift`). Only the person's own
+  scrolling takes it off the end; then neither older pages nor new messages move it. A page of older
+  messages is asked for once a climb, not one after another.
+
+## Casa (`Views/CasaView.swift`, `Views/Casa/`; Sito, 2026-12-27, from the approved prototype)
+
+- **One line** runs through the cards of a row and becomes each thing: lamp, blind, television. The
+  drawing is also its control. Fogar picks it from the kind, the class and the name; what it does not
+  know gets the plain box (`Dibujo.de`), never a wrong thing.
+- **A lit lamp fills its card** with its real colour and brightness; off, the card is the room's.
+- **What was asked shows at once** and gives way to what the home says. Orders to one thing go in
+  turn, and only the same order replaces one that waits. Silence is a doubt («no se sabe»), not a failure.
+- **Old is not live.** Without Home Assistant, or back after a while, the cards are dimmed and
+  without controls until the home answers.
+- **What opens, disarms or makes noise asks first.** A whole room or home off can be undone for 8 s.
+
+## Actividad (`Model/Trabajos.swift`, `Views/ActividadView.swift`; Sito, 2026-12-27)
+
+- **It is for watching.** One row per conversation Fogar works in. Nothing is answered here and no
+  chat is shown: a button goes to the job's own.
+- **Sections:** «Te espera», «En marcha», «Espera a otra persona» (only an administrator can answer).
+  An empty one is not there.
+- **Only what is known.** What runs, its steps and since when come from the agent's running turns
+  alone, also for the open chat (two sources would contradict each other); they are asked for only
+  while the screen is in sight. A turn that was already running when the agent learned of it has no
+  «desde hace». The minutes move once a minute.
+- **Its steps are the chat's** (`PasosTurno`, on a wider line through `\.hilo`), down to a big sign:
+  a lock (your permission), the ember (working), a pause (someone else), dashes (offline).
+- The strip's icon has the ember while something runs, never offline or stopped at a permission.
 
 ## State marks (`Theme/Components.swift`, the dashboard's status-marks)
 
@@ -58,7 +116,7 @@ Rules:
 - **Never empty while it loads** (Sito, 2026-12-23). The greeting of a new conversation is only for
   one that has nothing.
 - One seen a moment ago shows at once and is brought up to date behind.
-- The spinner and its words wait 200 ms, so a quick load does not blink.
+- The line on its way and its words wait 200 ms, so a quick load does not blink.
 - A history that lands does not animate: only what arrives while the person looks on moves.
 
 ## Links
@@ -93,7 +151,7 @@ Three kinds, one look each:
 
 | State | Text action | Disc |
 |---|---|---|
-| Rest | `velo` pill (8 % dark / 6 % light), `huesoSuave` text. Escuchar has no pill: its icon already signals it | `accion` or `velo`; the mic has no fill at rest |
+| Rest | `velo` pill (8 % dark / 6 % light), `huesoSuave` text | `accion` or `velo`; the mic has no fill at rest |
 | Hover | `veloAlto` (12 / 10 %), text to `hueso` | `accionAlta` or `veloAlto` |
 | Pressed | `veloPulsado` (18 / 15 %) **at once** | scale 0.97 **at once** |
 | Disabled | its shape at 42 %, no reaction | at 42 % |
@@ -107,12 +165,10 @@ Three kinds, one look each:
   - Scale only on discs and pills (`Pildora`), to 0.97, and not under Reduce Motion. Never on rows,
     text actions or links [Oficio; HIG].
 - **Selected.** Selected differs from hover by more than its fill, with 3:1 [Norma, WCAG 1.4.11].
-  Both sidebar lists (sections, conversations) are native `List(selection:)`: the selection, the
-  arrows, focus and VoiceOver are the system's [Plataforma, HIG Sidebars]. Focused, the fill is the
-  app's accent; unfocused (the box usually has the focus), the system's grey,
-  which is ~1.3:1 on `noche`: an accepted exception, as the system draws it and the open
-  conversation is also on screen. Row text uses
-  `.primary` / `.secondary`, so the system restyles it on the accent.
+  The chat list is a native `List(selection:)`: the selection, the arrows, focus and VoiceOver are
+  the system's [Plataforma, HIG Sidebars]. Only its highlight is ours (`veloAlto`, as in every list
+  of the app): the system's came tinted with the accent. With the keyboard in the list, the chosen
+  row also gets a `bordeControl` outline [WCAG 2.4.7].
 - **Accent.** `AccentColor` (Resources/Assets.xcassets, `NSAccentColorName`): fogar-brand has no
   colour accent, so it is a slate from the tokens, with white text ≥4.5:1 on it and ≥3:1 against
   `noche` — dark #5E6A70 (5.6 / 3.4), light #4E5961 (7.2 / 6.1), high contrast #66737A (4.9 / 3.9)
@@ -121,14 +177,15 @@ Three kinds, one look each:
   accent gets theirs [Plataforma, HIG Color].
 - **Focus.**
   - Use the system's focus where it works [Plataforma].
-  - The text box: `bordeControl` 1 pt at rest; on focus a 2 pt `huesoSuave` ring, not animated
-    [WCAG 2.4.7 / 2.4.13]. While recording, the `llama` edge wins.
+  - The text box: its line goes from 1.6 to 2.4 pt, not animated, besides the cursor [WCAG 2.4.7].
 - **Disabled.** Dimmed to 42 % with its shape kept (`Medida.apagado`). It says why [Plataforma].
-- **Target size.** At least 24 pt [Norma, WCAG 2.5.8]: text actions and step rows have a 24 pt
-  minimum height; discs are 34 pt.
+- **Target size.** At least 24 pt [Norma, WCAG 2.5.8]: text actions have a 24 pt
+  minimum height, step rows 28; discs are 34 pt.
 - **Icons.** One meaning per glyph: `stop.fill` cancels Fogar's answer, `checkmark` ends a take and
   keeps the text, and «Parar» under a reply stops the voice next to its own word.
-- **Steps.** The chevron sits on the right in a slot every row keeps, so durations line up. A row
+- **Steps.** They hang from Fogar's line: a loop for one done, a pink cut for one that failed,
+  dashes for one left halfway, the ember for the one running. More than five done in a row fold
+  into one; a failure never does. The chevron sits on the right in a slot every row keeps, so durations line up. A row
   that unfolds gets the `velo` hover and a tooltip.
 - **Cursor.** The hand only on `EnlaceBoton`. Links inside Fogar's text get what SwiftUI's `Text`
   gives them; a per-link hand needs the C1 renderer.
@@ -194,7 +251,7 @@ Three kinds, one look each:
   usual, and the window opens as always.
 - ⌃⌘A gives it the keyboard (Return is «Hecho», Esc closes it), only with Fogar in front: there is
   no global shortcut. From another app, the menu bar list has the same actions.
-- **The list** (`ListaAvisos`) is the same in the menu bar panel and in the window (toolbar pill
+- **The list** (`ListaAvisos`) is the same in the menu bar panel and in the window (the top band's pill
   while there is something, or ⌘⇧A): pending alerts, timers, reminders. A gateway without
   timers: none of it shows.
 
@@ -205,10 +262,10 @@ Three kinds, one look each:
 - **Fixed order**: pending approvals if any, alerts and timers, the state, dictation, the latest dictations, and
   Abrir Fogar, Ajustes… and Salir [Plataforma, HIG Menus: what matters or is used most, first].
 - **One line when all is well.** The state's second sentence only comes when something is off
-  [Plataforma, HIG Menu bar extras: keep it brief]. The row opens Estado.
+  [Plataforma, HIG Menu bar extras: keep it brief]. The row opens Ajustes › Conexión.
 - **Dictation starts and ends in the same row**: «Dictar», «Terminar y pegar», «Transcribiendo…»
   (off, not hidden) [NN/g, visibility of system status]. The name says where the words go: pasted,
-  copied (no Accessibility) or left in the chat. The switch and the shortcuts live in Ajustes › Voz.
+  copied (no Accessibility) or left in the chat. The switch and the shortcuts live in Ajustes › Dictado.
 - **With approvals pending**, only the last dictation shows, so the panel fits a small screen.
 - **The latest dictations** (five) live in memory only, never include one that began or ended in a
   password field, and go when the app quits or the account changes.
@@ -218,7 +275,7 @@ Three kinds, one look each:
 These values are bets [Oficio]:
 
 - **Rhythm.** A reply sits 14 pt under its question. The next question opens 36 pt below.
-- **Width.** The thread and the box fill the window, with 32 pt margins: no fixed column, so a
+- **Width.** The thread and the box fill the window, with 28 pt margins: no fixed column, so a
   wider window shows more (Sito, 2026-12-22).
 - **Measure.** Fogar's prose grows with the window up to 880 pt, about 105 characters a line; the
   person's bubble up to 680 pt. WCAG 1.4.8 AAA asks for no more than 80; we trade some of that for
@@ -240,12 +297,36 @@ A reply is read as blocks (`Model/BloquesMarkdown.swift`, like the dashboard) an
 
 ## Ajustes (`Theme/Ajustes.swift`)
 
-- **Four parts**, their selector always in sight and the last one remembered (HIG Settings). At
-  most one page below a part («Mi vocabulario»; NN/g, progressive disclosure).
+- **Three groups** of pages in the list beside them («Tú», «Este Mac», «Fogar»), always in sight
+  (HIG Settings); «Fogar» only shows what the account may manage.
 - **`Grupo`** holds rows on `vidrioFino`, never a group inside another (HIG Boxes). **`FilaAjuste`**:
   what it is, what it does, its control on the right; what failed goes under it, in its own row.
 - **`Interruptor`**: ours, because the system's tinted bone looks nearly the same on and off. Fill,
   outline and side change (HIG Toggles: not by colour alone).
-- **Shortcuts** are drawn as keys, and the keys are the button that changes them. The flame's edge
-  only while the keyboard is being read.
+- **`Renglon`** (`Theme/FormaTrazo.swift`): cells side by side whose drawings stand on one line, from the
+  prototype's own SVG paths (`Trazo`): the three appearances, the three shortcuts, Fogar–plugin–OpenClaw.
+- **Shortcuts** are solid keys standing on that line, and the keys are the button that changes them.
+  Their line is the flame's only while the keyboard is being read.
+- **Conexión** answers «does it work?» first and only promises what is known to work. One line goes
+  gateway – this Mac – home: bone, alive; `error`, dashed and with its cut mark, what failed; grey and
+  dashed, what is not connected or not known. The rest is folded in «Detalles técnicos».
+- **Conexión is alive.** Under that line, every connected device stands on another, in `llama` only while
+  Fogar works for it, and again as a table with its numbers; opening one shows its turns stage by
+  stage. The state is read every few seconds: say so, never «en vivo». Services show only when they fail
+  («Qué falla»), and then OpenClaw takes the speaker's place in the drawing. «Últimos cortes» tells
+  only the ones that are over and lasted a minute.
+- **A correction is written on one line**: what it hears waves, what it writes comes out straight.
+- **Personas** is the dashboard's page: each role with its people under it, on a hairline, and beside
+  them the page of the one chosen (one's own at first). Each column scrolls by itself, at 940 too; no
+  list → enter → back. What a role gives is always in sight, never only a sentence.
+- **Moving someone** has one rule (`Alcance.destinos`) and one question with «Gana / Pierde», by
+  dropping them on a role, from their menu or from the role. Only a role that can take them lights up.
+- **A device's page** opens with its drawing, whose it is, since when and its key's fingerprint; its
+  tools, families and profiles are in sight, and a family leads to the device that offers it.
+- **What only the owner may change** (where the voice goes, an owner's device) shows its value, switched
+  off, with one sentence at the top that says why; never only the refusal on saving.
+- **In a narrow column** a form's label goes over its control (`formaApilada`).
+- **What saving changes** is said in the bar before it is pressed (`aviso`), not in another question.
+- **Changes to the whole home** wait for «Guardar» in a bar at the foot (`barraGuardar`), and what cuts
+  or turns something off for everybody asks first and says what is lost.
 - A missing permission is a row with its button, right under the switch that needs it.

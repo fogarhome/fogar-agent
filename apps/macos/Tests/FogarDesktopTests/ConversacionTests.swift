@@ -1,6 +1,7 @@
 import AppKit
 import FogarWire
 import Foundation
+import SwiftUI
 import Testing
 @testable import FogarDesktop
 
@@ -35,7 +36,7 @@ nonisolated func pasado(_ texto: String) -> WireEntry {
 }
 
 nonisolated func resumen(_ id: String, _ titulo: String?, enMarcha: Bool = false) -> WireSummary {
-    WireSummary(id: id, title: titulo, private: true, last_turn_at: nil, running: enMarcha, group: nil)
+    WireSummary(id: id, title: titulo, private: true, last_turn_at: nil, running: enMarcha, group: nil, agent: nil, device: nil)
 }
 
 /// «Escuchar» (v8): which replies offer it, and which one the view's `listen` names.
@@ -122,6 +123,14 @@ extension WireTurn {
 
 /// What a message says under its bubble.
 @Suite struct Mensajes {
+    @Test func laCabeceraDiceDeDondeEsElChat() {
+        #expect(Textos.datosChat(resumen("c", "La serie")) == "") // only mine, and nothing else known
+        let deTodos = WireSummary(id: "c", title: nil, private: false, last_turn_at: nil, running: false, group: "Casa", agent: nil, device: nil)
+        #expect(Textos.datosChat(deTodos) == "De toda la casa · Casa")
+        #expect(Textos.datosChat(deTodos, aparato: "Cocina", agente: "jota") == "De toda la casa · Casa · desde Cocina · con jota")
+        #expect(Textos.datosChat(resumen("c", nil), aparato: " ", agente: "jota") == "con jota")
+    }
+
     @Test func notas() {
         #expect(Textos.notaMensaje(mensaje("hola")) == nil)
         #expect(Textos.notaMensaje(mensaje("hola", .past, mio: false)) == nil)
@@ -337,7 +346,8 @@ nonisolated func agenteConversacion(_ registro: Registro, inicial: WireConversat
         #expect(C.avisoLista(vivo: true, listo: false, estado: .loading, vacia: true) == .sinGateway)
         #expect(C.avisoLista(vivo: true, listo: false, estado: .failed, vacia: true) == .sinGateway)
         #expect(C.avisoLista(vivo: false, listo: true, estado: .loading, vacia: true) == .sinAgente)
-        #expect(C.avisoLista(vivo: false, listo: true, estado: .loading, vacia: false) == nil)
+        #expect(C.avisoLista(vivo: false, listo: true, estado: .loading, vacia: false) == .sinAgente)
+        #expect(C.avisoLista(vivo: true, listo: false, estado: .ready, vacia: false) == .sinGateway)
     }
 
     /// A refused open leaves nothing pending: the list goes back to what is open.
@@ -466,6 +476,41 @@ nonisolated func agenteConversacion(_ registro: Registro, inicial: WireConversat
         #expect(registro.cuantos(on) == 2)
         #expect(await link.vigilarCasa(false, turno: nuevo) == .systemStateWatch(WireWatchSystemState(on: false)))
         #expect(registro.cuantos(off) == 1 && link.casa == nil)
+    }
+
+    /// The state is watched only with the window in sight (one never shown here).
+    @Test func laVigilanciaParaConLaVentanaOculta() async throws {
+        let registro = Registro()
+        let base = agenteConversacion(registro)
+        let cuenta = WireAccount(display_name: "Ana", username: "ana", role: "member", home: "Casa", admin: false, permissions: ["status"])
+        let estado = TextosDeServicios.status(account: cuenta)
+        let agent = try FakeAgent { req in
+            switch req {
+            case .subscribe: return [.subscribed, .event(estado)]
+            case .watchSystemState(let w): registro.anotar(req); return [.systemStateWatch(w)]
+            default: return base(req)
+            }
+        }
+        let (link, conv) = try await conectar(agent)
+        let agente = AgentLink(socketPath: agent.path, verificacion: .rutaYUsuario)
+        agente.start()
+        defer { link.stop(); agente.stop() }
+        #expect(await esperar { agente.puede("status") })
+        func raiz(_ visible: Bool) -> some View {
+            Color.clear.modifier(VigilaCasa(rechazo: .constant(nil))).environment(agente).environment(conv).environment(\.ventanaVisible, visible)
+        }
+        let on = WireRequest.watchSystemState(WireWatchSystemState(on: true)), off = WireRequest.watchSystemState(WireWatchSystemState(on: false))
+        let ventana = NSWindow(contentRect: .init(x: 0, y: 0, width: 50, height: 50), styleMask: [.borderless], backing: .buffered, defer: false)
+        ventana.isReleasedWhenClosed = false
+        let vista = NSHostingView(rootView: raiz(true))
+        ventana.contentView = vista
+        vista.layoutSubtreeIfNeeded()
+        #expect(await esperar { registro.cuantos(on) == 1 })
+        vista.rootView = raiz(false)
+        #expect(await esperar { registro.cuantos(off) == 1 })
+        vista.rootView = raiz(true)
+        #expect(await esperar { registro.cuantos(on) == 2 })
+        ventana.contentView = nil
     }
 
     /// The permission prompt goes on its own connection: a Cancel never waits behind it, and a
@@ -969,21 +1014,23 @@ nonisolated func agenteConversacion(_ registro: Registro, inicial: WireConversat
                 return base(req)
             }
         }
+        // Only the pages: other connections may ask for something in between.
+        func ultima() -> WireRequest? { registro.pedidos.last { if case .loadOlder = $0 { true } else { false } } }
         let (link, conv) = try await conectar(agent)
         defer { link.stop() }
         #expect(await esperar { conv.hayMasAntiguos })
         let conexiones = agent.accepted
         await conv.verMasAntiguos()
-        #expect(registro.pedidos.last == .loadOlder(WireLoadOlder(before: "a")), "from the view's start")
+        #expect(ultima() == .loadOlder(WireLoadOlder(before: "a")), "from the view's start")
         #expect(conv.anteriores == [pasado("viejo1"), pasado("viejo2")] && conv.anclaPagina == 0)
         conv.texto = "nuevo"
         await conv.enviar()
         #expect(await esperar { conv.anteriores == [pasado("viejo1"), pasado("viejo2"), pasado("a")] })
         await conv.verMasAntiguos()
-        #expect(registro.pedidos.last == .loadOlder(WireLoadOlder(before: "viejo1")), "from the last page, not the view")
+        #expect(ultima() == .loadOlder(WireLoadOlder(before: "viejo1")), "from the last page, not the view")
         #expect(conv.anteriores.count == 3, "another conversation's page is dropped")
         await conv.verMasAntiguos()
-        #expect(registro.pedidos.last == .loadOlder(WireLoadOlder(before: "viejo1")), "still where it was")
+        #expect(ultima() == .loadOlder(WireLoadOlder(before: "viejo1")), "still where it was")
         #expect(conv.anteriores.count == Conversacion.anterioresMax && !conv.hayMasAntiguos)
         #expect(Array(conv.anteriores.suffix(3)) == [pasado("viejo1"), pasado("viejo2"), pasado("a")])
         await conv.quitar(pendiente.id)
@@ -1228,7 +1275,7 @@ nonisolated func agenteConversacion(_ registro: Registro, inicial: WireConversat
 /// app has it, else the day of its last turn, never «sin título».
 @Suite struct TituloSinTitulo {
     func sinTitulo(_ cuando: String?) -> WireSummary {
-        WireSummary(id: "w", title: nil, private: true, last_turn_at: cuando, running: false, group: nil)
+        WireSummary(id: "w", title: nil, private: true, last_turn_at: cuando, running: false, group: nil, agent: nil, device: nil)
     }
     let utc = TimeZone(identifier: "UTC")!
 
@@ -1386,6 +1433,25 @@ nonisolated func agenteConversacion(_ registro: Registro, inicial: WireConversat
         // The next person's own draft still lands, even with the same words.
         link.alCambiar(vista(id: nil, draft: "enciende la luz"))
         #expect(conv.texto == "enciende la luz")
+    }
+
+    /// How a permission ended outlives the agent's few seconds, and goes with the account; a late
+    /// push of theirs does not bring it back for the next person.
+    @Test func losRecibosNoSobrevivenALaCuenta() async throws {
+        let agent = try FakeAgent(agenteConversacion(Registro(), inicial: vista([turno("t1")])))
+        let (link, conv) = try await conectar(agent)
+        defer { link.stop() }
+        #expect(await esperar { link.vista?.id == "c1" })
+        func llega(_ x: [WireApproval]) { link.recibir(.approvals(WireApprovals(items: x, can_approve_high: nil))) }
+        llega([BandejaReglas.cerrado("a")])
+        llega([])
+        #expect(conv.recibos.map(\.permiso.id) == ["a"] && conv.recibos.first?.turno == "t1")
+
+        llega([BandejaReglas.cerrado("b")])
+        conv.olvidarCuenta()
+        #expect(conv.recibos.isEmpty)
+        llega([BandejaReglas.cerrado("b"), BandejaReglas.cerrado("c")])
+        #expect(conv.recibos.map(\.permiso.id) == ["c"])
     }
 
     /// With the connection down, the last view, the list and the older entries are the person's
@@ -1583,7 +1649,7 @@ nonisolated func agenteConversacion(_ registro: Registro, inicial: WireConversat
 /// IPC v15: the list by OpenClaw's groups.
 @Suite struct Grupos {
     private func c(_ id: String, _ g: String?, cuando: String? = "t") -> WireSummary {
-        WireSummary(id: id, title: id, private: true, last_turn_at: cuando, running: false, group: g)
+        WireSummary(id: id, title: id, private: true, last_turn_at: cuando, running: false, group: g, agent: nil, device: nil)
     }
 
     @Test func sinGruposEsLaListaDeSiempre() {
@@ -1601,6 +1667,50 @@ nonisolated func agenteConversacion(_ registro: Registro, inicial: WireConversat
         #expect(s[4].conversaciones.map(\.id) == ["a"])
         // All grouped: no «Sin grupo».
         #expect(Conversacion.secciones([c("b", "Casa")], catalogo: ["Casa"]).map(\.grupo) == ["Casa"])
+    }
+
+    @Test func loQueEsperaYLoQueMarchaArribaYUnaSolaVez() {
+        func m(_ id: String, _ g: String?, _ corre: Bool) -> WireSummary {
+            WireSummary(id: id, title: id, private: true, last_turn_at: "t", running: corre, group: g, agent: nil, device: nil)
+        }
+        let l = [m("a", nil, true), m("b", "Casa", true), m("c", "Casa", false), m("d", "Trabajo", false)]
+        let s = Conversacion.seccionesChats(l, catalogo: ["Casa", "Trabajo", "Vacío"], piden: ["b": 1, "d": 2, "fuera": 1], enLinea: true)
+        // «b» runs and asks: it waits. «Trabajo» only has a chat above, so it is not «empty».
+        #expect(s.map(\.tipo) == [.espera, .marcha, .grupo("Casa"), .grupo("Vacío")])
+        #expect(s.map { $0.conversaciones.map(\.id) } == [["b", "d"], ["a"], ["c"], []])
+        // Offline neither is known.
+        let sin = Conversacion.seccionesChats(l, catalogo: ["Casa", "Trabajo"], piden: ["b": 1], enLinea: false)
+        #expect(sin.map(\.tipo) == [.grupo("Casa"), .grupo("Trabajo"), .grupo(nil)])
+        // Nothing on: the list as always, and no gateway groups, no header.
+        #expect(Conversacion.seccionesChats([m("a", nil, false)], catalogo: nil, piden: [:], enLinea: true).map(\.tipo) == [.grupo(nil)])
+    }
+
+    @Test func laLineaArdeSoloSiTrabajaYNoSiEsperaPermiso() async throws {
+        let agent = try FakeAgent(agenteConversacion(Registro(), inicial: vista([turno("t1")])))
+        let (link, conv) = try await conectar(agent)
+        defer { link.stop() }
+        #expect(await esperar { conv.vista != nil })
+        func pide(_ c: String) -> WireApproval {
+            WireApproval(id: "p", conversation: c, kind: .exec, title: "x", summary: "ls", risk: .normal,
+                         expires_at: nil, resolved: nil, cut: false)
+        }
+        #expect(conv.trabajando(permisos: []) && conv.trabajando(permisos: [pide("otra")]))
+        #expect(!conv.trabajando(permisos: [pide("c1")]))
+        #expect(!conv.sinEmpezar)
+    }
+
+    @Test func cuandoSeMovioUnChat() throws {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = try #require(TimeZone(identifier: "Europe/Madrid"))
+        let ahora = try #require(Textos.fecha("2026-12-22T09:00:00Z")) // a Tuesday
+        func t(_ s: String) -> String? { Textos.cuando(s, ahora: ahora, calendario: cal) }
+        #expect(t("2026-12-22T07:05:00.123456789Z") == "8:05")
+        // By the calendar day, not by 24 hours.
+        #expect(t("2026-12-21T22:59:00Z") == "ayer")
+        #expect(t("2026-12-18T10:00:00Z") == "vie")
+        #expect(t("2026-11-20T10:00:00Z") == "20 nov")
+        #expect(t("2025-11-20T10:00:00Z") == "nov 2025")
+        #expect(t("x") == nil)
     }
 
     @Test func nombres() {

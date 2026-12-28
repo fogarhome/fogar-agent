@@ -1,0 +1,184 @@
+import FogarWire
+import Foundation
+
+/// Why a call to the gateway did not end as asked.
+nonisolated enum FalloPasarela: Error, Equatable {
+    /// No agent, or not provably ours.
+    case sinAgente
+    /// The agent has no gateway now, or lost it half way.
+    case sinConexion
+    /// No answer in time.
+    case sinRespuesta
+    case ocupado
+    /// It carried a password or a key and Tailscale does not vouch for the address: nothing was sent.
+    case sinProteger
+    /// The gateway said no: its HTTP status and its `detail` code (`last_owner`, `missing_scope`…).
+    case rechazado(Int, codigo: String?)
+    case ilegible
+
+    /// A write may have gone through: the relay says `offline` for any cut, also after sending.
+    /// Read again and say what is known; never repeat it alone.
+    var incierta: Bool { self == .sinRespuesta || self == .sinConexion || self == .ilegible }
+
+    /// For the person when the screen has nothing more precise for that code.
+    var texto: String {
+        switch self {
+        case .sinAgente: "Fogar no está en marcha en este Mac."
+        case .sinConexion: "No hay conexión con Fogar."
+        case .sinRespuesta: "Fogar no ha contestado a tiempo."
+        case .ocupado: "Fogar está ocupado. Prueba dentro de un momento."
+        case .sinProteger: "No se ha enviado: Tailscale no reconoce el equipo de Fogar. Comprueba que está encendido en este Mac."
+        case .rechazado(401, _), .rechazado(403, _): "Tu cuenta no tiene permiso para esto."
+        case .rechazado(404, _): "Ya no existe."
+        case .rechazado(429, _): "Demasiados intentos. Espera un poco."
+        case .rechazado(500..., _): "Fogar ha tenido un problema."
+        case .rechazado: "Fogar no ha aceptado el cambio."
+        case .ilegible: "Fogar ha contestado algo que esta app no entiende."
+        }
+    }
+}
+
+/// The gateway's settings and house, through the agent's closed list of operations
+/// (`gateway_call`): the app never names a route and never holds the credential. Each call has its
+/// own short connection, so a slow one never holds the conversation's. Nothing is kept or logged:
+/// passwords go up and device keys and pairing codes come down here.
+nonisolated struct Pasarela: Sendable {
+    let socketPath: String
+    let verificacion: VerificacionPar
+    private let turno = Turno(libres: 2) // the agent serves 8 connections; the app keeps up to 5
+
+    init(socketPath: String, verificacion: VerificacionPar) {
+        self.socketPath = socketPath
+        self.verificacion = verificacion
+    }
+
+    /// Between one look and the next at something under way: 2 s, and more and more while it fails.
+    static func espera(fallos: Int) -> Duration { .seconds(min(2 << min(fallos, 5), 60)) }
+
+    /// `cuerpo`: `NSNull()` for a JSON null. Returns the body of a 2xx.
+    @discardableResult
+    func pedir(_ op: WireGatewayOp, id: String? = nil, sub: String? = nil, cuerpo: [String: Any]? = nil) async throws(FalloPasarela) -> Data {
+        let (estado, datos) = try await responder(op, id: id, sub: sub, cuerpo: cuerpo)
+        guard (200..<300).contains(estado) else { throw .rechazado(estado, codigo: Self.codigo(datos)) }
+        return datos
+    }
+
+    /// The gateway's answer whatever its status, for a screen that also reads a refusal's body.
+    func responder(_ op: WireGatewayOp, id: String? = nil, sub: String? = nil, cuerpo: [String: Any]? = nil) async throws(FalloPasarela) -> (estado: Int, datos: Data) {
+        let llamada = try Self.llamada(op, id, sub, cuerpo)
+        await turno.entrar()
+        let r: Result<(Int, Data), FalloPasarela>
+        do {
+            // The agent's own longest deadline is 60 s, and it always answers.
+            r = .success(try await withDeadline(.seconds(70)) { [self] in
+                let c = try await abrir(llamada)
+                defer { c.cancel() }
+                var todo = Data()
+                while true {
+                    let p = try await Self.parte(c)
+                    todo.append(Data(p.text.utf8))
+                    if p.last { return (Int(p.status), todo) }
+                }
+            })
+        } catch { r = .failure(Self.fallo(error)) }
+        await turno.salir()
+        return try r.get()
+    }
+
+    func leer<T: Decodable>(_ tipo: T.Type, _ op: WireGatewayOp, id: String? = nil, sub: String? = nil, cuerpo: [String: Any]? = nil) async throws(FalloPasarela) -> T {
+        let datos = try await pedir(op, id: id, sub: sub, cuerpo: cuerpo)
+        do { return try JSONDecoder().decode(tipo, from: datos) } catch { throw .ilegible }
+    }
+
+    /// `house_stream`: the gateway's bytes as text, until it closes (about 25 s: ask again) or the
+    /// task that reads is cancelled, which closes the connection and so the agent's stream.
+    func flujo(_ op: WireGatewayOp) -> AsyncThrowingStream<String, Error> {
+        AsyncThrowingStream { salida in
+            let t = Task {
+                do {
+                    let c = try await withDeadline(.seconds(15)) { [self] in try await abrir(Self.llamada(op, nil, nil, nil)) }
+                    defer { c.cancel() }
+                    while true {
+                        let p = try await Self.parte(c)
+                        guard (200..<300).contains(p.status) else {
+                            throw FalloPasarela.rechazado(Int(p.status), codigo: Self.codigo(Data(p.text.utf8)))
+                        }
+                        if !p.text.isEmpty { salida.yield(p.text) }
+                        if p.last { break }
+                    }
+                    salida.finish()
+                } catch { salida.finish(throwing: Self.fallo(error)) }
+            }
+            salida.onTermination = { _ in t.cancel() }
+        }
+    }
+
+    private static func llamada(_ op: WireGatewayOp, _ id: String?, _ sub: String?, _ cuerpo: [String: Any]?) throws(FalloPasarela) -> WireRequest {
+        var texto: String?
+        if let cuerpo {
+            guard let d = try? JSONSerialization.data(withJSONObject: cuerpo) else { throw .ilegible }
+            texto = String(decoding: d, as: UTF8.self)
+        }
+        return .gatewayCall(WireGatewayCall(op: op, id: id, sub: sub, body: texto))
+    }
+
+    private func abrir(_ llamada: WireRequest) async throws -> FramedConnection {
+        let c = try await FramedConnection.connect(path: socketPath, verificacion: verificacion)
+        do {
+            try await AgentLink.handshake(c, verificacion)
+            try await c.send(WireCodec.encode(llamada))
+            return c
+        } catch {
+            c.cancel()
+            throw error
+        }
+    }
+
+    private static func parte(_ c: FramedConnection) async throws -> WireGatewayPart {
+        while true {
+            switch try WireCodec.decodeResponse(await c.receive()) {
+            case .gatewayPart(let p): return p
+            case .gatewayFailed(let f):
+                throw switch f.reason {
+                case .offline: FalloPasarela.sinConexion
+                case .insecure: FalloPasarela.sinProteger
+                case .timeout: FalloPasarela.sinRespuesta
+                case .busy: FalloPasarela.ocupado
+                case .tooLarge, .invalid: FalloPasarela.ilegible
+                }
+            case .refused: throw FalloPasarela.sinAgente
+            default: continue
+            }
+        }
+    }
+
+    private static func fallo(_ e: Error) -> FalloPasarela {
+        switch e {
+        case let f as FalloPasarela: f
+        case LinkError.unavailable, LinkError.notOurAgent, is CommandError: .sinAgente
+        case is DecodingError: .ilegible
+        default: .sinRespuesta
+        }
+    }
+
+    /// The gateway's `detail`: a code, or an object with one. A validation list has none.
+    static func codigo(_ datos: Data) -> String? {
+        let detalle = (try? JSONSerialization.jsonObject(with: datos) as? [String: Any])?["detail"]
+        return detalle as? String ?? (detalle as? [String: Any])?["code"] as? String
+    }
+}
+
+/// At most `libres` calls at once; the rest wait their turn.
+private actor Turno {
+    private var libres: Int
+    private var cola: [CheckedContinuation<Void, Never>] = []
+    init(libres: Int) { self.libres = libres }
+
+    func entrar() async {
+        if libres > 0 { libres -= 1 } else { await withCheckedContinuation { cola.append($0) } }
+    }
+
+    func salir() {
+        if cola.isEmpty { libres += 1 } else { cola.removeFirst().resume() }
+    }
+}
