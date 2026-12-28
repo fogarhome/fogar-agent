@@ -28,7 +28,7 @@ struct ListaConversaciones: View {
 
     var body: some View {
         let _ = cuerpo("ListaConversaciones")
-        let abierta = conv.vista?.id
+        let abierta = conv.cabecera?.id
         let listo = agente.state.status?.phase == .ready
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 2) {
@@ -104,8 +104,8 @@ struct ListaConversaciones: View {
 
     /// The selection is what is open (or being opened); choosing a row asks the agent to open it.
     private var seleccion: Binding<String?> {
-        Binding(get: { conv.abriendo ?? conv.vista?.id }, set: { nueva in
-            guard let id = Self.aAbrir(nueva, abierta: conv.abriendo ?? conv.vista?.id, vivo: conv.vivo) else { return }
+        Binding(get: { conv.abriendo ?? conv.cabecera?.id }, set: { nueva in
+            guard let id = Self.aAbrir(nueva, abierta: conv.abriendo ?? conv.cabecera?.id, vivo: conv.vivo) else { return }
             conv.abrirAhora(id)
         })
     }
@@ -265,13 +265,13 @@ struct BotonNueva: View {
     var body: some View {
         let _ = cuerpo("BotonNueva")
         let agentes = conv.agentes
-        let predeterminado = conv.vista?.default_agent
+        let predeterminado = conv.cabecera?.default_agent
         HStack(spacing: 2) {
             Button { conv.nuevaAhora() } label: { Label("Nueva conversación", systemImage: "square.and.pencil") }
                 .buttonStyle(BotonIcono())
                 // Already new: nothing open and nothing shown (a failed create still can be cleared).
                 // With agents but no default this device may use, one has to be chosen (the menu).
-                .disabled(!conv.vivo || conv.vista?.id == nil && (conv.vista?.entries.isEmpty ?? true)
+                .disabled(!conv.vivo || conv.cabecera?.id == nil && conv.resumen.vacia
                           || !agentes.isEmpty && predeterminado == nil)
                 .help("Empezar una conversación nueva")
             if !agentes.isEmpty {

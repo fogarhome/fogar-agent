@@ -22,7 +22,7 @@ struct ActividadView: View {
         GeometryReader { g in
             MarcoSeccion(titulo: "Actividad", ancho: min(max(g.size.width * 0.39, 300), 440)) {
                 VStack(alignment: .leading, spacing: 0) {
-                    ResumenActividad(trabajos: orden, aviso: conv.avisoLista(listo: listo))
+                    ResumenActividad(texto: Textos.resumenTrabajos(orden), vacio: orden.isEmpty, aviso: conv.avisoLista(listo: listo))
                         .padding(.horizontal, 20).padding(.bottom, 8)
                     ScrollView { filas(orden, actual: actual, viva: conv.vivo && listo) }
                 }
@@ -72,7 +72,9 @@ struct ActividadView: View {
 
 /// How many wait and run; or why that is not known now.
 private struct ResumenActividad: View {
-    let trabajos: [Trabajo]
+    let texto: String
+    /// No job at all.
+    let vacio: Bool
     let aviso: AvisoLista?
     @Environment(AgentLink.self) private var link
     @Environment(Navegacion.self) private var nav
@@ -85,7 +87,7 @@ private struct ResumenActividad: View {
                 let s = link.state.status
                 let casa = [s?.account?.home, s?.gateway?.name].compactMap { $0 }.first { !$0.isEmpty }
                 FraseFallo(texto: aviso == .fallida ? "No se ha podido saber qué hay en marcha." : Textos.avisoLista(aviso!, casa: casa))
-                if !trabajos.isEmpty { Text("Se ve lo último que se supo.").suave() }
+                if !vacio { Text("Se ve lo último que se supo.").suave() }
                 if aviso != .fallida {
                     Button("Ver conexión") { nav.abrirAjustes(.conexion) }.buttonStyle(EnlaceBoton())
                 }
@@ -96,7 +98,7 @@ private struct ResumenActividad: View {
                 }
                 .suave()
             case .ninguna?, nil:
-                Text(Textos.resumenTrabajos(trabajos)).suave()
+                Text(texto).suave()
             }
         }
         .font(Tipo.texto(14))
@@ -120,7 +122,7 @@ private struct FilaTrabajo: View {
             HStack(alignment: .top, spacing: 12) {
                 SelloTrabajo(estado: trabajo.estado, viva: viva, tam: 26)
                 VStack(alignment: .leading, spacing: 2) {
-                    TituloTrabajo(trabajo: trabajo)
+                    TituloTrabajo(chat: trabajo.chat)
                         .font(Tipo.texto(trabajo.estado == .espera ? 17 : 15, peso: 650)).foregroundStyle(Color.hueso)
                         .lineLimit(2)
                     if trabajo.estado == .espera {
@@ -134,7 +136,8 @@ private struct FilaTrabajo: View {
                         else { Text(viva ? trabajo.ahora : "Estaba en marcha").lineLimit(1) }
                     }
                     .font(Tipo.texto(14, peso: 500)).foregroundStyle(Color.hueso)
-                    PieTrabajo(trabajo: trabajo, viva: viva)
+                    PieTrabajo(fin: trabajo.estado == .espera ? Bandeja.caduca(trabajo.permisos.first?.expires_at) : nil,
+                               desde: trabajo.estado == .marcha && viva ? trabajo.desde : nil, grupo: trabajo.chat?.group)
                 }
                 .multilineTextAlignment(.leading)
                 Spacer(minLength: 0)
@@ -153,38 +156,48 @@ private struct FilaTrabajo: View {
 
 /// Reads the open chat only for one the gateway has not titled.
 private struct TituloTrabajo: View {
-    let trabajo: Trabajo
+    let chat: WireSummary?
     @Environment(Conversacion.self) private var conv
 
     var body: some View {
         let _ = cuerpo("TituloTrabajo")
-        Text(Self.texto(trabajo, conv))
+        Text(Self.texto(chat, conv))
     }
 
-    static func texto(_ t: Trabajo, _ conv: Conversacion) -> String {
-        guard let c = t.chat else { return "Un chat que no está en la lista" }
+    static func texto(_ chat: WireSummary?, _ conv: Conversacion) -> String {
+        guard let c = chat else { return "Un chat que no está en la lista" }
         let sinNombre = (c.title ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        return Textos.tituloConversacion(c, primerMensaje: sinNombre && conv.vista?.id == c.id ? conv.primerMensaje : nil)
+        return Textos.tituloConversacion(c, primerMensaje: sinNombre && conv.cabecera?.id == c.id ? conv.primerMensaje : nil)
     }
 }
 
 /// «Caduca en 29 min · Casa», «Desde hace 2 min · Casa».
 private struct PieTrabajo: View {
-    let trabajo: Trabajo
-    let viva: Bool
+    /// When its permission expires, or since when it runs: what its row counts, if anything.
+    let fin: Date?
+    let desde: Date?
+    let grupo: String?
 
     var body: some View {
         let _ = cuerpo("PieTrabajo")
-        let fin = trabajo.estado == .espera ? Bandeja.caduca(trabajo.permisos.first?.expires_at) : nil
-        let desde = trabajo.estado == .marcha && viva ? trabajo.desde : nil
-        if fin != nil || desde != nil || trabajo.chat?.group != nil {
+        if fin != nil || desde != nil || grupo != nil {
             CadaMinuto(de: fin ?? desde) { ahora in
                 let caduca = fin.map { f in Textos.minutosPara(f, ahora: ahora).map { "Caduca en \($0)" } ?? "Caducando…" }
                 let lleva = desde.map { "Desde " + Textos.hace($0, ahora: ahora) }
-                Text([caduca ?? lleva, trabajo.chat?.group].compactMap { $0 }.joined(separator: " · "))
+                Text([caduca ?? lleva, grupo].compactMap { $0 }.joined(separator: " · "))
                     .font(Tipo.texto(12.5)).foregroundStyle(Color.huesoTenue).lineLimit(1)
             }
         }
+    }
+}
+
+/// Apart from the detail: a new step does not count its minutes again.
+private struct Empezo: View {
+    let desde: Date
+
+    var body: some View {
+        let _ = cuerpo("Empezo")
+        CadaMinuto(de: desde) { Text("Empezó \(Textos.hace(desde, ahora: $0)).") }
     }
 }
 
@@ -253,7 +266,7 @@ private struct DetalleTrabajo: View {
     var body: some View {
         let _ = cuerpo("DetalleTrabajo")
         let pasos = trabajo.pasos
-        Pagina(titulo: TituloTrabajo.texto(trabajo, conv)) {
+        Pagina(titulo: TituloTrabajo.texto(trabajo.chat, conv)) {
             if let c = trabajo.chat {
                 HStack(alignment: .top, spacing: 34) {
                     if let g = c.group { dato("Grupo", g) }
@@ -317,7 +330,7 @@ private struct DetalleTrabajo: View {
                 case .marcha:
                     Text(viva ? trabajo.ahora : "Es lo último que se supo.")
                     if viva, let desde = trabajo.desde {
-                        CadaMinuto(de: desde) { Text("Empezó \(Textos.hace(desde, ahora: $0)).") }
+                        Empezo(desde: desde)
                     }
                 }
             }
@@ -328,7 +341,7 @@ private struct DetalleTrabajo: View {
             }
             .buttonStyle(Pildora(variante: trabajo.estado == .espera ? .principal : .discreto, pequena: trabajo.estado != .espera))
             // Offline only the chat already here can be shown.
-            .disabled(!conv.vivo && conv.vista?.id != trabajo.id)
+            .disabled(!conv.vivo && conv.cabecera?.id != trabajo.id)
             .padding(.top, 12)
             if let permiso, !permiso.summary.isEmpty {
                 Rectangle().fill(Color.veta).frame(height: 1).padding(.top, 22)
@@ -352,7 +365,7 @@ private struct DetalleTrabajo: View {
     }
 
     private func irAlChat() {
-        if let id = ListaConversaciones.aAbrir(trabajo.id, abierta: conv.abriendo ?? conv.vista?.id, vivo: conv.vivo) {
+        if let id = ListaConversaciones.aAbrir(trabajo.id, abierta: conv.abriendo ?? conv.cabecera?.id, vivo: conv.vivo) {
             conv.abrirAhora(id)
         }
         nav.ir(.conversacion)

@@ -11,8 +11,8 @@ struct PanelCaja: View {
 
     var body: some View {
         let _ = cuerpo("PanelCaja")
-        let permisos = bandeja.de(conversacion: conv.vista?.id).filter { $0.resolved == nil }
-        let cola = Conversacion.pendientes(conv.vista?.entries ?? [])
+        let permisos = bandeja.de(conversacion: conv.cabecera?.id).filter { $0.resolved == nil }
+        let cola = conv.resumen.pendientes
         if !permisos.isEmpty || !cola.isEmpty {
             VStack(alignment: .leading, spacing: 0) {
                 if !cola.isEmpty { Pendientes(lista: cola, trabaja: trabaja, alto: permisos.isEmpty ? 124 : 90) }

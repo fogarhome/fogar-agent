@@ -3,9 +3,8 @@ import Foundation
 import Testing
 @testable import FogarDesktop
 
-// Batch B of the H5 UI work (`informes/agent/zonas/H5-refuta.md`, §4): the step rows of a
-// streamed turn. Counted without UI; every count is printed as `REPINTADO …` so the CI log can be
-// grepped next to RepintadoTests'.
+// The step rows of a streamed turn: the texts they show, the turn they ask about, and (debug builds)
+// how many times their bodies really run, on the bench of CuerposTests.
 
 /// `Pasos.duracion` as it was before the format style became static: a `Locale` and a format
 /// style built on every call. The oracle for the static one.
@@ -17,7 +16,7 @@ private func duracionAntes(_ ms: UInt32) -> String {
     }
 }
 
-@Suite(.sinCompetir) struct RepintadoPasos {
+@Suite(.serialized, .sinCompetir) struct RepintadoPasos {
     /// Edges of every branch and of the one-decimal rounding, then a sweep over the first 70 s
     /// (the formatted range is 1-60 s), then values far past it.
     static let milisegundos: [UInt32] = {
@@ -47,126 +46,146 @@ private func duracionAntes(_ ms: UInt32) -> String {
         print("REPINTADO work=duration-locales before=\(formateadas) after=0 calls=\(Self.milisegundos.count)")
     }
 
-    static let tokens = 400
-
-    /// A reply of a few KB with line breaks, so a step's cut moves as it grows.
-    static func respuesta() -> String {
-        (1...40).map { n in
-            "Miré la habitación \(n): la luz sigue encendida y la temperatura es de 21,5 °C.\n\n"
-        }.joined()
-    }
-
-    /// The reply cut into `n` pieces by characters (never inside one), none empty.
-    static func trocear(_ s: String, en n: Int) -> [String] {
-        let letras = Array(s)
-        return (0..<n).map { k in String(letras[(k * letras.count / n)..<((k + 1) * letras.count / n)]) }
-    }
-
-    static func turno(id: String, historia: String? = nil, reply: String, acabado: Bool, pasos: [WireStep]) -> WireTurn {
-        WireTurn(turn_id: id, source: .mine, by_name: nil, by_self: true, reply: reply, progress: nil, tool: nil,
-                 outcome: acabado ? .done : nil, error_code: nil, history_id: historia, steps: pasos)
-    }
-
-    /// What each step row of `t` is handed, by step, following the thread's own path:
-    /// `TurnoVista` cuts the reply (`Pasos.piezas`), builds `PasosTurno(turno:pasos:)` per group,
-    /// and that builds one row per step from its fields.
-    static func entradas(_ t: WireTurn) -> [UInt32: EntradasPaso] {
-        var salida: [UInt32: EntradasPaso] = [:]
-        for case .pasos(let grupo) in Pasos.piezas(t.reply, t.steps) {
-            let pasos = PasosTurno(turno: t, pasos: grupo)
-            for p in pasos.pasos {
-                salida[p.step] = EntradasPaso(idTurno: pasos.idTurno, acabado: pasos.acabado, paso: p)
-            }
-        }
-        return salida
-    }
-
-    /// One frame of the agent: a token appended to the reply, or a change that is not text.
-    enum Trama { case token(String), pasoAcaba, turnoAcaba }
-
-    @Test func unaFilaDePasoNoCambiaMientrasCreceLaRespuesta() {
-        let piezas = Self.trocear(Self.respuesta(), en: Self.tokens)
-        let hecho = WireStep(step: 1, name: "buscar_entidades", state: .done, ms: 420, detail: "luces", at: 0, io: true)
-        let enCurso = WireStep(step: 2, name: "llamar_servicio", state: .running, ms: nil, detail: nil, at: 40, io: true)
-        let acabado = WireStep(step: 2, name: "llamar_servicio", state: .done, ms: 1400, detail: nil, at: 40, io: true)
-        // The second step finishes halfway, in a frame of its own; the turn finishes at the end.
-        var tramas = piezas.map(Trama.token)
-        tramas.insert(.pasoAcaba, at: Self.tokens / 2)
-        tramas.append(.turnoAcaba)
-
-        var reply = ""
-        var pasos = [hecho, enCurso]
-        var fin = false
-        var t = Self.turno(id: "t1", reply: reply, acabado: fin, pasos: pasos)
-        var antes = Self.entradas(t)
-        var turnoAntes = t
-        // Changes of a row's inputs, by step: on token frames, and on every frame.
-        var porToken: [UInt32: Int] = [1: 0, 2: 0]
-        var total: [UInt32: Int] = [1: 0, 2: 0]
-        // Before: a row was handed the whole turn, so its inputs changed whenever the turn did.
-        var totalAntes = 0
-        var duracionesAntes = 0
-        var duraciones = 0
-        for trama in tramas {
-            switch trama {
-            case .token(let s): reply += s
-            case .pasoAcaba: pasos = [hecho, acabado]
-            case .turnoAcaba: fin = true
-            }
-            t = Self.turno(id: "t1", reply: reply, acabado: fin, pasos: pasos)
-            let ahora = Self.entradas(t)
-            #expect(ahora.count == 2, "every step has its row")
-            if t != turnoAntes {
-                totalAntes += 1
-                duracionesAntes += pasos.filter { $0.ms != nil }.count
-            }
-            for (paso, e) in ahora where antes[paso] != e {
-                total[paso, default: 0] += 1
-                if case .token = trama { porToken[paso, default: 0] += 1 }
-                if e.paso.ms != nil { duraciones += 1 }
-            }
-            antes = ahora
-            turnoAntes = t
-        }
-        #expect(reply == Self.respuesta())
-
-        // Unchanged while the reply grows; changed exactly when the step or the turn's end does.
-        #expect(porToken[1] == 0)
-        #expect(porToken[2] == 0)
-        #expect(total[1] == 1, "only the turn's end, through `acabado`")
-        #expect(total[2] == 2, "its own change, then the turn's end")
-        #expect(totalAntes == tramas.count, "the whole turn changed on every frame")
-
-        // What the rows draw stays what they drew from the whole turn.
-        let alFinal = Self.entradas(t)
-        for p in t.steps {
-            #expect(alFinal[p.step] == EntradasPaso(turno: t, paso: p))
-            #expect(alFinal[p.step]?.acabado == (t.outcome != nil))
-            #expect(alFinal[p.step]?.idTurno == Pasos.turno(t))
-        }
-
-        for paso in [UInt32(1), 2] {
-            print("REPINTADO work=step-row-inputs step=\(paso) before=\(totalAntes) after=\(total[paso] ?? 0) after_on_tokens=\(porToken[paso] ?? 0) tokens=\(Self.tokens) frames=\(tramas.count)")
-        }
-        print("REPINTADO work=step-row-durations before=\(duracionesAntes) after=\(duraciones) tokens=\(Self.tokens) frames=\(tramas.count)")
-    }
-
-    /// The row asks `step_io` with a turn rebuilt from its id: `Conversacion.entradaSalida` reads
-    /// only `Pasos.turno(_:)` of it, which must name the same turn as the original, live or from
-    /// history.
-    @Test func laFilaPideLaEntradaYSalidaDelMismoTurno() {
+    /// The rows get the turn's id and end, never the turn; `step_io` must still name that turn, live
+    /// or from history, and nothing is asked for a turn with no id.
+    @Test func laFilaPideLaEntradaYSalidaDelMismoTurno() async throws {
         let paso = WireStep(step: 3, name: "exec", state: .done, ms: 5, detail: nil, at: 0, io: true)
-        let turnos = [
-            Self.turno(id: "t9", reply: "hola", acabado: false, pasos: [paso]),
-            Self.turno(id: "t9", historia: "h9", reply: "hola", acabado: true, pasos: [paso]),
-            Self.turno(id: "", historia: "h9", reply: "hola", acabado: true, pasos: [paso]),
-            Self.turno(id: "", reply: "hola", acabado: true, pasos: [paso]),
-        ]
-        for t in turnos {
-            let e = EntradasPaso(turno: t, paso: paso)
-            #expect(Pasos.turno(e.turnoParaPedir) == Pasos.turno(t))
+        func turno(_ id: String, historia: String? = nil, fin: WireOutcome? = .done) -> WireTurn {
+            WireTurn(turn_id: id, source: .mine, by_name: nil, by_self: true, reply: "hola", progress: nil, tool: nil,
+                     outcome: fin, error_code: nil, history_id: historia, steps: [paso])
+        }
+        let registro = Registro()
+        let responde = agenteConversacion(registro)
+        let agente = try FakeAgent { req in
+            guard case .stepIo(let p) = req else { return responde(req) }
+            registro.anotar(req)
+            return [.stepIo(WireStepIo(turn: p.turn, step: p.step, found: true, detail: nil, input: "ls", output: nil, cut: false))]
+        }
+        let (link, conv) = try await conectar(agente)
+        defer { link.stop() }
+        for (t, id) in [(turno("t9", fin: nil), "t9"), (turno("t8", historia: "h8"), "t8"), (turno("", historia: "h9"), "h9")] {
             let g = PasosTurno(turno: t, pasos: [paso])
-            #expect(g.idTurno == Pasos.turno(t) && g.acabado == (t.outcome != nil) && g.pasos == [paso])
+            #expect(g.idTurno == id && g.fin == t.outcome && g.pasos == [paso])
+            #expect(await conv.entradaSalida(g.idTurno, paso: 3)
+                == .textos(WireStepIo(turn: id, step: 3, found: true, detail: nil, input: "ls", output: nil, cut: false)))
+            #expect(registro.cuantos(.stepIo(WireStepIoRequest(turn: id, step: 3))) == 1)
+        }
+        let sinId = PasosTurno(turno: turno(""), pasos: [paso])
+        #expect(sinId.idTurno.isEmpty)
+        #expect(await conv.entradaSalida(sinId.idTurno, paso: 3) == .fallo)
+        #expect(registro.cuantos(.stepIo(WireStepIoRequest(turn: "", step: 3))) == 0)
+    }
+
+    #if DEBUG
+    typealias Escena = RepintadoPorToken
+    typealias Banco = CuerposPorPantalla.Banco
+    static let tokens = 60
+    static let vistasDePasos = ["PasosTurno", "FilaPaso", "HiloPaso", "PasosHechos", "Galon"]
+    static let principio = "He mirado la casa.\n\n"
+
+    static func paso(_ n: UInt32, _ e: WireStepState = .done, at: UInt32 = 0) -> WireStep {
+        WireStep(step: n, name: "exec", state: e, ms: e == .running ? nil : 120 * n, detail: "ls \(n)", at: at, io: false)
+    }
+
+    /// The bench's conversation (as many entries as its patches expect) with steps only in the last
+    /// turn: every step body counted is that turn's.
+    static func con(_ pasos: [WireStep], reply: String = principio, fin: WireOutcome? = nil) -> WireResponse {
+        let historia = Escena.historia().map { e -> WireEntry in
+            guard case .turn(let t) = e else { return e }
+            return .turn(Escena.turnoDe(t.turn_id, reply: t.reply, acabado: true, pasos: []))
+        }
+        return .conversation(vista(entradas: historia + [.turn(WireTurn(
+            turn_id: "t19", source: .mine, by_name: nil, by_self: true, reply: reply, progress: nil, tool: nil,
+            outcome: fin, error_code: nil, history_id: nil, steps: pasos))], activity: fin == nil ? .awaitingReply : .idle))
+    }
+
+    /// The chat with `pasos` on screen, settled.
+    static func banco(_ pasos: [WireStep]) async throws -> Banco {
+        let b = try await Banco(.chat)
+        b.link.recibir(con(pasos))
+        await b.pintar(.milliseconds(600))
+        return b
+    }
+
+    static func contar(_ b: Banco, _ suceso: String, _ r: WireResponse) async -> [String: Int] {
+        await b.contar(.chat, suceso) {
+            b.link.recibir(r)
+            await b.pintar(.milliseconds(200))
         }
     }
+
+    @Test func unTrocitoDeTextoNoTocaLosPasos() async throws {
+        let b = try await Banco(.chat)
+        defer { b.cerrar() }
+        let at = UInt32(Self.principio.utf16.count)
+        // Before the text, six done in one row; after its first line, one failed and one running.
+        let pasos = (1...6).map { Self.paso($0) } + [Self.paso(7, .failed, at: at), Self.paso(8, .running, at: at)]
+        let llegan = await Self.contar(b, "pasos_llegan", Self.con(pasos))
+        for v in Self.vistasDePasos { #expect(llegan[v, default: 0] > 0, "\(v) is on screen and counted") }
+
+        let trozos = Escena.trocear(String(Escena.respuesta().prefix(1200)), en: Self.tokens)
+        let n = await b.contar(.chat, "trocitos_con_pasos") {
+            for (i, t) in trozos.enumerated() {
+                b.link.recibir(Escena.parche(i + 1, t))
+                await b.pintar()
+            }
+        }
+        // The text did arrive and was drawn; the steps were not.
+        guard case .turn(let t)? = b.link.vista?.entries.last else { Issue.record("no turn"); return }
+        #expect(t.reply == Self.principio + trozos.joined() && t.steps == pasos)
+        #expect(n["RespuestaBloques", default: 0] >= Self.tokens * 9 / 10)
+        for v in Self.vistasDePasos { #expect(n[v, default: 0] == 0, "\(v) ran on a token") }
+    }
+
+    @Test func unPasoNuevoNoRedibujaLosDemas() async throws {
+        // A folded run, one failed and one done; then a new one starts.
+        let antes = (1...6).map { Self.paso($0) } + [Self.paso(7, .failed), Self.paso(8)]
+        let b = try await Self.banco(antes)
+        defer { b.cerrar() }
+        let n = await Self.contar(b, "paso_nuevo", Self.con(antes + [Self.paso(9, .running)]))
+        #expect(n["PasosTurno", default: 0] > 0, "the group did get it")
+        #expect(n["FilaPaso"] == 1, "only the new row")
+        #expect(n["HiloPaso"] == 1)
+        #expect(n["PasosHechos", default: 0] == 0)
+    }
+
+    // What a row draws of its state is its sign (`HiloPaso`), whose body only runs when it changes;
+    // the words are `Pasos.estado`'s (PasosTests).
+
+    @Test(arguments: [WireStepState.done, .failed]) func unPasoQueAcabaSeActualizaSoloEl(_ acaba: WireStepState) async throws {
+        let b = try await Self.banco([Self.paso(1), Self.paso(2), Self.paso(3, .running)])
+        defer { b.cerrar() }
+        let n = await Self.contar(b, "paso_acaba", Self.con([Self.paso(1), Self.paso(2), Self.paso(3, acaba)]))
+        #expect(n["FilaPaso"] == 1)
+        #expect(n["HiloPaso"] == 1)
+    }
+
+    @Test(arguments: [WireOutcome.cancelled, .interrupted]) func elFinDelTurnoCortaElPasoEnMarcha(_ fin: WireOutcome) async throws {
+        let pasos = [Self.paso(1), Self.paso(2, .running)]
+        let b = try await Self.banco(pasos)
+        defer { b.cerrar() }
+        let n = await Self.contar(b, "turno_acaba", Self.con(pasos, fin: fin))
+        #expect(n["FilaPaso", default: 0] > 0)
+        #expect(n["HiloPaso"] == 1, "the running one, now cut; the done one keeps its sign")
+    }
+
+    @Test func elSextoHechoLosPliegaEnUnaFila() async throws {
+        let hechos = (1...5).map { Self.paso($0) }
+        let b = try await Self.banco(hechos + [Self.paso(6, .running)])
+        defer { b.cerrar() }
+        let n = await Self.contar(b, "se_pliegan", Self.con(hechos + [Self.paso(6)]))
+        #expect(n["PasosHechos"] == 1)
+        #expect(n["FilaPaso", default: 0] == 0, "no row of its own is left")
+    }
+
+    @Test func esperarUnPermisoCambiaElPasoEnMarcha() async throws {
+        let b = try await Self.banco([Self.paso(1), Self.paso(2, .running)])
+        defer { b.cerrar() }
+        let sucesos: [(String, [WireApproval])] = [("permiso_llega", [CuerposPorPantalla.permiso("p1", "c1")]), ("permiso_se_va", [])]
+        for (suceso, items) in sucesos {
+            let n = await Self.contar(b, suceso, .approvals(WireApprovals(items: items, can_approve_high: true)))
+            #expect(n["HiloPaso"] == 1, "\(suceso): only the running one changes its sign")
+        }
+    }
+    #endif
 }

@@ -17,23 +17,24 @@ struct MedidaHilo: Equatable {
 /// state, duration and detail on one quiet row each; unfolded, the input and output the agent keeps
 /// (asked then). Many done in a row are one row until they are asked for.
 struct PasosTurno: View {
-    let turno: WireTurn
+    // Never the whole turn: its reply grows with every token, and each would draw the steps again.
+    let idTurno: String
+    let fin: WireOutcome?
     let pasos: [WireStep]
     /// Folded runs the person opened, by their first step.
     @State private var abiertos: Set<UInt32> = []
 
     var body: some View {
         let _ = cuerpo("PasosTurno")
-        let id = Pasos.turno(turno)
         VStack(alignment: .leading, spacing: 0) {
             ForEach(Pasos.filas(pasos), id: \.first?.step) { tramo in
                 if tramo.count > 1, let n = tramo.first?.step, !abiertos.contains(n) {
-                    PasosHechos(pasos: tramo) { abiertos.insert(n) }.id("\(id)#\(n)+")
+                    PasosHechos(pasos: tramo, abiertos: $abiertos).id("\(idTurno)#\(n)+")
                 } else {
                     ForEach(tramo, id: \.step) { p in
                         // Named by turn and step: the thread's rows are by position, and a row's folded
                         // state and texts must never pass to another turn's step.
-                        FilaPaso(turno: turno, paso: p).id("\(id)#\(p.step)")
+                        FilaPaso(idTurno: idTurno, fin: fin, paso: p).id("\(idTurno)#\(p.step)")
                     }
                 }
             }
@@ -42,10 +43,17 @@ struct PasosTurno: View {
     }
 }
 
+extension PasosTurno {
+    init(turno: WireTurn, pasos: [WireStep]) {
+        self.init(idTurno: Pasos.turno(turno), fin: turno.outcome, pasos: pasos)
+    }
+}
+
 /// «7 pasos hechos»: a run of them in one row; a click shows each.
 private struct PasosHechos: View {
     let pasos: [WireStep]
-    let abrir: () -> Void
+    /// A binding: a closure would capture the whole group, which changes with every step.
+    @Binding var abiertos: Set<UInt32>
     @Environment(\.hilo) private var hilo
     @State private var hover = false
 
@@ -54,7 +62,9 @@ private struct PasosHechos: View {
         let ms = pasos.compactMap(\.ms)
         // A total only when every step has its own.
         let total = ms.count == pasos.count ? Pasos.duracion(ms.reduce(0) { $0 &+ $1 }) : nil
-        Button(action: abrir) {
+        Button {
+            if let n = pasos.first?.step { abiertos.insert(n) }
+        } label: {
             HStack(spacing: 8) {
                 HiloPaso(signo: .hechos).frame(width: hilo.ancho)
                 Text("\(pasos.count) pasos hechos").font(Tipo.texto(13, peso: 550)).foregroundStyle(Color.huesoSuave)
@@ -140,7 +150,8 @@ private struct HiloPaso: View {
 }
 
 private struct FilaPaso: View {
-    let turno: WireTurn
+    let idTurno: String
+    let fin: WireOutcome?
     let paso: WireStep
     @Environment(Conversacion.self) private var conv
     @Environment(\.accessibilityReduceMotion) private var reduce
@@ -153,7 +164,7 @@ private struct FilaPaso: View {
 
     var body: some View {
         let _ = cuerpo("FilaPaso")
-        let estado = signo == .espera ? "en espera" : Pasos.estado(paso, fin: turno.outcome)
+        let estado = signo == .espera ? "en espera" : Pasos.estado(paso, fin: fin)
         let duracion = paso.ms.map(Pasos.duracion)
         let etiqueta = ["Paso", Pasos.nombre(paso), estado, duracion, paso.detail].compactMap { $0 }.joined(separator: ", ")
         VStack(alignment: .leading, spacing: 0) {
@@ -194,7 +205,7 @@ private struct FilaPaso: View {
                     .transition(.opacity)
                     // Asked again when the step moves on (a running step gets its output).
                     .task(id: "\(paso.state.rawValue)#\(paso.ms ?? 0)#\(paso.io)") {
-                        textos = await conv.entradaSalida(turno, paso: paso.step)
+                        textos = await conv.entradaSalida(idTurno, paso: paso.step)
                     }
             }
         }
@@ -204,7 +215,7 @@ private struct FilaPaso: View {
         switch paso.state {
         case .done: .hecho
         case .failed: .fallo
-        case .running: turno.outcome != nil ? .cortado : espera ? .espera : .marcha
+        case .running: fin != nil ? .cortado : espera ? .espera : .marcha
         }
     }
 

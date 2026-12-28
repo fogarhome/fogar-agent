@@ -349,7 +349,7 @@ private struct EsteMac: View {
     }
 
     @ViewBuilder private var microfono: some View {
-        switch conv.vista?.mic {
+        switch conv.cabecera?.mic {
         case .granted: permitido("Micrófono")
         case .denied:
             FilaAjuste(titulo: "Micrófono", detalle: "Sin este permiso no puedes hablarle a Fogar desde este Mac.") { abrir("Privacy_Microphone") }

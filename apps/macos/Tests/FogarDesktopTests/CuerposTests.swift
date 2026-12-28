@@ -134,7 +134,11 @@ nonisolated enum Pantalla: String, CaseIterable, Sendable {
             ventana.contentView = raiz
             ventana.appearance = NSAppearance(named: esquema == .dark ? .darkAqua : .aqua)
             let (l, e) = (link, enlace)
-            #expect(await esperar { l.lista.count == 30 && e.state.status != nil && l.vista == base })
+            #expect(await esperar {
+                l.lista.count == 30 && e.state.status != nil && l.vista == base && l.permisos != nil && l.alertas != nil
+                    && l.automatizaciones != nil && (p != .actividad || l.enMarcha != nil)
+                    && (![.conexion, .sesiones, .ajustes].contains(p) || l.casa != nil)
+            })
             // What each screen asked for on appearing, and the animations of its arrival.
             await pintar(.milliseconds(1200))
             link.recibir(.conversation(base)) // The patches are numbered from here.

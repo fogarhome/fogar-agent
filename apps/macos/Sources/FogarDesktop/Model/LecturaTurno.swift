@@ -8,7 +8,7 @@ nonisolated enum PiezaLeida: Equatable, Sendable {
 }
 
 /// How much Markdown the thread's turns read: whole `BloquesMarkdown` passes and the UTF-8 bytes
-/// handed to them. Counted for the tests (`RepintadoHiloTests`), like `MedidasConversacion`.
+/// handed to them. Counted for the tests (`RepintadoChatTests`), like `MedidasConversacion`.
 enum MedidasLectura {
     static var pasadas = 0
     static var bytes = 0
@@ -31,7 +31,7 @@ enum MedidasLectura {
 ///
 /// The thread's row keeps one per turn (`@State`). Only exact string equality reuses anything,
 /// and `BloquesMarkdown` is a pure function of its text, so the blocks are always the ones a fresh
-/// reading gives (checked on every prefix of a corpus by `RepintadoHiloTests`).
+/// reading gives (checked on every prefix of a corpus by `RepintadoChatTests`).
 final class LecturaTurno {
     private var reply: String?
     private var pasos: [WireStep] = []

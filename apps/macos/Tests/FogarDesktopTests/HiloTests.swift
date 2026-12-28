@@ -50,15 +50,14 @@ import Testing
             ventana = NSWindow(contentRect: .init(x: 60, y: 60, width: 760, height: 560), styleMask: [.borderless],
                                backing: .buffered, defer: false)
             ventana.isReleasedWhenClosed = false
-            ventana.contentView = NSHostingView(rootView: Raiz(conv: conv).environment(conv))
+            ventana.contentView = NSHostingView(rootView: Raiz().environment(conv))
             await conv.abrir("c1")
             #expect(await esperar { conv.vista?.id == "c1" })
             await reposo()
         }
 
         struct Raiz: View {
-            let conv: Conversacion
-            var body: some View { Hilo(vista: conv.vista).frame(width: 760, height: 560) }
+            var body: some View { Hilo().frame(width: 760, height: 560) }
         }
 
         func cerrar() { link.stop() }

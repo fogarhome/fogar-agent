@@ -121,3 +121,11 @@ enum Pasos {
     private static let segundos: FloatingPointFormatStyle<Double> =
         .number.precision(.fractionLength(0...1)).locale(Locale(identifier: "es_ES"))
 }
+
+extension Conversacion {
+    /// `entradaSalida` for who only has the turn's id (`Pasos.turno`), all it reads of the turn.
+    func entradaSalida(_ idTurno: String, paso: UInt32) async -> TextosPaso {
+        await entradaSalida(WireTurn(turn_id: idTurno, source: .mine, by_name: nil, by_self: true, reply: "", progress: nil,
+                                     tool: nil, outcome: nil, error_code: nil, history_id: nil, steps: []), paso: paso)
+    }
+}

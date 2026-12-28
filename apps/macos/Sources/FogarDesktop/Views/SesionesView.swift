@@ -128,6 +128,7 @@ private struct FilaGuardada: View {
     var body: some View {
         let _ = cuerpo("FilaGuardada")
         let modos = Textos.modos(entra: sesion.input_mode, sale: sesion.output_mode)
+        let empezo = Textos.empezo(sesion.started_at)
         let bajo = [conEstado ? Textos.estadoSesion(sesion.status) : nil, modos].compactMap { $0 }.joined(separator: " · ")
         VStack(alignment: .leading, spacing: 0) {
             Button(action: abrir) {
@@ -139,7 +140,7 @@ private struct FilaGuardada: View {
                         }
                         if !bajo.isEmpty { Text(bajo).meta() }
                     }
-                } empezo: { Text(Textos.empezo(sesion.started_at)).foregroundStyle(Color.huesoSuave) } turnos: {
+                } empezo: { Text(empezo).foregroundStyle(Color.huesoSuave) } turnos: {
                     Text(sesion.turn_count.map { "\($0)" } ?? "—")
                 } ultimo: { Text(Textos.medido(sesion.last_latencies?.turn_e2e_ms)) }
                     .font(Tipo.texto(14)).monospacedDigit().foregroundStyle(Color.hueso)
@@ -151,7 +152,7 @@ private struct FilaGuardada: View {
             .buttonStyle(.plain)
             .onHover { hover = $0 }
             .help(nombre)
-            .accessibilityLabel([nombre, Textos.estadoSesion(sesion.status), modos?.replacingOccurrences(of: "→", with: "a"), "empezó el \(Textos.empezo(sesion.started_at))",
+            .accessibilityLabel([nombre, Textos.estadoSesion(sesion.status), modos?.replacingOccurrences(of: "→", with: "a"), "empezó el \(empezo)",
                                  sesion.turn_count.map { $0 == 1 ? "1 turno" : "\($0) turnos" }].compactMap { $0 }.joined(separator: ", "))
             .accessibilityValue(abierta ? "Desplegado" : "Plegado")
             if abierta { TurnosSesion(id: sesion.id, viva: sesion.status == "active", tiempos: sesion.last_latencies).padding(.horizontal, 16).padding(.top, 4).padding(.bottom, 16) }
