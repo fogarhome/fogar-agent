@@ -16,6 +16,7 @@ struct DetalleAparato: View {
                     .padding([.horizontal, .top], -14)
                 VStack(alignment: .leading, spacing: 0) { filas }
             }
+            if casa.gestiona, casa.clasificable(a) { DesdeFogar(id: a.id).padding(.top, 10) }
             pie.padding(.top, 8)
         }
         .padding(14)
@@ -24,7 +25,7 @@ struct DetalleAparato: View {
         .environment(casa)
     }
 
-    private var sala: String { casa.estancias.first { $0.todos.contains(a.id) }?.nombre ?? "" }
+    private var sala: String { casa.sala(a) ?? "" }
 
     // MARK: A light's colour
 
@@ -153,14 +154,18 @@ struct DetalleAparato: View {
             if a.aviso == .duda { Text("La casa no ha contestado a tiempo: mira cómo ha quedado antes de repetirlo.").foregroundStyle(Color.hueso) }
             if a.real.esLuz, a.aviso != nil, a.aviso != .tarda, a.puedeRepetir { Button("Probar otra vez") { casa.repetir(a) }.buttonStyle(AccionTexto()) }
             if !a.real.responde { Text("Home Assistant no recibe nada de este aparato. Mira si tiene corriente, pila o red.").foregroundStyle(Color.huesoSuave) }
-            if casa.manda, !casa.vieja, let m = a.motivo { Text(m).foregroundStyle(Color.huesoSuave) }
-            if let d = TextosCasa.desde(a.real) { Text(d).foregroundStyle(Color.huesoTenue) }
+            // «Desde Fogar» has just said it.
+            if casa.manda, !casa.vieja, !(casa.gestiona && casa.politicas?.modo(a.id) == .intocable), let m = a.motivo { Text(m).foregroundStyle(Color.huesoSuave) }
+            if let d = [a.real.esLuz ? casa.sala(a) : nil, TextosCasa.desde(a.real)].compactMap(\.self).joined(separator: " · ").siHay { Text(d).foregroundStyle(Color.huesoTenue) }
         }
         .font(Tipo.texto(13)).fixedSize(horizontal: false, vertical: true)
     }
 }
 
-private extension String { var capitalizado: String { prefix(1).uppercased() + dropFirst() } }
+private extension String {
+    var capitalizado: String { prefix(1).uppercased() + dropFirst() }
+    var siHay: String? { isEmpty ? nil : self }
+}
 
 /// Pieces one after another, going down when they do not fit.
 struct EnLineas: Layout {

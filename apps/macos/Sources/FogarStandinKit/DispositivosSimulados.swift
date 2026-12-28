@@ -106,8 +106,17 @@ struct DispositivosSimulados: AreaSimulada {
             guard let i = codigos.firstIndex(where: { $0.id == id && $0.estado == "open" }) else { return .error(404, "not_found") }
             codigos[i].estado = "cancelled"
             return RespuestaSimulada(204)
-        default: return nil
+        // shortcut: by name; the case itself once marco/rust brings it.
+        default: return op.rawValue == "device_say" ? decir(id, cuerpo["text"] as? String ?? "") : nil
         }
+    }
+
+    func decir(_ id: String?, _ texto: String) -> RespuestaSimulada {
+        func no(_ n: UInt16, _ codigo: String) -> RespuestaSimulada { RespuestaSimulada(n, ["detail": ["code": codigo]]) }
+        guard let a = aparatos.first(where: { $0["id"] as? String == id }), a["user_id"] is NSNull, a["is_active"] as? Bool == true else { return no(404, "device_not_found") }
+        if texto.isEmpty || texto.unicodeScalars.count > 1000 { return no(422, "invalid_params") }
+        if a["push_enabled"] as? Bool != true { return no(409, "push_disabled") }
+        return a["connected"] as? Bool == true ? RespuestaSimulada(202, ["ok": true]) : no(409, "device_offline")
     }
 
     mutating func responder(_ op: WireGatewayOp, id: String?, sub: String?, cuerpo c: [String: Any]) -> RespuestaSimulada? {

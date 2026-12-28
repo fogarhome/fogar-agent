@@ -2,7 +2,7 @@ import SwiftUI
 
 /// The house: what there is, how it is, and handling it. Live only while it is on screen.
 struct CasaView: View {
-    private enum Pantalla { case inicio, todos }
+    private enum Pantalla { case inicio, todos, actividad }
     private struct Sesion: Equatable { let cuenta: String?; let ver: Bool; let visible: Bool }
 
     @Environment(AgentLink.self) private var link
@@ -16,6 +16,7 @@ struct CasaView: View {
             VStack(spacing: 2) {
                 FilaLista(titulo: "Inicio", icono: "house", activa: pantalla == .inicio) { pantalla = .inicio }
                 FilaLista(titulo: "Todos los aparatos", icono: "square.grid.2x2", activa: pantalla == .todos) { pantalla = .todos }
+                if hayActividad { FilaLista(titulo: "Actividad de la casa", icono: "clock.arrow.circlepath", activa: pantalla == .actividad) { pantalla = .actividad } }
             }
             .padding(.horizontal, 10).padding(.top, 4)
         } contenido: {
@@ -24,9 +25,10 @@ struct CasaView: View {
                 switch pantalla {
                 case .inicio: InicioCasa(verTodos: { pantalla = .todos })
                 case .todos: TodosCasa()
+                case .actividad: if let p = casa.pasarela { PaginaActividadCasa(p).id(cuenta) }
                 }
             } else {
-                Pagina(titulo: pantalla == .inicio ? "Inicio" : "Todos los aparatos") { SinCasa(sinCuenta: cuenta == nil) }
+                Pagina(titulo: pantalla == .inicio ? "Inicio" : pantalla == .todos ? "Todos los aparatos" : "Actividad de la casa") { SinCasa(sinCuenta: cuenta == nil) }
             }
         }
         .environment(casa)
@@ -36,8 +38,11 @@ struct CasaView: View {
             guard visible else { return }
             await casa.seguir(link.pasarela, cuenta: cuenta)
         }
-        .onChange(of: link.puede("house.control"), initial: true) { casa.enganchar(link) }
+        .onChange(of: ["house.control", "house.open", "settings"].map(link.puede), initial: true) { casa.enganchar(link) }
+        .onChange(of: hayActividad) { _, si in if !si, pantalla == .actividad { pantalla = .inicio } }
     }
+
+    private var hayActividad: Bool { casa.sabe.contains(.actividad) && link.puede("audit") }
 }
 
 /// Why there is no house to show, in words, and what to do about it.
@@ -108,7 +113,7 @@ enum PiezaCasa: Identifiable, Equatable {
     case fila([String])
     /// Settings and diagnostics of the devices: one line each.
     case linea(String)
-    case familia(sala: String, String)
+    case familia(Dibujo.Familia)
 
     var id: String {
         switch self {
@@ -116,7 +121,7 @@ enum PiezaCasa: Identifiable, Equatable {
         case .luces(let l, _): "l:" + (l.first ?? "")
         case .fila(let l): "f:" + (l.first ?? "")
         case .linea(let i): "i:" + i
-        case .familia(let s, let t): "t:\(s):\(t)"
+        case .familia(let f): "t:\(f.rawValue)"
         }
     }
     func tiene(_ i: String) -> Bool {
@@ -127,13 +132,15 @@ enum PiezaCasa: Identifiable, Equatable {
         }
     }
 
-    /// A room's cards. A wide page takes more to a row; a narrow one, fewer.
-    static func de(_ ids: [String], casa: Casa, ancho: CGFloat) -> [PiezaCasa] {
+    /// The cards of a room, or of a family. A wide page takes more to a row; a narrow one, fewer.
+    /// `iguales`: every light the same size.
+    static func de(_ ids: [String], casa: Casa, ancho: CGFloat, iguales: Bool = false) -> [PiezaCasa] {
         let l = ids.compactMap(casa.aparato), luces = l.filter(\.esLuz).map(\.id)
         // Its main lamp large, as the prototype's living room: only with company enough to fill beside it.
-        let grande = luces.count >= 4 && casa.aparato(luces[0]).map { $0.dibujo == .luz(.colgante) || $0.dibujo == .luz(.plafon) } == true
-        // In panels of 20: a wall of lights is drawn whole, and only what is near the screen should be.
-        let paredes = stride(from: 0, to: luces.count, by: 20).map { i in PiezaCasa.luces(Array(luces[i..<min(i + 20, luces.count)]), grande: grande && i == 0) }
+        let grande = !iguales && luces.count >= 4 && casa.aparato(luces[0]).map { $0.dibujo == .luz(.colgante) || $0.dibujo == .luz(.plafon) } == true
+        // In panels of up to 20, all alike: a wall of lights is drawn whole, and only what is near the screen should be.
+        let n = (luces.count + 19) / 20
+        let paredes = (0..<n).map { i in PiezaCasa.luces(Array(luces[luces.count * i / n..<luces.count * (i + 1) / n]), grande: grande && i == 0) }
         return paredes + Reparto.aparatos(l.filter { !$0.esLuz }, tope: 6.25 * (ancho / 728).acotado(0.8, 1.35)) { Reparto.peso($0.dibujo) }.map { .fila($0.map(\.id)) }
     }
 }
@@ -151,7 +158,7 @@ struct ListaPiezas: View {
                 case .luces(let l, let grande): ParedLuces(ids: l, grande: grande, ancho: ancho).zIndex(-1)
                 case .fila(let l): FilaAparatos(ids: l, ancho: ancho)
                 case .linea(let i): LineaAparato(id: i)
-                case .familia(_, let t): Text(t).font(Tipo.texto(13, peso: 600)).foregroundStyle(Color.huesoTenue).padding(.top, 8)
+                case .familia(let f): Text(f.titulo).font(Tipo.texto(16, peso: 650)).foregroundStyle(Color.hueso).frame(height: 28).padding(.top, 14).accessibilityAddTraits(.isHeader)
                 }
             }
         }
@@ -255,6 +262,7 @@ private struct LineaAparato: View {
         if let a = casa.aparato(id) {
             HStack(spacing: 12) {
                 Text(a.real.nombre).font(Tipo.texto(14)).foregroundStyle(Color.hueso).lineLimit(1)
+                if let s = casa.sala(a) { Text(s).meta().lineLimit(1) }
                 Spacer(minLength: 12)
                 if a.e.responde, let v = TextosCasa.valor(a.dibujo, a.e) { Text(v).font(Tipo.texto(14)).foregroundStyle(Color.huesoSuave).monospacedDigit().lineLimit(1) }
                 EstadoFicha(a: a).font(Tipo.texto(14)).lineLimit(1)

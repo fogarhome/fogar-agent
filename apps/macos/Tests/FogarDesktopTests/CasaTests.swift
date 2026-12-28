@@ -39,6 +39,34 @@ private nonisolated final class PuertaFalsa: PuertaCasa, @unchecked Sendable {
     var controles: String
     var tarda: Duration = .zero
 
+    // Running the house: what is kept, what it was asked to keep, and each page of what was done.
+    var gestion: Set<GestionCasa> = []
+    var politicas = #"{"policies":[]}"#
+    var alClasificar: FalloPasarela?
+    /// What it keeps after being asked, whatever it answered.
+    var politicasLuego: String?
+    var clasificadas: [String] = []
+    var hojas: [Int: String] = [:]
+    var aparatos = "[]"
+    var dichos: [String] = []
+    var alDecir: FalloPasarela?
+    private func lee<T: Decodable>(_ t: String) throws(FalloPasarela) -> T { do { return try JSONDecoder().decode(T.self, from: Data(t.utf8)) } catch { throw .ilegible } }
+    func politicasCasa() async throws(FalloPasarela) -> PoliticasCasa { try lee(politicas) }
+    func clasificarCasa(_ id: String, _ m: ModoCasa) async throws(FalloPasarela) {
+        clasificadas.append("\(id)=\(m.rawValue)")
+        politicas = politicasLuego ?? politicas
+        if let alClasificar { throw alClasificar }
+    }
+    func hechosCasa(antes: Int?) async throws(FalloPasarela) -> HojaHechos {
+        guard let h = hojas[antes ?? 0] else { throw .sinConexion }
+        return try lee(h)
+    }
+    func aparatosHogar() async throws(FalloPasarela) -> [AparatoHogar] { try lee(aparatos) }
+    func decirCasa(_ id: String, _ texto: String) async throws(FalloPasarela) {
+        dichos.append("\(id): \(texto)")
+        if let alDecir { throw alDecir }
+    }
+
     init(flujos: [[String]] = [["data: {\"type\":\"status\",\"status\":\"ready\"}\n\n"]], controles: String = "{}") {
         _flujos = flujos
         self.controles = controles
@@ -569,7 +597,117 @@ private extension Casa {
         #expect(sale("LAMPARA") == ["light.t"])
         #expect(sale("salon") == ["light.t", "cover.p"])
         #expect(sale("clima y pers") == ["cover.p", "cover.v"])
+        #expect(sale("ban") == ["cover.v"])
         #expect(TodosCasa.piezas(c, q: "zzz", ancho: 700).isEmpty)
+    }
+
+    @Test func porFamiliasYLoIgualJunto() {
+        let c = Casa()
+        c.recibir(.foto(FotoCasa(areas: [Area(area_id: "s", name: "Salón", floor_id: nil), Area(area_id: "b", name: "Baño", floor_id: nil)], entidades: [
+            Entidad(id: "cover.s", nombre: "Persiana", area: "s", estado: "open"), Entidad(id: "climate.s", nombre: "Clima", area: "s", estado: "off"),
+            Entidad(id: "cover.b", nombre: "Persiana", area: "b", estado: "open"), Entidad(id: "climate.b", nombre: "Clima", area: "b", estado: "off"),
+            Entidad(id: "sensor.d", nombre: "Señal", area: "b", categoria: "diagnostic", estado: "9"),
+        ] + (0..<21).map { Entidad(id: "light.\($0)", nombre: $0 == 0 ? "Techo" : "Luz \($0)", area: $0 < 10 ? "s" : "b", estado: "on") })))
+        let p = TodosCasa.piezas(c, q: "", ancho: 700)
+        #expect(p.compactMap { if case .familia(let f) = $0 { f } else { nil } } == [.luces, .clima, .ajustes])
+        // Never a last lamp alone from edge to edge, nor one larger than the rest.
+        #expect(p.compactMap { if case .luces(let l, let g) = $0 { g ? -1 : l.count } else { nil } } == [10, 11])
+        #expect(p.flatMap { if case .fila(let l) = $0 { l } else { [String]() } } == ["climate.s", "climate.b", "cover.s", "cover.b"])
+        #expect(p.last == .linea("sensor.d"))
+    }
+
+    private static let politicas = #"{"policies":[{"entity_id":"lock.p","mode":"everyday","known":true},{"entity_id":"light.a","mode":"futuro","known":false},{"entity_id":"switch.x","mode":"all_delicate","known":true},{"mal":1},{"entity_id":"light.ida_1","mode":"blocked","known":true}],"classifiable":["light.b","switch.x","scene.c"],"unclassified":["light.b","scene.c","switch.no_esta"]}"#
+
+    @Test func loQueSeGuardaYLoQueCuenta() throws {
+        let p = try JSONDecoder().decode(PoliticasCasa.self, from: Data(Self.politicas.utf8))
+        #expect(p.modo("lock.p") == .catalogo && p.guardadas["lock.p"] == .cotidiano) // it no longer holds
+        #expect(p.modo("light.a") == .intocable && p.explica("light.a").contains("no reconoce"))
+        #expect(p.modo("switch.x") == .delicado && p.modo("light.b") == .catalogo && p.explica("light.b").hasPrefix("Sin clasificar"))
+        #expect(!p.opciones("light.a").contains(.cotidiano) && p.opciones("light.b").contains(.cotidiano))
+    }
+
+    private func gestionada(_ p: PuertaFalsa) async -> Casa {
+        let c = Casa()
+        c.gestiona = true
+        await c.seguirUnaVez(p)
+        c.recibir(.foto(Self.foto([Self.luz, Entidad(id: "light.b", nombre: "Relé", area: "s", estado: "on"), Entidad(id: "scene.c", nombre: "Cine", estado: "x"), Entidad(id: "lock.p", nombre: "Puerta", area: "s", estado: "locked")])))
+        await hasta { c.politicas != nil }
+        return c
+    }
+
+    @Test func loSinClasificarSeEncuentraTambienLasEscenas() async {
+        let p = PuertaFalsa()
+        p.politicas = Self.politicas
+        let c = await gestionada(p)
+        #expect(c.sinClasificar.map(\.id) == ["scene.c", "light.b"])
+        #expect(c.politicasSueltas.map(\.nombre) == ["Ida 1", "Puerta", "X"])
+        c.gestiona = false // the leave is gone: so is what it let one see
+        #expect(c.politicas == nil && c.sinClasificar.isEmpty)
+        c.gestiona = true
+        await hasta { c.politicas != nil }
+        c.vaciar()
+        #expect(c.politicas == nil && c.guardados.isEmpty)
+    }
+
+    @Test func clasificarEnsenaLoGuardado() async {
+        let p = PuertaFalsa()
+        p.politicas = Self.politicas
+        let c = await gestionada(p)
+        await c.clasificar("light.b", .cotidiano)
+        #expect(p.clasificadas.isEmpty) // not something this gateway can be asked
+        p.gestion = [.clasificar]
+        await c.seguirUnaVez(p)
+        p.alClasificar = .rechazado(422, codigo: "not_classifiable")
+        await c.clasificar("light.b", .cotidiano)
+        #expect(c.guardados["light.b"] == .fallo("Este aparato no puede ser «Cotidiano».") && c.politicas?.modo("light.b") == .catalogo)
+        // The answer was lost, but it was kept.
+        p.alClasificar = .sinRespuesta
+        p.politicasLuego = #"{"policies":[{"entity_id":"light.b","mode":"everyday","known":true}],"classifiable":["light.b"],"unclassified":[]}"#
+        await c.clasificar("light.b", .cotidiano)
+        #expect(c.guardados["light.b"] == .hecho && c.politicas?.modo("light.b") == .cotidiano && c.sinClasificar.isEmpty)
+    }
+
+    private static func hoja(_ ids: [Int]) -> String {
+        #"{"actions":[\#(ids.map { #"{"id":\#($0),"at":"2026-12-20T10:00:00Z","entity_id":"lock.p","action":"unlock","outcome":"ok","actor":"device","device":null,"user":{"id":"u","name":"Ana"}}"# }.joined(separator: ","))]}"#
+    }
+
+    @Test func laActividadVaPorHojasYNoRepite() async {
+        let p = PuertaFalsa(), a = ActividadCasa(p)
+        await a.leer()
+        #expect(a.filas == nil && a.fallo != nil)
+        // The last of the page cannot be read: there is more all the same, and from there.
+        p.hojas = [0: Self.hoja(Array((42...70).reversed())).replacingOccurrences(of: "]}", with: #",{"id":41}]}"#), 41: Self.hoja([41, 40, 39])]
+        await a.reintentar()
+        #expect(a.filas?.count == 29 && a.hayMas && a.fallo == nil)
+        p.hojas[0] = Self.hoja(Array((43...72).reversed()))
+        await a.leer()
+        #expect(a.filas?.map(\.id) == Array((42...72).reversed()))
+        await a.leerMas()
+        #expect(a.filas?.suffix(3).map(\.id) == [42, 40, 39] && !a.hayMas)
+        p.hojas[0] = Self.hoja(Array((170...199).reversed())) // a whole page of news: no gap is hidden
+        await a.leer()
+        #expect(a.filas?.count == 30 && a.hayMas)
+        #expect(a.filas?[0].verbo == "Abrir" && a.filas?[0].quien == "Ana, desde un dispositivo que ya no está")
+    }
+
+    @Test func soloHablanLosAltavocesDeLaCasa() async {
+        func a(_ id: String, _ mas: String) -> String { #"{"id":"\#(id)","name":"\#(id)","key_fp":"x","is_active":true,\#(mas)}"# }
+        let p = PuertaFalsa()
+        p.aparatos = "[" + [a("apagado", #""client_type":"esp32","connected":false"#), a("cocina", #""client_type":"esp32","connected":true"#), a("web", #""client_type":"web""#),
+                            a("texto", #""client_type":"screen","output_mode":["text"]"#), a("mudo", #""client_type":"esp32","push_enabled":false"#),
+                            a("ha", #""client_type":"ha""#), a("ana", #""client_type":"app","user_id":"u""#)].joined(separator: ",") + "]"
+        let v = VozCasa(p)
+        await v.cargar()
+        #expect(v.altavoces?.map(\.id) == ["apagado", "cocina"] && v.destino == "cocina" && !v.puede)
+        v.texto = " La cena está lista "
+        p.alDecir = .rechazado(409, codigo: "device_no_audio")
+        await v.decir()
+        #expect(v.paso == .fallo("Está conectado, pero ahora no puede sonar.") && v.texto == " La cena está lista ")
+        p.alDecir = nil
+        await v.decir()
+        #expect(p.dichos.last == "cocina: La cena está lista" && v.paso == .enviado("Enviado a cocina.") && v.texto.isEmpty)
+        v.texto = String(repeating: "a", count: 1001)
+        #expect(!v.puede && v.largo != nil)
     }
 
     @Test func loElegidoSaleUnaVezAunqueElMandoSeVaya() async {

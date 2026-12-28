@@ -109,13 +109,13 @@ nonisolated struct Atributos: Decodable, Equatable, Sendable {
     }
 }
 
-private nonisolated extension KeyedDecodingContainer {
+nonisolated extension KeyedDecodingContainer {
     /// The value if it is there with the shape expected; `nil` otherwise.
     func si<T: Decodable>(_ k: Key) -> T? { (try? decodeIfPresent(T.self, forKey: k)) ?? nil }
 }
 
 /// One element of a list: a bad one is skipped, not the whole list.
-private nonisolated struct Suelto<T: Decodable>: Decodable {
+nonisolated struct Suelto<T: Decodable>: Decodable {
     let valor: T?
     init(from d: Decoder) throws { valor = try? T(from: d) }
 }

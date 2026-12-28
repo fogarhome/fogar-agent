@@ -12,7 +12,10 @@ struct CasaSimulada: AreaSimulada {
         var aparato: String?
         var estado: String
         var atr: [String: any Sendable] = [:]
-        var veta = false
+        /// `blocked`, `all_delicate`, `everyday` or one nobody knows; `nil`, the catalog decides.
+        var politica: String?
+        /// The catalog does not know what it does: it asks until someone says.
+        var duda = false
         var categoria: String?
         var cambio = Date()
         var dominio: String { String(id.prefix { $0 != "." }) }
@@ -37,12 +40,27 @@ struct CasaSimulada: AreaSimulada {
     /// Changed since the last beat.
     private var sucias: [String] = []
     private var pulso = 0
+    /// Kept for devices that are gone.
+    private var sueltas = ["light.lampara_vieja": "all_delicate", "switch.estufa_vieja": "de_otra_version"]
+    private var hechos: [Hecho]
+    private struct Hecho: Sendable {
+        let id: Int, at: Date, cosa: String, accion: String, como: String
+        var motivo: String?
+        /// `nil`: the gateway itself.
+        var desde: String? = "MacBook Air de Sito"
+        var quien: String? = "Sito"
+        var json: [String: Any] {
+            ["id": id, "at": CasaSimulada.fecha(at), "entity_id": cosa, "action": accion, "outcome": como, "reason": motivo ?? NSNull(),
+             "actor": desde == nil ? "machine" : "device", "device": desde.map { ["id": "d-1", "name": $0] } ?? NSNull(), "user": quien.map { ["id": "u-1", "name": $0] } ?? NSNull()]
+        }
+    }
 
     /// `FOGAR_CASA=enorme|vacia|sinha|cargando` picks another house for the stand-in.
     init(_ modo: Modo? = nil) {
         let m = modo ?? ProcessInfo.processInfo.environment["FOGAR_CASA"].flatMap(Modo.init) ?? .rica
         self.modo = m
         cosas = m == .vacia ? [] : m == .enorme ? Self.enorme() : Self.rica()
+        hechos = m == .vacia ? [] : Self.pasado()
     }
 
     static func fecha(_ d: Date) -> String { d.formatted(.iso8601.year().month().day().time(includingFractionalSeconds: true).timeZone(separator: .colon)) }
@@ -102,8 +120,67 @@ struct CasaSimulada: AreaSimulada {
         case .houseControls:
             if modo == .sinha || modo == .cargando { return Self.no(503, "ha_unavailable") }
             return RespuestaSimulada(200, ["entities": Dictionary(uniqueKeysWithValues: cosas.map { ($0.id, Self.controles($0)) })])
-        case .houseAction: return actuar(id ?? "", cuerpo)
+        case .houseAction:
+            let r = actuar(id ?? "", cuerpo)
+            apuntar(id ?? "", cuerpo["action"] as? String ?? "", r)
+            return r
+        case .housePolicies: return politicas()
+        default: return gestion(op.rawValue, id: id, cuerpo: cuerpo)
+        }
+    }
+
+    // shortcut: by name; the cases themselves once marco/rust brings them.
+    mutating func gestion(_ op: String, id: String?, cuerpo: [String: Any]) -> RespuestaSimulada? {
+        switch op {
+        case "house_policy_set": return clasificar(id ?? "", cuerpo["mode"] as? String)
+        case "house_policy_delete": return clasificar(id ?? "", nil)
+        case "house_activity":
+            let l = hechos.reversed().filter { h in id.flatMap(Int.init).map { h.id < $0 } ?? true }.prefix(30)
+            return RespuestaSimulada(200, ["actions": l.map(\.json)])
         default: return nil
+        }
+    }
+
+    private static let conocidas = ["everyday", "all_delicate", "blocked"]
+    /// What could be a door or a heater for all Fogar knows can be told to be everyday.
+    private static func clasificable(_ c: Cosa) -> Bool { c.duda || ["switch", "script", "button", "scene"].contains(c.dominio) }
+
+    private func politicas() -> RespuestaSimulada {
+        if modo == .sinha || modo == .cargando { return Self.no(503, "ha_unavailable") }
+        let todas = cosas.compactMap { c in c.politica.map { (c.id, $0) } } + sueltas.sorted { $0.key < $1.key }
+        return RespuestaSimulada(200, [
+            "policies": todas.map { ["entity_id": $0.0, "mode": $0.1, "known": Self.conocidas.contains($0.1), "updated_at": Self.fecha(Date()), "updated_by_actor": "device",
+                                     "updated_by": ["id": "u-1", "name": "Sito"]] as [String: Any] },
+            "classifiable": cosas.filter(Self.clasificable).map(\.id), "unclassified": cosas.filter { $0.duda && $0.politica == nil }.map(\.id),
+        ])
+    }
+
+    private mutating func clasificar(_ id: String, _ m: String?) -> RespuestaSimulada {
+        if m == nil, sueltas.removeValue(forKey: id) != nil { return RespuestaSimulada(204) }
+        guard let i = cosas.firstIndex(where: { $0.id == id }) else { return Self.no(404, "entity_not_found") }
+        if let m, !Self.conocidas.contains(m) { return Self.no(422, "invalid_params") }
+        if m == "everyday", !Self.clasificable(cosas[i]) { return Self.no(422, "not_classifiable") }
+        cosas[i].politica = m
+        return m == nil ? RespuestaSimulada(204) : RespuestaSimulada(200, ["entity_id": id, "mode": m ?? ""])
+    }
+
+    private mutating func apuntar(_ id: String, _ accion: String, _ r: RespuestaSimulada) {
+        let como = [200: "ok", 403: "denied", 409: "confirmation_required", 502: "ha_action_failed", 504: "ha_timeout"][r.estado] ?? "invalid"
+        hechos.append(Hecho(id: (hechos.last?.id ?? 0) + 1, at: Date(), cosa: id, accion: accion, como: como, motivo: como == "denied" ? "entity_blocked" : nil))
+    }
+
+    /// Three days of an invented home, two pages and a bit.
+    private static func pasado() -> [Hecho] {
+        let base: [(String, String, String, String?, String?, String?)] = [
+            ("light.techo_salon", "turn_on", "ok", nil, "MacBook Air de Sito", "Sito"), ("lock.puerta", "unlock", "confirmation_required", nil, "Teléfono de Marta", "Marta"),
+            ("lock.puerta", "unlock", "ok", nil, "Teléfono de Marta", "Marta"), ("light.leo", "turn_off", "denied", "entity_blocked", "Pantalla del salón", "Leo"),
+            ("cover.salon", "set_cover_position", "ok", nil, "Altavoz de la cocina", nil), ("scene.cine", "turn_on", "ok", nil, "Pantalla del salón", "Marta"),
+            ("switch.calefactor", "turn_on", "ha_timeout", nil, "MacBook Air de Sito", "Sito"), ("climate.salon", "set_temperature", "ok", nil, nil, nil),
+            ("light.lampara_vieja", "turn_off", "ha_action_failed", nil, "Teléfono de Marta", "Marta"),
+        ]
+        return (0..<70).map { i in
+            let b = base[(69 - i) % base.count]
+            return Hecho(id: i + 1, at: Date(timeIntervalSinceNow: -Double(69 - i) * 3700 - 240), cosa: b.0, accion: b.1, como: b.2, motivo: b.3, desde: b.4, quien: b.5)
         }
     }
 
@@ -186,9 +263,11 @@ struct CasaSimulada: AreaSimulada {
         case "vacuum": (dia, delicadas) = (["start", "pause", "stop", "return_to_base"], [])
         default: return []
         }
+        let conocida = c.politica.map(conocidas.contains) ?? true, veta = !conocida || c.politica == "blocked"
+        let pide = c.politica == "all_delicate" || (c.duda && c.politica == nil)
         func fila(_ a: String, _ nivel: String, _ d: String) -> [String: String] {
-            var f = ["action": a, "level": nivel, "decision": c.veta ? "deny" : d]
-            f["reason"] = c.veta ? "entity_blocked" : nil
+            var f = ["action": a, "level": pide ? "delicate" : nivel, "decision": veta ? "deny" : pide ? "confirm" : c.politica == "everyday" ? "allow" : d]
+            f["reason"] = veta ? "entity_blocked" : nil
             return f
         }
         return dia.map { fila($0, "everyday", "allow") } + delicadas.map { fila($0, "delicate", "confirm") }
@@ -232,7 +311,7 @@ struct CasaSimulada: AreaSimulada {
         var rota = luz("cabecero", "Cabecero", "dormitorio", 0, modos: ct)
         rota.estado = "unavailable"
         var vetada = luz("leo", "Luz de Leo", "leo", 75, rgb: [92, 190, 255], modos: todo)
-        vetada.veta = true
+        vetada.politica = "blocked"
         var parada = cubre("dormitorio", "Persiana del dormitorio", "dormitorio", 0)
         parada.estado = "unavailable"
         parada.atr = [:]
@@ -273,6 +352,9 @@ struct CasaSimulada: AreaSimulada {
             vetada, cubre("leo", "Persiana de Leo", "leo", 100),
             Cosa(id: "media_player.leo", nombre: "Altavoz de Leo", clase: "speaker", area: "leo", estado: "paused", atr: ["volume_level": 0.2]),
             Cosa(id: "switch.calefactor", nombre: "Calefactor", clase: "outlet", area: "leo", estado: "off"),
+            Cosa(id: "switch.rele_2", nombre: "Relé 2", area: "entrada", estado: "off", duda: true),
+            Cosa(id: "switch.canal_b", nombre: "Interruptor del cuadro, canal B", area: "cocina", estado: "on", duda: true),
+            Cosa(id: "script.riego", nombre: "Regar la terraza", area: "salon", estado: "off", duda: true),
             sensor("pila_leo", "Pila del sensor de Leo", "leo", "battery", "71", "%"),
         ]
     }

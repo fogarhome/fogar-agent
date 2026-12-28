@@ -180,8 +180,9 @@ final class Casa {
 
     @ObservationIgnored private(set) var aparatos: [String: Aparato] = [:]
     @ObservationIgnored private var foto = FotoCasa()
-    @ObservationIgnored private var pasarela: (any PuertaCasa)?
+    @ObservationIgnored private(set) var pasarela: (any PuertaCasa)?
     @ObservationIgnored private var vueltaControles = 0
+    @ObservationIgnored private var vueltaPoliticas = 0
     @ObservationIgnored private var caduca: Task<Void, Never>?
     @ObservationIgnored private var ultimoSuceso = ContinuousClock.now
     @ObservationIgnored var esperaBase = 1.0
@@ -196,6 +197,22 @@ final class Casa {
 
     /// The account may handle the house (`house.control`).
     var manda = false { didSet { if manda != oldValue, hayFoto { Task { await leerControles() } } } }
+    /// The account may say what is done with each device (`settings` and `house.open`).
+    var gestiona = false {
+        didSet {
+            guard gestiona != oldValue else { return }
+            vueltaPoliticas += 1
+            poner(\.politicas, nil)
+            if gestiona, hayFoto { Task { await leerPoliticas() } }
+        }
+    }
+    /// `nil`: not known, or not for this account.
+    private(set) var politicas: PoliticasCasa?
+    enum Guardado: Equatable { case va(ModoCasa), hecho, fallo(String) }
+    /// How saving each one went: it outlives the popover it was asked from.
+    private(set) var guardados: [String: Guardado] = [:]
+    /// What this gateway can be asked, beside the house.
+    private(set) var sabe: Set<GestionCasa> = []
     /// A card just jumped to, marked for a moment.
     private(set) var mirada: String?
     @ObservationIgnored private var enganchada = false
@@ -208,6 +225,7 @@ final class Casa {
     /// Nothing of one account reaches the next, even if it changes with Casa out of sight.
     func enganchar(_ link: AgentLink) {
         poner(\.manda, link.puede("house.control"))
+        poner(\.gestiona, link.puede("settings") && link.puede("house.open"))
         guard !enganchada else { return }
         enganchada = true
         let antes = link.alCambiarCuenta
@@ -229,10 +247,11 @@ final class Casa {
     func seguir(_ puerta: any PuertaCasa, cuenta nueva: String) async {
         if cuenta != nueva { vaciar(); cuenta = nueva }
         pasarela = puerta
+        poner(\.sabe, puerta.gestion)
         // What is on screen from before stays old until the gateway says otherwise.
         if !hayFoto || (conexion == .viva && ContinuousClock.now - ultimoSuceso > caducaFoto) { poner(\.conexion, .conectando) }
         // Without a photo, the first one asks for them.
-        if hayFoto { Task { await leerControles() } }
+        if hayFoto { Task { await leerControles() }; Task { await leerPoliticas() } }
         var fallos = 0
         while !Task.isCancelled {
             let inicio = ContinuousClock.now
@@ -289,6 +308,9 @@ final class Casa {
         foto = FotoCasa()
         cuenta = nil
         vueltaControles += 1
+        vueltaPoliticas += 1
+        poner(\.politicas, nil)
+        poner(\.guardados, [:])
         poner(\.ha, nil)
         poner(\.hayFoto, false)
         poner(\.estancias, [])
@@ -339,6 +361,7 @@ final class Casa {
         poner(\.hayFoto, true)
         if igual { resumir() } else { ordenar() }
         if !igual || vivos.values.contains(where: { $0.controles == nil }) { Task { await leerControles() } }
+        if !igual || politicas == nil { Task { await leerPoliticas() } }
     }
 
     /// Nothing that decides where each thing goes has changed.
@@ -355,6 +378,69 @@ final class Casa {
         for a in aparatos.values { a.ponControles(c.porEntidad[a.id] ?? []) }
         resumir()
     }
+
+    // MARK: What each device lets one do
+
+    /// A failure leaves what was known: nothing else depends on it.
+    func leerPoliticas() async {
+        guard gestiona, let pasarela else { return }
+        vueltaPoliticas += 1
+        let mia = vueltaPoliticas
+        guard let p = try? await pasarela.politicasCasa(), mia == vueltaPoliticas else { return }
+        poner(\.politicas, p)
+    }
+
+    /// What shows is always what is kept: it changes when the gateway has taken it.
+    func clasificar(_ id: String, _ m: ModoCasa) async {
+        if case .va? = guardados[id] { return }
+        guard gestiona, sabe.contains(.clasificar), let pasarela, politicas != nil else { return }
+        let de = cuenta
+        guardados[id] = .va(m)
+        var fallo: FalloPasarela?
+        do throws(FalloPasarela) { try await pasarela.clasificarCasa(id, m) } catch { fallo = error }
+        guard cuenta == de, gestiona else { return guardados[id] = nil }
+        await leerPoliticas()
+        await leerControles()
+        guard cuenta == de, gestiona else { return guardados[id] = nil }
+        // What is kept now has the last word: an answer that was lost may have been a yes.
+        if let fallo, politicas?.guardadas[id] ?? .catalogo != m { return guardados[id] = .fallo(Self.motivoGuardar(fallo)) }
+        guardados[id] = .hecho
+        Task {
+            try? await Task.sleep(for: avisoDura)
+            if guardados[id] == .hecho { guardados[id] = nil }
+        }
+    }
+
+    static func motivoGuardar(_ f: FalloPasarela) -> String {
+        switch f {
+        case .rechazado(_, "not_classifiable"): "Este aparato no puede ser «Cotidiano»."
+        case .rechazado(_, "no_registry_id"): "Home Assistant no lo tiene registrado, así que no se puede marcar «Cotidiano»."
+        case .rechazado(_, "missing_scope"): "Ahora no tienes permiso para cambiarlo."
+        case .rechazado(_, "entity_not_found"), .rechazado(_, "ha_unavailable"): texto(f)
+        case _ where f.incierta: "Fogar no ha contestado: mira cómo ha quedado antes de repetirlo."
+        default: f.texto
+        }
+    }
+
+    /// What asks for leave only because Fogar does not know what it does, by name. Also scenes.
+    var sinClasificar: [Aparato] {
+        guard hayFoto, let p = politicas else { return [] }
+        return p.sinClasificar.compactMap(aparato).sorted {
+            let o = $0.nombre.localizedStandardCompare($1.nombre)
+            return o == .orderedSame ? $0.id < $1.id : o == .orderedAscending
+        }
+    }
+    /// Kept for what is hidden or gone, or a «Cotidiano» that no longer holds: it could count again.
+    var politicasSueltas: [(id: String, nombre: String, modo: ModoCasa)] {
+        guard hayFoto, let p = politicas else { return [] }
+        return p.guardadas.filter { id, _ in aparato(id).map(\.real.oculta) ?? true || p.modo(id) == .catalogo }
+            .map { ($0.key, aparato($0.key)?.nombre ?? TextosCasa.nombreDeId($0.key), $0.value) }.sorted { ($0.nombre, $0.id) < ($1.nombre, $1.id) }
+    }
+    /// It has something to say about it: something to do, or something kept.
+    func clasificable(_ a: Aparato) -> Bool {
+        politicas.map { a.controles?.isEmpty == false || $0.guardadas[a.id] != nil || $0.clasificables.contains(a.id) || $0.sinClasificar.contains(a.id) } == true
+    }
+    func sala(_ a: Aparato) -> String? { estancias.first { $0.id == (a.real.area ?? "") }?.nombre }
 
     // MARK: What goes where
 
@@ -582,17 +668,50 @@ final class Casa {
     }
 }
 
-/// The three calls of the house; the tests bring their own.
+/// What is asked of the house; the tests bring their own.
 nonisolated protocol PuertaCasa: Sendable {
     func flujoCasa() -> AsyncThrowingStream<String, Error>
     func controlesCasa() async throws(FalloPasarela) -> ControlesCasa
     func ordenCasa(_ id: String, _ cuerpo: sending [String: Any]) async throws(FalloPasarela)
+    func politicasCasa() async throws(FalloPasarela) -> PoliticasCasa
+    /// Which of the ones below it has: nothing is offered without.
+    var gestion: Set<GestionCasa> { get }
+    func clasificarCasa(_ id: String, _ m: ModoCasa) async throws(FalloPasarela)
+    func hechosCasa(antes: Int?) async throws(FalloPasarela) -> HojaHechos
+    func aparatosHogar() async throws(FalloPasarela) -> [AparatoHogar]
+    func decirCasa(_ id: String, _ texto: String) async throws(FalloPasarela)
 }
 
 nonisolated extension Pasarela: PuertaCasa {
     func flujoCasa() -> AsyncThrowingStream<String, Error> { flujo(.houseStream) }
     func controlesCasa() async throws(FalloPasarela) -> ControlesCasa { try await leer(ControlesCasa.self, .houseControls) }
     func ordenCasa(_ id: String, _ cuerpo: sending [String: Any]) async throws(FalloPasarela) { try await pedir(.houseAction, id: id, cuerpo: cuerpo) }
+    func politicasCasa() async throws(FalloPasarela) -> PoliticasCasa { try await leer(PoliticasCasa.self, .housePolicies) }
+
+    // shortcut: by name, and not offered while the protocol lacks them; the cases themselves once
+    // marco/rust brings `house_policy_set`, `house_policy_delete`, `house_activity` and `device_say`.
+    private static let guarda = WireGatewayOp(rawValue: "house_policy_set"), quita = WireGatewayOp(rawValue: "house_policy_delete")
+    private static let hechos = WireGatewayOp(rawValue: "house_activity"), dice = WireGatewayOp(rawValue: "device_say")
+    var gestion: Set<GestionCasa> {
+        var g: Set<GestionCasa> = []
+        if Self.guarda != nil, Self.quita != nil { g.insert(.clasificar) }
+        if Self.hechos != nil { g.insert(.actividad) }
+        if Self.dice != nil { g.insert(.decir) }
+        return g
+    }
+    func clasificarCasa(_ id: String, _ m: ModoCasa) async throws(FalloPasarela) {
+        guard let guarda = Self.guarda, let quita = Self.quita else { throw .ilegible }
+        if m == .catalogo { try await pedir(quita, id: id) } else { try await pedir(guarda, id: id, cuerpo: ["mode": m.rawValue]) }
+    }
+    func hechosCasa(antes: Int?) async throws(FalloPasarela) -> HojaHechos {
+        guard let op = Self.hechos else { throw .ilegible }
+        return try await leer(HojaHechos.self, op, id: antes.map(String.init))
+    }
+    func aparatosHogar() async throws(FalloPasarela) -> [AparatoHogar] { try await leer([AparatoHogar].self, .devices) }
+    func decirCasa(_ id: String, _ texto: String) async throws(FalloPasarela) {
+        guard let op = Self.dice else { throw .ilegible }
+        try await pedir(op, id: id, cuerpo: ["text": texto])
+    }
 }
 
 /// A value being chosen by hand or with the arrows: sent once, when the hand lets go, the arrows stop
