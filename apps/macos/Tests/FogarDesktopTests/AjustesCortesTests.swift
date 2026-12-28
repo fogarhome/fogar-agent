@@ -115,6 +115,24 @@ private nonisolated final class Cortes: @unchecked Sendable {
         }
     }
 
+    /// The gateway answers 403 `owner_only` to an administrator there; the home's own are not the owner's.
+    @Test func loDeUnDuenoSoloLoCambiaEl() async throws {
+        for (rol, suyo) in [("admin", true), ("owner", false)] {
+            let a = try FakeAgent(Cortes([
+                .me: [#"{"user":{"id":"yo","username":"yo","display_name":"Yo","role":"\#(rol)"}}"#],
+                .users: [#"[{"id":"otra","username":"ana","display_name":"Ana","role":"owner","is_active":true}]"#],
+                .devices: [#"[{"id":"d","name":"Portátil","key_fp":"aaaa","is_active":true,"user_id":"otra"},{"id":"e","name":"Altavoz","key_fp":"bbbb","is_active":true}]"#],
+            ]).responder())
+            let m = ModeloHogar(await pasarela(a), esencial: [])
+            await m.releer([.yo, .personas, .aparatos])
+            let d = try #require(m.aparato("d")), e = try #require(m.aparato("e"))
+            #expect((m.soloSuyo(d)?.display_name == "Ana") == suyo && m.soloSuyo(e) == nil)
+            func dice(_ de: String?, _ elegida: Bool) -> String { m.quienOfrece(FamiliaHogar(family: "tv", device_id: de, assigned: elegida), desde: d) }
+            #expect(dice("e", true).contains("«Altavoz»") && dice("x", true).contains("otro dispositivo"))
+            #expect(dice("d", true).contains("a mano") && dice("d", false).contains("el primero") && dice(nil, false).contains("Ningún"))
+        }
+    }
+
     /// Cut half way, but gone from the list: done.
     @Test func quitarConLaConexionCortada() async throws {
         let a = try FakeAgent(Cortes([.devices: [#"[{"id":"d","name":"Altavoz","key_fp":"aaaa","is_active":true}]"#, "[]"], .deviceDelete: [nil]]).responder())

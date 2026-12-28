@@ -134,6 +134,19 @@ import Foundation
     /// «de Marta», or «de una persona» when this account may not read who.
     func duena(_ a: AparatoHogar) -> String? { a.user_id.map { persona($0).map { "de \($0.display_name)" } ?? "de una persona" } }
 
+    /// The owner whose device this is, when I am not one: only they change it, and the gateway refuses the rest.
+    func soloSuyo(_ a: AparatoHogar) -> Persona? {
+        guard let yo, yo.user.role != "owner", let p = persona(a.user_id), p.role == "owner" else { return nil }
+        return p
+    }
+
+    /// Who offers a family of the home, seen from one device.
+    func quienOfrece(_ f: FamiliaHogar, desde a: AparatoHogar) -> String {
+        guard let id = f.device_id else { return "Ningún dispositivo la ofrece hasta que se la des a uno." }
+        guard id == a.id else { return "La ofrece \(aparato(id).map { "«\($0.name)»" } ?? "otro dispositivo del hogar"). Si se la das a este, la pierde." }
+        return f.assigned == true ? "La ofrece este dispositivo: se eligió a mano." : "La ofrece este dispositivo: fue el primero en ofrecerla."
+    }
+
     /// Where the home's notices can sound: any device in use of the home or of someone who can enter.
     /// The chosen one is always there, so it is not taken for «Ninguno».
     var dondeAvisar: [(id: String, nombre: String)] {

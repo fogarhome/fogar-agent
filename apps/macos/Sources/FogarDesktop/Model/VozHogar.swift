@@ -304,6 +304,7 @@ extension Textos {
         }
     }
 
+    static let vozSoloDueno = "Solo quien tiene el control total puede cambiar el servicio, la dirección o la reserva: deciden adónde va la voz de la casa. Lo demás lo puedes cambiar tú."
     static let sinArchivoVoz = "En este Fogar la voz se configura en el servidor. Aquí solo se puede ver."
 
     static func parteVoz(_ p: String) -> String {

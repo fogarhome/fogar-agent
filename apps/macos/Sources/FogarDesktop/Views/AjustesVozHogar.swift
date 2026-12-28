@@ -71,6 +71,7 @@ struct AjustesVozHogar: View {
     @ViewBuilder private func pagina(_ voz: VozHogar, _ g: ConfigVoz, _ form: Binding<FormVoz>) -> some View {
         let f = form.wrappedValue, mal = voz.problemas
         if voz.soloLectura { Text(Textos.sinArchivoVoz).font(Tipo.cuerpo).foregroundStyle(Color.hueso).fixedSize(horizontal: false, vertical: true) }
+        else if !link.esDueno { Text(Textos.vozSoloDueno).font(Tipo.cuerpo).foregroundStyle(Color.hueso).fixedSize(horizontal: false, vertical: true) }
         if voz.tarea == .reiniciar {
             Grupo { FilaAjuste(titulo: "Reiniciando Fogar…", detalle: "Vuelve en unos segundos.", fuerte: true) { Giro().frame(width: 16, height: 16) } }
         } else if g.pending_restart == true {
@@ -86,7 +87,7 @@ struct AjustesVozHogar: View {
         Group {
             Grupo(titulo: "Transcripción") {
                 FilaForma(titulo: "Servicio", pista: f.stt == "elevenlabs" ? "El audio sale de casa y lo factura tu cuenta de ElevenLabs." : nil) {
-                    SelectorPildora(titulo: "Servicio de transcripción", opciones: Self.servicios, elegida: f.stt) { form.wrappedValue.stt = $0 }
+                    SelectorPildora(titulo: "Servicio de transcripción", opciones: Self.servicios, elegida: f.stt) { form.wrappedValue.stt = $0 }.modifier(soloDueno)
                 }
                 if f.stt == "fogar" {
                     Separador()
@@ -104,14 +105,14 @@ struct AjustesVozHogar: View {
                 if f.stt == "fogar" {
                     Separador()
                     FilaInterruptor(titulo: "Si falla, usar ElevenLabs",
-                                    detalle: "Con la reserva, el audio sale de casa y lo factura tu cuenta de ElevenLabs.", encendido: form.reserva)
+                                    detalle: "Con la reserva, el audio sale de casa y lo factura tu cuenta de ElevenLabs.", encendido: form.reserva).modifier(soloDueno)
                     Separador()
                     FilaInterruptor(titulo: "Subtítulos en vivo", detalle: "Muestra el texto mientras hablas.", encendido: form.subtitulos)
                 }
             }
             Grupo(titulo: "Voz de Fogar") {
                 FilaForma(titulo: "Servicio", pista: f.tts == "elevenlabs" ? "Lo que Fogar dice sale de casa y lo factura tu cuenta de ElevenLabs." : nil) {
-                    SelectorPildora(titulo: "Servicio de la voz", opciones: Self.servicios, elegida: f.tts) { form.wrappedValue.tts = $0 }
+                    SelectorPildora(titulo: "Servicio de la voz", opciones: Self.servicios, elegida: f.tts) { form.wrappedValue.tts = $0 }.modifier(soloDueno)
                 }
                 if f.tts == "fogar" {
                     Separador()
@@ -140,9 +141,12 @@ struct AjustesVozHogar: View {
         }
     }
 
+    /// Where the home's voice goes. The gateway refuses it to anybody else.
+    private var soloDueno: SoloDueno { SoloDueno(puede: link.esDueno) }
+
     private func direccion(_ etiqueta: String, _ texto: Binding<String>, ejemplo: String, fallo: String?) -> some View {
         FilaForma(titulo: "Dirección", pista: "Dirección y puerto, como \(ejemplo)", error: fallo) {
-            Caja(titulo: etiqueta, texto: texto, error: fallo).frame(maxWidth: 300)
+            Caja(titulo: etiqueta, texto: texto, error: fallo).frame(maxWidth: 300).modifier(soloDueno)
         }
     }
 
@@ -151,6 +155,13 @@ struct AjustesVozHogar: View {
             let t = "\(Textos.parteVoz(r.part)): \(Textos.resultadoVoz(r))"
             if r.ok { Text(verbatim: t).font(Tipo.texto(14)).foregroundStyle(Color.huesoSuave) } else { FraseFallo(texto: t) }
         }
+    }
+}
+
+private struct SoloDueno: ViewModifier {
+    let puede: Bool
+    func body(content: Content) -> some View {
+        content.disabled(!puede).accessibilityHint(puede ? "" : "Solo lo cambia quien tiene el control total")
     }
 }
 

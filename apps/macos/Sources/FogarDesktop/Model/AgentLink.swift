@@ -99,6 +99,9 @@ final class AgentLink {
     /// What the account's role allows from this Mac (the gateway's `permissions`), never its role's name.
     func puede(_ permiso: String) -> Bool { state.status?.account?.permissions.contains(permiso) == true }
 
+    /// Only for what the gateway keeps for the owner, which no permission gives (`owner_required`).
+    var esDueno: Bool { state.status?.account?.role == "owner" }
+
     /// Whose a page is: "" with nobody signed in, nil while the agent cannot say (it is starting).
     static func duena(_ s: AgentState) -> String? {
         if sinSesion(s) { return "" }

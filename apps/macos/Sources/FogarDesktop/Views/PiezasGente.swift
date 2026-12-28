@@ -434,6 +434,7 @@ struct HojaClave: View {
 struct LineaAparatos: View {
     struct Uno: Identifiable { let id, nombre: String; let tipo: String?; let conectado: Bool }
     let aparatos: [Uno]
+    var conNombres = true
 
     var body: some View {
         HStack(alignment: .top, spacing: 0) {
@@ -444,8 +445,10 @@ struct LineaAparatos: View {
                                 style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round, dash: a.conectado ? [] : [5, 5]))
                         .frame(height: 60)
                         .clipped()
-                    Text(a.nombre).font(Tipo.texto(12, peso: 550)).foregroundStyle(a.conectado ? Color.hueso : .huesoTenue)
-                        .lineLimit(2).multilineTextAlignment(.center).padding(.horizontal, 6).help(a.nombre)
+                    if conNombres {
+                        Text(a.nombre).font(Tipo.texto(12, peso: 550)).foregroundStyle(a.conectado ? Color.hueso : .huesoTenue)
+                            .lineLimit(2).multilineTextAlignment(.center).padding(.horizontal, 6).help(a.nombre)
+                    }
                 }
                 .frame(maxWidth: .infinity)
             }
