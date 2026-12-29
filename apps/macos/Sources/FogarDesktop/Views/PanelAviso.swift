@@ -37,6 +37,7 @@ final class PanelAviso {
         panel.contentView = vista
         vista.alPuntero = { [unowned modelo] in modelo.puntero(encima: $0) }
         panel.alEscape = { [unowned modelo] in modelo.descartar() }
+        panel.alDeslizar = { [unowned self] in deslizar($0) }
         panel.alSoltar = { [unowned modelo] in modelo.teclado(false) }
         vista.rootView.alMedir = { [weak self] in self?.colocar($0) }
     }
@@ -71,6 +72,26 @@ final class PanelAviso {
             panel.orderOut(nil)
             dejarDeObservar()
             modelo.borrado()
+        }
+    }
+
+    /// Two fingers to the right, as with a system notification: the card follows them and goes, or
+    /// comes back if they fall short.
+    private func deslizar(_ paso: Deslizamiento.Paso) {
+        let casa = Self.marco(panel.frame.size, en: zona).origin
+        switch paso {
+        case .sigue(let x):
+            panel.setFrameOrigin(CGPoint(x: casa.x + x, y: casa.y))
+            panel.alphaValue = max(0, 1 - x / Self.ancho)
+        case .fuera:
+            panel.alphaValue = 0
+            modelo.descartar()
+        case .vuelve:
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = Medida.rapido
+                panel.animator().setFrame(CGRect(origin: casa, size: panel.frame.size), display: true)
+                panel.animator().alphaValue = 1
+            }
         }
     }
 
@@ -180,6 +201,8 @@ final class PanelAviso {
         /// From when the alert on show takes clicks and keys; `nil`: not yet.
         var desde: TimeInterval?
         var alEscape: () -> Void = {}
+        var alDeslizar: (Deslizamiento.Paso) -> Void = { _ in }
+        private var dedos = Deslizamiento()
         var alSoltar: () -> Void = {}
         override var canBecomeKey: Bool { conTeclado }
 
@@ -201,6 +224,17 @@ final class PanelAviso {
         override func sendEvent(_ e: NSEvent) {
             if e.type == .leftMouseDown || e.type == .keyDown,
                !PanelAviso.acepta(e.timestamp, desde: desde, repetida: e.type == .keyDown && e.isARepeat) { return }
+            // Before the text's own scroll, which would keep it. Fingers only: a wheel has no phase.
+            if e.type == .scrollWheel, desde != nil {
+                if e.phase == .began { dedos = Deslizamiento() }
+                let s: CGFloat = e.isDirectionInvertedFromDevice ? 1 : -1
+                if e.phase == .began || e.phase == .changed {
+                    if let p = dedos.mover(x: e.scrollingDeltaX * s, y: e.scrollingDeltaY) { alDeslizar(p) }
+                } else if e.phase == .ended || e.phase == .cancelled, let p = dedos.soltar() {
+                    alDeslizar(e.phase == .ended ? p : .vuelve)
+                }
+                if dedos.lateral == true { return }
+            }
             if e.type == .keyDown, e.keyCode == DictadoSistema.teclaEscape { alEscape() } else { super.sendEvent(e) }
         }
     }
@@ -229,4 +263,23 @@ final class PanelAviso {
             if event.trackingArea === zona { alPuntero(false) } else { super.mouseExited(with: event) }
         }
     }
+}
+
+/// A two-finger swipe over the alert: its first movement says whether it is sideways or the text's
+/// own scroll, and it stays that way until the fingers leave.
+struct Deslizamiento {
+    enum Paso: Equatable { case sigue(CGFloat), fuera, vuelve }
+    /// From here on, letting go puts the alert away.
+    static let umbral: CGFloat = 80
+    private(set) var lateral: Bool?
+    private var x: CGFloat = 0
+
+    mutating func mover(x dx: CGFloat, y dy: CGFloat) -> Paso? {
+        if lateral == nil, dx != 0 || dy != 0 { lateral = abs(dx) > abs(dy) }
+        guard lateral == true else { return nil }
+        x += dx
+        return .sigue(max(0, x))
+    }
+
+    func soltar() -> Paso? { lateral == true ? x >= Self.umbral ? .fuera : .vuelve : nil }
 }

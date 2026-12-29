@@ -238,7 +238,7 @@ final class Avisos {
         panel?.ocultar()
     }
 
-    /// Esc: closed by the person, with the voice nobody asked for; then the next one.
+    /// Esc, the ✕ or a swipe: closed by the person, with the voice nobody asked for; then the next one.
     func descartar() {
         // Also before it was fully in view: it does not come back.
         if let a = flotante { recoger(a.id) }
@@ -284,14 +284,12 @@ final class Avisos {
 
     // MARK: What the person does
 
-    /// A click on the alert: its conversation. One that stays has been dealt with then: it is put
-    /// away, still unseen.
+    /// A click on the alert: its conversation. The alert has done its job then: it is put away, still
+    /// unseen.
     func abrir(_ a: WireAlert) {
         guard let c = a.conversation else { return }
-        if a.sticky {
-            recoger(a.id)
-            if flotante?.id == a.id { descartar() }
-        }
+        recoger(a.id)
+        if flotante?.id == a.id { descartar() }
         mostrar = false
         alAbrir(c)
     }

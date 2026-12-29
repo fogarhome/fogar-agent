@@ -38,6 +38,10 @@ struct ContenidoAviso: View {
                 }
             }
             .padding(16)
+            // Not «Visto»: it only gets out of the way.
+            .overlay(alignment: .topTrailing) {
+                BotonQuitar(etiqueta: "Cerrar: sigue en la lista de avisos") { modelo.descartar() }.padding(10)
+            }
             .frame(width: PanelAviso.ancho, alignment: .leading)
             .fixedSize(horizontal: false, vertical: true)
             .background { FondoFlotante(radio: Medida.radioVidrio) }
@@ -76,11 +80,9 @@ struct ContenidoAviso: View {
             Text(Textos.cabecera(a, ahora: Date())).lineLimit(2).fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 8)
             if modelo.enCola > 0 { Text(Textos.masEsperan(modelo.enCola)).fixedSize() }
-            if a.conversation != nil {
-                Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold)).accessibilityHidden(true)
-            }
         }
         .meta()
+        .padding(.trailing, 24) // The ✕.
     }
 
     private func texto(_ a: WireAlert) -> some View {

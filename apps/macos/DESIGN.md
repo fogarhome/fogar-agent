@@ -243,7 +243,10 @@ Three kinds, one look each:
   and does not come back when the app opens again. One that waits for a permission offers «Continuar», the
   one highlighted button here, and «No continuar» instead of «Visto» and «Posponer», which would give it
   up without saying so [NN/g, error prevention]. «Visto», not «Hecho»: it may have failed. «Continuar» opens its chat, where the permission is asked.
-- **One that stays** (the person chose so for that order) waits until a button, Esc or its chat takes it
+- **It can always be put out of the way**, unseen, as a system notification: the ✕ at the top right, two
+  fingers to the right, Esc, or a click on it, which opens its chat (Sito, 2026-12-29). No chevron: it was
+  read as «take it away».
+- **One that stays** (the person chose so for that order) waits until one of those or a button takes it
   away, still unseen. It gives way to any alert that does not stay, or that has yet to ring, and comes back.
 - **The pointer holds an alert**, except a silent one, or one that stays, when another rings.
 - **What rings goes first**, then the silent ones, then the ones that stay.

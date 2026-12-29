@@ -154,6 +154,18 @@ nonisolated private func encargo(_ id: String = "e", _ resultado: WireOrderOutco
         #expect(!PanelAviso.acepta(11, desde: 10.5, repetida: true))
     }
 
+    @Test func deslizarLoQuitaYLaLecturaNo() {
+        var d = Deslizamiento()
+        #expect(d.mover(x: 5, y: 1) == .sigue(5))
+        #expect(d.soltar() == .vuelve, "too short")
+        #expect(d.mover(x: 80, y: 40) == .sigue(85), "still sideways")
+        #expect(d.soltar() == .fuera)
+        var izquierda = Deslizamiento()
+        #expect(izquierda.mover(x: -90, y: 0) == .sigue(0) && izquierda.soltar() == .vuelve)
+        var lectura = Deslizamiento()
+        #expect(lectura.mover(x: 1, y: 6) == nil && lectura.mover(x: 90, y: 0) == nil && lectura.soltar() == nil)
+    }
+
     /// A voice that never came out was not heard: the text still has its reading time.
     @Test func unaVozQueFallaNoAcortaLaLectura() {
         let r = Reloj(), m = modelo(r)
@@ -393,16 +405,16 @@ nonisolated private func encargo(_ id: String = "e", _ resultado: WireOrderOutco
         r.vencer()
     }
 
-    @Test func abrirElChatRecogeElQueSeQueda() {
+    @Test(arguments: [false, true]) func abrirElChatRecogeElAviso(_ fijo: Bool) {
         let r = Reloj(), m = modelo(r)
         var abiertas: [String] = []
         m.alAbrir = { abiertas.append($0) }
         recibeAvisos(m, true)
-        llegan(m, [encargo(fijo: true)])
+        llegan(m, [encargo(fijo: fijo)])
         m.enVista(true)
         m.abrir(m.alertas[0])
         #expect(abiertas == ["c1"] && !m.abierto && m.alertas.count == 1, "put away, not seen")
-        llegan(m, [encargo(fijo: true)])
+        llegan(m, [encargo(fijo: fijo)])
         #expect(!m.abierto)
     }
 
