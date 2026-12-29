@@ -417,6 +417,7 @@ final class Conversacion {
     /// The box goes on to conversation `id`: what it held stays with the one before.
     private func cambiarCaja(a id: String?) {
         guard id != chatDeLaCaja else { return }
+        if id == creado?.id { creado = nil } // it is one more chat from now on
         let suyo = borradores.removeValue(forKey: id)
         let suyos = adjuntosDe.removeValue(forKey: id) ?? []
         let anterior = chatDeLaCaja
@@ -973,8 +974,11 @@ final class Conversacion {
     private func vaciar(_ t: String, de suya: String?, caja mia: Int) {
         if suya != chatDeLaCaja, borradores[suya].map(Self.limpio) == t {
             borradores[suya] = nil
-        } else if suya == chatDeLaCaja || mia == caja, Self.limpio(texto) == t {
-            texto = ""
+        } else if suya == chatDeLaCaja || mia == caja {
+            let hay = Self.limpio(texto)
+            if hay == t { texto = "" } else if !t.isEmpty, hay.hasPrefix(t), hay.dropFirst(t.count).first?.isWhitespace == true {
+                texto = Self.limpio(String(hay.dropFirst(t.count))) // written or said while it went
+            }
         }
     }
 
@@ -1043,7 +1047,7 @@ final class Conversacion {
                 creado = nil
             }
             guard let chat, let cuerpo = await Adjuntar.cuerpo(t, listos, ya: ya), cuenta == quien else { return }
-            let (estado, datos) = try await pasarela.enviar(cuerpo, a: chat)
+            let (estado, datos) = try await pasarela.enviar(cuerpo, a: chat) { [weak self] in self?.cuenta == quien }
             guard cuenta == quien else { return }
             guard (200..<300).contains(estado) else {
                 let d = RechazoAdjuntos(datos)
@@ -1057,8 +1061,9 @@ final class Conversacion {
             }
             adjuntos.removeAll { ids.contains($0.id) }
             for k in adjuntosDe.keys { adjuntosDe[k]?.removeAll { ids.contains($0.id) } }
-            // A new one has its own box by now, on screen or among the drafts.
-            vaciar(t, de: chat, caja: mia)
+            // A new one has its own box by now, on screen or among the drafts, unless another chat
+            // was opened before this one was seen.
+            vaciar(t, de: chatDeLaCaja == chat || borradores[chat] != nil ? chat : suya, caja: mia)
         } catch {
             guard cuenta == quien else { return }
             aviso = Textos.falloAdjuntos(error, nil)
@@ -1076,7 +1081,7 @@ final class Conversacion {
         let clave = clave(a, de: m) as NSString
         if let ya = miniaturas.object(forKey: clave) { return ya }
         let quien = cuenta
-        let d = try await pasarela.archivo(a.index, de: id, en: chat)
+        let d = try await pasarela.archivo(a.index, de: id, en: chat) { [weak self] in self?.cuenta == quien }
         guard let i = await Adjuntar.pequena(d), cuenta == quien else { throw .ilegible }
         miniaturas.setObject(i, forKey: clave)
         return i
@@ -1096,8 +1101,10 @@ final class Conversacion {
     }
 
     func guardar(_ a: WireAttachment, de id: String, en chat: String, a u: URL) async -> String? {
+        let quien = cuenta
         do {
-            try await Adjuntar.guardar(try await pasarela.archivo(a.index, de: id, en: chat), en: u)
+            let d = try await pasarela.archivo(a.index, de: id, en: chat) { [weak self] in self?.cuenta == quien }
+            try await Adjuntar.guardar(d, en: u)
             return nil
         } catch {
             return "No se ha guardado. " + ((error as? FalloPasarela)?.texto ?? "No se puede escribir ahí.")

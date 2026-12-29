@@ -273,11 +273,59 @@ private nonisolated final class Correo: @unchecked Sendable {
         await conv.abrir("c2")
         #expect(await esperar { conv.cabecera?.id == "c2" })
         #expect(correo.cuerpos.isEmpty, "still on its way")
+        conv.texto = "de c2"
         await sube.value
         #expect(correo.cuerpos.count == 1)
         await conv.abrir("c-nuevo")
         #expect(await esperar { conv.cabecera?.id == "c-nuevo" })
         #expect(conv.texto.isEmpty && conv.adjuntos.isEmpty)
+        // What is written while one goes up stays; what went does not.
+        conv.texto = "mira"
+        try await poner(conv, ["x"])
+        let otra = Task { await conv.enviar() }
+        #expect(await esperar { conv.enviando })
+        conv.texto = "mira y esto"
+        await otra.value
+        #expect(conv.texto == "y esto" && conv.adjuntos.isEmpty)
+        withExtendedLifetime(agente) {}
+    }
+
+    /// Too large for the agent: it did not go. An answer that cannot be read: it may have.
+    @Test func loQueNoSeSabeSeDice() async throws {
+        let correo = Correo { .gatewayFailed(WireGatewayFailed(reason: $0 == 1 ? .invalid : .tooLarge)) }
+        let (agente, link, conv) = try await montar(correo)
+        defer { link.stop() }
+        try await poner(conv, ["a"])
+        await conv.enviar()
+        #expect(conv.aviso?.hasPrefix("No se envió") == true)
+        await conv.enviar()
+        #expect(conv.aviso?.hasPrefix("Puede que se enviara") == true && conv.adjuntos.count == 1)
+        withExtendedLifetime(agente) {}
+    }
+
+    /// Rows go by position: what tells two images apart is the chat and the message.
+    @Test func cadaImagenEsLaSuya() async throws {
+        let foto = try ruido(40, 40).base64EncodedString()
+        let base = agenteConversacion(Registro(), inicial: vista())
+        let agente = try FakeAgent { req in
+            guard case .gatewayCall(let g) = req, g.op == .messageFile else { return base(req) }
+            return [g.id == "c1" ? Correo.parte(200, foto) : Correo.parte(404, "{}")]
+        }
+        let (link, conv) = try await conectar(agente)
+        defer { link.stop() }
+        #expect(await esperar { conv.cabecera?.id == "c1" })
+        let a = WireAttachment(index: 0, name: "a.png", mime: "image/png", size: 4, width: 40, height: 40)
+        func m(_ id: String, _ h: String?) -> WireMessage {
+            WireMessage(id: id, text: "", mine: true, from_name: nil, state: .past, error_code: nil, history_id: h, attachments: [a])
+        }
+        let clave = conv.clave(a, de: m("m1", nil))
+        #expect(clave == conv.clave(a, de: m("m1", "h1")), "the same one, now in the history")
+        #expect(clave != conv.clave(a, de: m("m2", nil)))
+        #expect(try await conv.miniatura(a, de: m("m1", nil)).width == 40)
+        await conv.abrir("c2")
+        #expect(await esperar { conv.cabecera?.id == "c2" })
+        #expect(clave != conv.clave(a, de: m("m1", nil)))
+        await #expect(throws: FalloPasarela.rechazado(404, codigo: nil)) { try await conv.miniatura(a, de: m("m1", nil)) }
         withExtendedLifetime(agente) {}
     }
 

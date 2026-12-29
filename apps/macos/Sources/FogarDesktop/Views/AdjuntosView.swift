@@ -65,12 +65,37 @@ private struct FichaAdjunto: View {
 struct AdjuntoVisto: View {
     let adjunto: WireAttachment
     let mensaje: WireMessage
+    @Environment(AgentLink.self) private var link
     @Environment(Conversacion.self) private var conv
     @State private var imagen: CGImage?
     @State private var fallo = false
 
     var body: some View {
         let _ = cuerpo("AdjuntoVisto")
+        let listo = conv.vivo && link.state.status?.phase == .ready
+        contenido.task(id: listo) {
+            guard adjunto.esImagen, imagen == nil, listo else { return }
+            fallo = false
+            // What will not come is a name to save; anything else is tried again, now and when
+            // Fogar is back.
+            for n in 0..<4 {
+                do throws(FalloPasarela) {
+                    imagen = try await conv.miniatura(adjunto, de: mensaje)
+                    return
+                } catch {
+                    switch error {
+                    case .ilegible, .noVale, .rechazado(400..<429, _): break
+                    default:
+                        if (try? await Task.sleep(for: Pasarela.espera(fallos: n))) != nil { continue }
+                    }
+                }
+                break
+            }
+            if !Task.isCancelled { fallo = true }
+        }
+    }
+
+    @ViewBuilder private var contenido: some View {
         if adjunto.esImagen && !fallo {
             let t = Self.hueco(adjunto)
             ZStack {
@@ -82,18 +107,6 @@ struct AdjuntoVisto: View {
             .contentShape(Rectangle())
             .help(adjunto.name)
             .contextMenu { Button("Guardar la imagen…") { conv.guardarAdjuntoAhora(adjunto, de: mensaje) } }
-            .task(id: conv.vivo) {
-                // What will not come is a name to save; anything else is tried again.
-                for n in 0..<6 where imagen == nil && conv.vivo {
-                    do throws(FalloPasarela) { imagen = try await conv.miniatura(adjunto, de: mensaje) } catch {
-                        switch error {
-                        case .ilegible, .rechazado(400..<429, _): fallo = !Task.isCancelled
-                        default: try? await Task.sleep(for: Pasarela.espera(fallos: n))
-                        }
-                    }
-                    if fallo || Task.isCancelled { return }
-                }
-            }
         } else {
             HStack(spacing: 8) {
                 Image(systemName: adjunto.esImagen ? "photo" : "doc.text").foregroundStyle(Color.huesoSuave)

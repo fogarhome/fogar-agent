@@ -15,6 +15,8 @@ nonisolated enum FalloPasarela: Error, Equatable {
     /// The gateway said no: its HTTP status and its `detail` code (`last_owner`, `missing_scope`…).
     case rechazado(Int, codigo: String?)
     case ilegible
+    /// The agent did not take it as it was, too large for instance: nothing was sent.
+    case noVale
 
     /// A write may have gone through: the relay says `offline` for any cut, also after sending.
     /// Read again and say what is known; never repeat it alone.
@@ -41,6 +43,7 @@ nonisolated enum FalloPasarela: Error, Equatable {
         case .rechazado(429, _): "Demasiados intentos. Espera un poco."
         case .rechazado(500..., _): "Fogar ha tenido un problema."
         case .rechazado: "Fogar no ha aceptado el cambio."
+        case .noVale: "No se puede enviar así."
         case .ilegible: "Fogar ha contestado algo que esta app no entiende."
         }
     }
@@ -81,20 +84,26 @@ nonisolated struct Pasarela: Sendable {
     }
 
     /// `message_send`: the message to chat `id`, its files inside. The answer whatever its status.
-    func enviar(_ cuerpo: Data, a id: String) async throws(FalloPasarela) -> (estado: Int, datos: Data) {
-        try await responder(Self.llamada(.messageSend, id, nil, nil), trozos: cuerpo, en: subida, plazo: .seconds(160))
+    /// `sigue`: still for the same account, once its turn comes.
+    func enviar(_ cuerpo: Data, a id: String, sigue: @escaping @MainActor () -> Bool) async throws(FalloPasarela) -> (estado: Int, datos: Data) {
+        try await responder(Self.llamada(.messageSend, id, nil, nil), trozos: cuerpo, en: subida, plazo: .seconds(160), sigue: sigue)
     }
 
     /// The bytes of a file of a message.
-    func archivo(_ indice: UInt32, de mensaje: String, en id: String) async throws(FalloPasarela) -> Data {
-        let (estado, datos) = try await responder(Self.llamada(.messageFile, id, "\(mensaje)/\(indice)", nil), en: bajada, plazo: .seconds(160))
+    func archivo(_ indice: UInt32, de mensaje: String, en id: String, sigue: @escaping @MainActor () -> Bool) async throws(FalloPasarela) -> Data {
+        let (estado, datos) = try await responder(Self.llamada(.messageFile, id, "\(mensaje)/\(indice)", nil), en: bajada, plazo: .seconds(160), sigue: sigue)
         guard (200..<300).contains(estado) else { throw .rechazado(estado, codigo: Self.codigo(datos)) }
         guard let d = Data(base64Encoded: datos) else { throw .ilegible }
         return d
     }
 
-    private func responder(_ llamada: WireRequest, trozos: Data? = nil, en turno: Turno, plazo: Duration) async throws(FalloPasarela) -> (estado: Int, datos: Data) {
+    private func responder(_ llamada: WireRequest, trozos: Data? = nil, en turno: Turno, plazo: Duration,
+                           sigue: @escaping @MainActor () -> Bool = { true }) async throws(FalloPasarela) -> (estado: Int, datos: Data) {
         await turno.entrar()
+        guard await sigue() else {
+            await turno.salir()
+            throw .sinConexion
+        }
         let r: Result<(Int, Data), FalloPasarela>
         do {
             r = .success(try await withDeadline(plazo) { [self] in
@@ -192,7 +201,8 @@ nonisolated struct Pasarela: Sendable {
                 case .insecure: FalloPasarela.sinProteger
                 case .timeout: FalloPasarela.sinRespuesta
                 case .busy: FalloPasarela.ocupado
-                case .tooLarge, .invalid: FalloPasarela.ilegible
+                case .tooLarge: FalloPasarela.ilegible
+                case .invalid: FalloPasarela.noVale
                 }
             case .refused: throw FalloPasarela.sinAgente
             default: continue

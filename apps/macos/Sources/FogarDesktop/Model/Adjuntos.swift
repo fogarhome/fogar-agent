@@ -248,8 +248,10 @@ nonisolated enum Adjuntar {
     /// Saved where the person says, marked as come from outside before it is there: macOS checks it
     /// before opening it.
     @concurrent static func guardar(_ d: Data, en destino: URL) async throws {
-        var u = destino.deletingLastPathComponent().appendingPathComponent(".fogar-\(UUID().uuidString)")
-        defer { try? FileManager.default.removeItem(at: u) } // gone already if all went well
+        // The system's place for this, on the same volume.
+        let dir = try FileManager.default.url(for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: destino, create: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        var u = dir.appendingPathComponent("archivo")
         try d.write(to: u)
         var v = URLResourceValues()
         v.quarantineProperties = [kLSQuarantineTypeKey as String: kLSQuarantineTypeOtherDownload as String,
