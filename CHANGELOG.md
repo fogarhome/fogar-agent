@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.29.2](https://github.com/fogarhome/fogar-agent/compare/v1.29.1...v1.29.2) (2026-12-29)
+
+### Bug Fixes
+
+* entrar encuentra el gateway otra vez y las páginas llenan la ventana ([#158](https://github.com/fogarhome/fogar-agent/issues/158)) ([7559f7d](https://github.com/fogarhome/fogar-agent/commit/7559f7dc8c5af4c7d465dd1bc938b5d82fb21d9d))
+
 ## [1.29.1](https://github.com/fogarhome/fogar-agent/compare/v1.29.0...v1.29.1) (2026-12-28)
 
 ### Bug Fixes
