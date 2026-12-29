@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.29.4](https://github.com/fogarhome/fogar-agent/compare/v1.29.3...v1.29.4) (2026-12-29)
+
+### Bug Fixes
+
+* **macos:** iconos sin texto, avisos que se quitan y la caja del chat hasta el borde ([#159](https://github.com/fogarhome/fogar-agent/issues/159)) ([ae335ed](https://github.com/fogarhome/fogar-agent/commit/ae335eded4eca5fb62d02f533f63f658d388a1a7))
+
 ## [1.29.3](https://github.com/fogarhome/fogar-agent/compare/v1.29.2...v1.29.3) (2026-12-29)
 
 ### Performance Improvements
