@@ -17,7 +17,7 @@ struct ContenidoAviso: View {
             let espera = a.outcome == .waiting
             VStack(alignment: .leading, spacing: 12) {
                 HStack(alignment: .top, spacing: 10) {
-                    Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 36, height: 36).accessibilityHidden(true)
+                    Image(nsImage: NSApp.applicationIconImage).resizable().interpolation(.high).frame(width: 36, height: 36).accessibilityHidden(true)
                     // The longest one (500 characters) scrolls instead of filling the screen. The button goes
                     // inside the scroll, never around it, or the scroll would take the click.
                     ViewThatFits(in: .vertical) {
