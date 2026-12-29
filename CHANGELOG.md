@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.29.3](https://github.com/fogarhome/fogar-agent/compare/v1.29.2...v1.29.3) (2026-12-29)
+
+### Performance Improvements
+
+* la conversación viaja por partes entre agente y app, y la app solo repinta lo que crece ([#143](https://github.com/fogarhome/fogar-agent/issues/143)) ([ff4b779](https://github.com/fogarhome/fogar-agent/commit/ff4b779ab840bd17872835ce723bfd8b6936d844)), references [#157](https://github.com/fogarhome/fogar-agent/issues/157) [#158](https://github.com/fogarhome/fogar-agent/issues/158)
+
 ## [1.29.2](https://github.com/fogarhome/fogar-agent/compare/v1.29.1...v1.29.2) (2026-12-29)
 
 ### Bug Fixes
