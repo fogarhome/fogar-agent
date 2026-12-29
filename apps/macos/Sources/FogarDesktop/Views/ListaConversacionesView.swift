@@ -76,8 +76,9 @@ struct ListaConversaciones: View {
         }
         .onChange(of: conv.cuenta) { guardados = false }
         // What is written in, or brought back on another device, returns to the list.
-        .task(id: Vista(guardados: guardados, listo: listo, ids: guardados ? Set(conv.lista.map(\.id)) : [])) {
-            if guardados && listo { await archivados.cargar(agente.pasarela) }
+        .task(id: Vista(guardados: guardados, listo: listo, ids: guardados ? Set(conv.lista.map(\.id)) : [],
+                        eliminando: archivados.eliminando)) {
+            if guardados && listo { await archivados.seguir(agente.pasarela) }
         }
         .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged).receive(on: RunLoop.main)) { _ in hoy = .now }
         .alert(dialogo?.titulo ?? "", isPresented: abierto($dialogo)) {
@@ -98,11 +99,16 @@ struct ListaConversaciones: View {
         } message: {
             Text(Textos.borrarGrupoAviso(borrando ?? ""))
         }
-        .confirmationDialog("¿Eliminar «\(elimina.map { Textos.tituloConversacion($0, primerMensaje: nil) } ?? "")»?",
+        .confirmationDialog("¿Eliminar «\(elimina.map(nombre) ?? "")»?",
                             isPresented: abierto($elimina), presenting: elimina) { c in
-            Button("Eliminar", role: .destructive) { hacer { await archivados.eliminar(c.id, agente.pasarela) } }
+            Button("Eliminar", role: .destructive) { Task { await archivados.eliminar(c.id, nombre: nombre(c), agente.pasarela) } }
             Button("Cancelar", role: .cancel) {}
         } message: { Text(Textos.eliminarChat(privado: $0.private)) }
+        .alert(archivados.aviso?.titulo ?? "", isPresented: abierto(Binding { archivados.aviso } set: { archivados.aviso = $0 })) {
+            Button("Aceptar", role: .cancel) {}
+        } message: {
+            Text(archivados.aviso?.texto ?? "")
+        }
         .alert("No se ha podido", isPresented: abierto($error)) {
             Button("Aceptar", role: .cancel) {}
         } message: {
@@ -170,8 +176,13 @@ struct ListaConversaciones: View {
         }
     }
 
+    /// As its row says it.
+    private func nombre(_ c: WireSummary) -> String {
+        Textos.tituloConversacion(c, primerMensaje: c.id == conv.cabecera?.id ? conv.primerMensaje : nil)
+    }
+
     private struct Sesion: Equatable { let cuenta: Int, listo: Bool }
-    private struct Vista: Equatable { let guardados: Bool, listo: Bool, ids: Set<String> }
+    private struct Vista: Equatable { let guardados: Bool, listo: Bool, ids: Set<String>, eliminando: Set<String> }
 
     @ViewBuilder
     private func filasVivas(abierta: String?, listo: Bool) -> some View {
@@ -289,7 +300,7 @@ struct ListaConversaciones: View {
     /// One's own, whoever has it; the home's, who may. One left half way can be asked again.
     @ViewBuilder
     private func menuEliminar(_ c: WireSummary) -> some View {
-        if archivados.elimina, escribe, c.private || agente.state.status?.account?.permissions.contains("chat.delete") == true {
+        if archivados.elimina, escribe, c.private || agente.puede("chat.delete") {
             Button("Eliminar…", systemImage: "trash", role: .destructive) { elimina = c }
                 .disabled(archivados.eliminando.contains(c.id))
         }

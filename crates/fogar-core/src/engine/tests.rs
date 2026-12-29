@@ -4108,7 +4108,7 @@ async fn an_archived_conversation_leaves_the_list() {
     r.stop().await;
 }
 
-/// Deleted anywhere: it leaves the list and, open here, the screen; opening it again brings nothing.
+/// Deleted anywhere: it leaves the list and, open here, the screen. Meanwhile it takes no message.
 #[tokio::test(start_paused = true)]
 async fn a_deleted_conversation_leaves_the_list_and_the_screen() {
     let mut r = rig_with(|hub, _| {
@@ -4126,6 +4126,13 @@ async fn a_deleted_conversation_leaves_the_list_and_the_screen() {
     assert!(deleting(&r, "c-1") && !deleting(&r, "c-2"));
     r.open("c-2").await;
     r.open("c-1").await;
+    assert_eq!(r.send("tarde").await, Some(Ok(())));
+    eventually("refused", || {
+        r.health.conversation().entries.iter().any(|e| {
+            matches!(e, ViewEntry::Message(m) if m.error_code.as_deref() == Some("conversation_deleting"))
+        })
+    })
+    .await;
     // Another one: the open chat stays.
     r.hub.delete_conversation("c-2");
     eventually("left the list", || !r.listed("c-2")).await;

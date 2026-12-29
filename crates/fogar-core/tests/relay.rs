@@ -311,6 +311,28 @@ async fn a_slow_gateway_is_a_timeout_and_a_write_goes_out_once() {
     }
 }
 
+/// Whatever became of a deletion, the list is read again: only it says how the chat is.
+#[tokio::test(start_paused = true)]
+async fn asking_to_delete_a_conversation_reads_the_list_again() {
+    let rig = rig().await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let ever = Duration::from_secs(600);
+    let path = "/conversations/c-9";
+    for (status, wait) in [(204, Duration::ZERO), (503, Duration::ZERO), (204, ever)] {
+        let reads = seen(&rig, "GET", "/conversations");
+        rig.routes.set_delayed("DELETE", path, status, "", wait);
+        let got = ask(&rig, call(Op::ConversationDelete, Some("c-9"), None)).await;
+        let want = if wait == ever {
+            Err(F::Timeout)
+        } else {
+            Ok((status, String::new()))
+        };
+        assert_eq!(got, want);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(seen(&rig, "GET", "/conversations"), reads + 1);
+    }
+}
+
 /// A revoked session: the app gets the 401 and the link signs out, as with any other call.
 #[tokio::test(start_paused = true)]
 async fn a_revoked_account_is_told_and_signed_out() {

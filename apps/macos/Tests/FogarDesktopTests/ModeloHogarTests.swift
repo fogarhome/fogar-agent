@@ -154,10 +154,12 @@ private nonisolated final class Codigos: @unchecked Sendable {
             WireSummary(id: id, title: id, private: true, last_turn_at: nil, running: false, group: nil, agent: nil, device: nil, deleting: false)
         }
         let viejo = Archivados()
-        await viejo.mirar(await pasarela(try agente("")))
+        let sinNada = try agente("") // each one is kept: it stops listening when nobody holds it
+        await viejo.mirar(await pasarela(sinNada))
         #expect(!viejo.disponible && !viejo.elimina)
 
-        let p = await pasarela(try agente(#","features":["conversation_archive","conversation_delete"]"#))
+        let nuevo = try agente(#","features":["conversation_archive","conversation_delete"]"#)
+        let p = await pasarela(nuevo)
         let a = Archivados()
         await a.mirar(p)
         #expect(a.disponible && a.elimina && a.filas == nil)
@@ -169,18 +171,25 @@ private nonisolated final class Codigos: @unchecked Sendable {
         #expect(await a.poner(chat("c-9"), archivado: true, p) == "Ya no existe.")
 
         // Deleted, or already gone: out. Not known, or surely not: it stays, and each says which.
-        #expect(await a.eliminar("c-2", p) == nil)
-        #expect(await a.eliminar("c-9", p) == nil)
-        #expect(await a.eliminar("c-5", p)?.contains("sigue con ello") == true)
-        #expect(await a.eliminar("c-6", p)?.contains("No se ha borrado nada") == true)
+        for id in ["c-2", "c-9"] {
+            await a.eliminar(id, nombre: id, p)
+            #expect(a.aviso == nil)
+        }
+        await a.eliminar("c-5", nombre: "Viaje", p)
+        #expect(a.aviso?.titulo == "Eliminando «Viaje»" && a.aviso?.texto.contains("sigue con ello") == true)
+        await a.eliminar("c-6", nombre: "Viaje", p)
+        #expect(a.aviso?.titulo == "No se ha eliminado «Viaje»" && a.aviso?.texto.contains("No se ha borrado nada") == true)
         #expect(a.filas?.map(\.id) == ["c-3"] && a.eliminando.isEmpty)
 
         // A cut may come after the change; and what was on screen stays.
-        let corta = await pasarela(try agente("", corta: true))
+        let cortado = try agente("", corta: true)
+        let corta = await pasarela(cortado)
         #expect(await a.poner(chat("c-2"), archivado: false, corta)?.contains("no se sabe si") == true)
-        #expect(await a.eliminar("c-3", corta)?.contains("no se sabe si") == true)
+        await a.eliminar("c-3", nombre: "Viaje", corta)
+        #expect(a.aviso?.texto.contains("no se sabe si") == true)
         await a.cargar(corta)
         #expect(a.filas?.map(\.id) == ["c-3"] && a.fallo != nil)
+        withExtendedLifetime((sinNada, nuevo, cortado)) {}
     }
 
     @Test func laActividadVaPorPaginas() async throws {

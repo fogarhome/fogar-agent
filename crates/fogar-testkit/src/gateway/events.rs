@@ -1846,6 +1846,9 @@ impl RouteHook for Hook {
                 let Some(ix) = st.conv_ix(id) else {
                     return Some(detail(404, "Conversation not found"));
                 };
+                if st.convs[ix].deleting {
+                    return Some(detail(409, "conversation_deleting"));
+                }
                 if let Some(r) = body_error(&body, &["text", "interrupt", "speak", "dictation_id"])
                 {
                     return Some(r);

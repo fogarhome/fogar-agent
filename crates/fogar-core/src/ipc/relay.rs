@@ -74,7 +74,11 @@ impl<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers> Conn<K, C, H, T> {
         if !call.is_stream() {
             let ask = http.request(&addr, &call, Some(&token), body);
             let ask = deadline(&*clock, within, ask);
-            return match self.unless_cut(&mut changed, &mut queue, ask).await {
+            let got = self.unless_cut(&mut changed, &mut queue, ask).await;
+            if matches!(call, HttpCall::DeleteConversation { .. }) && got.is_ok() {
+                self.ask(Command::ReadList).await;
+            }
+            return match got {
                 Ok(Some(Ok(r))) => {
                     if matches!(call, HttpCall::UpdateMe)
                         && (200..300).contains(&r.status)

@@ -782,6 +782,21 @@ fn me_decodes_and_ignores_device() {
     );
 }
 
+/// One odd mark never loses the list.
+#[test]
+fn an_odd_deleting_mark_is_false() {
+    for (mark, want) in [
+        ("true", true),
+        ("null", false),
+        ("\"si\"", false),
+        ("1", false),
+    ] {
+        let json = format!(r#"{{"id":"c","agent":"main","created_at":"t","deleting":{mark}}}"#);
+        let c: Conversation = serde_json::from_str(&json).unwrap();
+        assert_eq!(c.deleting, want, "{mark}");
+    }
+}
+
 #[test]
 fn conversation_list_decodes() {
     let l: Vec<Conversation> = serde_json::from_str(

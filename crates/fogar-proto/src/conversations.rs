@@ -43,7 +43,7 @@ pub struct Conversation {
     #[serde(default)]
     pub group: Option<String>,
     /// Being deleted, or left half way (gateway ≥ 5.41): it reads, but takes no message.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::server::lenient_bool")]
     pub deleting: bool,
 }
 

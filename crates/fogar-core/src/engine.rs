@@ -279,6 +279,9 @@ pub(crate) enum Command {
     /// The relay's own `PATCH /auth/me` went well: what the gateway answered, and the account it
     /// was asked with (seen: any later change of it discards this).
     MeUpdated(Box<Me>, watch::Receiver<SignedIn>, oneshot::Sender<()>),
+    /// The relay asked to delete a conversation: done, refused or unknown, the list says how it is
+    /// (the gateway has no event for one that starts or fails).
+    ReadList(oneshot::Sender<()>),
     /// The person pressed the microphone button (only `ipc.rs` can build the `Start`). `owner`
     /// closes when the connection that asked goes away.
     CaptureStart {
@@ -372,6 +375,7 @@ impl std::fmt::Debug for Command {
             }
             Command::SetNotify(on, _) => write!(f, "SetNotify({on})"),
             Command::MeUpdated(..) => f.write_str("MeUpdated"),
+            Command::ReadList(_) => f.write_str("ReadList"),
             Command::CaptureStart { start, .. } => write!(f, "CaptureStart({start:?})"),
             Command::SetCaptureMode(mode, _) => write!(f, "SetCaptureMode({mode:?})"),
             Command::CaptureEnd(then, _) => write!(f, "CaptureEnd({then:?})"),
@@ -2453,6 +2457,10 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink, A: AppOpener> Engine<C, H, L, A> 
                 self.me_updated(st, &me, &account);
                 let _ = reply.send(());
             }
+            Command::ReadList(reply) => {
+                self.refresh_list(st);
+                let _ = reply.send(());
+            }
             Command::New(agent, reply) => {
                 if reply.is_closed() {
                     return;
@@ -3627,6 +3635,10 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink, A: AppOpener> Engine<C, H, L, A> 
                 // Shown only in its own conversation (else counted in `rest_failures` only);
                 // if it did arrive, its `message` replaces the failed entry.
                 if reply.is_none() {
+                    let code = match refusal.as_deref() {
+                        Some(c @ "conversation_deleting") => c,
+                        _ => code,
+                    };
                     self.store(|c| {
                         let changed = c.send_failed_in(&conv, &text, code, seen);
                         (changed, changed)

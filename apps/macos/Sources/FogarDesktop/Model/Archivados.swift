@@ -1,6 +1,11 @@
 import FogarWire
 import Foundation
 
+nonisolated struct AvisoEliminar: Equatable {
+    let titulo: String
+    let texto: String
+}
+
 /// The chats put away (gateway 5.39), and deleting any of them (5.41). The agent's list never
 /// carries the archived ones: they are read when the person looks at them. Archiving only takes a
 /// chat out of the list; writing in it brings it back.
@@ -26,6 +31,10 @@ import Foundation
     private(set) var elimina = false
     /// Asked here, with no answer yet.
     private(set) var eliminando: Set<String> = []
+    /// What became of the last one that is not surely gone: it may come a minute later.
+    var aviso: AvisoEliminar?
+    /// One at a time: each may hold for a minute one of the two calls the app has for all it shows.
+    private var ultima: Task<Void, Never>?
     /// nil: not read yet.
     private(set) var filas: [WireSummary]?
     /// Why they could not be read; what was on screen stays.
@@ -34,15 +43,28 @@ import Foundation
     func mirar(_ p: Pasarela) async {
         var fallos = 0
         while !Task.isCancelled {
-            if let yo = try? await p.leer(Yo.self, .me) {
+            do throws(FalloPasarela) {
+                let yo = try await p.leer(Yo.self, .me)
                 guard !Task.isCancelled else { return }
                 disponible = yo.features?.contains("conversation_archive") == true
                 elimina = yo.features?.contains("conversation_delete") == true
                 return
+            } catch {
+                if error == .ilegible { return }
             }
             try? await Task.sleep(for: Pasarela.espera(fallos: fallos))
             fallos += 1
         }
+    }
+
+    /// While one of them is being deleted: nobody tells when it is gone.
+    func seguir(_ p: Pasarela) async {
+        var vueltas = 0
+        repeat {
+            await cargar(p)
+            try? await Task.sleep(for: Pasarela.espera(fallos: vueltas))
+            vueltas += 1
+        } while !Task.isCancelled && filas?.contains(where: \.deleting) == true
     }
 
     func cargar(_ p: Pasarela) async {
@@ -72,14 +94,27 @@ import Foundation
     }
 
     /// For good, here and in OpenClaw. The gateway takes minutes sometimes and goes on when nobody
-    /// waits; the agent hears when it is gone. The reason it failed; nil, done.
-    func eliminar(_ id: String, _ p: Pasarela) async -> String? {
-        guard eliminando.insert(id).inserted else { return nil }
-        defer { eliminando.remove(id) }
+    /// waits; the agent hears when it is gone.
+    func eliminar(_ id: String, nombre: String, _ p: Pasarela) async {
+        guard eliminando.insert(id).inserted else { return }
+        let antes = ultima
+        let esta = Task {
+            await antes?.value
+            if let f = await borrar(id, p) {
+                aviso = AvisoEliminar(titulo: Textos.siguePendiente(f) ? "Eliminando «\(nombre)»" : "No se ha eliminado «\(nombre)»",
+                                      texto: Textos.falloEliminar(f))
+            }
+            eliminando.remove(id)
+        }
+        ultima = esta
+        await esta.value
+    }
+
+    private func borrar(_ id: String, _ p: Pasarela) async -> FalloPasarela? {
         do throws(FalloPasarela) {
             try await p.pedir(.conversationDelete, id: id)
         } catch {
-            if case .rechazado(404, _) = error {} else { return Textos.falloEliminar(error) }
+            if case .rechazado(404, _) = error {} else { return error }
         }
         filas?.removeAll { $0.id == id }
         return nil

@@ -292,6 +292,12 @@ extension Textos {
             + " Si Fogar está contestando, se para. Lo que ya haya apuntado en su memoria no se borra."
     }
 
+    /// It may be gone already, or go by itself.
+    static func siguePendiente(_ f: FalloPasarela) -> Bool {
+        if case .rechazado(_, "conversation_delete_unconfirmed") = f { return true }
+        return f.quizaHecho
+    }
+
     static func falloEliminar(_ f: FalloPasarela) -> String {
         switch f {
         case .sinRespuesta, .rechazado(_, "conversation_delete_unconfirmed"):
