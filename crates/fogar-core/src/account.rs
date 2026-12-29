@@ -354,12 +354,9 @@ impl<C: Clock, H: GatewayHttp, T: TailnetPeers> Account<C, H, T> {
         password: Option<&Password>,
     ) -> Result<GatewayInfo, LoginFailure> {
         let addr = GatewayAddr::parse(address).map_err(|_| LoginFailure::BadAddress)?;
-        if !self
+        let secure = self
             .secure_enough(&addr, self.cfg.login_over_loopback)
-            .await
-        {
-            return Err(LoginFailure::NeedsSecureAddress);
-        }
+            .await;
         let username = username.trim();
         let password = match password {
             Some(p) if (1..=MAX_USERNAME_CHARS).contains(&username.chars().count()) => p,
@@ -376,12 +373,28 @@ impl<C: Clock, H: GatewayHttp, T: TailnetPeers> Account<C, H, T> {
             // Cannot tell whether we are signed in, and could not store a token anyway.
             Err(_) => return Err(LoginFailure::StorageFailed),
         }
-        let version = match self.probe(&addr).await {
-            Probe::Fogar(wk) => label(wk.version),
-            Probe::NotFogar => return Err(LoginFailure::NotAGateway),
-            Probe::Unreachable => return Err(LoginFailure::Unreachable),
-            Probe::Refused => return Err(LoginFailure::NeedsSecureAddress),
+        let probe = if secure {
+            self.probe(&addr).await
+        } else {
+            Probe::Refused
         };
+        let direct = match probe {
+            Probe::Fogar(wk) => Ok(wk),
+            Probe::NotFogar => Err(LoginFailure::NotAGateway),
+            Probe::Unreachable => Err(LoginFailure::Unreachable),
+            Probe::Refused => Err(LoginFailure::NeedsSecureAddress),
+        };
+        let (addr, wk) = match direct {
+            Ok(wk) => (addr, wk),
+            // An IP in clear that Tailscale does not list: it has just been asked.
+            Err(f) if !secure && addr.host().parse::<IpAddr>().is_ok() => return Err(f),
+            Err(f) => match self.on_tailnet(&addr).await {
+                // Asked again: Tailscale may have gone since.
+                Some((a, wk)) if self.secure_enough(&a, false).await => (a, wk),
+                _ => return Err(f),
+            },
+        };
+        let version = label(wk.version);
         let installation_id = self.installation_id();
         let req = LoginRequest {
             username: Cow::Borrowed(username),
