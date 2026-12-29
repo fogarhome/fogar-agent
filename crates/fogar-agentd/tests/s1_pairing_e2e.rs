@@ -19,9 +19,10 @@ use fogar_core::LinkState;
 use fogar_ports::{
     gateway_http::GatewayOp as Op,
     ipc::{
-        AlertView, CaptureGesture, CaptureMode, CaptureRefusal, CaptureThen, GatewayFailure,
-        IpcRequest, IpcResponse, LinkPhase, ListenState, MessageState, ServiceState, TurnOutcome,
-        UserActivity, UserText, ViewEntry, VocabularyEntry, VocabularyFailure, VocabularyKind,
+        AlertView, CaptureGesture, CaptureMode, CaptureRefusal, CaptureThen,
+        GATEWAY_PART_MAX_BYTES, GatewayFailure, GatewayText, IpcRequest, IpcResponse, LinkPhase,
+        ListenState, MessageState, ServiceState, TurnOutcome, UserActivity, UserText, ViewEntry,
+        VocabularyEntry, VocabularyFailure, VocabularyKind,
     },
     secrets::{ExposeSecret as _, SecretKey, SecretStore as _},
 };
@@ -1274,7 +1275,7 @@ async fn screens_for_real(ipc: &FakeIpc) {
 }
 
 /// The relay over real sockets: a read, a write, an error with its body, a body of many frames,
-/// the deadline, and the house's stream ended by each side.
+/// the deadline, a message with a file and that file, and the house's stream ended by each side.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn screens_against_the_mock_gateway() {
     let gw = MockGateway::start(MockConfig::default()).await.unwrap();
@@ -1328,6 +1329,52 @@ async fn screens_against_the_mock_gateway() {
         ask(Op::Home, None, None).await,
         Err(GatewayFailure::Timeout)
     );
+
+    // A file: up in parts, each when asked for, and back the same.
+    hub.seed_conversation("c-9", "Nueve");
+    let data = "QUJD".repeat(256 * 1024);
+    let json = format!(
+        r#"{{"text":"mira","attachments":[{{"name":"a.txt","mime":"text/plain","data":"{data}"}}]}}"#
+    );
+    let mut up = ipc.client().await;
+    let wait = Duration::from_secs(20);
+    let mut next = within(
+        wait,
+        up.request(gateway_call(Op::MessageSend, Some("c-9"), None)),
+    )
+    .await;
+    let mut parts = json.as_bytes().chunks(GATEWAY_PART_MAX_BYTES).peekable();
+    while let Some(b) = parts.next() {
+        assert_eq!(next, Some(IpcResponse::GatewayNext));
+        let body = IpcRequest::GatewayBody {
+            text: GatewayText::new(std::str::from_utf8(b).unwrap().into()),
+            last: parts.peek().is_none(),
+        };
+        next = within(wait, up.request(body)).await;
+    }
+    let Some(IpcResponse::GatewayPart { status, text, last }) = next else {
+        panic!("{next:?}");
+    };
+    assert_eq!((status, last), (202, true), "{}", text.as_str());
+    let sent = routes.seen().into_iter().rfind(|r| r.method == "POST");
+    assert!(sent.unwrap().body == json.as_bytes(), "not the same body");
+    let id = text.as_str().split('"').nth(3).unwrap();
+    let mut get = gateway_call(Op::MessageFile, Some("c-9"), None);
+    if let IpcRequest::GatewayCall { sub, .. } = &mut get {
+        *sub = Some(format!("{id}/0"));
+    }
+    let mut down = ipc.client().await;
+    let mut next = within(wait, down.request(get)).await;
+    let mut back = String::new();
+    while let Some(IpcResponse::GatewayPart { status, text, last }) = next {
+        assert_eq!(status, 200, "{}", text.as_str());
+        back.push_str(text.as_str());
+        if last {
+            break;
+        }
+        next = within(wait, down.next()).await;
+    }
+    assert!(back == data, "not the same file");
 
     // The gateway ends it.
     let sse = |s: &str| StreamStep::Bytes(s.as_bytes().to_vec());
