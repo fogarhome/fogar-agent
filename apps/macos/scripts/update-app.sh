@@ -2,9 +2,9 @@
 # Updates /Applications/Fogar Desktop.app to a GitHub Release:
 #   scripts/update-app.sh            the latest release
 #   scripts/update-app.sh v1.2.3     that release (also to go back)
-# Downloads the zip of .github/workflows/macos-app.yml, checks that this workflow built it from that
-# tag (provenance attestation); if the release has no zip (GitHub often has no Mac to build it on),
-# compiles that tag here instead, in a temporary clone. Then signs it with this Mac's Apple
+# If the release has the zip of .github/workflows/macos-app.yml (only older releases do), downloads
+# it and checks that this workflow built it from that tag (provenance attestation); otherwise
+# compiles that tag here, in a temporary clone. Then signs it with this Mac's Apple
 # Development identity (same Team as the installed app, so macOS keeps its permissions and the
 # Keychain session) and swaps the app.
 # Until the swap nothing installed is touched; if the swap fails or the new agent does not start,

@@ -224,7 +224,7 @@ final class AgentLink {
     /// The password goes out once, to the signed agent only, and is not kept here. Never print or
     /// interpolate the request that carries it.
     func login(address: String, username: String, password: String) async throws(CommandError) -> LoginOutcome {
-        // The agent's worst case: tailnet lookup (2 s) + discovery probes + `POST /auth/login`
+        // The agent's worst case: two tailnet lookups and a check (2 s each) + two rounds of probes (1.5 s each) + `POST /auth/login`
         // under its 10 s `account_timeout` + the Keychain, and after a 201 it cannot keep a
         // best-effort `POST /auth/logout` (another 10 s). Outlast it.
         let pedido = WireRequest.login(WireLogin(address: address, username: username, password: password))

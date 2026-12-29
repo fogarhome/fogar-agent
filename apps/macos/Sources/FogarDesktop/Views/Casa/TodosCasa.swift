@@ -10,7 +10,7 @@ struct TodosCasa: View {
 
     var body: some View {
         let sin = casa.gestiona ? casa.sinClasificar : []
-        Pagina(titulo: "Todos los aparatos", maximo: .infinity) { if arriba { campo } } contenido: {
+        Pagina(titulo: "Todos los aparatos") { if arriba { campo } } contenido: {
             ConAncho { ancho in
                 let q = Dibujo.plano(busca.trimmingCharacters(in: .whitespaces))
                 let piezas = Self.piezas(casa, q: q, ancho: ancho)
