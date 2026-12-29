@@ -36,6 +36,10 @@ final class Avisos {
     @ObservationIgnored private let centro: (any CentroAvisos)?
     /// Answered in Notification Center before the agent had said which alerts there are.
     @ObservationIgnored private var porAtender: [(id: String, que: RespuestaAviso, cuando: Date)] = []
+    /// Rang on this Mac: if it stops before it is seen, Notification Center keeps it.
+    @ObservationIgnored private var sonaron: Set<String> = []
+    /// The account is gone and its alerts may still be here: none is kept until the next push.
+    @ObservationIgnored private var olvidada = false
     /// The panel has the keyboard, because the person asked for it.
     private(set) var conTeclado = false
 
@@ -124,8 +128,13 @@ final class Avisos {
 
     private func alLlegar() {
         let viva = link.enlace == .viva
+        olvidada = false
         // `nil` is also an agent that has just restarted: what is kept stays until it says.
-        if link.alertas != nil { centro?.conservar(Set(alertas.map(\.id))) }
+        if link.alertas != nil {
+            let ids = Set(alertas.map(\.id))
+            centro?.conservar(ids)
+            sonaron.formIntersection(ids)
+        }
         seguirPedida()
         if pedida.map(ocupados.contains) != true { cambiando = false }
         if let a = flotante {
@@ -150,8 +159,14 @@ final class Avisos {
         if viva, link.alertas != nil, !porAtender.isEmpty {
             let respuestas = porAtender
             porAtender = []
-            // A click from a while ago must not take the focus now.
-            let vivas = respuestas.filter { $0.que != .abrir || ahora().timeIntervalSince($0.cuando) < 30 }
+            // What was asked a while ago must not take the focus now: «Continuar» waits again.
+            func tarde(_ r: (id: String, que: RespuestaAviso, cuando: Date)) -> Bool {
+                (r.que == .abrir || r.que == .continuar) && ahora().timeIntervalSince(r.cuando) >= 30
+            }
+            for r in respuestas where r.que == .continuar && tarde(r) {
+                if let a = alertas.first(where: { $0.id == r.id }) { guardar(a) }
+            }
+            let vivas = respuestas.filter { !tarde($0) }
             Task { for r in vivas { await responder(r.id, r.que) } }
         }
     }
@@ -159,6 +174,8 @@ final class Avisos {
     /// Signed out, or another account: nothing of it stays in Notification Center.
     func olvidarCuenta() {
         porAtender = []
+        sonaron = []
+        olvidada = true
         centro?.conservar([])
     }
 
@@ -177,6 +194,7 @@ final class Avisos {
     /// If none is on the panel: first what rings, then the silent ones, the ones that stay last; of
     /// each, the one due first.
     private func siguiente() {
+        guardarLosPerdidos()
         func turno(_ a: WireAlert) -> (Int, Int, String) { (porSonar(a) ? 0 : a.sticky ? 2 : 1, a.due_ms, a.id) }
         guard !abierto, let a = porMostrar.min(by: { turno($0) < turno($1) }) else { return }
         dibujado = a
@@ -184,6 +202,17 @@ final class Avisos {
         sonado = a.voice == .playing
         porOir = false
         panel?.mostrar()
+    }
+
+    /// It rang here and stopped unseen, behind a locked screen or another alert.
+    private func guardarLosPerdidos() {
+        sonaron.formUnion(alertas.filter(suena).map(\.id))
+        for x in alertas where sonaron.contains(x.id) && !llama(x) && !mostrados.contains(x.id) && x.id != flotante?.id {
+            // Not known yet whether this Mac gets the orders': it may still come forward.
+            if x.kind == .order, link.vista?.notify_device == nil { continue }
+            recoger(x.id)
+            guardar(x)
+        }
     }
 
     /// The panel says whether it can be seen now. The first time it can, the agent is told, and
@@ -194,12 +223,7 @@ final class Avisos {
         if v { apagada = false }
         if v, !anunciados.contains(a.id) {
             guard llama(a) else {
-                // It stopped ringing behind a locked screen, and so may have others behind it.
-                cerrar()
-                for x in alertas where x.ring && !suena(x) && !mostrados.contains(x.id) {
-                    recoger(x.id)
-                    guardar(x)
-                }
+                cerrar() // It stopped ringing behind a locked screen.
                 siguiente()
                 return
             }
@@ -282,7 +306,7 @@ final class Avisos {
 
     /// Out of the way, still unseen: Notification Center keeps it too.
     private func guardar(_ a: WireAlert, fallo: String? = nil) {
-        if alertas.contains(where: { $0.id == a.id }) { centro?.poner(a, fallo: fallo) }
+        if !olvidada, alertas.contains(where: { $0.id == a.id }) { centro?.poner(a, fallo: fallo) }
     }
 
     /// The panel has faded: the words go with it.

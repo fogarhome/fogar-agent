@@ -162,6 +162,42 @@ nonisolated private func encargo(_ id: String = "e", _ resultado: WireOrderOutco
         r.vencer()
     }
 
+    /// The agent says itself that they no longer ring, before the screen is unlocked.
+    @Test func tambienSiElAgenteLosCallaAntesDeDesbloquear() {
+        let r = Reloj(), c = CentroFalso(), m = modelo(r, centro: c)
+        llegan(m, [aviso("a", kind: .timer), aviso("b", kind: .timer), aviso("nunca", ring: false)])
+        m.enVista(false)
+        llegan(m, [aviso("a", kind: .timer, ring: false), aviso("b", kind: .timer, ring: false), aviso("nunca", ring: false)])
+        m.enVista(true)
+        #expect(!m.abierto && Set(c.tiene.keys) == ["a", "b"], "the one that never rang here is not kept")
+        r.vencer()
+    }
+
+    /// Behind an order's card, a timer rings and stops with the screen locked.
+    @Test func elQueCallaDetrasDeUnEncargoTambienQueda() {
+        let r = Reloj(), c = CentroFalso(), m = modelo(r, centro: c)
+        recibeAvisos(m, true)
+        llegan(m, [encargo()])
+        m.enVista(false)
+        llegan(m, [encargo(), aviso("t", kind: .timer, hasta: 600)])
+        r.ahora = t0.addingTimeInterval(601)
+        m.enVista(true)
+        #expect(m.flotante?.id == "e")
+        m.descartar()
+        #expect(!m.abierto && Set(c.tiene.keys) == ["e", "t"])
+        r.vencer()
+    }
+
+    @Test func deLaCuentaQueSaleNoSeGuardaNada() {
+        let r = Reloj(), c = CentroFalso(), m = modelo(r, centro: c)
+        llegan(m, [aviso()])
+        m.enVista(true)
+        m.olvidarCuenta()
+        m.descartar()
+        #expect(c.tiene.isEmpty)
+        r.vencer()
+    }
+
     /// 500 characters are not read in eight seconds.
     @Test func unTextoLargoSinVozEsperaALeerse() {
         let r = Reloj(), m = modelo(r)
@@ -709,6 +745,30 @@ nonisolated private func encargo(_ id: String = "e", _ resultado: WireOrderOutco
         c.alResponder("ya-no-esta", .hecho)
         try await Task.sleep(for: .milliseconds(100))
         #expect(registro.cuantos(.alertSeen(WireAlertId(id: "ya-no-esta"))) == 0)
+    }
+
+    /// Pressed with no agent: back much later, the app does not come forward by itself.
+    @Test(arguments: [5.0, 60]) func continuarSinAgenteCaduca(_ tarda: Double) async throws {
+        let registro = Registro(), c = CentroFalso()
+        let e = [encargo("e", .waiting, fijo: true)]
+        let (agent, m, r) = try await montar(registro, e, centro: c) { req in
+            if case .continueOrder = req { [.alertDone] } else { nil }
+        }
+        defer { m.link.stop(); r.vencer(); _ = agent }
+        #expect(await esperar { m.alertas.count == 1 })
+        llegan(m, nil)
+        c.alResponder("e", .continuar)
+        try await Task.sleep(for: .milliseconds(100))
+        r.ahora = t0.addingTimeInterval(tarda)
+        llegan(m, e)
+        let pide = WireRequest.continueOrder(WireAlertId(id: "e"))
+        if tarda < 30 {
+            #expect(await esperar { registro.cuantos(pide) == 1 })
+        } else {
+            #expect(Set(c.tiene.keys) == ["e"], "it waits there again")
+            try await Task.sleep(for: .milliseconds(100))
+            #expect(registro.cuantos(pide) == 0)
+        }
     }
 
     /// «Continuar» opens the chat only once the agent goes on: the permission is asked there.

@@ -92,6 +92,8 @@ final class PanelAviso {
                 panel.animator().setFrame(CGRect(origin: casa, size: panel.frame.size), display: true)
                 panel.animator().alphaValue = 1
             }
+            // Back under a still pointer there may be no «entered» either.
+            modelo.puntero(encima: CGRect(origin: casa, size: panel.frame.size).contains(NSEvent.mouseLocation))
         }
     }
 
