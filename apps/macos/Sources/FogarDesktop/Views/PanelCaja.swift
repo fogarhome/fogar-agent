@@ -162,10 +162,8 @@ private struct FilaPendiente: View {
                     .help("Enviar ya: corta la respuesta y Fogar pasa a este mensaje")
             }
             if conId {
-                Button("Quitar") { conv.quitarAhora(mensaje.id) }
-                    .buttonStyle(AccionTexto())
+                BotonQuitar(etiqueta: "Quitar este mensaje antes de que Fogar lo lea") { conv.quitarAhora(mensaje.id) }
                     .disabled(!quitable)
-                    .help("Quitar este mensaje antes de que Fogar lo lea")
             }
         }
         .padding(.trailing, 14)

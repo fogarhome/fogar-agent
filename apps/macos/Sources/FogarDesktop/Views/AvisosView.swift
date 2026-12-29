@@ -114,13 +114,11 @@ struct ContenidoAviso: View {
                 .accessibilityFocused($lector, equals: .voz)
         }
         .buttonStyle(Pildora(pequena: true))
-        // No room for an icon beside «Posponer 10 minutos».
-        .labelStyle(.titleOnly)
         .disabled(ocupado)
     }
 }
 
-/// «Parar» while it speaks, «Escuchar» when silent.
+/// The stop square while it speaks, the speaker when silent.
 private struct BotonVozAviso: View {
     let aviso: WireAlert
     let modelo: Avisos
@@ -128,8 +126,10 @@ private struct BotonVozAviso: View {
     var body: some View {
         let habla = modelo.hablando(aviso)
         Button { Task { if habla { await modelo.parar(aviso.id) } else { await modelo.escuchar(aviso.id) } } } label: {
-            Label(habla ? "Parar" : "Escuchar", systemImage: habla ? "stop.fill" : "speaker.wave.2.fill")
+            Label(habla ? "Parar" : "Escuchar", systemImage: habla ? "stop.fill" : "speaker.wave.2")
         }
+        .buttonStyle(BotonIcono())
+        .help(habla ? "Parar la voz del aviso" : "Escuchar el aviso")
         .accessibilityLabel(habla ? "Parar la voz del aviso" : "Escuchar el aviso")
     }
 }
@@ -215,7 +215,6 @@ private struct FilaAviso: View {
                 BotonVozAviso(aviso: aviso, modelo: avisos)
             }
             .buttonStyle(AccionTexto())
-            .labelStyle(.titleOnly)
             .disabled(avisos.ocupados.contains(aviso.id))
             if let fallo = avisos.fallos[aviso.id] {
                 LineaFallo(texto: fallo)

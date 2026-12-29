@@ -499,11 +499,13 @@ private struct TurnoVista: View {
                     }
                 }
                 if turno.outcome != nil, !turno.reply.isEmpty {
-                    HStack(alignment: .top, spacing: 8) {
-                        if escuchar { BotonEscuchar(turno: turno, estado: escucha) }
+                    HStack(alignment: .top, spacing: 2) {
                         // As it was written: a list or a table stays one where it is pasted.
-                        BotonCopiar(texto: turno.reply, que: "la respuesta", enReposo: true)
+                        BotonCopiar(texto: turno.reply, que: "la respuesta")
+                        if escuchar { BotonEscuchar(turno: turno, estado: escucha) }
                     }
+                    // The first icon, not its hover square, lines up with the text.
+                    .padding(.leading, -6)
                 }
                 // A running step already says what it is on.
                 if turno.outcome == nil, let p = turno.progress, !turno.steps.contains(where: { $0.state == .running }) {
@@ -532,8 +534,8 @@ private struct TurnoVista: View {
     }
 }
 
-/// «Escuchar» under a finished reply: the agent plays its voice. While it loads (spinner) or
-/// plays it is «Parar». What went wrong stays as a quiet note until the next Escuchar or Parar.
+/// The speaker under a finished reply: the agent plays its voice. While it loads (spinner) or
+/// plays it is the stop square. What went wrong stays beside it as a quiet note until the next press.
 private struct BotonEscuchar: View {
     let turno: WireTurn
     let estado: WireListenState?
@@ -541,23 +543,17 @@ private struct BotonEscuchar: View {
 
     var body: some View {
         let sonando = estado == .loading || estado == .playing
-        VStack(alignment: .leading, spacing: 6) {
+        HStack(spacing: 6) {
             Button {
                 if sonando { conv.pararEscuchaAhora() } else { conv.escucharAhora(turno) }
             } label: {
-                HStack(spacing: 6) {
-                    ZStack {
-                        if estado == .loading {
-                            Giro().frame(width: 11, height: 11)
-                        } else {
-                            Image(systemName: sonando ? "stop.fill" : "speaker.wave.2").font(.system(size: 11, weight: .semibold))
-                        }
-                    }
-                    .frame(width: 14, height: 14)
-                    Text(sonando ? "Parar" : "Escuchar")
+                if estado == .loading {
+                    Giro().frame(width: 13, height: 13)
+                } else {
+                    Image(systemName: sonando ? "stop.fill" : "speaker.wave.2")
                 }
             }
-            .buttonStyle(AccionTexto())
+            .buttonStyle(BotonIcono())
             .disabled(conv.pidiendoEscucha)
             .help(sonando ? "Parar la voz" : "Escuchar esta respuesta")
             .accessibilityLabel(estado == .loading ? "Preparando la voz. Parar" : sonando ? "Parar la voz" : "Escuchar esta respuesta")

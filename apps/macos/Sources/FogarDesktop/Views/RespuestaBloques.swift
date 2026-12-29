@@ -81,7 +81,7 @@ struct RespuestaBloques: View {
     }
 }
 
-/// Code: its language and «Copiar» over it, and long lines scroll sideways instead of breaking.
+/// Code: its language and the copy button over it, and long lines scroll sideways instead of breaking.
 private struct BloqueCodigo: View {
     let lenguaje: String?
     let codigo: String
@@ -190,24 +190,22 @@ private struct Marco: ViewModifier {
     }
 }
 
-/// «Copiar», which says «Copiado» for a moment.
+/// The two squares, a tick for a moment once copied. Its name is in the tooltip.
 struct BotonCopiar: View {
     let texto: String
     /// What it copies, for the tooltip and VoiceOver: «el código».
     let que: String
-    var enReposo = false
     @State private var copiado = 0
 
     var body: some View {
-        Button(copiado > 0 ? "Copiado" : "Copiar") {
+        Button("Copiar \(que)", systemImage: copiado > 0 ? "checkmark" : "square.on.square") {
             NSPasteboard.general.clearContents()
             guard NSPasteboard.general.setString(texto, forType: .string) else { return }
             copiado += 1
             AccessibilityNotification.Announcement("Copiado").post()
         }
-        .buttonStyle(AccionTexto(fondoEnReposo: enReposo))
-        .help("Copiar \(que)")
-        .accessibilityLabel("Copiar \(que)")
+        .buttonStyle(BotonIcono())
+        .help(copiado > 0 ? "Copiado" : "Copiar \(que)")
         .task(id: copiado) {
             try? await Task.sleep(for: .seconds(1.5))
             if !Task.isCancelled { copiado = 0 }

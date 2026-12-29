@@ -146,7 +146,11 @@ Rules:
 Three kinds, one look each:
 
 - **Discs** (send, cancel, mic, «Parar y revisar»): `Pulsable`.
-- **Text actions** (Quitar, Enviar ya, Deshacer, Borrar, Escuchar): `AccionTexto`.
+- **Icons alone** (copy, listen, stop beside what sounds, take away): `BotonIcono`, `BotonQuitar`. What everyone
+  knows by its icon and repeats on a screen carries no word (Sito, 2026-12-29): the name is in the tooltip and
+  for VoiceOver. A word stays where the icon would leave a doubt (Enviar ya, Posponer), where it cannot be
+  undone, or where what it acts on is not beside it («Parar la voz», at the top of the window).
+- **Text actions** (Enviar ya, Deshacer, Posponer): `AccionTexto`.
 - **Buttons that go somewhere**, inside a sentence (Abrir Mi vocabulario): `EnlaceBoton`, drawn as a link.
 
 | State | Text action | Disc |
@@ -182,7 +186,8 @@ Three kinds, one look each:
 - **Target size.** At least 24 pt [Norma, WCAG 2.5.8]: text actions have a 24 pt
   minimum height, step rows 28; discs are 34 pt.
 - **Icons.** One meaning per glyph: `stop.fill` cancels Fogar's answer, `checkmark` ends a take and
-  keeps the text, and «Parar» under a reply stops the voice next to its own word.
+  keeps the text, `square.on.square` copies, and `speaker.wave.2` under a reply turns into `stop.fill`
+  while its voice plays.
 - **Steps.** They hang from Fogar's line: a loop for one done, a pink cut for one that failed,
   dashes for one left halfway, the ember for the one running. More than five done in a row fold
   into one; a failure never does. The chevron sits on the right in a slot every row keeps, so durations line up. A row
@@ -293,7 +298,7 @@ A reply is read as blocks (`Model/BloquesMarkdown.swift`, like the dashboard) an
   sideways inside; the window never grows. A cell is up to 260 pt wide, then it wraps.
 - **VoiceOver.** Headings are headings, and a table is read row by row, each value after its
   column's name.
-- **Copying.** A selection stays inside one block, so «Copiar» copies the whole reply as written.
+- **Copying.** A selection stays inside one block, so the copy button takes the whole reply as written.
 
 ## Ajustes (`Theme/Ajustes.swift`)
 
