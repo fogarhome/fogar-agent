@@ -12,6 +12,7 @@ struct AvisoAprendido: View {
     @Environment(\.accessibilityReduceMotion) private var reduce
 
     var body: some View {
+        let _ = cuerpo("AvisoAprendido")
         Group {
             if let a = voc.aprendido {
                 // Keyed by its number: a later event is another notice (its state starts again).
@@ -37,6 +38,7 @@ private struct FilaAprendido: View {
     @State private var explicar = false
 
     var body: some View {
+        let _ = cuerpo("FilaAprendido")
         let deshecho = voc.deshechaSeq == aviso.seq
         let error = voc.errorDeshacer.flatMap { $0.seq == aviso.seq ? $0.texto : nil }
         VStack(alignment: .leading, spacing: 6) {

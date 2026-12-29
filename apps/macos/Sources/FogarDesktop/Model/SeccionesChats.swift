@@ -44,7 +44,9 @@ extension Textos {
         guard let d = fecha(s) else { return nil }
         let dias = calendario.dateComponents([.day], from: calendario.startOfDay(for: d),
                                              to: calendario.startOfDay(for: ahora)).day ?? 0
-        let estilo = Date.FormatStyle(locale: Locale(identifier: "es_ES"), calendar: calendario, timeZone: calendario.timeZone)
+        var estilo = estiloChat
+        estilo.calendar = calendario
+        estilo.timeZone = calendario.timeZone
         return switch dias {
         case ...0: d.formatted(estilo.hour().minute())
         case 1: "ayer"
@@ -53,4 +55,7 @@ extension Textos {
         default: d.formatted(estilo.month(.abbreviated).year())
         }
     }
+
+    /// The calendar and its zone are set on a copy per call: the Mac's may change.
+    private static let estiloChat = Date.FormatStyle(locale: Locale(identifier: "es_ES"))
 }

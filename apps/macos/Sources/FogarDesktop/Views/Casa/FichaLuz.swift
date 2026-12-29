@@ -19,6 +19,7 @@ struct FichaLuz: View {
     static let pie: CGFloat = 63
 
     var body: some View {
+        let _ = cuerpo("FichaLuz")
         let e = a.e, on = e.encendida
         let pano = on ? PanoLuz(e) : nil
         let tinta = pano?.tinta ?? .hueso
@@ -168,6 +169,7 @@ struct FichaLuz: View {
         let alto: CGFloat
         let foco: CGPoint
         var body: some View {
+            let _ = cuerpo("Pano")
             if let i = pano.imagen(ancho: ancho, alto: alto, foco: foco) {
                 Image(decorative: i, scale: 1).resizable().interpolation(.high).frame(width: ancho, height: alto)
             }
@@ -187,6 +189,7 @@ struct ParedLuces: View {
     }
 
     var body: some View {
+        let _ = cuerpo("ParedLuces")
         let huecos = Reparto.luces(ids.count, grande: grande, estrecho: ancho < 680)
         let luces = casa.luces(ids)
         let marcos = huecos.map(marco)
@@ -212,6 +215,7 @@ struct ParedLuces: View {
         @Environment(\.colorScheme) private var esquema
 
         var body: some View {
+            let _ = cuerpo("Derrame")
             let vivas = zip(luces, marcos).compactMap { a, m in a.e.encendida ? (PanoLuz(a.e), m) : nil }
             Canvas { ctx, _ in
                 ctx.addFilter(.blur(radius: 48))

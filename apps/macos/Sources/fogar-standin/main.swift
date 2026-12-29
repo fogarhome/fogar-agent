@@ -144,7 +144,7 @@ actor StandIn {
     private var subscribers: [ObjectIdentifier: FramedConnection] = [:]
     private var iniciando = false
     private var sim: ConversacionSimulada
-    private var conversacion: [Int: FramedConnection] = [:]
+    private var conversacion: [Int: Canal] = [:]
     /// Connections subscribed to the list, and the list they were last sent.
     private var listas: [Int: FramedConnection] = [:]
     private var ultimaLista: [WireSummary]?
@@ -652,9 +652,36 @@ actor StandIn {
         return respuesta
     }
 
-    func suscribirConversacion(_ id: Int, _ c: FramedConnection) -> WireResponse {
-        conversacion[id] = c
-        return .conversation(sim.vista)
+    /// A conversation subscriber and what it was last sent: whole views and patches, like the core.
+    private final class Canal {
+        let c: FramedConnection
+        var envio = EnvioPorPartes()
+        var enviando = false
+        init(_ c: FramedConnection) { self.c = c }
+    }
+
+    /// Before `conversation_subscribed` goes out: no view of the old numbering may follow it.
+    func callar(_ id: Int) { conversacion[id] = nil }
+
+    func suscribirConversacion(_ id: Int, _ c: FramedConnection) async {
+        conversacion[id] = Canal(c)
+        await emitir(id)
+    }
+
+    /// The latest view to one subscriber. One sender per connection: `difundir` overlaps itself, and
+    /// patches sent out of order would not apply. A slow one is dropped, like the core.
+    private func emitir(_ id: Int) async {
+        guard let canal = conversacion[id], !canal.enviando else { return }
+        canal.enviando = true
+        defer { canal.enviando = false }
+        while conversacion[id] === canal, let t = canal.envio.trama(sim.vista) {
+            do { try await withDeadline(.seconds(2)) { [c = canal.c] in try await c.send(WireCodec.encode(t)) } } catch {
+                guard conversacion[id] === canal else { return }
+                conversacion[id] = nil
+                canal.c.cancel()
+                sim.conexionPerdida(id)
+            }
+        }
     }
 
     func suscribirLista(_ id: Int, _ c: FramedConnection) -> WireResponse {
@@ -689,14 +716,7 @@ actor StandIn {
     /// Latest view to every conversation subscriber, and the list when it changed (a slow one is
     /// dropped, like the core).
     func difundir() async {
-        let push = WireResponse.conversation(sim.vista)
-        for (id, c) in conversacion {
-            do { try await withDeadline(.seconds(2)) { try await c.send(WireCodec.encode(push)) } } catch {
-                conversacion[id] = nil
-                c.cancel()
-                sim.conexionPerdida(id)
-            }
-        }
+        for id in Array(conversacion.keys) { await emitir(id) }
         await difundirAvisos()
         await difundirActividad()
         var cambios: [WireResponse] = []
@@ -915,7 +935,7 @@ actor StandIn {
     }
 
     private func empujar(_ r: WireResponse, a id: Int) async {
-        guard let c = conversacion[id] else { return }
+        guard let c = conversacion[id]?.c else { return }
         try? await withDeadline(.seconds(2)) { try await c.send(WireCodec.encode(r)) }
     }
 
@@ -1094,6 +1114,7 @@ func serve(_ c: FramedConnection, _ agent: StandIn) async {
             } else {
                 response = await agent.answer(request)
             }
+            if case .conversationSubscribed = response { await agent.callar(id) }
             // Every write has a deadline: a client that stops reading is dropped, like the core.
             try await enviar(c, response)
             // Like the core: the first read soon after the watch starts.
@@ -1109,7 +1130,7 @@ func serve(_ c: FramedConnection, _ agent: StandIn) async {
             }
             if case .conversationSubscribed = response {
                 suscrita = true
-                try await enviar(c, await agent.suscribirConversacion(id, c))
+                await agent.suscribirConversacion(id, c)
             } else if case .listSubscribed = response {
                 try await enviar(c, await agent.catalogo())
                 try await enviar(c, await agent.suscribirLista(id, c))

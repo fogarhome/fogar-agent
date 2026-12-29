@@ -17,6 +17,7 @@ struct FondoVivo: View {
     @Environment(\.controlActiveState) private var activa
 
     var body: some View {
+        let _ = cuerpo("FondoVivo")
         // Moves only while you look at it: window on screen and the app in front. The smoke is slow
         // (velocity 0.4), so 12 frames a second read as continuous.
         CapaFondo(calor: calor, humo: humo, velocidad: 0.4, oscuro: scheme == .dark,
@@ -115,6 +116,7 @@ private struct Grano: View {
     }()
 
     var body: some View {
+        let _ = cuerpo("Grano")
         Image(nsImage: Self.textura).resizable(resizingMode: .tile)
     }
 }

@@ -802,7 +802,7 @@ private extension Casa {
     }
 
     /// The line of one card goes on in the next: on the pixels, at every joint and at both ends.
-    @Test func laLineaNoSeCortaEntreFichas() throws {
+    @Test(.sinCompetir) func laLineaNoSeCortaEntreFichas() throws {
         let c = Casa()
         func e(_ id: String, _ clase: String? = nil) -> Entidad { Entidad(id: id, nombre: "A", clase: clase, area: "s", estado: "on") }
         let l = [e("climate.a"), e("cover.a"), e("switch.a"), e("binary_sensor.a", "door"), e("vacuum.a")]

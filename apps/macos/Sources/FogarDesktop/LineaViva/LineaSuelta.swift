@@ -8,6 +8,7 @@ struct LineaCargando: View {
     @State private var fase: CGFloat = 0
 
     var body: some View {
+        let _ = cuerpo("LineaCargando")
         let quieta = reduce || !visible
         let largo: CGFloat = 166
         Arco()
@@ -37,6 +38,7 @@ struct LineaCargando: View {
 /// A reply that was cut: the line stops, and goes on only in dashes.
 struct LineaCortada: View {
     var body: some View {
+        let _ = cuerpo("LineaCortada")
         Canvas { ctx, _ in
             let y: CGFloat = 7
             func recta(_ a: CGPoint, _ b: CGPoint) -> Path { Path { $0.move(to: a); $0.addLine(to: b) } }

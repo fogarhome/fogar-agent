@@ -8,6 +8,7 @@ struct InicioCasa: View {
     @Environment(\.accessibilityReduceMotion) private var reduce
 
     var body: some View {
+        let _ = cuerpo("InicioCasa")
         ScrollViewReader { proxy in
             Pagina(titulo: "Inicio") {
                 if habla || casa.sesionSinVoz, let p = casa.pasarela { BotonDecir(puerta: p, sesionVieja: !habla).id(casa.cuenta) }
@@ -56,6 +57,7 @@ private struct FraseResumen: View {
     @Environment(Casa.self) private var casa
 
     var body: some View {
+        let _ = cuerpo("FraseResumen")
         let r = casa.resumen
         HStack(spacing: 7) {
             if let t = TextosCasa.noResponden(r, nombre: { casa.aparato($0)?.real.nombre }), let primero = r.malos.first {
@@ -83,6 +85,7 @@ private struct LineaEstancias: View {
     @Environment(\.colorScheme) private var esquema
 
     var body: some View {
+        let _ = cuerpo("LineaEstancias")
         HStack(alignment: .bottom, spacing: 14) {
             ViewThatFits(in: .horizontal) {
                 tramos
@@ -152,6 +155,7 @@ struct Escenas: View {
     @Environment(Casa.self) private var casa
 
     var body: some View {
+        let _ = cuerpo("Escenas")
         let l = Self.lista(casa, q).prefix(tope)
         if !l.isEmpty {
             let n = min(l.count, ancho < 560 ? 3 : 4), filas = stride(from: 0, to: l.count, by: n).map { Array(l[$0..<min($0 + n, l.count)]) }
@@ -174,6 +178,7 @@ struct Escenas: View {
         @State private var hover = false
 
         var body: some View {
+            let _ = cuerpo("Celda")
             Button { casa.lanzar(a) } label: {
                 HStack(spacing: 9) {
                     Image(systemName: Self.icono(a.real.nombre)).font(.system(size: 14, weight: .medium))

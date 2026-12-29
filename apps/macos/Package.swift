@@ -23,7 +23,8 @@ let package = Package(
         // The stand-in agent's conversation rules (IPC v4), pure so they can be tested.
         .target(name: "FogarStandinKit", dependencies: ["FogarWire"]),
         .executableTarget(name: "fogar-standin", dependencies: ["FogarWire", "FogarStandinKit"]),
-        .testTarget(name: "FogarWireTests", dependencies: ["FogarWire"]),
+        // `conversation-patches.json` is read from the source tree (`#filePath`), not bundled.
+        .testTarget(name: "FogarWireTests", dependencies: ["FogarWire"], exclude: ["conversation-patches.json"]),
         .testTarget(name: "FogarStandinTests", dependencies: ["FogarStandinKit", "FogarWire"]),
         .testTarget(
             name: "FogarDesktopTests",

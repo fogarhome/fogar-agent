@@ -14,6 +14,7 @@ struct AjustesOrquestador: View {
     private enum Pregunta: Equatable { case reconectar, aislar, instalar(String) }
 
     var body: some View {
+        let _ = cuerpo("AjustesOrquestador")
         Pagina(titulo: "Orquestador") {
             Text("El orquestador es el programa que piensa las respuestas. Aquí es OpenClaw; el plugin Fogar le da las herramientas de tus dispositivos.").entrada()
             if let orq {
@@ -284,6 +285,7 @@ private struct FilaVersion: View {
     @State private var abierta = false
 
     var body: some View {
+        let _ = cuerpo("FilaVersion")
         HStack(alignment: .top, spacing: 16) {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 8) {

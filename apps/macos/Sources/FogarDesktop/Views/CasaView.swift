@@ -11,6 +11,7 @@ struct CasaView: View {
     private let casa = Casa.comun
 
     var body: some View {
+        let _ = cuerpo("CasaView")
         let cuenta = link.state.status?.account?.username
         MarcoSeccion(titulo: "Casa") {
             VStack(spacing: 2) {
@@ -52,6 +53,7 @@ private struct SinCasa: View {
     @Environment(Navegacion.self) private var nav
 
     var body: some View {
+        let _ = cuerpo("SinCasa")
         if casa.conexion == .prohibida {
             Text("Tu cuenta no puede ver la casa. Lo decide quien la administra.").suave()
         } else if sinCuenta || casa.conexion == .caida {
@@ -91,6 +93,7 @@ struct AvisoCasa: View {
     @Environment(Navegacion.self) private var nav
 
     var body: some View {
+        let _ = cuerpo("AvisoCasa")
         if casa.conexion == .caida || casa.sinHA {
             HStack(spacing: 8) {
                 Estado(tono: .bad, texto: casa.conexion == .caida ? "Sin conexión con Casa." : "Sin Home Assistant.")
@@ -151,6 +154,7 @@ struct ListaPiezas: View {
     let ancho: CGFloat
 
     var body: some View {
+        let _ = cuerpo("ListaPiezas")
         LazyVStack(alignment: .leading, spacing: 8) {
             ForEach(piezas) { p in
                 switch p {
@@ -172,6 +176,7 @@ struct ConAncho<C: View>: View {
     @State private var ancho: CGFloat = 0
 
     var body: some View {
+        let _ = cuerpo("ConAncho")
         VStack(alignment: .leading, spacing: 0) { if ancho > 0 { contenido(ancho) } }
             // `minWidth: 0`: what is inside has the last width fixed, and would keep the window from narrowing.
             .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
@@ -189,6 +194,7 @@ private struct CabeceraSala: View {
     @FocusState private var foco: Bool
 
     var body: some View {
+        let _ = cuerpo("CabeceraSala")
         if let s = casa.estancias.first(where: { $0.id == sala }) {
             let luces = casa.luces(s.todos)
             let regulables = luces.filter { $0.real.regulable && $0.control("turn_on")?.decision == .allow && casa.puede($0, "turn_on") }
@@ -259,6 +265,7 @@ private struct LineaAparato: View {
     @Environment(Casa.self) private var casa
 
     var body: some View {
+        let _ = cuerpo("LineaAparato")
         if let a = casa.aparato(id) {
             HStack(spacing: 12) {
                 Text(a.real.nombre).font(Tipo.texto(14)).foregroundStyle(Color.hueso).lineLimit(1)
