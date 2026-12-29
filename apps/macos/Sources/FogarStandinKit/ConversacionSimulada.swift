@@ -41,6 +41,8 @@ public struct ConversacionSimulada: Sendable {
     public private(set) var archivadas: [WireSummary] = []
     /// Every conversation's entries (the stand-in keeps them all; the core fetches on open).
     private var hilos: [String: [WireEntry]] = [:]
+    /// The files sent, in base64, by message.
+    var archivos: [String: [String]] = [:]
     public var mic: WireMic
     public var transcriber: WireService
     /// Shown in the status only (nothing plays over `/events`).
@@ -118,7 +120,7 @@ public struct ConversacionSimulada: Sendable {
     static func pasado(_ texto: String, _ respuesta: String, _ conv: String, _ n: Int) -> [WireEntry] {
         [
             .message(WireMessage(id: "", text: texto, mine: false, from_name: nil, state: .past, error_code: nil,
-                                 history_id: "\(conv)-\(n)q")),
+                                 history_id: "\(conv)-\(n)q", attachments: [])),
             .turn(WireTurn(turn_id: "", source: .mine, by_name: nil, by_self: false, reply: respuesta, progress: nil,
                            tool: nil, outcome: .done, error_code: nil, history_id: "\(conv)-\(n)a", steps: [])),
         ]
@@ -213,15 +215,51 @@ public struct ConversacionSimulada: Sendable {
         return (.textAccepted, conv, entregado, siguienteTexto)
     }
 
+    /// `conversation_create` with no message: a chat to send files to.
+    public mutating func crearVacio() -> String {
+        let conv = "conv-\(siguiente)"
+        siguiente += 1
+        crear(conv, titulo: "Archivos", privada: true, cuando: nil)
+        return conv
+    }
+
+    /// `message_send`, whole: the text of the message when it was taken, and whether it was delivered.
+    public mutating func enviarArchivos(_ cuerpo: [String: Any], en conv: String) -> (RespuestaSimulada, texto: String?, entregado: Bool) {
+        guard hilos[conv] != nil else { return (.error(404, "Conversation not found"), nil, false) }
+        var vistos: [WireAttachment] = [], datos: [String] = []
+        for (i, a) in (cuerpo["attachments"] as? [[String: Any]] ?? []).enumerated() {
+            guard let b = a["data"] as? String, let d = Data(base64Encoded: b), !d.isEmpty else {
+                return (RespuestaSimulada(422, ["detail": ["code": "invalid_attachment", "index": i]]), nil, false)
+            }
+            datos.append(b)
+            vistos.append(WireAttachment(index: UInt32(i), name: a["name"] as? String ?? "", mime: a["mime"] as? String ?? "",
+                                         size: UInt32(d.count), width: nil, height: nil))
+        }
+        let texto = cuerpo["text"] as? String ?? ""
+        if cuerpo["interrupt"] as? Bool == true, let t = turnoAbierto(en: conv) { _ = cerrar(t.turn_id, .interrupted) }
+        let id = "m\(siguiente)"
+        archivos[id] = datos
+        let entregado = mensaje(texto, en: conv, mio: true, de: nil, adjuntos: vistos)
+        return (RespuestaSimulada(202, ["message_id": id]), texto, entregado)
+    }
+
+    /// A file sent, in base64: `sub` is `message/index`.
+    public func archivo(_ sub: String) -> String? {
+        let p = sub.split(separator: "/")
+        guard p.count == 2, let i = Int(p[1]), let a = archivos[String(p[0])], a.indices.contains(i) else { return nil }
+        return a[i]
+    }
+
     /// A person's message in `conv` (another device's when `mio` is false). `true` = delivered (no
     /// turn runs there and `esperar` is off), else pending behind it.
     @discardableResult
-    public mutating func mensaje(_ texto: String, en conv: String, mio: Bool, de nombre: String?, esperar: Bool = false) -> Bool {
+    public mutating func mensaje(_ texto: String, en conv: String, mio: Bool, de nombre: String?, esperar: Bool = false,
+                                 adjuntos: [WireAttachment] = []) -> Bool {
         let entregado = !esperar && turnoAbierto(en: conv) == nil
         let id = "m\(siguiente)"
         siguiente += 1
         anadir(.message(WireMessage(id: id, text: texto, mine: mio, from_name: mio ? nil : nombre,
-                                    state: entregado ? .delivered : .pending, error_code: nil, history_id: nil)), en: conv)
+                                    state: entregado ? .delivered : .pending, error_code: nil, history_id: nil, attachments: adjuntos)), en: conv)
         return entregado
     }
 
@@ -588,7 +626,7 @@ public struct ConversacionSimulada: Sendable {
               case .message(let m)? = hilos[conv]?[i]
         else { return nil }
         hilos[conv]?[i] = .message(WireMessage(id: m.id, text: m.text, mine: m.mine, from_name: m.from_name,
-                                               state: .delivered, error_code: nil, history_id: nil))
+                                               state: .delivered, error_code: nil, history_id: nil, attachments: []))
         return m.text
     }
 

@@ -141,6 +141,7 @@ nonisolated struct Yo: Decodable, Equatable, Sendable {
     let notify_client_id: String?
     /// What this gateway can do that an older one cannot; nil in one from before this list.
     let features: [String]?
+    let attachment_limits: LimitesAdjuntos?
 
     /// The role gives `permiso`, but this session is from before `alcance` existed: signing in once
     /// more brings it. False too when it cannot be told: an older gateway, or a role other than the

@@ -5,7 +5,7 @@
 use fogar_proto::approvals::{APPROVALS_MAX, AnswerApproval, ApprovalAnswered, decode_approvals};
 use fogar_proto::conversations::{
     Accepted, CANCEL_TURN_ID_MAX, CancelTurn, Conversation, ConversationState, GroupName, Groups,
-    PostMessage, SetGroup,
+    HistoryMessage, PostMessage, SetGroup,
 };
 use fogar_proto::events::{
     ApprovalDecision, ApprovalEv, ApprovalKind, ApprovalResolvedEv, ApprovalRisk, Event, MsgState,
@@ -858,4 +858,34 @@ fn snapshot_steps_are_lenient_and_capped() {
     ))
     .unwrap();
     assert_eq!(s.turn.unwrap().steps.len(), STEPS_MAX);
+}
+
+/// 5.42: a message's attachments, live and in the history; an odd one never loses the message.
+#[test]
+fn attachments_decode() {
+    let Event::Message(m) = decode_event(
+        r#"{"type":"message","id":"m","conversation":"c-1","text":"","attachments":[
+            {"index":0,"name":"foto.jpg","mime":"image/jpeg","size":1200,"width":4,"height":3},
+            {"index":"x","name":7,"size":-1},null]}"#,
+    ) else {
+        panic!("not a message")
+    };
+    assert_eq!(m.attachments.len(), 2);
+    let a = &m.attachments[0];
+    assert_eq!(
+        (a.index, a.name.as_str(), a.mime.as_str(), a.size, a.width),
+        (Some(0), "foto.jpg", "image/jpeg", Some(1200), Some(4))
+    );
+    assert_eq!(
+        (m.attachments[1].index, m.attachments[1].size),
+        (None, None)
+    );
+    assert!(!format!("{m:?}").contains("foto"), "{m:?}");
+    for (files, n) in [("null", 0), (r#"[{"index":1}]"#, 1)] {
+        let h: HistoryMessage = serde_json::from_str(&format!(
+            r#"{{"id":"h","role":"user","text":"","attachments":{files}}}"#
+        ))
+        .unwrap();
+        assert_eq!(h.attachments.len(), n);
+    }
 }

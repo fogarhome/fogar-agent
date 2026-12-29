@@ -150,12 +150,15 @@ private struct FilaPendiente: View {
                 .frame(width: 12, height: 12)
                 .padding(.leading, 12)
                 .padding(.trailing, 6)
-            Text(mensaje.text)
+            if !mensaje.attachments.isEmpty {
+                Image(systemName: "paperclip").font(.system(size: 12)).foregroundStyle(Color.huesoSuave)
+            }
+            Text(mensaje.enUnaLinea)
                 .font(Tipo.texto(14))
                 .foregroundStyle(Color.hueso)
                 .lineLimit(1)
                 .truncationMode(.tail)
-                .help(mensaje.text)
+                .help(mensaje.enUnaLinea)
             if !mensaje.mine {
                 Text(Textos.autorMensaje(mensaje)).meta().lineLimit(1).fixedSize()
             }
@@ -163,7 +166,7 @@ private struct FilaPendiente: View {
             if quitando || enCamino {
                 Giro().frame(width: 11, height: 11).foregroundStyle(Color.huesoSuave)
             }
-            if mensaje.mine && conId {
+            if mensaje.mine && conId && mensaje.attachments.isEmpty {
                 Button("Enviar ya") { conv.enviarYaAhora(pendiente: mensaje) }
                     .buttonStyle(AccionTexto())
                     .disabled(!enviable)
@@ -177,7 +180,7 @@ private struct FilaPendiente: View {
         .padding(.trailing, 14)
         .frame(minHeight: 34)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(Textos.autorMensaje(mensaje)), en cola: \(mensaje.text)")
+        .accessibilityLabel("\(Textos.autorMensaje(mensaje)), en cola: \(mensaje.enUnaLinea)")
         // The buttons are inside the ignored children: VoiceOver gets them as actions.
         .accessibilityActions {
             if enviable {

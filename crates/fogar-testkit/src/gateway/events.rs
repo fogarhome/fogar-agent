@@ -270,6 +270,79 @@ struct Msg {
     device_id: String,
     device_name: String,
     state: MsgState,
+    files: Vec<File>,
+}
+
+/// An attachment (5.42): its `attachments` item without the `index`, and its bytes.
+#[derive(Debug, Clone)]
+struct File {
+    name: String,
+    mime: String,
+    data: Vec<u8>,
+}
+
+fn files_json(files: &[File]) -> Value {
+    let one = |(i, f): (usize, &File)| json!({"index": i, "name": f.name, "mime": f.mime, "size": f.data.len()});
+    files.iter().enumerate().map(one).collect()
+}
+
+/// `MessageCreate.attachments`: base64 without line breaks or prefix, or the 422.
+fn read_files(v: Option<&Value>) -> Result<Vec<File>, Box<HookReply>> {
+    let bad = |i| {
+        let code = json!({"detail": {"code": "invalid_attachment", "index": i}});
+        Box::new(ok(422, &code))
+    };
+    let list = match v {
+        None | Some(Value::Null) => return Ok(Vec::new()),
+        Some(v) => v
+            .as_array()
+            .ok_or_else(|| Box::new(invalid("attachments")))?,
+    };
+    list.iter()
+        .enumerate()
+        .map(|(i, f)| {
+            Ok(File {
+                name: f["name"].as_str().ok_or_else(|| bad(i))?.to_owned(),
+                mime: f["mime"].as_str().ok_or_else(|| bad(i))?.to_owned(),
+                data: f["data"]
+                    .as_str()
+                    .and_then(unbase64)
+                    .ok_or_else(|| bad(i))?,
+            })
+        })
+        .collect()
+}
+
+/// Standard base64 with padding. `None`: not that.
+pub(crate) fn unbase64(s: &str) -> Option<Vec<u8>> {
+    let b = s.as_bytes();
+    if !b.len().is_multiple_of(4) {
+        return None;
+    }
+    let body = s.trim_end_matches('=');
+    if b.len() - body.len() > 2 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(b.len() / 4 * 3);
+    let (mut acc, mut bits) = (0u32, 0);
+    for c in body.bytes() {
+        let six = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return None,
+        };
+        acc = acc << 6 | u32::from(six);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((acc >> bits) as u8);
+            acc &= (1 << bits) - 1;
+        }
+    }
+    Some(out)
 }
 
 #[derive(Debug)]
@@ -289,6 +362,9 @@ struct HistMsg {
     id: Option<String>,
     role: &'static str,
     text: String,
+    files: Vec<File>,
+    /// The run id it was sent with: its files are asked for by either.
+    run: Option<String>,
 }
 
 #[derive(Debug)]
@@ -567,6 +643,7 @@ impl State {
             "id": m.id,
             "conversation": conv,
             "text": m.text,
+            "attachments": files_json(&m.files),
             "from": {
                 "source": "device",
                 "device_id": m.device_id,
@@ -654,11 +731,19 @@ impl State {
             id,
             role,
             text: text.into(),
+            files: Vec::new(),
+            run: None,
         });
     }
 
     /// Queues a message of `device`; `true` when a driver must be spawned for it.
-    fn send(&mut self, ix: usize, device: (String, String), text: &str) -> (String, bool) {
+    fn send(
+        &mut self,
+        ix: usize,
+        device: (String, String),
+        text: &str,
+        files: Vec<File>,
+    ) -> (String, bool) {
         let id = self.next_n("run");
         // `_chat_send`: pending behind an open turn or another unfinished run of its own.
         let c = &self.convs[ix];
@@ -673,6 +758,7 @@ impl State {
             device_id: device.0,
             device_name: device.1,
             state,
+            files,
         };
         let conv_id = self.convs[ix].id.clone();
         let ev = self.msg_json(&m, &conv_id);
@@ -733,6 +819,10 @@ impl State {
         c.turn_count += 1;
         c.talked_seq = n;
         self.add_history(ix, "user", &m.text);
+        if let Some(h) = self.convs[ix].history.back_mut() {
+            h.files = m.files.clone();
+            h.run = Some(m.id.clone());
+        }
         self.publish(&ev);
         Some((self.cfg.reply.clone(), self.cfg.token_gap, cancel))
     }
@@ -983,7 +1073,7 @@ impl EventsHub {
         let (id, spawn) = {
             let mut st = self.st();
             let ix = st.conv_ix(conv).expect("known conversation");
-            st.send(ix, ("dev-other".into(), "Cocina".into()), text)
+            st.send(ix, ("dev-other".into(), "Cocina".into()), text, Vec::new())
         };
         if spawn {
             self.shared.spawn_driver(conv);
@@ -1348,6 +1438,7 @@ enum Route<'a> {
     Messages(&'a str),
     Post(&'a str),
     Withdraw(&'a str, &'a str),
+    File(&'a str, &'a str, &'a str),
     Cancel(&'a str),
     Me,
     UpdateMe,
@@ -1596,6 +1687,9 @@ impl RouteHook for Hook {
             ("GET", ["conversations", id, "messages"]) => Route::Messages(id),
             ("POST", ["conversations", id, "messages"]) => Route::Post(id),
             ("DELETE", ["conversations", id, "messages", m]) => Route::Withdraw(id, m),
+            ("GET", ["conversations", id, "messages", m, "attachments", i]) => {
+                Route::File(id, m, i)
+            }
             ("POST", ["conversations", id, "cancel"]) => Route::Cancel(id),
             ("POST", ["conversations", id, "messages", m, "speech"]) => Route::Speech(id, m),
             ("GET", ["automations"]) => Route::Automations(automations::Call::List),
@@ -1812,7 +1906,7 @@ impl RouteHook for Hook {
                     if text.trim().is_empty() {
                         return Some(detail(422, "empty_message"));
                     }
-                    let (mid, sp) = st.send(ix, me, text);
+                    let (mid, sp) = st.send(ix, me, text, Vec::new());
                     v["message_id"] = json!(mid);
                     spawn = sp.then_some(id);
                 }
@@ -1864,8 +1958,8 @@ impl RouteHook for Hook {
                 if let Some(code) = st.message_failure {
                     return Some(detail(502, code));
                 }
-                if let Some(r) = body_error(&body, &["text", "interrupt", "speak", "dictation_id"])
-                {
+                let takes = ["text", "interrupt", "speak", "dictation_id", "attachments"];
+                if let Some(r) = body_error(&body, &takes) {
                     return Some(r);
                 }
                 // `MessageCreate.dictation_id`: a string of 1..=64 chars (an id the person does
@@ -1882,7 +1976,20 @@ impl RouteHook for Hook {
                     Some(Some(b)) => b,
                     Some(None) => return Some(invalid("interrupt")),
                 };
-                match body["text"].as_str() {
+                let files = match read_files(body.get("attachments")) {
+                    Ok(f) => f,
+                    Err(r) => return Some(*r),
+                };
+                // With files the text may be missing or empty (5.42).
+                match body["text"].as_str().or((!files.is_empty()).then_some("")) {
+                    Some(t) if !files.is_empty() => {
+                        if interrupt {
+                            st.interrupt(ix);
+                        }
+                        let (mid, sp) = st.send(ix, me, t, files);
+                        spawn = sp.then(|| id.to_owned());
+                        ok(202, &json!({ "message_id": mid }))
+                    }
                     None => detail(422, "invalid_body"),
                     // `min_length=1`: `""` is FastAPI's list; only spaces is `empty_message`.
                     Some("") => invalid("text"),
@@ -1892,10 +1999,29 @@ impl RouteHook for Hook {
                             st.interrupt(ix);
                         }
                         st.posted_dictation.push(dictation_id);
-                        let (mid, sp) = st.send(ix, me, t);
+                        let (mid, sp) = st.send(ix, me, t, Vec::new());
                         spawn = sp.then(|| id.to_owned());
                         ok(202, &json!({ "message_id": mid }))
                     }
+                }
+            }
+            // By the history's id or the live message's, as the gateway.
+            Route::File(id, mid, i) => {
+                let Some(ix) = st.conv_ix(id) else {
+                    return Some(detail(404, "Conversation not found"));
+                };
+                let c = &st.convs[ix];
+                let live = c.queue.iter().filter(|m| m.id == mid).map(|m| &m.files);
+                let mine = |m: &&HistMsg| [&m.id, &m.run].contains(&&Some(mid.to_owned()));
+                let past = c.history.iter().filter(mine);
+                let mut files = live.chain(past.map(|m| &m.files));
+                let i: usize = i.parse().unwrap_or(usize::MAX);
+                match files.next().and_then(|f| f.get(i)) {
+                    None => detail(404, "attachment_not_found"),
+                    Some(f) => HookReply::Plain {
+                        status: 200,
+                        body: f.data.clone(),
+                    },
                 }
             }
             Route::Withdraw(id, mid) => {
@@ -2071,7 +2197,11 @@ fn history(c: &Conv, query: &str) -> HookReply {
             } else {
                 Value::Null
             };
-            json!({"id": m.id, "role": m.role, "text": m.text, "timestamp": null, "steps": steps})
+            let files = match &m.files[..] {
+                [] => Value::Null,
+                files => files_json(files),
+            };
+            json!({"id": m.id, "role": m.role, "text": m.text, "timestamp": null, "steps": steps, "attachments": files})
         })
         .collect();
     ok(

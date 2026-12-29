@@ -316,6 +316,8 @@ pub(crate) struct Account<C, H, T> {
     pub(crate) lock: Arc<Semaphore>,
     /// The app's calls through the relay (`queues::RELAY_IN_FLIGHT`).
     pub(crate) relay: Arc<Semaphore>,
+    /// Of those, the ones with files (`queues::UPLOADS`).
+    pub(crate) uploads: Arc<Semaphore>,
     /// Told when the engine's queue did not take a `Command::MeUpdated`: it reads `/auth/me`.
     pub(crate) me_owed: Arc<Notify>,
 }
@@ -336,6 +338,7 @@ impl<C, H, T> Clone for Account<C, H, T> {
             activity_watching: self.activity_watching.clone(),
             lock: self.lock.clone(),
             relay: self.relay.clone(),
+            uploads: self.uploads.clone(),
             me_owed: self.me_owed.clone(),
         }
     }

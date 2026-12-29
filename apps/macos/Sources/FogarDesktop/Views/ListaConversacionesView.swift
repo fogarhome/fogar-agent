@@ -71,10 +71,6 @@ struct ListaConversaciones: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel(guardados ? "Archivados" : "Chats")
-        // Another account, or the gateway back (it may have been updated).
-        .task(id: Sesion(cuenta: conv.cuenta, listo: listo)) {
-            if listo { await archivados.mirar(agente.pasarela) }
-        }
         .onChange(of: conv.cuenta) { guardados = false }
         // What is written in, or brought back on another device, returns to the list.
         .task(id: Vista(guardados: guardados, listo: listo, ids: guardados ? Set(conv.lista.map(\.id)) : [],
@@ -191,7 +187,6 @@ struct ListaConversaciones: View {
     private var libre: Bool { aviso == nil && elimina == nil && dialogo == nil && borrando == nil && error == nil }
     private struct Turno: Equatable { let quedan: Int, libre: Bool }
 
-    private struct Sesion: Equatable { let cuenta: Int, listo: Bool }
     private struct Vista: Equatable { let guardados: Bool, listo: Bool, ids: Set<String>, eliminando: Set<String> }
 
     @ViewBuilder

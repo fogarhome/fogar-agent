@@ -18,6 +18,8 @@ struct ConversacionView: View {
     @Environment(\.colorScheme) private var esquema
     @FocusState private var cajaEnfocada: Bool
     @State private var aparecida = false
+    /// A file is being dragged over the chat.
+    @State private var sueltan = false
 
     var body: some View {
         let _ = cuerpo("ConversacionView")
@@ -38,6 +40,10 @@ struct ConversacionView: View {
         .clipped()
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .navigationTitle("Chats")
+        // Another account, or the gateway back (it may have been updated).
+        .task(id: Sesion(cuenta: conv.cuenta, listo: link.state.status?.phase == .ready)) {
+            if link.state.status?.phase == .ready { await conv.archivados.mirar(link.pasarela) }
+        }
         .onAppear {
             aparecida = true
             conv.aLaVista = ventanaVisible
@@ -81,6 +87,8 @@ struct ConversacionView: View {
             if let r, !r.isEmpty { AccessibilityNotification.Announcement("Fogar: \(RespuestaMarkdown.plano(r))").post() }
         }
     }
+
+    private struct Sesion: Equatable { let cuenta: Int, listo: Bool }
 
     /// The open conversation and the box; in a new one, the box in the middle under the question.
     private var centro: some View {
@@ -148,6 +156,9 @@ struct ConversacionView: View {
             .allowsHitTesting(false)
             .accessibilityHidden(true)
         }
+        .overlay { if sueltan { SueltaAqui().transition(.opacity) } }
+        .overlay { ZonaSuelta(activa: conv.puedeAdjuntar, sobre: $sueltan) { conv.adjuntar($0) }.accessibilityHidden(true) }
+        .animation(.easeOut(duration: Medida.rapido), value: sueltan)
     }
 
     private static let anchoNueva: CGFloat = 680
@@ -433,6 +444,7 @@ private struct HiloFallido: View {
 /// it. (A pending one waits over the box: `PanelCaja`.)
 private struct MensajeVista: View {
     let mensaje: WireMessage
+    @Environment(Conversacion.self) private var conv
 
     var body: some View {
         let _ = cuerpo("MensajeVista")
@@ -447,11 +459,14 @@ private struct MensajeVista: View {
             if let otro {
                 Text(otro).font(Tipo.texto(12.5, peso: 600)).foregroundStyle(Color.huesoSuave)
             }
-            Text(mensaje.text)
-                .font(Tipo.texto(16))
-                .foregroundStyle(Color.hueso)
-                .lineSpacing(5)
-                .textSelection(.enabled)
+            if !mensaje.text.isEmpty {
+                Text(mensaje.text)
+                    .font(Tipo.texto(16))
+                    .foregroundStyle(Color.hueso)
+                    .lineSpacing(5)
+                    .textSelection(.enabled)
+            }
+            ForEach(mensaje.attachments, id: \.index) { AdjuntoVisto(adjunto: $0, mensaje: mensaje).padding(.vertical, 4) }
             if fallo, let nota {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     if !duda { EstadoIcono(tono: .bad, tam: 12) }
@@ -473,7 +488,12 @@ private struct MensajeVista: View {
         .padding(.leading, 60)
         .frame(maxWidth: .infinity, alignment: .trailing)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(Textos.autorMensaje(mensaje)): \(mensaje.text)" + (fallo ? nota.map { ". \($0)" } ?? "" : ""))
+        .accessibilityLabel(Textos.leido(mensaje) + (fallo ? nota.map { ". \($0)" } ?? "" : ""))
+        .accessibilityActions {
+            ForEach(mensaje.attachments, id: \.index) { a in
+                Button("Guardar \(a.name)") { conv.guardarAdjuntoAhora(a, de: mensaje) }
+            }
+        }
     }
 }
 
@@ -667,15 +687,19 @@ private struct Composicion: View {
             }
             VStack(spacing: 0) {
                 PanelCaja(trabaja: trabaja)
-                HStack(alignment: .bottom, spacing: 8) {
-                    contenido
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    if enToma {
-                        SalidasDeLaToma(enviarEnfocado: $enviarEnfocado)
-                            .transition(cambio)
-                    } else {
-                        BotonMicro(estado: micro)
-                        BotonDerecho()
+                VStack(spacing: 8) {
+                    if !enToma && !conv.adjuntos.isEmpty { FichasAdjuntos() }
+                    HStack(alignment: .bottom, spacing: 8) {
+                        contenido
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        if enToma {
+                            SalidasDeLaToma(enviarEnfocado: $enviarEnfocado)
+                                .transition(cambio)
+                        } else {
+                            if conv.archivados.adjuntos != nil { BotonAdjuntar() }
+                            BotonMicro(estado: micro)
+                            BotonDerecho()
+                        }
                     }
                 }
                 .padding(.leading, 12)
@@ -866,6 +890,35 @@ private struct SalidasDeLaToma: View {
                 .help("Enviar (Intro)")
         }
         .disabled(cerrando)
+    }
+}
+
+/// Files for the message: chosen here, dropped on the chat or pasted.
+private struct BotonAdjuntar: View {
+    @Environment(Conversacion.self) private var conv
+    @State private var hover = false
+    @State private var eligiendo = false
+
+    var body: some View {
+        let _ = cuerpo("BotonAdjuntar")
+        let usable = conv.puedeAdjuntar
+        Button { eligiendo = true } label: {
+            Image(systemName: "paperclip")
+                .font(.system(size: 15, weight: .medium))
+                .foregroundStyle(Color.hueso)
+                .frame(width: 34, height: 34)
+                .background(Circle().fill(hover && usable ? Color.veloAlto : .clear))
+                .contentShape(Circle())
+                .opacity(usable ? 1 : Medida.apagado)
+        }
+        .buttonStyle(Pulsable())
+        .disabled(!usable)
+        .onHover { hover = $0 }
+        .help("Adjuntar un archivo o una imagen")
+        .accessibilityLabel("Adjuntar")
+        .fileImporter(isPresented: $eligiendo, allowedContentTypes: Adjuntar.tipos, allowsMultipleSelection: true) { r in
+            if case .success(let u) = r { conv.adjuntar(u.map(OrigenAdjunto.archivo)) }
+        }
     }
 }
 

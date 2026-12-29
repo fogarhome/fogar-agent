@@ -826,3 +826,12 @@ ws:// LAN + wss:// rustls, macOS UDS IPC with peer check, SwiftUI menu-bar app i
 - A message the gateway refuses keeps its code (`send_refusal`), and the app words it, when trying
   again would not help: the four of gateway 5.40, `conversation_deleting` and `agent_not_permitted`.
 - NOT verified: against a real gateway.
+
+## 2026-12-29 · Files in a message (IPC v27)
+- The bytes go through the relay, never the engine nor the view: those hold name, type and size.
+- `message_send` is the only call with a body of more than one frame: its parts are read before any
+  other wait, or the connection's loop would take them for requests.
+- The gateway wants a chat that exists: for a new one the app creates it, opens it and then sends.
+  If the sending fails, text and files stay in that chat's box, so no second empty chat is made.
+- Photos are always made small: above the limits the model may not get them and nobody says so.
+- Verified / NOT verified: see features.json message-files.

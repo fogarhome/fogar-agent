@@ -10,7 +10,10 @@ use fogar_core::queues::RELAY_IN_FLIGHT;
 use fogar_ports::{
     gateway::GatewayAddr,
     gateway_http::{GatewayOp as Op, MAX_LIST_BODY_BYTES},
-    ipc::{GATEWAY_PART_MAX_BYTES, GatewayFailure as F, GatewayText, IpcRequest, IpcResponse},
+    ipc::{
+        GATEWAY_FILES_BODY_MAX_BYTES, GATEWAY_PART_MAX_BYTES, GatewayFailure as F, GatewayText,
+        IpcRequest, IpcResponse, ViewEntry,
+    },
     secrets::{SecretKey, SecretStore},
 };
 use fogar_testkit::{FakeIpcClient, FakeTailnet, MockConfig, StreamStep};
@@ -331,6 +334,143 @@ async fn asking_to_delete_a_conversation_reads_the_list_again() {
         tokio::time::sleep(Duration::from_millis(100)).await;
         assert_eq!(seen(&rig, "GET", "/conversations"), reads + 1);
     }
+}
+
+/// A `message_send` and its body in parts; the connection, for its answer.
+async fn upload(rig: &Rig, id: &str, body: &str) -> FakeIpcClient {
+    let mut c = app(rig).await;
+    send(&mut c, call(Op::MessageSend, Some(id), None)).await;
+    let mut left = body;
+    while !left.is_empty() {
+        let (now, rest) = left.split_at(left.len().min(GATEWAY_PART_MAX_BYTES));
+        send(&mut c, body_part(now, rest.is_empty())).await;
+        left = rest;
+    }
+    c
+}
+
+fn body_part(text: &str, last: bool) -> IpcRequest {
+    IpcRequest::GatewayBody {
+        text: GatewayText::new(text.into()),
+        last,
+    }
+}
+
+fn with_file(data: &str) -> String {
+    format!(r#"{{"attachments":[{{"name":"a.txt","mime":"text/plain","data":"{data}"}}]}}"#)
+}
+
+/// A message with the most a message may carry reaches the gateway whole, everybody sees it in
+/// the chat without its bytes, and those come back as they went up.
+#[tokio::test(start_paused = true)]
+async fn a_message_with_files_goes_up_and_comes_back() {
+    let rig = rig().await;
+    rig.hub.seed_conversation("c-1", "Uno");
+    let data = "QUJD".repeat(2 * 1024 * 1024);
+    let mut chat = app(&rig).await;
+    send(&mut chat, IpcRequest::SubscribeConversation).await;
+    send(&mut chat, IpcRequest::OpenConversation { id: "c-1".into() }).await;
+    let mut c = upload(&rig, "c-1", &with_file(&data)).await;
+    let (status, said) = answer(&mut c).await.unwrap();
+    assert_eq!(status, 202, "{said}");
+    let id = said.split('"').nth(3).unwrap().to_owned();
+    // The same connection serves the next request.
+    assert!(matches!(
+        c.request(IpcRequest::Status).await,
+        Some(IpcResponse::Status(_))
+    ));
+    let m = loop {
+        let Some(IpcResponse::Conversation(v)) = chat.next().await else {
+            continue;
+        };
+        let sent = v.entries.into_iter().find_map(|e| match e {
+            ViewEntry::Message(m) if m.id == id => Some(m),
+            _ => None,
+        });
+        if let Some(m) = sent {
+            break m;
+        }
+    };
+    let f = &m.attachments[0];
+    assert_eq!(
+        (m.text.as_str(), m.mine, m.attachments.len()),
+        ("", true, 1)
+    );
+    assert_eq!(
+        (f.index, f.name.as_str(), f.mime.as_str(), f.size),
+        (0, "a.txt", "text/plain", 6 * 1024 * 1024)
+    );
+    let get = |sub: String| with_sub(call(Op::MessageFile, Some("c-1"), None), Some(&sub));
+    let got = ask(&rig, get(format!("{id}/0"))).await;
+    assert!(got == Ok((200, data)), "not the same file");
+    let (status, said) = ask(&rig, get(format!("{id}/1"))).await.unwrap();
+    assert!(status == 404 && said.contains("attachment_not_found"));
+    for bad in ["m-1", "m-1/x", "/0", "m-1/../0", "m-1/-1"] {
+        assert_eq!(ask(&rig, get(bad.into())).await, Err(F::Invalid), "{bad}");
+    }
+}
+
+/// Half a message never leaves, nor one that is too large or not JSON; one goes up at a time;
+/// and the parts of a call that was refused disturb nobody.
+#[tokio::test(start_paused = true)]
+async fn an_upload_that_cannot_go_on_sends_nothing() {
+    let rig = rig().await;
+    rig.hub.seed_conversation("c-1", "Uno");
+    let path = "/conversations/c-1/messages";
+    let mut half = app(&rig).await;
+    send(&mut half, call(Op::MessageSend, Some("c-1"), None)).await;
+    send(&mut half, body_part(r#"{"text":"a"}"#, false)).await;
+    let mut second = upload(&rig, "c-1", r#"{"text":"b"}"#).await;
+    assert_eq!(answer(&mut second).await, Err(F::Busy));
+    assert!(matches!(
+        second.request(IpcRequest::Status).await,
+        Some(IpcResponse::Status(_))
+    ));
+    drop(half);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    let mut c = upload(&rig, "c-1", r#"{"text":"#).await;
+    assert_eq!(answer(&mut c).await, Err(F::Invalid));
+    let huge = with_file(&"QUJD".repeat(GATEWAY_FILES_BODY_MAX_BYTES / 4));
+    let mut c = upload(&rig, "c-1", &huge).await;
+    assert_eq!(answer(&mut c).await, Err(F::Invalid));
+    let inline = call(Op::MessageSend, Some("c-1"), Some("{}"));
+    assert_eq!(ask(&rig, inline).await, Err(F::Invalid));
+    // Silent in the middle: closed as any idle connection.
+    let mut mute = app(&rig).await;
+    send(&mut mute, call(Op::MessageSend, Some("c-1"), None)).await;
+    assert!(mute.next().await.is_none());
+    assert_eq!(seen(&rig, "POST", path), 0);
+    let mut c = upload(&rig, "c-1", &with_file("QUJD")).await;
+    assert_eq!(answer(&mut c).await.unwrap().0, 202);
+    assert_eq!(seen(&rig, "POST", path), 1);
+}
+
+/// A new chat for files is created without a message, and the list has it at once.
+#[tokio::test(start_paused = true)]
+async fn a_conversation_created_for_files_is_in_the_list() {
+    let rig = rig().await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let reads = seen(&rig, "GET", "/conversations");
+    let (status, said) = ask(&rig, call(Op::ConversationCreate, None, Some("{}")))
+        .await
+        .unwrap();
+    assert_eq!(status, 201);
+    // The app opens it at once.
+    let id = said.split(r#""id":""#).nth(1).unwrap();
+    let id = id.split('"').next().unwrap().to_owned();
+    let mut chat = app(&rig).await;
+    send(&mut chat, IpcRequest::SubscribeConversation).await;
+    send(&mut chat, IpcRequest::OpenConversation { id: id.clone() }).await;
+    loop {
+        if let Some(IpcResponse::Conversation(v)) = chat.next().await
+            && v.id.as_deref() == Some(&*id)
+        {
+            break;
+        }
+    }
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(seen(&rig, "GET", "/conversations"), reads + 1);
 }
 
 /// A revoked session: the app gets the 401 and the link signs out, as with any other call.

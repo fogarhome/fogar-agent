@@ -98,6 +98,9 @@ impl std::fmt::Debug for Password {
 
 /// Largest JSON body the app may send with a `GatewayCall`.
 pub const GATEWAY_BODY_MAX_BYTES: usize = 16 * 1024;
+/// Largest JSON body of `GatewayOp::MessageSend`, all its `GatewayBody` parts together: the
+/// gateway's own limit (6 MiB of files in base64, and the rest).
+pub const GATEWAY_FILES_BODY_MAX_BYTES: usize = 9 * 1024 * 1024;
 /// Largest text of one `IpcResponse::GatewayPart`. In JSON a quote or a line break takes two
 /// bytes, so half the frame would do; this leaves room for more.
 pub const GATEWAY_PART_MAX_BYTES: usize = 24 * 1024;
@@ -411,7 +414,9 @@ pub enum IpcRequest {
     /// Same authorization as `Login` (it reads and changes the home). Answered with one or more
     /// `GatewayPart` in order, or `GatewayFailed`; `HouseStream` keeps answering until the
     /// gateway ends it. Closing the connection cuts the call at once. One more request may wait
-    /// its turn on the connection; a second one, or any during `HouseStream`, closes it.
+    /// its turn on the connection; a second one, or any during a stream, closes it.
+    /// `MessageSend` has no `body`: it follows in `GatewayBody` parts. The answer of `MessageFile`
+    /// is the file in base64.
     GatewayCall {
         op: GatewayOp,
         /// Only for the operations that take one; for `VoiceUpdate`, the `etag` of the last
@@ -424,6 +429,9 @@ pub enum IpcRequest {
         /// JSON, sent as is.
         body: Option<GatewayText>,
     },
+    /// A piece of the body of the `MessageSend` just asked (v27): its text is the JSON cut where
+    /// the app likes, whole after `last`. Not answered; ignored when that call already was.
+    GatewayBody { text: GatewayText, last: bool },
 }
 
 /// Where a GitHub pull request or issue is (v17), as the gateway says it.
@@ -1088,7 +1096,10 @@ pub enum IpcResponse {
 /// temporary one (`LoginForm::new_password`, `LoginFailure::PasswordChange*`, `PasswordUnchanged`),
 /// and archiving a conversation (`GatewayOp::ArchivedConversations`, `ConversationArchive`,
 /// `ConversationUnarchive`), and deleting one (`ConversationDelete`, `ConversationSummary::deleting`).
-pub const IPC_VERSION: u32 = 26;
+/// 27 = files in a conversation: sending them (`GatewayOp::MessageSend`, `GatewayBody`, and
+/// `GatewayOp::ConversationCreate` for a new one), `MessageView::attachments`, and their bytes
+/// (`GatewayOp::MessageFile`).
+pub const IPC_VERSION: u32 = 27;
 
 /// The most `CaptureLevel` pushes a second (v11): enough for a wave, cheap for the app.
 pub const CAPTURE_LEVEL_HZ: u32 = 15;
@@ -1855,6 +1866,29 @@ pub enum MessageState {
     Failed,
 }
 
+/// Attachments a message shows (the gateway takes 4), and the longest name or type (UTF-8 bytes).
+pub const ATTACHMENTS_MAX: usize = 8;
+pub const ATTACHMENT_NAME_MAX_BYTES: usize = 200;
+
+/// A file or a picture of a message (v27). `Debug` hides its name.
+#[derive(Clone, PartialEq, Eq, Default)]
+pub struct AttachmentView {
+    /// Its place in the message, to ask for its bytes (`GatewayOp::MessageFile`).
+    pub index: u32,
+    pub name: String,
+    pub mime: String,
+    /// Bytes; 0: not known.
+    pub size: u32,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+}
+
+impl std::fmt::Debug for AttachmentView {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "AttachmentView({}, {} B)", self.index, self.size)
+    }
+}
+
 /// A person's message (this device's or another's).
 #[derive(Clone, PartialEq, Eq, Default)]
 #[non_exhaustive]
@@ -1870,6 +1904,8 @@ pub struct MessageView {
     pub error_code: Option<String>,
     /// The history id of a message that came from history (the app matches entries by it).
     pub history_id: Option<String>,
+    /// At most `ATTACHMENTS_MAX`; with some, `text` may be empty.
+    pub attachments: Vec<AttachmentView>,
 }
 
 impl std::fmt::Debug for MessageView {
@@ -1881,6 +1917,7 @@ impl std::fmt::Debug for MessageView {
             .field("from_name_bytes", &self.from_name.as_ref().map(String::len))
             .field("state", &self.state)
             .field("error_code", &self.error_code)
+            .field("attachments", &self.attachments)
             .finish()
     }
 }

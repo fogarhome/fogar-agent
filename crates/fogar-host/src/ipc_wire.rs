@@ -19,11 +19,11 @@ use fogar_ports::{
     ipc::{
         AUTO_SILENCE_MS, AccountInfo, ActionRefusal, AlertKind, AlertView, ApprovalDecision,
         ApprovalKind, ApprovalOutcome, ApprovalResolution, ApprovalRisk, ApprovalView,
-        ApprovalsView, AutomationView, CaptureGesture, CaptureMode, CaptureRefusal, CaptureThen,
-        ConversationList, ConversationSummary, ConversationView, Dictation, GatewayCandidate,
-        GatewayFailure, GatewayInfo, GatewayText, GithubState, GroupFailure, GroupNames,
-        IncompleteReason, IpcError, IpcRequest, IpcResponse, LearnedView, LinkPhase, ListState,
-        ListenState, ListenView, LoginFailure, LoginForm, MAX_FRAME_BYTES, MessageState,
+        ApprovalsView, AttachmentView, AutomationView, CaptureGesture, CaptureMode, CaptureRefusal,
+        CaptureThen, ConversationList, ConversationSummary, ConversationView, Dictation,
+        GatewayCandidate, GatewayFailure, GatewayInfo, GatewayText, GithubState, GroupFailure,
+        GroupNames, IncompleteReason, IpcError, IpcRequest, IpcResponse, LearnedView, LinkPhase,
+        ListState, ListenState, ListenView, LoginFailure, LoginForm, MAX_FRAME_BYTES, MessageState,
         MessageView, Notice, OlderPage, OrderOutcome, Outage, Password, PeerCheck, ProgressKind,
         RunningTurn, ServiceState, StatusReport, StepIo, StepState, StepView, SystemStateError,
         SystemStateUpdate, TextRefusal, TurnOutcome, TurnSource, TurnView, UserActivity, UserText,
@@ -129,6 +129,7 @@ pub enum WireRequest {
     CancelAutomation(WireAlertId),
     ContinueOrder(WireAlertId),
     GatewayCall(WireGatewayCall),
+    GatewayBody(WireGatewayBody),
     WatchActivity(WireWatchActivity),
 }
 
@@ -164,7 +165,8 @@ impl From<WireGatewayText> for GatewayText {
 /// `house_activity`, optional, the `id` of the last row (the next page); for `home_term*` and
 /// `home_rule*`, the home's (`home.id` of `me`). `sub` is the second id, only for
 /// `device_tool_set` (the tool), `device_profile_set` and `device_profile_delete` (the profile),
-/// `home_term_delete` and `home_rule_delete` (the row's `id`). `body` is JSON, at most 16 KiB, and
+/// `home_term_delete` and `home_rule_delete` (the row's `id`), and `message_file`
+/// (`message/index`; its answer is the file in base64). `body` is JSON, at most 16 KiB, and
 /// never goes with a read.
 #[cfg_attr(typeshare, typeshare)]
 #[derive(Debug, Serialize, Deserialize)]
@@ -174,6 +176,17 @@ pub struct WireGatewayCall {
     pub id: Option<String>,
     pub sub: Option<String>,
     pub body: Option<WireGatewayText>,
+}
+
+/// `gateway_body` (v27): a piece of the JSON of the `message_send` just asked (which has no `body`),
+/// cut anywhere between characters, at most 24 KiB each and 9 MiB together. Nothing answers it but
+/// the call itself, after `last` or before if it could not go on.
+#[cfg_attr(typeshare, typeshare)]
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WireGatewayBody {
+    pub text: WireGatewayText,
+    pub last: bool,
 }
 
 /// The closed list of operations (`fogar_ports::gateway_http::GatewayOp`): never a route.
@@ -190,6 +203,9 @@ pub enum WireGatewayOp {
     ConversationArchive,
     ConversationUnarchive,
     ConversationDelete,
+    ConversationCreate,
+    MessageSend,
+    MessageFile,
     Users,
     UserCreate,
     UserUpdate,
@@ -277,6 +293,9 @@ gateway_ops! {
     ConversationArchive
     ConversationUnarchive
     ConversationDelete
+    ConversationCreate
+    MessageSend
+    MessageFile
     Users
     UserCreate
     UserUpdate
@@ -1484,6 +1503,27 @@ pub enum WireMessageState {
     Failed,
 }
 
+/// A file or a picture of a message (v27); its bytes, with `message_file`.
+#[cfg_attr(typeshare, typeshare)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WireAttachment {
+    pub index: u32,
+    /// A person's words: never printed.
+    pub name: String,
+    pub mime: String,
+    /// Bytes; 0: not known.
+    pub size: u32,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+}
+
+impl std::fmt::Debug for WireAttachment {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "WireAttachment({}, {} B)", self.index, self.size)
+    }
+}
+
 #[cfg_attr(typeshare, typeshare)]
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1496,6 +1536,8 @@ pub struct WireMessage {
     pub error_code: Option<String>,
     /// From history: its id (v7).
     pub history_id: Option<String>,
+    /// v27, at most 8; with some, `text` may be empty.
+    pub attachments: Vec<WireAttachment>,
 }
 
 impl std::fmt::Debug for WireMessage {
@@ -2042,6 +2084,10 @@ pub fn decode_request(body: &[u8]) -> Result<IpcRequest, IpcError> {
                 sub: c.sub,
                 body: c.body.map(GatewayText::from),
             },
+            WireRequest::GatewayBody(b) => IpcRequest::GatewayBody {
+                text: b.text.into(),
+                last: b.last,
+            },
             WireRequest::WatchApprovals => IpcRequest::WatchApprovals,
             WireRequest::AnswerApproval(a) => IpcRequest::AnswerApproval {
                 id: a.id,
@@ -2199,6 +2245,10 @@ pub fn encode_request(r: &IpcRequest) -> Result<Zeroizing<Vec<u8>>, IpcError> {
                     .map(|b| WireGatewayText(b.as_str().to_owned())),
             })
         }
+        IpcRequest::GatewayBody { text, last } => WireRequest::GatewayBody(WireGatewayBody {
+            text: WireGatewayText(text.as_str().to_owned()),
+            last: *last,
+        }),
         IpcRequest::WatchApprovals => WireRequest::WatchApprovals,
         IpcRequest::AnswerApproval { id, approve } => {
             WireRequest::AnswerApproval(WireAnswerApproval {
@@ -2223,6 +2273,7 @@ pub fn encode_request(r: &IpcRequest) -> Result<Zeroizing<Vec<u8>>, IpcError> {
             let ids = [&c.id, &c.sub].map(|i| i.as_ref().map_or(0, String::len));
             (ids[0] + ids[1] + c.body.as_ref().map_or(0, |b| b.0.len())) * 6
         }
+        WireRequest::GatewayBody(b) => b.text.0.len() * 6,
         _ => 0,
     } + 256;
     let mut out = Zeroizing::new(Vec::with_capacity(cap));
@@ -2604,6 +2655,18 @@ fn entry_to_wire(e: ViewEntry) -> Option<WireEntry> {
             },
             error_code: m.error_code,
             history_id: m.history_id,
+            attachments: m
+                .attachments
+                .into_iter()
+                .map(|a| WireAttachment {
+                    index: a.index,
+                    name: a.name,
+                    mime: a.mime,
+                    size: a.size,
+                    width: a.width,
+                    height: a.height,
+                })
+                .collect(),
         }),
         ViewEntry::Turn(t) => WireEntry::Turn(turn_to_wire(t)),
         // A future kind of entry this wire version cannot carry.
@@ -2627,6 +2690,18 @@ fn entry_from_wire(e: WireEntry) -> ViewEntry {
             };
             v.error_code = m.error_code;
             v.history_id = m.history_id;
+            v.attachments = m
+                .attachments
+                .into_iter()
+                .map(|a| AttachmentView {
+                    index: a.index,
+                    name: a.name,
+                    mime: a.mime,
+                    size: a.size,
+                    width: a.width,
+                    height: a.height,
+                })
+                .collect();
             ViewEntry::Message(v)
         }
         WireEntry::Turn(t) => ViewEntry::Turn(turn_from_wire(t)),
@@ -4576,6 +4651,14 @@ mod tests {
         m.text = "¿qué tiempo hace?".into();
         m.from_name = Some("Cocina".into());
         m.state = MessageState::Pending;
+        m.attachments = vec![AttachmentView {
+            index: 1,
+            name: "foto.jpg".into(),
+            mime: "image/jpeg".into(),
+            size: 1200,
+            width: Some(4),
+            height: None,
+        }];
         let mut t = TurnView::default();
         t.turn_id = "t-3".into();
         t.by_name = Some("Cocina".into());
@@ -5964,7 +6047,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             s,
-            r#"{"type":"conversation","data":{"id":"0b9d","activity":"recording","live":"pon la","draft":"borrador","entries":[{"type":"message","data":{"id":"r-1","text":"¿qué tiempo hace?","mine":false,"from_name":"Cocina","state":"pending","error_code":null,"history_id":null}},{"type":"turn","data":{"turn_id":"t-3","source":"mine","by_name":"Cocina","by_self":false,"reply":"Soleado.","progress":"tool","tool":"ha_call_service","outcome":null,"error_code":null,"history_id":null,"steps":[{"step":1,"name":"exec","state":"failed","ms":2310,"detail":"ls -la","at":3,"io":true},{"step":0,"name":null,"state":"running","ms":null,"detail":null,"at":0,"io":false}]}},{"type":"turn","data":{"turn_id":"t-4","source":"push","by_name":null,"by_self":false,"reply":"Recuerda la cita.","progress":null,"tool":null,"outcome":"error","error_code":"TURN_ERROR","history_id":null,"steps":[]}},{"type":"message","data":{"id":"","text":"otra","mine":true,"from_name":null,"state":"failed","error_code":"missing_scope","history_id":null}}],"state":"loading","mic":"granted","transcriber":"degraded","notice":{"type":"silence_cut"},"read_only":true,"agents":["main","cocina"],"default_agent":"main","notify_device":true,"has_older":true,"older_from":"h-9","listen":{"conversation":"0b9d","turn_id":"t-3","history_id":null,"state":"playing"},"learned":{"seq":3,"entries":[{"kind":"term","id":7,"term":"main","from":null,"to":null,"learned":true},{"kind":"rule","id":9,"term":null,"from":"mina","to":"main","learned":true}]}}}"#
+            r#"{"type":"conversation","data":{"id":"0b9d","activity":"recording","live":"pon la","draft":"borrador","entries":[{"type":"message","data":{"id":"r-1","text":"¿qué tiempo hace?","mine":false,"from_name":"Cocina","state":"pending","error_code":null,"history_id":null,"attachments":[{"index":1,"name":"foto.jpg","mime":"image/jpeg","size":1200,"width":4,"height":null}]}},{"type":"turn","data":{"turn_id":"t-3","source":"mine","by_name":"Cocina","by_self":false,"reply":"Soleado.","progress":"tool","tool":"ha_call_service","outcome":null,"error_code":null,"history_id":null,"steps":[{"step":1,"name":"exec","state":"failed","ms":2310,"detail":"ls -la","at":3,"io":true},{"step":0,"name":null,"state":"running","ms":null,"detail":null,"at":0,"io":false}]}},{"type":"turn","data":{"turn_id":"t-4","source":"push","by_name":null,"by_self":false,"reply":"Recuerda la cita.","progress":null,"tool":null,"outcome":"error","error_code":"TURN_ERROR","history_id":null,"steps":[]}},{"type":"message","data":{"id":"","text":"otra","mine":true,"from_name":null,"state":"failed","error_code":"missing_scope","history_id":null,"attachments":[]}}],"state":"loading","mic":"granted","transcriber":"degraded","notice":{"type":"silence_cut"},"read_only":true,"agents":["main","cocina"],"default_agent":"main","notify_device":true,"has_older":true,"older_from":"h-9","listen":{"conversation":"0b9d","turn_id":"t-3","history_id":null,"state":"playing"},"learned":{"seq":3,"entries":[{"kind":"term","id":7,"term":"main","from":null,"to":null,"learned":true},{"kind":"rule","id":9,"term":null,"from":"mina","to":"main","learned":true}]}}}"#
         );
         for (resp, json) in [
             (
@@ -6371,7 +6454,7 @@ mod tests {
             ),
             (
                 IpcResponse::OlderPage(Box::new(older())),
-                r#"{"type":"older_page","data":{"conversation":"0b9d","entries":[{"type":"message","data":{"id":"","text":"¿y ayer?","mine":true,"from_name":null,"state":"past","error_code":null,"history_id":"h-7"}},{"type":"turn","data":{"turn_id":"","source":"mine","by_name":null,"by_self":false,"reply":"Llovió.","progress":null,"tool":null,"outcome":"done","error_code":null,"history_id":"h-8","steps":[]}}],"has_more":true,"next":"h-7"}}"#,
+                r#"{"type":"older_page","data":{"conversation":"0b9d","entries":[{"type":"message","data":{"id":"","text":"¿y ayer?","mine":true,"from_name":null,"state":"past","error_code":null,"history_id":"h-7","attachments":[]}},{"type":"turn","data":{"turn_id":"","source":"mine","by_name":null,"by_self":false,"reply":"Llovió.","progress":null,"tool":null,"outcome":"done","error_code":null,"history_id":"h-8","steps":[]}}],"has_more":true,"next":"h-7"}}"#,
             ),
             (
                 IpcResponse::ActionRefused(ActionRefusal::AgentNotAllowed),
@@ -6444,6 +6527,9 @@ mod tests {
             "conversation_archive",
             "conversation_unarchive",
             "conversation_delete",
+            "conversation_create",
+            "message_send",
+            "message_file",
             "users",
             "user_create",
             "user_update",
@@ -6546,6 +6632,15 @@ mod tests {
             let json = format!(r#"{{"type":"gateway_call","data":{{"op":"{bad}"}}}}"#);
             assert!(decode_request(json.as_bytes()).is_err(), "{bad}");
         }
+
+        let body = IpcRequest::GatewayBody {
+            text: GatewayText::new(r#"{"text":"sentinel"#.into()),
+            last: false,
+        };
+        let json = r#"{"type":"gateway_body","data":{"text":"{\"text\":\"sentinel","last":false}}"#;
+        assert_eq!(encode_request(&body).unwrap().as_slice(), json.as_bytes());
+        assert_eq!(decode_request(json.as_bytes()).unwrap(), body);
+        assert!(!format!("{body:?}").contains("sentinel"));
 
         let part = IpcResponse::GatewayPart {
             status: 201,

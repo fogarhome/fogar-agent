@@ -70,6 +70,9 @@ Rules:
   Waiting for a permission, it is bone: it is the person's turn. Core Animation moves it, so it
   costs next to nothing, and nothing at all when still, out of sight or under Reduce Motion.
 - **The queue and the permission** rise from the box in one panel (`Views/PanelCaja.swift`).
+- **Files** (`Views/AdjuntosView.swift`): a paperclip beside the microphone, dropping on the chat or
+  ⌘V. Each is a card over the text, seen before it is sent, with its size or, in pink, why it cannot
+  go. In the message an image takes up to 220 × 140 pt; anything else is its name and a way to save it.
 - **The list** (`Model/SeccionesChats.swift`): «Te espera», «En marcha», then the groups. A chat is
   in one place only; an empty section is not there; offline there are only groups.
 - **Archived chats** are not in the list: «Archivados», its last row, puts them in its place, with the

@@ -53,7 +53,10 @@ nonisolated enum FalloPasarela: Error, Equatable {
 nonisolated struct Pasarela: Sendable {
     let socketPath: String
     let verificacion: VerificacionPar
-    private let turno = Turno(libres: 2) // the agent serves 8 connections; the app keeps up to 5
+    private let turno = Turno(libres: 2) // the agent serves 8 connections; the app keeps up to 7
+    /// Files on their own, one each way: slow ones never hold what the screens ask for.
+    private let subida = Turno(libres: 1)
+    private let bajada = Turno(libres: 1)
 
     init(socketPath: String, verificacion: VerificacionPar) {
         self.socketPath = socketPath
@@ -73,14 +76,31 @@ nonisolated struct Pasarela: Sendable {
 
     /// The gateway's answer whatever its status, for a screen that also reads a refusal's body.
     func responder(_ op: WireGatewayOp, id: String? = nil, sub: String? = nil, cuerpo: [String: Any]? = nil) async throws(FalloPasarela) -> (estado: Int, datos: Data) {
-        let llamada = try Self.llamada(op, id, sub, cuerpo)
+        // The agent's own longest deadline for these is 60 s, and it always answers.
+        try await responder(Self.llamada(op, id, sub, cuerpo), en: turno, plazo: .seconds(70))
+    }
+
+    /// `message_send`: the message to chat `id`, its files inside. The answer whatever its status.
+    func enviar(_ cuerpo: Data, a id: String) async throws(FalloPasarela) -> (estado: Int, datos: Data) {
+        try await responder(Self.llamada(.messageSend, id, nil, nil), trozos: cuerpo, en: subida, plazo: .seconds(160))
+    }
+
+    /// The bytes of a file of a message.
+    func archivo(_ indice: UInt32, de mensaje: String, en id: String) async throws(FalloPasarela) -> Data {
+        let (estado, datos) = try await responder(Self.llamada(.messageFile, id, "\(mensaje)/\(indice)", nil), en: bajada, plazo: .seconds(160))
+        guard (200..<300).contains(estado) else { throw .rechazado(estado, codigo: Self.codigo(datos)) }
+        guard let d = Data(base64Encoded: datos) else { throw .ilegible }
+        return d
+    }
+
+    private func responder(_ llamada: WireRequest, trozos: Data? = nil, en turno: Turno, plazo: Duration) async throws(FalloPasarela) -> (estado: Int, datos: Data) {
         await turno.entrar()
         let r: Result<(Int, Data), FalloPasarela>
         do {
-            // The agent's own longest deadline is 60 s, and it always answers.
-            r = .success(try await withDeadline(.seconds(70)) { [self] in
+            r = .success(try await withDeadline(plazo) { [self] in
                 let c = try await abrir(llamada)
                 defer { c.cancel() }
+                if let trozos { try await Self.mandar(trozos, por: c) }
                 var todo = Data()
                 while true {
                     let p = try await Self.parte(c)
@@ -128,6 +148,18 @@ nonisolated struct Pasarela: Sendable {
             texto = String(decoding: d, as: UTF8.self)
         }
         return .gatewayCall(WireGatewayCall(op: op, id: id, sub: sub, body: texto))
+    }
+
+    /// The agent's limit for a part is 24 KiB, never half a character.
+    private static func mandar(_ cuerpo: Data, por c: FramedConnection) async throws {
+        var i = cuerpo.startIndex
+        repeat {
+            var j = min(i + 24 * 1024, cuerpo.endIndex)
+            while j < cuerpo.endIndex, cuerpo[j] & 0xC0 == 0x80 { j -= 1 }
+            let p = WireGatewayBody(text: String(decoding: cuerpo[i..<j], as: UTF8.self), last: j == cuerpo.endIndex)
+            try await c.send(WireCodec.encode(WireRequest.gatewayBody(p)))
+            i = j
+        } while i < cuerpo.endIndex
     }
 
     private func abrir(_ llamada: WireRequest) async throws -> FramedConnection {

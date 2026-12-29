@@ -1226,6 +1226,8 @@ async fn serve_requests<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers>(
                     None => return,
                 }
             }
+            // Of a call already answered (it could not go on).
+            IpcRequest::GatewayBody { .. } => continue,
             IpcRequest::RequestMicPermission => {
                 let within = c.limits.permission_wait;
                 match c.ask_within(within, Command::RequestMicPermission).await {

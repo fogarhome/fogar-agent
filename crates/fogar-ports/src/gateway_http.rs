@@ -74,6 +74,9 @@ pub const MAX_AUTOMATIONS_BODY_BYTES: usize = 768 * 1024;
 /// logs): both grow with the home, not with the person.
 pub const MAX_HOUSE_BODY_BYTES: usize = 1024 * 1024;
 
+/// Most bytes of one attachment the relay hands to the app: the gateway takes 6 MiB a message.
+pub const MAX_FILE_BYTES: usize = 6 * 1024 * 1024;
+
 /// Room kept in an IPC frame for the JSON envelope around a `/system/state` text.
 const SYSTEM_STATE_ENVELOPE_BYTES: usize = 1024;
 
@@ -296,6 +299,15 @@ pub enum HttpCall {
     Unarchive { id: PathId },
     /// `DELETE /conversations/{id}` (5.41): for good. The gateway goes on if nobody waits.
     DeleteConversation { id: PathId },
+    /// `POST /conversations/{id}/messages` with `attachments` (5.42, §16): `PostMessage` with a body
+    /// of megabytes. 202 `{message_id}`.
+    PostFiles { id: PathId },
+    /// `GET /conversations/{id}/messages/{message}/attachments/{index}` (5.42; stream): its bytes.
+    MessageFile {
+        id: PathId,
+        message: PathId,
+        index: u32,
+    },
     /// `GET /home/users`.
     ListUsers,
     /// `POST /home/users`.
@@ -452,6 +464,7 @@ impl HttpCall {
             | ListDevices
             | GetDevice { .. }
             | DeviceProfiles { .. }
+            | MessageFile { .. }
             | ToolFamilies
             | ListToolCalls { .. }
             | ListPairings
@@ -508,6 +521,7 @@ impl HttpCall {
             | Logout
             | CreateConversation
             | PostMessage { .. }
+            | PostFiles { .. }
             | Cancel { .. }
             | Speech { .. }
             | AddTerm
@@ -566,7 +580,9 @@ impl HttpCall {
                 id.as_str(),
                 b.as_str()
             ),
-            PostMessage { id } => format!("/conversations/{}/messages", id.as_str()),
+            PostMessage { id } | PostFiles { id } => {
+                format!("/conversations/{}/messages", id.as_str())
+            }
             Withdraw { id, message } => {
                 format!(
                     "/conversations/{}/messages/{}",
@@ -608,6 +624,11 @@ impl HttpCall {
             ListArchived => "/conversations?archived=true".into(),
             Archive { id } | Unarchive { id } => format!("/conversations/{}/archive", id.as_str()),
             DeleteConversation { id } => format!("/conversations/{}", id.as_str()),
+            MessageFile { id, message, index } => format!(
+                "/conversations/{}/messages/{}/attachments/{index}",
+                id.as_str(),
+                message.as_str()
+            ),
             ListUsers | CreateUser => "/home/users".into(),
             UpdateUser { id } | DeleteUser { id } => format!("/home/users/{}", id.as_str()),
             SetUserPassword { id } => format!("/home/users/{}/password", id.as_str()),
@@ -716,7 +737,7 @@ impl HttpCall {
         use HttpCall::*;
         matches!(
             self,
-            Events { .. } | Speech { .. } | NoticeSpeech { .. } | HouseStream
+            Events { .. } | Speech { .. } | NoticeSpeech { .. } | HouseStream | MessageFile { .. }
         )
     }
 
@@ -735,7 +756,10 @@ impl HttpCall {
             | SystemAccess
             | HouseAction { .. }
             | SayThroughDevice { .. } => 20,
-            VerifyVoice | CheckPlugin => 30,
+            // For a file, until the answer starts: the gateway may wait 10 s for its turn.
+            VerifyVoice | CheckPlugin | MessageFile { .. } => 30,
+            // The gateway gives the body 120 s, and then says so.
+            PostFiles { .. } => 130,
             SetIsolation | InstallPlugin | DeleteConversation { .. } => 60,
             _ => return None,
         };
@@ -767,6 +791,8 @@ impl HttpCall {
             | Archive { .. }
             | Unarchive { .. }
             | DeleteConversation { .. }
+            | PostFiles { .. }
+            | MessageFile { .. }
             | ListAgents
             | GetConversation { .. }
             | GetMessages { .. }
@@ -875,7 +901,8 @@ impl HttpCall {
 }
 
 /// What the app may ask the gateway through the relay (`IpcRequest::GatewayCall`). Closed: login,
-/// logout, writing in a conversation and the rest of [`HttpCall`] have no name here, so they cannot be asked.
+/// logout and the rest of [`HttpCall`] have no name here, so they cannot be asked. Messages go
+/// through the engine (`SendText`), but for those with files (`MessageSend`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GatewayOp {
     Me,
@@ -887,6 +914,9 @@ pub enum GatewayOp {
     ConversationArchive,
     ConversationUnarchive,
     ConversationDelete,
+    ConversationCreate,
+    MessageSend,
+    MessageFile,
     Users,
     UserCreate,
     UserUpdate,
@@ -954,7 +984,7 @@ pub enum GatewayOp {
 impl GatewayOp {
     /// The call, with `id` and `sub` (the second id: a device's tool or profile, a row of the
     /// home's vocabulary) in their places. `None` when one is missing, is not an id, or the
-    /// operation takes none. Only `ToolCalls` and `HouseActivity` may go with or without their
+    /// operation takes none. The `sub` of `MessageFile` is `message/index`. Only `ToolCalls` and `HouseActivity` may go with or without their
     /// `id` (a row's number).
     pub fn call(self, id: Option<&str>, sub: Option<&str>) -> Option<HttpCall> {
         use GatewayOp as Op;
@@ -962,6 +992,14 @@ impl GatewayOp {
             Some(id) => Some(PathId::new(id)?),
             None => None,
         };
+        if let (Op::MessageFile, Some(sub)) = (self, sub) {
+            let (message, index) = sub.rsplit_once('/')?;
+            return Some(HttpCall::MessageFile {
+                id: id?,
+                message: PathId::new(message)?,
+                index: row(&PathId::new(index)?)?.try_into().ok()?,
+            });
+        }
         let sub = match sub {
             Some(sub) => Some(PathId::new(sub)?),
             None => None,
@@ -988,6 +1026,9 @@ impl GatewayOp {
             Op::ConversationArchive => HttpCall::Archive { id: id? },
             Op::ConversationUnarchive => HttpCall::Unarchive { id: id? },
             Op::ConversationDelete => HttpCall::DeleteConversation { id: id? },
+            Op::ConversationCreate => return none.then_some(HttpCall::CreateConversation),
+            Op::MessageSend => HttpCall::PostFiles { id: id? },
+            Op::MessageFile => return None,
             Op::Users => return none.then_some(HttpCall::ListUsers),
             Op::UserCreate => return none.then_some(HttpCall::CreateUser),
             Op::UserUpdate => HttpCall::UpdateUser { id: id? },
@@ -1665,6 +1706,22 @@ mod tests {
                 "/conversations/x.1",
                 16 * K,
                 60,
+            ),
+            (
+                Op::ConversationCreate,
+                false,
+                "POST",
+                "/conversations",
+                16 * K,
+                0,
+            ),
+            (
+                Op::MessageSend,
+                true,
+                "POST",
+                "/conversations/x.1/messages",
+                16 * K,
+                130,
             ),
             (Op::Users, false, "GET", "/home/users", 256 * K, 0),
             (Op::UserCreate, false, "POST", "/home/users", 16 * K, 0),

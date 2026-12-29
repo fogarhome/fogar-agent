@@ -51,13 +51,16 @@ nonisolated enum Tecla: Equatable, Sendable {
     case escape
     /// Return — send the open take.
     case intro
+    /// ⌘V — files, or an image alone, go to the message.
+    case pegar
 
-    /// The plain ⌘., Esc or Return of a key-down event (no other modifier, no repeat).
+    /// The plain ⌘., ⌘V, Esc or Return of a key-down event (no other modifier, no repeat).
     static func de(_ e: NSEvent) -> Tecla? {
         guard e.type == .keyDown, !e.isARepeat else { return nil }
         let mods = e.modifierFlags.intersection([.command, .option, .control, .shift])
         switch mods {
         case [.command] where e.charactersIgnoringModifiers == ".": return .cancelar
+        case [.command] where e.charactersIgnoringModifiers == "v": return .pegar
         case [] where e.keyCode == 53: return .escape // kVK_Escape
         case [] where e.keyCode == 36 || e.keyCode == 76: return .intro // kVK_Return, kVK_ANSI_KeypadEnter
         default: return nil
@@ -104,6 +107,12 @@ final class Conversacion {
     @ObservationIgnored private var chatDeLaCaja: String?
     /// What was left unsent in the others, by conversation. Memory only.
     @ObservationIgnored private var borradores: [String?: String] = [:]
+    /// The files in the box, and those left in the others. Memory only.
+    private(set) var adjuntos: [Adjunto] = []
+    @ObservationIgnored private var adjuntosDe: [String?: [Adjunto]] = [:]
+    /// The images of the messages seen, small. Only this account's.
+    @ObservationIgnored let miniaturas = NSCache<NSString, CGImage>()
+    @ObservationIgnored let pasarela: Pasarela
     /// Bumped when the account changes.
     private(set) var cuenta = 0
     private(set) var archivados = Archivados()
@@ -173,6 +182,8 @@ final class Conversacion {
 
     init(link: ConversationLink) {
         self.link = link
+        pasarela = Pasarela(socketPath: link.socketPath, verificacion: link.verificacion)
+        miniaturas.countLimit = 60
         github = EstadosGithub(link: link)
         link.alCambiar = { [weak self] v in self?.actualizar(v) }
         link.alPerder = { [weak self] in self?.perdido() }
@@ -280,8 +291,14 @@ final class Conversacion {
     /// conversation on screen: `send_text` names none.
     var puedeEnviar: Bool {
         let t = texto.trimmingCharacters(in: .whitespacesAndNewlines)
-        return !t.isEmpty && vivo && toma == .ninguna && !enviando && !cambiando
+        return !(t.isEmpty && adjuntos.isEmpty) && vivo && toma == .ninguna && !enviando && !cambiando
+            && adjuntos.allSatisfy { $0.listo != nil } && problemas.isEmpty
     }
+
+    /// Files can go in this box: the gateway takes them, and nothing is being said into it.
+    var puedeAdjuntar: Bool { vivo && !enToma && !transcribiendo && archivados.adjuntos != nil && cabecera?.read_only != true }
+
+    var problemas: [UUID: String] { archivados.adjuntos.map { Adjuntar.problemas(adjuntos, $0) } ?? [:] }
 
     /// «Enviar ya»: text to send while Fogar answers in the open conversation (the answer is cut).
     var puedeEnviarYa: Bool { puedeEnviar && cabecera?.id != nil && cancelable }
@@ -319,7 +336,7 @@ final class Conversacion {
     }
 
     static func primerMensaje(_ entradas: [WireEntry]) -> String? {
-        for case .message(let m) in entradas { return m.text }
+        for case .message(let m) in entradas { return m.enUnaLinea }
         return nil
     }
 
@@ -396,6 +413,7 @@ final class Conversacion {
     private func cambiarCaja(a id: String?) {
         guard id != chatDeLaCaja else { return }
         let suyo = borradores.removeValue(forKey: id)
+        let suyos = adjuntosDe.removeValue(forKey: id) ?? []
         let anterior = chatDeLaCaja
         // Nobody asked to change, so what is typed goes on: the first view, the conversation just
         // created, or the one open gone (its draft would have no row to come back from).
@@ -408,13 +426,16 @@ final class Conversacion {
             if cerrada {
                 for r in reenvios.values { aCaja(r.texto, de: id) }
                 reenvios = [:]
-                if !Self.limpio(texto).isEmpty { aviso = Textos.conversacionCerrada }
+                if !Self.limpio(texto).isEmpty || !adjuntos.isEmpty { aviso = Textos.conversacionCerrada }
             }
             if let suyo { aCaja(suyo, de: id) }
+            adjuntos += suyos
             return
         }
         if !Self.limpio(texto).isEmpty { borradores[anterior] = texto }
         texto = suyo ?? ""
+        if !adjuntos.isEmpty { adjuntosDe[anterior] = adjuntos }
+        adjuntos = suyos
         caja += 1
     }
 
@@ -440,6 +461,9 @@ final class Conversacion {
         caja += 1
         texto = ""
         borradores = [:]
+        adjuntos = []
+        adjuntosDe = [:]
+        miniaturas.removeAllObjects()
         tomaDe = nil
         abriendo = nil
         abriendoNueva = false
@@ -618,7 +642,8 @@ final class Conversacion {
     /// conversation, one way out at a time.
     func puedeEnviarYa(pendiente m: WireMessage) -> Bool {
         // Not while it loads: what is on screen may be from before, and the message already gone.
-        vivo && m.mine && m.state == .pending && !m.id.isEmpty && cabecera?.id != nil && cabecera?.read_only == false
+        // Withdrawn, its files would be gone: they are not in the view.
+        vivo && m.attachments.isEmpty && m.mine && m.state == .pending && !m.id.isEmpty && cabecera?.id != nil && cabecera?.read_only == false
             && cabecera?.state == .ready
             && reenvios.isEmpty && !enviando && !quitando.contains(m.id) // one at a time: a second would cut the first
     }
@@ -875,13 +900,15 @@ final class Conversacion {
     }
 
     /// Asks the agent to move to `id`; settled here when it says no or no new view is due.
-    private func cambiar(_ r: WireRequest, a id: String?, agente: String? = nil) async {
+    /// `sigue`: what is in the box goes on with it.
+    @discardableResult
+    private func cambiar(_ r: WireRequest, a id: String?, agente: String? = nil, sigue: Bool = false) async -> Bool {
         peticion += 1
         let esta = peticion
         confirmada = false
-        creando = false
+        creando = sigue
         let ok = await pedirSimple(r)
-        guard esta == peticion else { return }
+        guard esta == peticion else { return ok }
         if ok { agenteNuevo = agente }
         if !ok || vista?.id == id {
             abriendo = nil
@@ -889,6 +916,7 @@ final class Conversacion {
         } else {
             confirmada = true
         }
+        return ok
     }
 
     /// A request answered `conversation_opened`; anything else is said in the line.
@@ -918,18 +946,13 @@ final class Conversacion {
         guard t.utf8.count <= Self.textoMaxBytes else { aviso = Textos.rechazoTexto(.tooLong); return }
         envios += 1
         aviso = nil
-        if suya == nil { creando = true }
         defer { envios -= 1 }
+        if !adjuntos.isEmpty { return await enviarConArchivos(t, ya: ya, de: suya, caja: mia) }
+        if suya == nil { creando = true }
         do {
             switch try await link.pedir(.sendText(WireSendText(text: t, interrupt: ya))) {
             case .textAccepted:
-                // Only now: a refused text stays in the box to try again. Another chat may have
-                // opened meanwhile (then it waits among the drafts), or the box gone on with it.
-                if suya != chatDeLaCaja, borradores[suya].map(Self.limpio) == t {
-                    borradores[suya] = nil
-                } else if suya == chatDeLaCaja || mia == caja, Self.limpio(texto) == t {
-                    texto = ""
-                }
+                vaciar(t, de: suya, caja: mia)
             case .textRefused(let r): aviso = Textos.rechazoTexto(r.reason)
             case .refused(let r): aviso = Textos.rechazo(r.reason)
             default: aviso = Textos.fallo(CommandError.unexpected)
@@ -937,6 +960,138 @@ final class Conversacion {
         } catch {
             aviso = Textos.fallo(error)
         }
+    }
+
+    /// Sent: only now, a refused text stays in the box to try again. Another chat may have opened
+    /// meanwhile (then it waits among the drafts), or the box gone on with it.
+    private func vaciar(_ t: String, de suya: String?, caja mia: Int) {
+        if suya != chatDeLaCaja, borradores[suya].map(Self.limpio) == t {
+            borradores[suya] = nil
+        } else if suya == chatDeLaCaja || mia == caja, Self.limpio(texto) == t {
+            texto = ""
+        }
+    }
+
+    // MARK: Files
+
+    func adjuntar(_ origenes: [OrigenAdjunto]) {
+        guard puedeAdjuntar, let l = archivados.adjuntos else { return }
+        aviso = nil
+        // One too many is seen, and any of them can go; the rest would fill the window.
+        let caben = origenes.prefix(max(0, l.count + 1 - adjuntos.count))
+        if caben.count < origenes.count { aviso = "Son demasiados archivos: como mucho van \(l.count) por mensaje." }
+        for o in caben {
+            let a = Adjunto(nombre: o.nombre)
+            adjuntos.append(a)
+            lanzar { [weak self] in
+                let e = await Adjuntar.preparar(o, l)
+                self?.cambiarAdjunto(a.id) { $0.estado = e }
+            }
+        }
+    }
+
+    /// Text is the field's to paste, also when it comes with a picture of itself (a spreadsheet).
+    func pegar(_ p: NSPasteboard) -> Bool {
+        guard puedeAdjuntar else { return false }
+        let o = OrigenAdjunto.de(p)
+        if case .imagen? = o.first, p.string(forType: .string) != nil { return false }
+        adjuntar(o)
+        return !o.isEmpty
+    }
+
+    func quitarAdjunto(_ id: UUID) { adjuntos.removeAll { $0.id == id } }
+
+    /// Its box may be another by now.
+    private func cambiarAdjunto(_ id: UUID, _ f: (inout Adjunto) -> Void) {
+        if let i = adjuntos.firstIndex(where: { $0.id == id }) { return f(&adjuntos[i]) }
+        for k in adjuntosDe.keys {
+            if let i = adjuntosDe[k]?.firstIndex(where: { $0.id == id }) { return f(&adjuntosDe[k]![i]) }
+        }
+    }
+
+    /// Files go straight to the gateway, which wants a chat that exists: a new one is created and
+    /// opened first. Whatever fails, text and files stay in the box; never sent twice alone.
+    private func enviarConArchivos(_ t: String, ya: Bool, de suya: String?, caja mia: Int) async {
+        let van = adjuntos
+        let listos = van.compactMap(\.listo)
+        let quien = cuenta
+        do throws(FalloPasarela) {
+            var chat = suya
+            if chat == nil {
+                chat = try await crearChat()
+                guard cuenta == quien, let chat else { return }
+                // Asked for another meanwhile: they stay in the box of a new one.
+                guard chatDeLaCaja == nil, !cambiando else { return }
+                abriendo = chat
+                guard await cambiar(.openConversation(WireOpen(id: chat)), a: chat, sigue: true) else { return }
+            }
+            guard cuenta == quien, let chat, let cuerpo = await Adjuntar.cuerpo(t, listos, ya: ya) else { return }
+            let (estado, datos) = try await pasarela.enviar(cuerpo, a: chat)
+            guard cuenta == quien else { return }
+            guard (200..<300).contains(estado) else {
+                let d = RechazoAdjuntos(datos)
+                let frase = Textos.falloAdjuntos(.rechazado(estado, codigo: d.code), d)
+                if let i = d.index, van.indices.contains(i) {
+                    cambiarAdjunto(van[i].id) { $0.estado = .no(frase) }
+                } else {
+                    aviso = frase
+                }
+                return
+            }
+            let idos = Set(van.map(\.id))
+            adjuntos.removeAll { idos.contains($0.id) }
+            for k in adjuntosDe.keys { adjuntosDe[k]?.removeAll { idos.contains($0.id) } }
+            vaciar(t, de: suya ?? (chatDeLaCaja == chat ? chat : nil), caja: mia)
+        } catch {
+            guard cuenta == quien else { return }
+            aviso = Textos.falloAdjuntos(error, nil)
+        }
+    }
+
+    /// An image of a message, as small as it is shown; nil, it could not be read.
+    func miniatura(_ a: WireAttachment, de m: WireMessage) async -> CGImage? {
+        guard let (chat, id) = sitio(de: m) else { return nil }
+        let clave = "\(chat)/\(id)/\(a.index)" as NSString
+        if let ya = miniaturas.object(forKey: clave) { return ya }
+        let quien = cuenta
+        guard let d = try? await pasarela.archivo(a.index, de: id, en: chat), cuenta == quien,
+              let i = await Adjuntar.pequena(d), cuenta == quien else { return nil }
+        miniaturas.setObject(i, forKey: clave)
+        return i
+    }
+
+    /// Asks where, and then brings it.
+    func guardarAdjuntoAhora(_ a: WireAttachment, de m: WireMessage) {
+        lanzar { [weak self] in
+            guard let self, let (chat, id) = sitio(de: m) else { return }
+            let panel = NSSavePanel()
+            panel.nameFieldStringValue = Adjuntar.nombreArchivo(a.name)
+            guard await panel.begin() == .OK, let u = panel.url else { return }
+            aviso = await guardar(a, de: id, en: chat, a: u)
+        }
+    }
+
+    func guardar(_ a: WireAttachment, de id: String, en chat: String, a u: URL) async -> String? {
+        do {
+            try await Adjuntar.guardar(try await pasarela.archivo(a.index, de: id, en: chat), en: u)
+            return nil
+        } catch {
+            return "No se ha guardado. " + ((error as? FalloPasarela)?.texto ?? "No se puede escribir ahí.")
+        }
+    }
+
+    /// The gateway knows a message by its history id and, until then, by the one it gave.
+    private func sitio(de m: WireMessage) -> (chat: String, mensaje: String)? {
+        guard let chat = cabecera?.id else { return nil }
+        let id = m.history_id ?? m.id
+        return id.isEmpty ? nil : (chat, id)
+    }
+
+    private func crearChat() async throws(FalloPasarela) -> String {
+        struct Creado: Decodable { let id: String }
+        var cuerpo: [String: Any] = [:]
+        if let a = agenteNuevo, !a.isEmpty { cuerpo["agent"] = a }
+        return try await pasarela.leer(Creado.self, .conversationCreate, cuerpo: cuerpo).id
     }
 
     /// Any «Enviar ya» on its way goes back to the box first: with no turn running, the cancel
@@ -1057,6 +1212,8 @@ final class Conversacion {
             guard cancelable else { return false }
             cancelarAhora()
             return true
+        case .pegar where aLaVista && enLaConversacion:
+            return pegar(.general)
         case .escape where tomaViva:
             descartar()
             return true

@@ -248,6 +248,27 @@ public struct WireApprovals: Codable, Sendable, Equatable, Hashable {
 	}
 }
 
+/// A file or a picture of a message (v27); its bytes, with `message_file`.
+public struct WireAttachment: Codable, Sendable, Equatable, Hashable {
+	public let index: UInt32
+	/// A person's words: never printed.
+	public let name: String
+	public let mime: String
+	/// Bytes; 0: not known.
+	public let size: UInt32
+	public let width: UInt32?
+	public let height: UInt32?
+
+	public init(index: UInt32, name: String, mime: String, size: UInt32, width: UInt32?, height: UInt32?) {
+		self.index = index
+		self.name = name
+		self.mime = mime
+		self.size = size
+		self.width = width
+		self.height = height
+	}
+}
+
 public struct WireAutoMode: Codable, Sendable, Equatable, Hashable {
 	public let silence_ms: UInt16
 
@@ -773,6 +794,19 @@ public struct WireGateway: Codable, Sendable, Equatable, Hashable {
 	}
 }
 
+/// `gateway_body` (v27): a piece of the JSON of the `message_send` just asked (which has no `body`),
+/// cut anywhere between characters, at most 24 KiB each and 9 MiB together. Nothing answers it but
+/// the call itself, after `last` or before if it could not go on.
+public struct WireGatewayBody: Codable, Sendable, Equatable, Hashable {
+	public let text: WireGatewayText
+	public let last: Bool
+
+	public init(text: WireGatewayText, last: Bool) {
+		self.text = text
+		self.last = last
+	}
+}
+
 /// The closed list of operations (`fogar_ports::gateway_http::GatewayOp`): never a route.
 public enum WireGatewayOp: String, Codable, Sendable, Equatable, Hashable {
 	case me
@@ -784,6 +818,9 @@ public enum WireGatewayOp: String, Codable, Sendable, Equatable, Hashable {
 	case conversationArchive = "conversation_archive"
 	case conversationUnarchive = "conversation_unarchive"
 	case conversationDelete = "conversation_delete"
+	case conversationCreate = "conversation_create"
+	case messageSend = "message_send"
+	case messageFile = "message_file"
 	case users
 	case userCreate = "user_create"
 	case userUpdate = "user_update"
@@ -853,7 +890,8 @@ public enum WireGatewayOp: String, Codable, Sendable, Equatable, Hashable {
 /// `house_activity`, optional, the `id` of the last row (the next page); for `home_term*` and
 /// `home_rule*`, the home's (`home.id` of `me`). `sub` is the second id, only for
 /// `device_tool_set` (the tool), `device_profile_set` and `device_profile_delete` (the profile),
-/// `home_term_delete` and `home_rule_delete` (the row's `id`). `body` is JSON, at most 16 KiB, and
+/// `home_term_delete` and `home_rule_delete` (the row's `id`), and `message_file`
+/// (`message/index`; its answer is the file in base64). `body` is JSON, at most 16 KiB, and
 /// never goes with a read.
 public struct WireGatewayCall: Codable, Sendable, Equatable, Hashable {
 	public let op: WireGatewayOp
@@ -1076,8 +1114,10 @@ public struct WireMessage: Codable, Sendable, Equatable, Hashable {
 	public let error_code: String?
 	/// From history: its id (v7).
 	public let history_id: String?
+	/// v27, at most 8; with some, `text` may be empty.
+	public let attachments: [WireAttachment]
 
-	public init(id: String, text: String, mine: Bool, from_name: String?, state: WireMessageState, error_code: String?, history_id: String?) {
+	public init(id: String, text: String, mine: Bool, from_name: String?, state: WireMessageState, error_code: String?, history_id: String?, attachments: [WireAttachment]) {
 		self.id = id
 		self.text = text
 		self.mine = mine
@@ -1085,6 +1125,7 @@ public struct WireMessage: Codable, Sendable, Equatable, Hashable {
 		self.state = state
 		self.error_code = error_code
 		self.history_id = history_id
+		self.attachments = attachments
 	}
 }
 
@@ -1533,6 +1574,7 @@ public enum WireRequest: Codable, Sendable, Equatable, Hashable {
 	case cancelAutomation(WireAlertId)
 	case continueOrder(WireAlertId)
 	case gatewayCall(WireGatewayCall)
+	case gatewayBody(WireGatewayBody)
 	case watchActivity(WireWatchActivity)
 
 	enum CodingKeys: String, CodingKey, Codable {
@@ -1579,6 +1621,7 @@ public enum WireRequest: Codable, Sendable, Equatable, Hashable {
 			cancelAutomation = "cancel_automation",
 			continueOrder = "continue_order",
 			gatewayCall = "gateway_call",
+			gatewayBody = "gateway_body",
 			watchActivity = "watch_activity"
 	}
 
@@ -1781,6 +1824,11 @@ public enum WireRequest: Codable, Sendable, Equatable, Hashable {
 					self = .gatewayCall(content)
 					return
 				}
+			case .gatewayBody:
+				if let content = try? container.decode(WireGatewayBody.self, forKey: .data) {
+					self = .gatewayBody(content)
+					return
+				}
 			case .watchActivity:
 				if let content = try? container.decode(WireWatchActivity.self, forKey: .data) {
 					self = .watchActivity(content)
@@ -1910,6 +1958,9 @@ public enum WireRequest: Codable, Sendable, Equatable, Hashable {
 			try container.encode(content, forKey: .data)
 		case .gatewayCall(let content):
 			try container.encode(CodingKeys.gatewayCall, forKey: .type)
+			try container.encode(content, forKey: .data)
+		case .gatewayBody(let content):
+			try container.encode(CodingKeys.gatewayBody, forKey: .type)
 			try container.encode(content, forKey: .data)
 		case .watchActivity(let content):
 			try container.encode(CodingKeys.watchActivity, forKey: .type)

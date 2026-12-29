@@ -29,6 +29,8 @@ nonisolated struct AvisoEliminar: Equatable {
     private(set) var disponible = false
     /// And delete for good.
     private(set) var elimina = false
+    /// And take files in a message, up to this (gateway 5.42); nil, it cannot.
+    private(set) var adjuntos: LimitesAdjuntos?
     /// Asked here, with no answer yet.
     private(set) var eliminando: Set<String> = []
     /// What became of each one that is not surely gone, until it is told: it may come a minute later.
@@ -51,6 +53,7 @@ nonisolated struct AvisoEliminar: Equatable {
                 guard !Task.isCancelled else { return }
                 disponible = yo.features?.contains("conversation_archive") == true
                 elimina = yo.features?.contains("conversation_delete") == true
+                adjuntos = yo.features?.contains("attachments") == true ? yo.attachment_limits : nil
                 return
             } catch {
                 if error == .ilegible { return }

@@ -80,7 +80,7 @@ struct ResumenEntradas: Equatable {
             case .turn(let t):
                 if t.outcome == nil && !t.turn_id.isEmpty { turnoEnMarcha = true }
             case .message(let m):
-                if primerMensaje == nil { primerMensaje = m.text }
+                if primerMensaje == nil { primerMensaje = m.enUnaLinea }
                 if m.state == .pending {
                     turnoEnMarcha = true
                     pendientes.append(m)
