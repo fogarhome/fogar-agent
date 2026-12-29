@@ -249,7 +249,7 @@ nonisolated enum Adjuntar {
     /// before opening it.
     @concurrent static func guardar(_ d: Data, en destino: URL) async throws {
         // The system's place for this, on the same volume.
-        let dir = try FileManager.default.url(for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: destino, create: true)
+        let dir = try FileManager.default.url(for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: destino.deletingLastPathComponent(), create: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         var u = dir.appendingPathComponent("archivo")
         try d.write(to: u)

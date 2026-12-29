@@ -972,14 +972,19 @@ final class Conversacion {
     /// Sent: only now, a refused text stays in the box to try again. Another chat may have opened
     /// meanwhile (then it waits among the drafts), or the box gone on with it.
     private func vaciar(_ t: String, de suya: String?, caja mia: Int) {
-        if suya != chatDeLaCaja, borradores[suya].map(Self.limpio) == t {
-            borradores[suya] = nil
-        } else if suya == chatDeLaCaja || mia == caja {
-            let hay = Self.limpio(texto)
-            if hay == t { texto = "" } else if !t.isEmpty, hay.hasPrefix(t), hay.dropFirst(t.count).first?.isWhitespace == true {
-                texto = Self.limpio(String(hay.dropFirst(t.count))) // written or said while it went
-            }
+        if suya != chatDeLaCaja, let b = borradores[suya], let queda = Self.resto(b, tras: t) {
+            borradores[suya] = queda.isEmpty ? nil : queda
+        } else if suya == chatDeLaCaja || mia == caja, let queda = Self.resto(texto, tras: t) {
+            texto = queda
         }
+    }
+
+    /// What was written or said after `t` while it went; nil, the box holds something else.
+    private static func resto(_ s: String, tras t: String) -> String? {
+        let s = limpio(s)
+        if s == t { return "" }
+        guard !t.isEmpty, s.hasPrefix(t), s.dropFirst(t.count).first?.isWhitespace == true else { return nil }
+        return limpio(String(s.dropFirst(t.count)))
     }
 
     // MARK: Files

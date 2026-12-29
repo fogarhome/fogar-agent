@@ -172,9 +172,12 @@ private nonisolated final class Correo: @unchecked Sendable {
 }
 
 @Suite(.serialized) struct EnviarAdjuntos {
-    private func montar(_ correo: Correo, inicial: WireConversation = vista(), pausa: (@Sendable (WireRequest) -> Duration?)? = nil) async throws -> (FakeAgent, ConversationLink, Conversacion) {
+    private func montar(_ correo: Correo, inicial: WireConversation = vista(), retiene: DispatchSemaphore? = nil) async throws -> (FakeAgent, ConversationLink, Conversacion) {
         let base = agenteConversacion(Registro(), inicial: inicial)
-        let agente = try FakeAgent(pausa: pausa) { correo.contestar($0) ?? base($0) }
+        let agente = try FakeAgent {
+            if case .gatewayBody = $0 { _ = retiene?.wait(timeout: .now() + 20) }
+            return correo.contestar($0) ?? base($0)
+        }
         let (link, conv) = try await conectar(agente)
         #expect(await esperar { conv.cabecera != nil })
         #expect(!conv.puedeAdjuntar, "nobody said this gateway can")
@@ -263,8 +266,8 @@ private nonisolated final class Correo: @unchecked Sendable {
 
     /// Sent from a new chat, and gone to another while it went up: nothing comes back to the box.
     @Test func loEnviadoNoVuelveALaCaja() async throws {
-        let correo = Correo()
-        let (agente, link, conv) = try await montar(correo, inicial: vista(id: nil), pausa: { if case .gatewayBody = $0 { .seconds(1) } else { nil } })
+        let correo = Correo(), paso = DispatchSemaphore(value: 0)
+        let (agente, link, conv) = try await montar(correo, inicial: vista(id: nil), retiene: paso)
         defer { link.stop() }
         conv.texto = "mira"
         try await poner(conv, ["x"])
@@ -274,6 +277,7 @@ private nonisolated final class Correo: @unchecked Sendable {
         #expect(await esperar { conv.cabecera?.id == "c2" })
         #expect(correo.cuerpos.isEmpty, "still on its way")
         conv.texto = "de c2"
+        paso.signal()
         await sube.value
         #expect(correo.cuerpos.count == 1)
         await conv.abrir("c-nuevo")
@@ -285,7 +289,12 @@ private nonisolated final class Correo: @unchecked Sendable {
         let otra = Task { await conv.enviar() }
         #expect(await esperar { conv.enviando })
         conv.texto = "mira y esto"
+        await conv.abrir("c2")
+        #expect(await esperar { conv.cabecera?.id == "c2" })
+        paso.signal()
         await otra.value
+        await conv.abrir("c-nuevo")
+        #expect(await esperar { conv.cabecera?.id == "c-nuevo" })
         #expect(conv.texto == "y esto" && conv.adjuntos.isEmpty)
         withExtendedLifetime(agente) {}
     }
