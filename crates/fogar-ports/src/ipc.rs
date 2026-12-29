@@ -1066,12 +1066,18 @@ pub enum IpcResponse {
 /// `AlertsSubscribed`, `Alerts`, `Automations`, `AlertDone`, `ActionRefusal::LimitReached`);
 /// 22 = the alerts of scheduled orders (`AlertKind::Order`, `AlertView::outcome` and `sticky`,
 /// `ContinueOrder`, `ActionRefusal::NotWaiting`). 21 is taken by another change under way.
-/// 24 = the gateway's operations for the app's own screens (`GatewayCall`, `GatewayPart`,
-/// `GatewayFailed`), the person's permissions (`AccountInfo::permissions`) and the turns running
-/// in every conversation (`WatchActivity`, `ActivityWatch`, `Activity`) and the last times
-/// without the gateway (`StatusReport::outages`). 23 is taken by another change under way.
-/// 25 = changing one's own password (`GatewayOp::MyPassword`).
-pub const IPC_VERSION: u32 = 25;
+/// 23 = the conversation goes whole only when it must and otherwise as what changed
+/// (`conversation_patch` on the wire, `fogar_host::ipc_wire::ResponseEncoder`; the port types do
+/// not change). 24 = the gateway's operations for the app's own screens (`GatewayCall`,
+/// `GatewayPart`, `GatewayFailed`), the person's permissions (`AccountInfo::permissions`), the
+/// turns running in every conversation (`WatchActivity`, `ActivityWatch`, `Activity`) and the last
+/// times without the gateway (`StatusReport::outages`). 23 and 24 were built apart; 25 = both
+/// together (an app that speaks only one of them must not pass the handshake).
+/// 26 = changing one's own password (`GatewayOp::MyPassword`) and choosing it when signing in with a
+/// temporary one (`LoginForm::new_password`, `LoginFailure::PasswordChange*`, `PasswordUnchanged`),
+/// and archiving a conversation (`GatewayOp::ArchivedConversations`, `ConversationArchive`,
+/// `ConversationUnarchive`).
+pub const IPC_VERSION: u32 = 26;
 
 /// The most `CaptureLevel` pushes a second (v11): enough for a wave, cheap for the app.
 pub const CAPTURE_LEVEL_HZ: u32 = 15;
@@ -2016,7 +2022,9 @@ pub trait IpcConn: Send + 'static {
     /// Sends one response. Not a select branch; the core wraps it in a deadline. May be called
     /// without a preceding request (pushed `Event`s after `Subscribe`), and between a `recv`
     /// that was cancelled mid-frame and the next one: the partial request is kept and completed
-    /// by the next `recv` (contract clause `recv_is_cancel_safe_around_pushes`).
+    /// by the next `recv` (contract clause `recv_is_cancel_safe_around_pushes`). After an `Err`,
+    /// or a send dropped before it finished (the deadline), the connection must not be used
+    /// again: the peer may have missed a frame, and v23 conversation patches assume none is lost.
     fn send(&mut self, resp: IpcResponse) -> impl Future<Output = Result<(), IpcError>> + Send;
 }
 

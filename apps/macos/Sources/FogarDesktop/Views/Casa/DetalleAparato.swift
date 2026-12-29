@@ -6,6 +6,7 @@ struct DetalleAparato: View {
     @Environment(Casa.self) private var casa
 
     var body: some View {
+        let _ = cuerpo("DetalleAparato")
         VStack(alignment: .leading, spacing: 0) {
             if a.real.esLuz {
                 FichaLuz(a: a, grande: true, ampliada: true).frame(height: 226).clipShape(RoundedRectangle(cornerRadius: 8))
@@ -60,6 +61,7 @@ struct DetalleAparato: View {
         let orden: (Double) -> Orden
 
         var body: some View {
+            let _ = cuerpo("Barra")
             VStack(alignment: .leading, spacing: 5) {
                 HStack {
                     Text(titulo).font(Tipo.texto(14, peso: 600)).foregroundStyle(Color.hueso)
@@ -140,6 +142,7 @@ struct DetalleAparato: View {
         let contenido: C
         init(_ t: String, @ViewBuilder _ c: () -> C) { titulo = t; contenido = c() }
         var body: some View {
+            let _ = cuerpo("Fila")
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Text(titulo).foregroundStyle(Color.huesoSuave).frame(width: 74, alignment: .leading)
                 EnLineas(hueco: 6) { contenido }

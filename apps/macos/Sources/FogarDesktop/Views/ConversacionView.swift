@@ -20,6 +20,7 @@ struct ConversacionView: View {
     @State private var aparecida = false
 
     var body: some View {
+        let _ = cuerpo("ConversacionView")
         HStack(spacing: 0) {
             if nav.columna {
                 HStack(spacing: 0) {
@@ -41,7 +42,7 @@ struct ConversacionView: View {
             aparecida = true
             conv.aLaVista = ventanaVisible
             // Back from Estado or Ajustes: the conversation is the same, no change says so.
-            if ventanaVisible { conv.github.refrescar(conv.vista?.id) }
+            if ventanaVisible { conv.github.refrescar(conv.cabecera?.id) }
             cajaEnfocada = true
         }
         .onDisappear {
@@ -53,13 +54,13 @@ struct ConversacionView: View {
         }
         .onChange(of: ventanaVisible) { _, v in
             conv.aLaVista = aparecida && v
-            if v { conv.github.refrescar(conv.vista?.id) } else { conv.github.ocultar() }
+            if v { conv.github.refrescar(conv.cabecera?.id) } else { conv.github.ocultar() }
         }
         // A PR merged meanwhile turns purple when its conversation is opened again, or on coming
         // back from the browser with this window in sight all along.
-        .onChange(of: conv.vista?.id) { _, id in conv.github.refrescar(id) }
+        .onChange(of: conv.cabecera?.id) { _, id in conv.github.refrescar(id) }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            if conv.aLaVista { conv.github.refrescar(conv.vista?.id) }
+            if conv.aLaVista { conv.github.refrescar(conv.cabecera?.id) }
         }
         .onChange(of: conv.borradorNuevo) { cajaEnfocada = true }
         // The new field (`conv.caja`) starts without the cursor the one before had.
@@ -70,7 +71,7 @@ struct ConversacionView: View {
             if g { AccessibilityNotification.Announcement("Grabando").post() }
         }
         // Heard as well as seen: an automatic cut, a lost phrase, a refusal.
-        .onChange(of: conv.vista?.notice) { _, n in
+        .onChange(of: conv.cabecera?.notice) { _, n in
             if let n { AccessibilityNotification.Announcement(Textos.aviso(n)).post() }
         }
         .onChange(of: conv.aviso) { _, a in
@@ -96,8 +97,9 @@ struct ConversacionView: View {
                     .padding(.top, 60) // the line's loop
                     .padding(.bottom, 14)
             } else {
-                Hilo(vista: conv.vista)
-                    .environment(\.esperaPermiso, conv.vista?.id != nil && bandeja.pendientes.contains { $0.conversation == conv.vista?.id })
+                // It reads the view itself: this body must not run on every token.
+                Hilo()
+                    .environment(\.esperaPermiso, conv.cabecera?.id != nil && bandeja.pendientes.contains { $0.conversation == conv.cabecera?.id })
             }
             Composicion(listo: listo, trabaja: trabaja, nueva: nueva, cajaEnfocada: $cajaEnfocada)
                 .frame(maxWidth: nueva ? Self.anchoNueva : .infinity)
@@ -137,7 +139,7 @@ struct ConversacionView: View {
         .overlayPreferenceValue(MarcoCaja.self) { caja in
             GeometryReader { g in
                 if let caja {
-                    let permisos = bandeja.pendientes.filter { $0.conversation == conv.vista?.id && conv.vista?.id != nil }
+                    let permisos = bandeja.pendientes.filter { $0.conversation == conv.cabecera?.id && conv.cabecera?.id != nil }
                     LineaChat(trazo: TrazoChat(ancho: g.size.width, caja: g[caja], puertas: permisos.count,
                                                rota: !(conv.vivo && listo) && conv.link.enlace != .buscando, nueva: nueva),
                               trabaja: trabaja, foco: cajaEnfocada)
@@ -153,8 +155,7 @@ struct ConversacionView: View {
     /// The last finished reply (VoiceOver reads it once, when it is complete).
     private var ultimaRespuesta: String? {
         // While it loads, what is on screen is from before: not news.
-        guard conv.vista?.state == .ready, case .turn(let t)? = conv.vista?.entries.last, t.outcome == .done, !t.turn_id.isEmpty else { return nil }
-        return t.reply
+        conv.cabecera?.state == .ready ? conv.resumen.ultimaHecha : nil
     }
 }
 
@@ -165,7 +166,8 @@ private struct CabeceraChat: View {
     @Environment(Navegacion.self) private var nav
 
     var body: some View {
-        let id = conv.vista?.id
+        let _ = cuerpo("CabeceraChat")
+        let id = conv.cabecera?.id
         HStack(spacing: 6) {
             if !nav.columna {
                 BotonColumna()
@@ -206,7 +208,6 @@ private struct CabeceraChat: View {
 /// without animation. Above the agent's view, the older entries this app kept (`anteriores`);
 /// scrolled up to the top, the page before loads by itself while there are more.
 struct Hilo: View {
-    let vista: WireConversation?
     @Environment(Conversacion.self) private var conv
     @Environment(\.accessibilityReduceMotion) private var reduce
     @State private var sitio = SitioHilo()
@@ -231,6 +232,8 @@ struct Hilo: View {
     }
 
     var body: some View {
+        let _ = cuerpo("Hilo")
+        let vista = conv.vista
         let entradas = vista?.entries ?? []
         let anteriores = conv.anteriores
         // Pending messages wait over the box (`Pendientes`), not here; each row keeps its index in
@@ -380,6 +383,7 @@ private struct Entrada: View {
     var escuchar = false
     var escucha: WireListenState?
     var body: some View {
+        let _ = cuerpo("Entrada")
         switch entrada {
         case .message(let m): MensajeVista(mensaje: m)
         case .turn(let t): TurnoVista(turno: t, escuchar: escuchar, escucha: escucha)
@@ -392,6 +396,7 @@ private struct CargandoHilo: View {
     @State private var visible = false
 
     var body: some View {
+        let _ = cuerpo("CargandoHilo")
         VStack(spacing: 14) {
             LineaCargando()
             Text(Textos.cargandoHilo).font(Tipo.cuerpo)
@@ -411,6 +416,7 @@ private struct HiloFallido: View {
     let visto: Bool
 
     var body: some View {
+        let _ = cuerpo("HiloFallido")
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             EstadoIcono(tono: .bad, tam: 13)
             Text(Textos.hiloFallido(visto: visto))
@@ -429,6 +435,7 @@ private struct MensajeVista: View {
     let mensaje: WireMessage
 
     var body: some View {
+        let _ = cuerpo("MensajeVista")
         let nota = Textos.notaMensaje(mensaje)
         let fallo = mensaje.state == .failed
         // Our deadline passed with no answer: not known to have failed.
@@ -476,9 +483,12 @@ private struct TurnoVista: View {
     let turno: WireTurn
     let escuchar: Bool
     let escucha: WireListenState?
+    /// By position, a row may pass to another turn: it reuses only equal text (`LecturaTurno`).
+    @State private var lectura = LecturaTurno()
     @Environment(\.esperaPermiso) private var espera
 
     var body: some View {
+        let _ = cuerpo("TurnoVista")
         VStack(alignment: .leading, spacing: 12) {
             if turno.source == .push {
                 // No ember: the flame dot means «happening now», and a push is a message, not work.
@@ -486,15 +496,15 @@ private struct TurnoVista: View {
             }
             VStack(alignment: .leading, spacing: 10) {
                 // The reply cut where its steps fold in (v13); by position: pieces have no id.
-                ForEach(Array(Pasos.piezas(turno.reply, turno.steps).enumerated()), id: \.offset) { _, pieza in
+                ForEach(Array(lectura.leer(turno.reply, turno.steps).enumerated()), id: \.offset) { _, pieza in
                     switch pieza {
-                    case .pasos(let p): PasosTurno(turno: turno, pasos: p)
-                    case .texto(let reply):
+                    case .pasos(let p): PasosTurno(idTurno: Pasos.turno(turno), fin: turno.outcome, pasos: p)
+                    case .texto(_, let bloques):
                     // Markdown read, never trusted: plain text when it does not parse, web links only.
                     // GitHub badges once the reply is finished (mid-stream a URL may be cut): they
                     // fade in where the link was.
                     let terminado = turno.outcome != nil
-                    RespuestaBloques(bloques: BloquesMarkdown.leer(reply), tarjetas: terminado)
+                    RespuestaBloques(bloques: bloques, tarjetas: terminado)
                         .foregroundStyle(Color.hueso)
                         // Grows with the window up to ~105 characters a line: past that, the eye
                         // loses the next line (WCAG 1.4.8 AAA asks for 80; Sito prefers less margin).
@@ -550,6 +560,7 @@ private struct BotonEscuchar: View {
     @Environment(Conversacion.self) private var conv
 
     var body: some View {
+        let _ = cuerpo("BotonEscuchar")
         let sonando = estado == .loading || estado == .playing
         HStack(spacing: 6) {
             Button {
@@ -592,9 +603,10 @@ private struct ElegirAgente: View {
     @Environment(Conversacion.self) private var conv
 
     var body: some View {
+        let _ = cuerpo("ElegirAgente")
         if conv.agentes.count > 1 {
             // Empty after losing the agent: the choice may be gone with it, so it is asked again.
-            let actual = conv.agenteNuevo ?? conv.vista?.default_agent ?? ""
+            let actual = conv.agenteNuevo ?? conv.cabecera?.default_agent ?? ""
             Menu {
                 ForEach(conv.agentes, id: \.self) { a in
                     Button { conv.nuevaAhora(agente: a) } label: {
@@ -634,6 +646,7 @@ private struct Composicion: View {
     @FocusState private var enviarEnfocado: Bool
 
     var body: some View {
+        let _ = cuerpo("Composicion")
         let micro = conv.estadoMicro(listo: listo)
         let enToma = conv.enToma
         VStack(alignment: .leading, spacing: 10) {
@@ -696,7 +709,7 @@ private struct Composicion: View {
         .frame(maxWidth: .infinity)
         .animation(reduce ? nil : .easeOut(duration: Medida.base), value: lineaArriba?.texto)
         .animation(reduce ? nil : .easeOut(duration: Medida.base),
-                   value: Conversacion.pendientes(conv.vista?.entries ?? []).isEmpty)
+                   value: conv.resumen.pendientes.isEmpty)
         // The focus follows the box: to Send when the take opens, back to the field when it ends.
         .onChange(of: enToma) { _, t in
             if t { enviarEnfocado = true } else { cajaEnfocada.wrappedValue = true }
@@ -727,8 +740,8 @@ private struct Composicion: View {
     /// One line at most: the model's own feedback first, then the agent's notice, then the link.
     private var lineaArriba: Linea? {
         if let a = conv.aviso { return Linea(tono: .bad, texto: a) }
-        if conv.vivo, conv.vista?.read_only == true { return Linea(tono: .warn, texto: Textos.soloLectura) }
-        if conv.vivo, let n = conv.vista?.notice { return Linea(tono: .warn, texto: Textos.aviso(n)) }
+        if conv.vivo, conv.cabecera?.read_only == true { return Linea(tono: .warn, texto: Textos.soloLectura) }
+        if conv.vivo, let n = conv.cabecera?.notice { return Linea(tono: .warn, texto: Textos.aviso(n)) }
         if let e = Textos.enlace(conv.link.enlace, listo: listo) { return Linea(tono: conv.link.enlace == .buscando ? .off : .bad, texto: e) }
         return nil
     }
@@ -740,6 +753,7 @@ private struct CampoTexto: View {
     @Environment(Conversacion.self) private var conv
 
     var body: some View {
+        let _ = cuerpo("CampoTexto")
         @Bindable var conv = conv
         TextField("Escribe a Fogar…", text: $conv.texto, axis: .vertical)
             .textFieldStyle(.plain)
@@ -764,6 +778,7 @@ private struct BotonDerecho: View {
     @Environment(\.accessibilityReduceMotion) private var reduce
 
     var body: some View {
+        let _ = cuerpo("BotonDerecho")
         Group {
             if conv.cancelable {
                 if conv.puedeEnviarYa {
@@ -802,8 +817,9 @@ private struct TomaVista: View {
     @Environment(Conversacion.self) private var conv
 
     var body: some View {
+        let _ = cuerpo("TomaVista")
         let grabando = conv.grabando
-        let parcial = grabando ? conv.vista?.live ?? "" : ""
+        let parcial = grabando ? conv.enDirecto : ""
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 10) {
                 if grabando {
@@ -840,6 +856,7 @@ private struct SalidasDeLaToma: View {
     @Environment(Conversacion.self) private var conv
 
     var body: some View {
+        let _ = cuerpo("SalidasDeLaToma")
         let cerrando = conv.toma == .cerrando
         HStack(spacing: 8) {
             BotonRedondo(icono: "checkmark", etiqueta: "Parar y revisar") { conv.parar() }
@@ -860,6 +877,7 @@ private struct BotonMicro: View {
     @State private var hover = false
 
     var body: some View {
+        let _ = cuerpo("BotonMicro")
         let usable = estado == .listo || estado == .pedirPermiso || estado == .denegado
         Button(action: accion) {
             Image(systemName: estado == .listo || estado == .pedirPermiso ? "mic" : "mic.slash")
@@ -900,6 +918,7 @@ private struct BotonRedondo: View {
     @State private var hover = false
 
     var body: some View {
+        let _ = cuerpo("BotonRedondo")
         Button(action: accion) {
             ZStack {
                 if ocupado {
@@ -951,6 +970,7 @@ struct Brasa: View {
     @State private var respira = false
 
     var body: some View {
+        let _ = cuerpo("Brasa")
         let quieta = fija || reduce || !visible
         Circle()
             .fill(Color.llama)

@@ -38,6 +38,7 @@ fogar-agent-macos = { workspace = true }
 [dev-dependencies]
 fogar-testkit = { workspace = true }
 fogar-proto = { workspace = true, features = ["std"] }
+serde_json = { workspace = true, features = ["std"] }
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "time", "sync", "net", "io-util", "process"] }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]

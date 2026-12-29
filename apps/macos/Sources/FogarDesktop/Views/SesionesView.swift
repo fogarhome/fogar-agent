@@ -13,6 +13,7 @@ struct PaginaSesiones: View {
     @State private var abierta: String?
 
     var body: some View {
+        let _ = cuerpo("PaginaSesiones")
         Pagina(titulo: "Sesiones", volver: ("Conexión", volver)) {
             if let modelo, let todas = modelo.lista {
                 let filtro = elegido ?? (modelo.cuantas(.active) > 0 ? .active : .todas)
@@ -104,6 +105,7 @@ private struct ColumnasGuardada<A: View, B: View, C: View, D: View>: View {
     @ViewBuilder let ultimo: D
 
     var body: some View {
+        let _ = cuerpo("ColumnasGuardada")
         HStack(spacing: 10) {
             aparato.frame(maxWidth: .infinity, alignment: .leading)
             empezo.frame(width: 104, alignment: .leading)
@@ -124,7 +126,9 @@ private struct FilaGuardada: View {
     @State private var hover = false
 
     var body: some View {
+        let _ = cuerpo("FilaGuardada")
         let modos = Textos.modos(entra: sesion.input_mode, sale: sesion.output_mode)
+        let empezo = Textos.empezo(sesion.started_at)
         let bajo = [conEstado ? Textos.estadoSesion(sesion.status) : nil, modos].compactMap { $0 }.joined(separator: " · ")
         VStack(alignment: .leading, spacing: 0) {
             Button(action: abrir) {
@@ -136,7 +140,7 @@ private struct FilaGuardada: View {
                         }
                         if !bajo.isEmpty { Text(bajo).meta() }
                     }
-                } empezo: { Text(Textos.empezo(sesion.started_at)).foregroundStyle(Color.huesoSuave) } turnos: {
+                } empezo: { Text(empezo).foregroundStyle(Color.huesoSuave) } turnos: {
                     Text(sesion.turn_count.map { "\($0)" } ?? "—")
                 } ultimo: { Text(Textos.medido(sesion.last_latencies?.turn_e2e_ms)) }
                     .font(Tipo.texto(14)).monospacedDigit().foregroundStyle(Color.hueso)
@@ -148,7 +152,7 @@ private struct FilaGuardada: View {
             .buttonStyle(.plain)
             .onHover { hover = $0 }
             .help(nombre)
-            .accessibilityLabel([nombre, Textos.estadoSesion(sesion.status), modos?.replacingOccurrences(of: "→", with: "a"), "empezó el \(Textos.empezo(sesion.started_at))",
+            .accessibilityLabel([nombre, Textos.estadoSesion(sesion.status), modos?.replacingOccurrences(of: "→", with: "a"), "empezó el \(empezo)",
                                  sesion.turn_count.map { $0 == 1 ? "1 turno" : "\($0) turnos" }].compactMap { $0 }.joined(separator: ", "))
             .accessibilityValue(abierta ? "Desplegado" : "Plegado")
             if abierta { TurnosSesion(id: sesion.id, viva: sesion.status == "active", tiempos: sesion.last_latencies).padding(.horizontal, 16).padding(.top, 4).padding(.bottom, 16) }
@@ -159,6 +163,7 @@ private struct FilaGuardada: View {
 struct FlechaFila: View {
     let abierta: Bool
     var body: some View {
+        let _ = cuerpo("FlechaFila")
         Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold)).foregroundStyle(Color.huesoSuave).rotationEffect(.degrees(abierta ? 90 : 0))
     }
 }
@@ -179,6 +184,7 @@ struct TurnosSesion: View {
     private struct Clave: Equatable { let viva, visible: Bool }
 
     var body: some View {
+        let _ = cuerpo("TurnosSesion")
         let detalle = lectura?.detalle
         VStack(alignment: .leading, spacing: 12) {
             if let detalle, let i = detalle.turnos.firstIndex(where: { $0.id == turno }) ?? detalle.turnos.indices.last {
@@ -209,6 +215,7 @@ struct EtapasTurno: View {
     let mover: (Int) -> Void
 
     var body: some View {
+        let _ = cuerpo("EtapasTurno")
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 6) {
                 Text("Turno \(numero) de \(de)").font(Tipo.texto(13, peso: 600)).monospacedDigit().foregroundStyle(Color.hueso)

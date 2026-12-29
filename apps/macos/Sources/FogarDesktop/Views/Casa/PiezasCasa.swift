@@ -9,6 +9,7 @@ struct BotonCasa: View {
     let accion: () -> Void
 
     var body: some View {
+        let _ = cuerpo("BotonCasa")
         Button(titulo, systemImage: icono, action: accion)
             .buttonStyle(Estilo(activo: activo == true, lado: lado))
             .help(titulo)
@@ -74,6 +75,7 @@ struct Mando: View {
     @FocusState private var foco: Bool
 
     var body: some View {
+        let _ = cuerpo("Mando")
         GeometryReader { g in
             Color.clear.contentShape(Rectangle())
                 .gesture(DragGesture(minimumDistance: 0)
@@ -120,6 +122,7 @@ struct EstadoFicha: View {
     @Environment(Casa.self) private var casa
 
     var body: some View {
+        let _ = cuerpo("EstadoFicha")
         VStack(alignment: .leading, spacing: 1) {
             if !a.e.responde {
                 mal("No responde")
@@ -188,6 +191,7 @@ struct SiONo: View {
     @FocusState private var enNo: Bool
 
     var body: some View {
+        let _ = cuerpo("SiONo")
         HStack(spacing: 6) {
             Button("No") { a.pregunta = nil }.buttonStyle(PildoraCasa()).focused($enNo).keyboardShortcut(.cancelAction)
             Button(EstadoFicha.si(a)) { if let o = a.pregunta { casa.mandar(a, o, confirmada: true) } }.buttonStyle(PildoraCasa(activo: true))
@@ -208,6 +212,7 @@ struct BotonMas: View {
     @State private var hover = false
 
     var body: some View {
+        let _ = cuerpo("BotonMas")
         let mas = "Más de \(a.real.nombre)" + (casa.sala(a).map { ", \($0)" } ?? "")
         Button { abierto = true } label: {
             Image(systemName: "ellipsis").font(.system(size: 14, weight: .bold)).foregroundStyle(tinta)

@@ -95,6 +95,7 @@ struct FondoFlotante: View {
     @Environment(\.accessibilityReduceTransparency) private var opaco
 
     var body: some View {
+        let _ = cuerpo("FondoFlotante")
         let forma = RoundedRectangle(cornerRadius: radio, style: .circular)
         ZStack {
             forma.fill(opaco ? AnyShapeStyle(Color.noche) : AnyShapeStyle(.regularMaterial))
@@ -114,6 +115,7 @@ struct ContenidoPanel: View {
     @Environment(\.accessibilityReduceMotion) private var reduce
 
     var body: some View {
+        let _ = cuerpo("ContenidoPanel")
         VStack {
             Spacer(minLength: 0)
             // Nothing is drawn at rest: the hidden panel must cost nothing.
@@ -221,6 +223,7 @@ struct LineaDeVoz: View {
     }
 
     var body: some View {
+        let _ = cuerpo("LineaDeVoz")
         let nivel = modelo.abierta ? Double(modelo.nivel) / 255 : 0
         let escribe = modelo.fase == .transcribiendo
         TimelineView(.animation(minimumInterval: 1 / 30)) { linea in

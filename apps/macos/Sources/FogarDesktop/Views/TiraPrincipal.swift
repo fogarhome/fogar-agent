@@ -12,6 +12,7 @@ struct TiraPrincipal: View {
     @Environment(Conversacion.self) private var conv
 
     var body: some View {
+        let _ = cuerpo("TiraPrincipal")
         let estado = EstadoAgente(state: link.state)
         let marcha = conv.vivo && link.state.status?.phase == .ready
             && Trabajo.lista(conv.lista, corren: nil, piden: bandeja.pendientes, permite: bandeja.permite).contains { $0.estado == .marcha }
@@ -107,6 +108,7 @@ private struct BotonTira: View {
     @State private var hover = false
 
     var body: some View {
+        let _ = cuerpo("BotonTira")
         VStack(spacing: 4) {
             Image(systemName: icono)
                 .font(.system(size: 17, weight: .medium))
@@ -178,6 +180,7 @@ struct BotonColumna: View {
     @Environment(Navegacion.self) private var nav
 
     var body: some View {
+        let _ = cuerpo("BotonColumna")
         Button { nav.columna.toggle() } label: { Label(Self.titulo(nav.columna), systemImage: "sidebar.left") }
             .buttonStyle(BotonIcono())
             .help("\(Self.titulo(nav.columna)) (⌃⌘S)")
@@ -193,6 +196,7 @@ struct PildorasVentana: View {
     @Environment(Avisos.self) private var avisos
 
     var body: some View {
+        let _ = cuerpo("PildorasVentana")
         HStack(spacing: 8) {
             // A reply the person asked to hear plays to the end wherever they go in the app:
             // the way to stop it is always in the window while it sounds.
@@ -210,6 +214,7 @@ private struct PararVoz: View {
     @Environment(Conversacion.self) private var conv
 
     var body: some View {
+        let _ = cuerpo("PararVoz")
         Button { conv.pararEscuchaAhora() } label: {
             Label("Parar la voz", systemImage: "stop.fill").labelStyle(.titleAndIcon)
         }

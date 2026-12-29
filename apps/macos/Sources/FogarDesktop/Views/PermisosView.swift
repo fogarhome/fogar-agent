@@ -13,6 +13,7 @@ struct ListaPermisos: View {
     @Environment(Bandeja.self) private var bandeja
 
     var body: some View {
+        let _ = cuerpo("ListaPermisos")
         let lista = Bandeja.ordenar(items)
         let primeraNormal = atajos ? lista.first { bandeja.permite($0) == .contestar && $0.risk == .normal }?.id : nil
         ScrollView {
@@ -51,6 +52,7 @@ struct TarjetaPermiso: View {
     @State private var abierto = false
 
     var body: some View {
+        let _ = cuerpo("TarjetaPermiso")
         if let r = permiso.resolved { cerrada(r) } else { pendiente }
     }
 
@@ -153,6 +155,7 @@ struct Resumen: View {
     @Binding var abierto: Bool
 
     var body: some View {
+        let _ = cuerpo("Resumen")
         let plegable = Bandeja.plegable(texto)
         let visible = Self.visible(texto)
         VStack(alignment: .leading, spacing: 6) {
@@ -205,6 +208,7 @@ private struct GlifoPermiso: View {
     let kind: WireApprovalKind
 
     var body: some View {
+        let _ = cuerpo("GlifoPermiso")
         Canvas { ctx, size in
             let s = size.width / 14
             func p(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: x * s, y: y * s) }
@@ -230,6 +234,7 @@ private struct CuentaAtras: View {
     let fin: Date
 
     var body: some View {
+        let _ = cuerpo("CuentaAtras")
         TimelineView(.periodic(from: .now, by: 1)) { ctx in
             Text(Bandeja.cuentaAtras(fin, ahora: ctx.date)).meta().monospacedDigit()
         }
@@ -241,6 +246,7 @@ struct PildoraPermisos: View {
     @Environment(Bandeja.self) private var bandeja
 
     var body: some View {
+        let _ = cuerpo("PildoraPermisos")
         @Bindable var bandeja = bandeja
         let n = bandeja.pendientes.count
         Button { bandeja.mostrar.toggle() } label: {
