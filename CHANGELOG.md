@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.30.0](https://github.com/fogarhome/fogar-agent/compare/v1.29.4...v1.30.0) (2026-12-29)
+
+### Features
+
+* **macos:** tu contraseña, y chats que se archivan y se eliminan ([#160](https://github.com/fogarhome/fogar-agent/issues/160)) ([b0b9fc6](https://github.com/fogarhome/fogar-agent/commit/b0b9fc647b32015ef0210017fa6c4e542a278368))
+
 ## [1.29.4](https://github.com/fogarhome/fogar-agent/compare/v1.29.3...v1.29.4) (2026-12-29)
 
 ### Bug Fixes
