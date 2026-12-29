@@ -16,6 +16,7 @@ struct MenuBarView: View {
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
+        let _ = cuerpo("MenuBarView")
         VStack(alignment: .leading, spacing: 0) {
             // First, whatever else there is: they wait for an answer.
             if !bandeja.items.isEmpty {
@@ -205,6 +206,7 @@ private struct FilaMenu: View {
     }
 
     var body: some View {
+        let _ = cuerpo("FilaMenu")
         Button(action: accion) {
             HStack(spacing: 12) {
                 VStack(alignment: .leading, spacing: 2) {
@@ -229,6 +231,7 @@ private struct FilaMenu: View {
 
 private struct Raya: View {
     var body: some View {
+        let _ = cuerpo("Raya")
         Rectangle().fill(Color.veta).frame(height: 1).padding(.horizontal, 10).padding(.vertical, 6)
     }
 }
@@ -240,6 +243,7 @@ private struct UltimosDictados: View {
     @State private var copiado: UUID?
 
     var body: some View {
+        let _ = cuerpo("UltimosDictados")
         if !dictado.recientes.isEmpty {
             Raya()
             VStack(alignment: .leading, spacing: 0) {
@@ -307,6 +311,7 @@ struct MenuBarIcono: View {
     var avisos = 0
 
     var body: some View {
+        let _ = cuerpo("MenuBarIcono")
         let estado = modo.texto.map { $0.prefix(1).uppercased() + $0.dropFirst() } ?? titular
         let pide = permisos == 0 ? "" : permisos == 1 ? ". 1 permiso pendiente" : ". \(permisos) permisos pendientes"
         let avisa = avisos == 0 ? "" : avisos == 1 ? ". 1 aviso pendiente" : ". \(avisos) avisos pendientes"

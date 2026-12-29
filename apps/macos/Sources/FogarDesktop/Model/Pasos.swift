@@ -110,8 +110,22 @@ enum Pasos {
     static func duracion(_ ms: UInt32) -> String {
         switch ms {
         case ..<1000: "\(ms) ms"
-        case ..<60_000: (Double(ms) / 1000).formatted(.number.precision(.fractionLength(0...1)).locale(Locale(identifier: "es_ES"))) + " s"
+        case ..<60_000: (Double(ms) / 1000).formatted(segundos) + " s"
         default: "\(ms / 60_000) min \(ms % 60_000 / 1000) s"
         }
+    }
+
+    /// The seconds of `duracion`, always in Spanish whatever the Mac's language: built once, not
+    /// per step row and evaluation (a `Locale` and a format style each time). Main-actor isolated,
+    /// like the rest of `Pasos` (the target's default isolation).
+    private static let segundos: FloatingPointFormatStyle<Double> =
+        .number.precision(.fractionLength(0...1)).locale(Locale(identifier: "es_ES"))
+}
+
+extension Conversacion {
+    /// `entradaSalida` for who only has the turn's id (`Pasos.turno`), all it reads of the turn.
+    func entradaSalida(_ idTurno: String, paso: UInt32) async -> TextosPaso {
+        await entradaSalida(WireTurn(turn_id: idTurno, source: .mine, by_name: nil, by_self: true, reply: "", progress: nil,
+                                     tool: nil, outcome: nil, error_code: nil, history_id: nil, steps: []), paso: paso)
     }
 }

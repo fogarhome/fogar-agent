@@ -158,14 +158,36 @@ impl StepEntry {
 
     pub(crate) fn view(&self) -> StepView {
         let mut v = StepView::default();
-        v.step = self.step;
-        v.name = self.name.clone();
-        v.state = self.state;
-        v.ms = self.ms;
-        v.detail = self.detail.as_deref().map(short);
-        v.at = self.at;
-        v.io = self.input.is_some() || self.output.is_some();
+        self.write_view(&mut v);
         v
+    }
+
+    /// Writes its header into `v`, touching only what differs (no allocation when nothing
+    /// does). `true` = changed.
+    pub(crate) fn write_view(&self, v: &mut StepView) -> bool {
+        use conversation::{set, set_clone};
+        let same_detail = match (&v.detail, &self.detail) {
+            (None, None) => true,
+            (Some(s), Some(d)) if d.len() <= STEP_DETAIL_VIEW_MAX_BYTES => s == d,
+            (Some(s), Some(d)) => {
+                s.strip_suffix('…')
+                    == Some(conversation::cut(
+                        d,
+                        STEP_DETAIL_VIEW_MAX_BYTES - '…'.len_utf8(),
+                    ))
+            }
+            _ => false,
+        };
+        if !same_detail {
+            v.detail = self.detail.as_deref().map(short);
+        }
+        !same_detail
+            | set(&mut v.step, self.step)
+            | set_clone(&mut v.name, &self.name)
+            | set(&mut v.state, self.state)
+            | set(&mut v.ms, self.ms)
+            | set(&mut v.at, self.at)
+            | set(&mut v.io, self.input.is_some() || self.output.is_some())
     }
 
     pub(crate) fn io(&self, turn: &str) -> StepIo {

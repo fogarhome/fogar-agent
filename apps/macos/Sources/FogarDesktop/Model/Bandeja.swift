@@ -135,14 +135,18 @@ final class Bandeja {
 
     /// The gateway's `expires_at` (ISO 8601, with or without fractional seconds); `nil` when it
     /// does not parse: then no countdown.
-    nonisolated static func caduca(_ s: String?) -> Date? {
+    static func caduca(_ s: String?) -> Date? {
         guard let s else { return nil }
+        return conFraccion.date(from: s) ?? sinFraccion.date(from: s)
+    }
+
+    /// Kept: making one costs far more than reading a date, and every row and card asks for its own.
+    private static let conFraccion: ISO8601DateFormatter = {
         let f = ISO8601DateFormatter()
         f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let d = f.date(from: s) { return d }
-        f.formatOptions = [.withInternetDateTime]
-        return f.date(from: s)
-    }
+        return f
+    }()
+    private static let sinFraccion = ISO8601DateFormatter() // `.withInternetDateTime` is its default
 
     /// «Caduca en 1:05» under ten minutes, «Caduca en 25 min» above; «Caducando…» at zero.
     nonisolated static func cuentaAtras(_ fin: Date, ahora: Date) -> String {

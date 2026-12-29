@@ -65,6 +65,15 @@ nonisolated enum Tecla: Equatable, Sendable {
     }
 }
 
+/// Counts of the history-id work in `Conversacion.releida`, read by the tests (per streamed token:
+/// one lookup, no set built). Main actor, like everything in this target.
+enum MedidasConversacion {
+    /// Sets of history ids built: by `releida(_:anteriores:)` and by `guardarAnteriores`.
+    static var conjuntosHistoria = 0
+    /// `releida(_:ya:)` calls: one per view of the same conversation.
+    static var consultasHistoria = 0
+}
+
 /// Where the older history goes on: the `before` of the next page (`nil`: no history id to ask
 /// from) and whether there is more.
 struct CursorAntiguos: Equatable {
@@ -75,6 +84,9 @@ struct CursorAntiguos: Equatable {
 extension CursorAntiguos {
     /// From a view: its oldest history entry, and whether the agent has older.
     init(_ v: WireConversation) { self.init(antes: v.older_from, mas: v.has_older) }
+
+    /// The same, from the view's header (`ConversationLink.cabecera`).
+    init(_ c: CabeceraConversacion) { self.init(antes: c.older_from, mas: c.has_older) }
 }
 
 /// The conversation section's model: the list, the text box, the take and the one-line
@@ -135,6 +147,9 @@ final class Conversacion {
     /// The open conversation's older entries this app already showed, oldest first: the pages of
     /// older history loaded and what the agent's bounded view left out since. Memory only.
     private(set) var anteriores: [WireEntry] = []
+    /// The history ids of `anteriores`, rebuilt whenever it is written (`guardarAnteriores`,
+    /// `empezarAnteriores`, its only writers): `releida` asks on every view, a token included.
+    @ObservationIgnored private var idsAnteriores: Set<String> = []
     /// The permissions seen closed, of every chat, oldest first.
     private(set) var recibos: [Recibo] = []
     /// What the tray held when the account changed: a late push of it is not the next person's.
@@ -166,7 +181,13 @@ final class Conversacion {
         }
     }
 
+    /// The whole view: changes on every streamed token. The thread needs it; anything that needs
+    /// only a field or a fact about the entries reads `cabecera`, `resumen` or `enDirecto`, which
+    /// a token does not change (`ConversationLink.proyectar`).
     var vista: WireConversation? { link.vista }
+    var cabecera: CabeceraConversacion? { link.cabecera }
+    var resumen: ResumenEntradas { link.resumen }
+    var enDirecto: String { link.enDirecto }
     var lista: [WireSummary] { link.lista }
 
     // MARK: Derived state
@@ -175,17 +196,19 @@ final class Conversacion {
     var vivo: Bool { link.enlace == .viva }
 
     /// The agent's microphone is open (its own word, never this app's guess).
-    var grabando: Bool { vivo && vista?.activity == .recording }
+    var grabando: Bool { vivo && cabecera?.activity == .recording }
 
     /// This chat's take is being transcribed.
-    var transcribiendo: Bool { vivo && vista?.activity == .transcribing && tomaPropia }
+    var transcribiendo: Bool { vivo && cabecera?.activity == .transcribing && tomaPropia }
 
     /// A turn of the open conversation runs (on any device) or a message waits: «Cancelar» makes
     /// sense.
     var cancelable: Bool {
-        guard vivo, let v = vista else { return false }
-        return Self.cancelable(v)
+        vivo && enCurso
     }
+
+    /// `Self.cancelable(vista)`, from the snapshots: also with the connection down.
+    private var enCurso: Bool { cabecera.map { $0.activity == .awaitingReply || resumen.turnoEnMarcha } ?? false }
 
     static func cancelable(_ v: WireConversation) -> Bool {
         v.activity == .awaitingReply || v.entries.contains {
@@ -198,15 +221,15 @@ final class Conversacion {
 
     /// Nothing written yet: a new chat, or one with no messages (never one still loading).
     var sinEmpezar: Bool {
-        guard let v = vista else { return true }
-        return v.state == .ready && v.entries.isEmpty && anteriores.isEmpty && !hayMasAntiguos
-            && !Self.cancelable(v) && abriendo == nil
+        guard let c = cabecera else { return true }
+        return c.state == .ready && resumen.vacia && anteriores.isEmpty && !hayMasAntiguos
+            && !enCurso && abriendo == nil
     }
 
     /// Fogar is on this chat now. Stopped at a permission of it, it is the person's turn.
     func trabajando(permisos: [WireApproval]) -> Bool {
-        guard let v = vista, Self.cancelable(v) else { return false }
-        return !permisos.contains { $0.conversation == v.id }
+        guard enCurso else { return false }
+        return !permisos.contains { $0.conversation == cabecera?.id }
     }
 
     func avisoLista(listo: Bool) -> AvisoLista? {
@@ -226,17 +249,21 @@ final class Conversacion {
     }
 
     func estadoMicro(listo: Bool) -> EstadoMicro {
-        Self.estadoMicro(enlace: link.enlace, vista: vista, listo: listo)
+        Self.estadoMicro(enlace: link.enlace, cabecera: cabecera, listo: listo)
     }
 
     /// `listo`: the agent's status says the link to the gateway is ready.
     static func estadoMicro(enlace: EnlaceConversacion, vista: WireConversation?, listo: Bool) -> EstadoMicro {
+        estadoMicro(enlace: enlace, cabecera: vista.map { CabeceraConversacion($0) }, listo: listo)
+    }
+
+    static func estadoMicro(enlace: EnlaceConversacion, cabecera: CabeceraConversacion?, listo: Bool) -> EstadoMicro {
         switch enlace {
         case .soloAppFirmada: return .soloAppFirmada
         case .viva: break
         default: return .sinConexion
         }
-        guard let v = vista, listo else { return .sinConexion }
+        guard let v = cabecera, listo else { return .sinConexion }
         switch v.mic {
         case .notDetermined: return .pedirPermiso
         case .denied, .restricted: return .denegado
@@ -256,16 +283,16 @@ final class Conversacion {
     }
 
     /// «Enviar ya»: text to send while Fogar answers in the open conversation (the answer is cut).
-    var puedeEnviarYa: Bool { puedeEnviar && vista?.id != nil && cancelable }
+    var puedeEnviarYa: Bool { puedeEnviar && cabecera?.id != nil && cancelable }
 
     /// The agents «Nueva» offers (only names safe to show; empty = just «Nueva»).
-    var agentes: [String] { vivo ? (vista?.agents ?? []).compactMap(Textos.nombreSeguro) : [] }
+    var agentes: [String] { vivo ? (cabecera?.agents ?? []).compactMap(Textos.nombreSeguro) : [] }
 
     /// Older entries can be asked for: there are more, room here, and a history id to ask from
     /// (or, from the view itself, none: the agent then reads the conversation again).
     var hayMasAntiguos: Bool {
-        guard vivo, vista?.id != nil, vista?.state == .ready, anteriores.count < Self.anterioresMax, let c = desde else { return false }
-        return c.mas && (c.antes != nil || (cursor == nil && !(vista?.entries.contains(where: Self.esHistoria) ?? false)))
+        guard vivo, let v = cabecera, v.id != nil, v.state == .ready, anteriores.count < Self.anterioresMax, let c = desde else { return false }
+        return c.mas && (c.antes != nil || (cursor == nil && !resumen.conHistoria))
     }
 
     /// History, as the agent's: a past message or a turn without a run id.
@@ -277,16 +304,17 @@ final class Conversacion {
     }
 
     /// Changes whenever another page may be asked for (the history scrolled to the top asks again).
-    var claveAntiguos: String { "\(vista?.id ?? "")|\(desde?.antes ?? "")|\(anteriores.count)|\(hayMasAntiguos)" }
+    var claveAntiguos: String { "\(cabecera?.id ?? "")|\(desde?.antes ?? "")|\(anteriores.count)|\(hayMasAntiguos)" }
 
-    /// Where the next page starts now.
-    private var desde: CursorAntiguos? { cursor ?? vista.map(CursorAntiguos.init) }
+    /// Where the next page starts now (internal so the tests can compare it).
+    var desde: CursorAntiguos? { cursor ?? cabecera.map { CursorAntiguos($0) } }
 
     /// The open conversation's first message, when the app has its start (nothing older to
     /// load): a name for one the gateway has not titled (`Textos.tituloConversacion`).
     var primerMensaje: String? {
-        guard let v = vista, v.id != nil, desde?.mas == false else { return nil }
-        return Self.primerMensaje(anteriores + v.entries)
+        guard let v = cabecera, v.id != nil, desde?.mas == false else { return nil }
+        // `Self.primerMensaje(anteriores + vista.entries)`, without joining the two.
+        return Self.primerMensaje(anteriores) ?? resumen.primerMensaje
     }
 
     static func primerMensaje(_ entradas: [WireEntry]) -> String? {
@@ -311,7 +339,7 @@ final class Conversacion {
         if confirmada || v.id == nil { abriendoNueva = false }
         confirmada = false
         var releida = false
-        if let antes = vista, antes.id == v.id, v.id != nil, !Self.releida(v.entries, anteriores: anteriores),
+        if let antes = vista, antes.id == v.id, v.id != nil, !Self.releida(v.entries, ya: idsAnteriores),
            let caidas = Self.caidas(antes: antes.entries, ahora: v.entries) {
             if !caidas.isEmpty {
                 // Before any page, the next one starts where the view did then (not at the newer
@@ -456,7 +484,13 @@ final class Conversacion {
 
     /// The view holds history the app already kept: the agent read it again (a resync).
     static func releida(_ entradas: [WireEntry], anteriores: [WireEntry]) -> Bool {
-        let ya = Set(anteriores.compactMap(historia))
+        MedidasConversacion.conjuntosHistoria += 1
+        return releida(entradas, ya: Set(anteriores.compactMap(historia)))
+    }
+
+    /// The same, with the history ids of what was kept already gathered (`idsAnteriores`).
+    static func releida(_ entradas: [WireEntry], ya: Set<String>) -> Bool {
+        MedidasConversacion.consultasHistoria += 1
         return entradas.contains { historia($0).map(ya.contains) ?? false }
     }
 
@@ -464,10 +498,15 @@ final class Conversacion {
     /// would leave a gap).
     private func guardarAnteriores(_ e: [WireEntry]) {
         anteriores = Array(e.suffix(Self.anterioresMax))
+        idsAnteriores = Set(anteriores.compactMap(Self.historia))
+        MedidasConversacion.conjuntosHistoria += 1
     }
 
     private func empezarAnteriores() {
-        if !anteriores.isEmpty { anteriores = [] }
+        if !anteriores.isEmpty {
+            anteriores = []
+            idsAnteriores = []
+        }
         if cursor != nil { cursor = nil }
         if anclaPagina != nil { anclaPagina = nil }
     }
@@ -576,8 +615,8 @@ final class Conversacion {
     /// conversation, one way out at a time.
     func puedeEnviarYa(pendiente m: WireMessage) -> Bool {
         // Not while it loads: what is on screen may be from before, and the message already gone.
-        vivo && m.mine && m.state == .pending && !m.id.isEmpty && vista?.id != nil && vista?.read_only == false
-            && vista?.state == .ready
+        vivo && m.mine && m.state == .pending && !m.id.isEmpty && cabecera?.id != nil && cabecera?.read_only == false
+            && cabecera?.state == .ready
             && reenvios.isEmpty && !enviando && !quitando.contains(m.id) // one at a time: a second would cut the first
     }
 
@@ -720,20 +759,20 @@ final class Conversacion {
     }
 
     func escucha(de t: WireTurn) -> WireListenState? {
-        vivo ? Self.escucha(de: t, en: vista?.listen, conversacion: vista?.id) : nil
+        vivo ? Self.escucha(de: t, en: cabecera?.listen, conversacion: cabecera?.id) : nil
     }
 
     /// A reply the person asked to hear loads or plays, in any conversation: «Parar» is offered
     /// wherever they are (top band, menu bar). Only their Parar, a take, another reply, sign-out or
     /// quitting stop it; hiding or switching never does.
     var sonando: Bool {
-        guard vivo, let e = vista?.listen?.state else { return false }
+        guard vivo, let e = cabecera?.listen?.state else { return false }
         return e == .loading || e == .playing
     }
 
     /// The reply offers «Escuchar»: finished, with text, in an open conversation the account may use.
     func puedeEscuchar(_ t: WireTurn) -> Bool {
-        vivo && vista?.id != nil && vista?.read_only == false && Self.escuchable(t)
+        vivo && cabecera?.id != nil && cabecera?.read_only == false && Self.escuchable(t)
     }
 
     /// Ask the agent to play reply `t` (the one playing before stops). On the subscribed

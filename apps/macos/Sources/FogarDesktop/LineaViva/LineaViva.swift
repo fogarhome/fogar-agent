@@ -14,6 +14,7 @@ struct LineaViva: View {
     @Environment(\.accessibilityReduceMotion) private var reduce
 
     var body: some View {
+        let _ = cuerpo("LineaViva")
         LineaCapa(pose: pose, quieta: quieta || reduce)
             .aspectRatio(LineaGeometry.width / LineaGeometry.height, contentMode: .fit)
             .accessibilityElement()

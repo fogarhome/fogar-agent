@@ -256,6 +256,9 @@ extension Textos {
 
     /// «14 nov, 18:42».
     static func empezo(_ iso: String?) -> String {
-        fechaGateway(iso?.replacing(/\.\d+/, with: ""))?.formatted(.dateTime.day().month(.abbreviated).hour().minute().locale(Locale(identifier: "es_ES"))) ?? "—"
+        fechaGateway(iso?.replacing(/\.\d+/, with: ""))?.formatted(estiloEmpezo) ?? "—"
     }
+
+    /// Follows the Mac's calendar and zone (`.dateTime` does).
+    private static let estiloEmpezo = Date.FormatStyle.dateTime.day().month(.abbreviated).hour().minute().locale(Locale(identifier: "es_ES"))
 }

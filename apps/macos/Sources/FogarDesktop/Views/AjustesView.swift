@@ -88,6 +88,7 @@ struct AjustesView: View {
     @FocusState private var enLista: Bool
 
     var body: some View {
+        let _ = cuerpo("AjustesView")
         // Another one shown does not forget where the person was.
         let apartado = nav.apartado.mostrado(permisos: link.state.status?.account?.permissions, sinSesion: AgentLink.sinSesion(link.state))
         let visibles = ApartadoAjustes.visibles { link.puede($0) || $0 == apartado.permiso }
@@ -154,6 +155,7 @@ struct FilaLista: View {
     @State private var hover = false
 
     var body: some View {
+        let _ = cuerpo("FilaLista")
         Button(action: abrir) {
             HStack(spacing: 10) {
                 Image(systemName: icono).font(.system(size: 14, weight: .medium)).frame(width: 20)

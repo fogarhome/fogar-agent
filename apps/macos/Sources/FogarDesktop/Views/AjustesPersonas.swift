@@ -25,6 +25,7 @@ private struct PaginaPersonas: View {
     }
 
     var body: some View {
+        let _ = cuerpo("PaginaPersonas")
         VStack(spacing: 0) {
             CabeceraPagina(titulo: "Personas") { acciones }
             if modelo.carga == .lista, let a = modelo.alcance {
@@ -129,6 +130,7 @@ private struct ListaPersonas: View {
     @FocusState private var enLista: Bool
 
     var body: some View {
+        let _ = cuerpo("ListaPersonas")
         let grupos = modelo.roles.conGente(modelo.personas)
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
@@ -224,6 +226,7 @@ private struct FilaPersona: View {
     @State private var hover = false
 
     var body: some View {
+        let _ = cuerpo("FilaPersona")
         HStack(alignment: .firstTextBaseline, spacing: 10) {
             Text(nombre).font(Tipo.texto(fuerte ? 15 : 14, peso: fuerte ? 600 : 500)).foregroundStyle(Color.hueso).lineLimit(nil).fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
@@ -266,6 +269,7 @@ private struct PieHogar: View {
     @State private var fallo: String?
 
     var body: some View {
+        let _ = cuerpo("PieHogar")
         let elegido = modelo.hogar?.notify_client_id
         VStack(alignment: .leading, spacing: 14) {
             Rectangle().fill(Color.veta).frame(height: 1)

@@ -8,6 +8,7 @@ struct GlifoLinea: View {
     var tam: CGFloat = 16
 
     var body: some View {
+        let _ = cuerpo("GlifoLinea")
         Canvas { ctx, size in
             ctx.scaleBy(x: size.width / 16, y: size.height / 16)
             var p = Path()

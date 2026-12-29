@@ -15,6 +15,7 @@ struct QueFalla: View {
     private struct Clave: Equatable { let openclaw, visible: Bool }
 
     var body: some View {
+        let _ = cuerpo("QueFalla")
         let cae = averias.contains { $0.id == "orchestrator" }
         Grupo(titulo: "Qué falla") {
             ForEach(averias) { a in
@@ -67,6 +68,7 @@ struct ConectadosAhora: View {
     private static let enLinea = 5
 
     var body: some View {
+        let _ = cuerpo("ConectadosAhora")
         let casa = conv.link.casa
         let sesiones = casa?.sessions ?? []
         VStack(alignment: .leading, spacing: 8) {
@@ -130,6 +132,7 @@ private struct CeldaConectado: View {
     @State private var hover = false
 
     var body: some View {
+        let _ = cuerpo("CeldaConectado")
         let tinta: Color = sesion.trabaja ? .llama : .hueso
         Button(action: abrir) {
             VStack(spacing: 6) {
@@ -161,6 +164,7 @@ private struct ColumnasSesion<A: View, B: View, C: View, D: View, E: View>: View
     @ViewBuilder let conectado: E
 
     var body: some View {
+        let _ = cuerpo("ColumnasSesion")
         HStack(spacing: 10) {
             aparato.frame(maxWidth: .infinity, alignment: .leading)
             ahora.frame(width: 122, alignment: .leading)
@@ -186,6 +190,7 @@ private struct FilaSesion: View {
     }
 
     var body: some View {
+        let _ = cuerpo("FilaSesion")
         VStack(alignment: .leading, spacing: 0) {
             Button(action: abrir) {
                 ColumnasSesion {
@@ -227,6 +232,7 @@ struct TiemposTurno: View {
     let tiempos: EstadoSistema.Sesion.Tiempos?
 
     var body: some View {
+        let _ = cuerpo("TiemposTurno")
         let tramos = Textos.tramos(tiempos)
         let largo = max(tramos.map(\.ms).max() ?? 1, 1)
         VStack(alignment: .leading, spacing: 10) {
@@ -257,6 +263,7 @@ struct DesdeQueSeEncendio: View {
     @Environment(Conversacion.self) private var conv
 
     var body: some View {
+        let _ = cuerpo("DesdeQueSeEncendio")
         let casa = conv.link.casa
         let cifras = Textos.cifras(casa?.totals)
         if !cifras.isEmpty {
@@ -287,6 +294,7 @@ struct Cabecera: View {
     let cuenta: String?
 
     var body: some View {
+        let _ = cuerpo("Cabecera")
         HStack(alignment: .firstTextBaseline) {
             Text(titulo).font(Tipo.texto(14, peso: 600)).foregroundStyle(Color.hueso).accessibilityAddTraits(.isHeader)
             Spacer(minLength: 12)
