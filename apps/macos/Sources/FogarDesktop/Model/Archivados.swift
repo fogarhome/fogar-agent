@@ -31,10 +31,13 @@ nonisolated struct AvisoEliminar: Equatable {
     private(set) var elimina = false
     /// Asked here, with no answer yet.
     private(set) var eliminando: Set<String> = []
-    /// What became of the last one that is not surely gone: it may come a minute later.
-    var aviso: AvisoEliminar?
+    /// What became of each one that is not surely gone, until it is told: it may come a minute later.
+    var avisos: [AvisoEliminar] = []
     /// One at a time: each may hold for a minute one of the two calls the app has for all it shows.
+    /// shortcut: the ones waiting are forgotten if the app quits; the chats are still there then.
     private var ultima: Task<Void, Never>?
+    /// The account that asked is gone: what waits is not asked in the name of the next one.
+    private var cerrado = false
     /// nil: not read yet.
     private(set) var filas: [WireSummary]?
     /// Why they could not be read; what was on screen stays.
@@ -100,15 +103,17 @@ nonisolated struct AvisoEliminar: Equatable {
         let antes = ultima
         let esta = Task {
             await antes?.value
+            guard !cerrado else { return }
             if let f = await borrar(id, p) {
-                aviso = AvisoEliminar(titulo: Textos.siguePendiente(f) ? "Eliminando «\(nombre)»" : "No se ha eliminado «\(nombre)»",
-                                      texto: Textos.falloEliminar(f))
+                avisos.append(AvisoEliminar(titulo: Textos.tituloEliminar(f, nombre), texto: Textos.falloEliminar(f)))
             }
             eliminando.remove(id)
         }
         ultima = esta
         await esta.value
     }
+
+    func cerrar() { cerrado = true }
 
     private func borrar(_ id: String, _ p: Pasarela) async -> FalloPasarela? {
         do throws(FalloPasarela) {

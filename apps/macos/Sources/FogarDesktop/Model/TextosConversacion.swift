@@ -304,21 +304,23 @@ extension Textos {
             + " Si Fogar está contestando, se para. Lo que ya haya apuntado en su memoria no se borra."
     }
 
-    /// It may be gone already, or go by itself.
-    static func siguePendiente(_ f: FalloPasarela) -> Bool {
-        if case .rechazado(_, "conversation_delete_unconfirmed") = f { return true }
-        return f.quizaHecho
+    static func tituloEliminar(_ f: FalloPasarela, _ nombre: String) -> String {
+        switch f {
+        case .sinRespuesta, .rechazado(_, "conversation_delete_unconfirmed"): "Eliminando «\(nombre)»"
+        case let f where f.quizaHecho: "No se sabe si se ha eliminado «\(nombre)»"
+        default: "No se ha eliminado «\(nombre)»"
+        }
     }
 
     static func falloEliminar(_ f: FalloPasarela) -> String {
         switch f {
         case .sinRespuesta, .rechazado(_, "conversation_delete_unconfirmed"):
-            "Está tardando más de lo normal. Fogar sigue con ello y el chat desaparecerá solo. Si dentro de un rato sigue ahí, elimínalo otra vez."
+            "Está tardando más de lo normal. Lo más probable es que Fogar siga con ello y el chat desaparezca solo. Si dentro de un rato sigue ahí, elimínalo otra vez."
         case .rechazado(_, "orchestrator_unavailable"): "OpenClaw no responde ahora. No se ha borrado nada: prueba más tarde."
         case .rechazado(_, "orchestrator_admin_required"): "A Fogar le falta permiso en OpenClaw para eliminar chats. No se ha borrado nada; lo arregla quien administra la casa."
         case .rechazado(_, "orchestrator_error"): "OpenClaw no ha aceptado eliminarlo. No se ha borrado nada."
         case .rechazado(_, "audit_unavailable"): "Fogar no ha podido apuntarlo en su registro. No se ha borrado nada: prueba otra vez."
-        case let f where f.quizaHecho: "Se ha cortado y no se sabe si se ha eliminado. Si sigue en la lista, elimínalo otra vez."
+        case let f where f.quizaHecho: "Se ha cortado la conexión. Si el chat sigue en la lista, elimínalo otra vez."
         default: f.texto
         }
     }

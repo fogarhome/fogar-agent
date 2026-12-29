@@ -819,6 +819,10 @@ ws:// LAN + wss:// rustls, macOS UDS IPC with peer check, SwiftUI menu-bar app i
   `new_password`, sent only after `password_change_required`.
 - Archiving goes through the relay; `conversation_archived` and `conversation_unarchived` make the
   agent read the list again. The app reads the archived ones only while they are looked at.
-- Deleting (`conversation_delete`, gateway PR 656): the agent waits 60 s at most, as the gateway goes
+- Deleting (`conversation_delete`, gateway 5.41): the agent waits 60 s at most, as the gateway goes
   on by itself; `conversation_deleted` closes the chat if open and drops what was kept of it.
+  No event says that one failed: the list is read when the call ends and every 30 s while a row is
+  `deleting`. The app deletes one at a time and tells each failure; the ones waiting are lost if it quits.
+- A message the gateway refuses keeps its code (`send_refusal`), and the app words it, when trying
+  again would not help: the four of gateway 5.40, `conversation_deleting` and `agent_not_permitted`.
 - NOT verified: against a real gateway.

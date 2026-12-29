@@ -435,6 +435,7 @@ final class Conversacion {
     /// a late view still carrying their draft must not copy it again.
     func olvidarCuenta() {
         cuenta += 1
+        archivados.cerrar()
         archivados = Archivados()
         caja += 1
         texto = ""

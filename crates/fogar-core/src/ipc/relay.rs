@@ -75,7 +75,11 @@ impl<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers> Conn<K, C, H, T> {
             let ask = http.request(&addr, &call, Some(&token), body);
             let ask = deadline(&*clock, within, ask);
             let got = self.unless_cut(&mut changed, &mut queue, ask).await;
-            if matches!(call, HttpCall::DeleteConversation { .. }) && got.is_ok() {
+            // Also with the app gone: the gateway goes on with it.
+            if matches!(call, HttpCall::DeleteConversation { .. })
+                && !matches!(got, Err(Cut::Account))
+                && !self.cancel.is_cancelled()
+            {
                 self.ask(Command::ReadList).await;
             }
             return match got {

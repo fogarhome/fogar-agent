@@ -1531,13 +1531,42 @@ async fn agent_not_permitted_is_shown() {
     r.stop().await;
 }
 
+/// A deletion that fails in the end has no event: the list is asked again while one is going on,
+/// and no more after.
+#[tokio::test(start_paused = true)]
+async fn a_deletion_that_fails_in_the_end_leaves_the_mark() {
+    let mut r = rig_with(|hub, _| {
+        hub.seed_conversation("c-1", "Serie");
+        hub.set_deleting("c-1", true);
+    });
+    r.ready().await;
+    let deleting = |r: &Rig| {
+        let mut l = ConversationList::default();
+        r.health.chat().render_list(&mut l);
+        l.conversations.iter().any(|c| c.deleting)
+    };
+    eventually("marked", || deleting(&r)).await;
+    r.hub.set_deleting("c-1", false);
+    tokio::time::sleep(UNKNOWN_REFRESH_EVERY + Duration::from_secs(1)).await;
+    assert!(!deleting(&r) && r.listed("c-1"));
+    let reads = r.calls("GET", "/conversations").len();
+    tokio::time::sleep(UNKNOWN_REFRESH_EVERY * 4).await;
+    assert_eq!(r.calls("GET", "/conversations").len(), reads);
+    r.stop().await;
+}
+
 /// A message the gateway keeps from OpenClaw shows its reason, in a chat or starting one; a code
 /// without words of its own stays the general one. Neither is sent again.
 #[tokio::test(start_paused = true)]
 async fn a_refused_message_says_why() {
     for (code, shown) in [
         ("orchestrator_not_isolated", "orchestrator_not_isolated"),
+        (
+            "orchestrator_isolation_unknown",
+            "orchestrator_isolation_unknown",
+        ),
         ("command_not_permitted", "command_not_permitted"),
+        ("guest_not_allowed", "guest_not_allowed"),
         ("orchestrator_error", "not_sent"),
     ] {
         for open in [true, false] {
@@ -4151,7 +4180,7 @@ async fn a_deleted_conversation_leaves_the_list_and_the_screen() {
     let mut r = rig_with(|hub, _| {
         hub.seed_conversation("c-1", "Serie");
         hub.seed_conversation("c-2", "Nueva");
-        hub.set_deleting("c-1");
+        hub.set_deleting("c-1", true);
     });
     r.ready().await;
     eventually("listed", || r.listed("c-1") && r.listed("c-2")).await;

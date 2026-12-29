@@ -2160,7 +2160,7 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink, A: AppOpener> Engine<C, H, L, A> 
     }
 
     fn effect(&self, st: &mut State, fx: Effect) {
-        if fx.refresh_list && st.list_at.is_none() {
+        if fx.refresh_list {
             // A conversation that stays unlisted (beyond `LIST_MAX`, or one the gateway does
             // not list us) while it streams asks again at most every `UNKNOWN_REFRESH_EVERY`.
             let now = self.clock.now();
@@ -2172,8 +2172,11 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink, A: AppOpener> Engine<C, H, L, A> 
                 }
                 None => soon,
             };
-            st.list_at = Some(at);
-            st.unknown_refreshed = Some(at);
+            // A later one due (a deletion going on, a failed read) does not hold it back.
+            if st.list_at.is_none_or(|t| at.0 < t.0) {
+                st.list_at = Some(at);
+                st.unknown_refreshed = Some(at);
+            }
         }
         if fx.reopen {
             Stats::inc(&self.stats.open_overflows);
@@ -3441,6 +3444,10 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink, A: AppOpener> Engine<C, H, L, A> 
                 if let Some(list) = reply.as_ref().and_then(decode::<Vec<Conversation>>) {
                     st.list_missing = false;
                     self.store(|c| ((), c.set_list(&list)));
+                    // No event says that a deletion failed after all: only the list does.
+                    if st.online && list.iter().any(|c| c.deleting) {
+                        st.list_at = Some(self.clock.now().saturating_add(UNKNOWN_REFRESH_EVERY));
+                    }
                 } else {
                     self.store(|c| ((), c.list_failed()));
                     // The person's conversations are not there: asked again until the list

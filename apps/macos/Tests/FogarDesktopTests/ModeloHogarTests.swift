@@ -173,12 +173,13 @@ private nonisolated final class Codigos: @unchecked Sendable {
         // Deleted, or already gone: out. Not known, or surely not: it stays, and each says which.
         for id in ["c-2", "c-9"] {
             await a.eliminar(id, nombre: id, p)
-            #expect(a.aviso == nil)
+            #expect(a.avisos.isEmpty)
         }
         await a.eliminar("c-5", nombre: "Viaje", p)
-        #expect(a.aviso?.titulo == "Eliminando «Viaje»" && a.aviso?.texto.contains("sigue con ello") == true)
+        #expect(a.avisos.last?.titulo == "Eliminando «Viaje»" && a.avisos.last?.texto.contains("siga con ello") == true)
         await a.eliminar("c-6", nombre: "Viaje", p)
-        #expect(a.aviso?.titulo == "No se ha eliminado «Viaje»" && a.aviso?.texto.contains("No se ha borrado nada") == true)
+        #expect(a.avisos.last?.titulo == "No se ha eliminado «Viaje»" && a.avisos.last?.texto.contains("No se ha borrado nada") == true)
+        #expect(a.avisos.count == 2, "none covers the one before")
         #expect(a.filas?.map(\.id) == ["c-3"] && a.eliminando.isEmpty)
 
         // A cut may come after the change; and what was on screen stays.
@@ -186,10 +187,61 @@ private nonisolated final class Codigos: @unchecked Sendable {
         let corta = await pasarela(cortado)
         #expect(await a.poner(chat("c-2"), archivado: false, corta)?.contains("no se sabe si") == true)
         await a.eliminar("c-3", nombre: "Viaje", corta)
-        #expect(a.aviso?.texto.contains("no se sabe si") == true)
+        #expect(a.avisos.last?.titulo == "No se sabe si se ha eliminado «Viaje»")
         await a.cargar(corta)
         #expect(a.filas?.map(\.id) == ["c-3"] && a.fallo != nil)
         withExtendedLifetime((sinNada, nuevo, cortado)) {}
+    }
+
+    private nonisolated final class Orden: @unchecked Sendable {
+        private let lock = NSLock()
+        private var pasos: [String] = []
+        func apunta(_ p: String) { lock.withLock { pasos.append(p) } }
+        var todo: [String] { lock.withLock { pasos } }
+    }
+
+    @Test func seEliminaDeUnoEnUnoYNoConOtraCuenta() async throws {
+        let o = Orden()
+        let ag = try FakeAgent(pausa: { req in
+            guard case .gatewayCall(let g) = req else { return nil }
+            o.apunta("pide \(g.id ?? "")")
+            return .milliseconds(150)
+        }) { req in
+            if case .hello = req { return [.hello(WireHello(version: ipcVersion))] }
+            guard case .gatewayCall(let g) = req else { return [.refused(WireRefused(reason: "not here"))] }
+            o.apunta("contesta \(g.id ?? "")")
+            return [.gatewayPart(WireGatewayPart(status: 204, text: "", last: true))]
+        }
+        let p = await pasarela(ag), a = Archivados()
+        let uno = Task { await a.eliminar("a", nombre: "a", p) }
+        await Task.yield()
+        let dos = Task { await a.eliminar("b", nombre: "b", p) }
+        await uno.value
+        await dos.value
+        #expect(o.todo == ["pide a", "contesta a", "pide b", "contesta b"])
+        let tres = Task { await a.eliminar("c", nombre: "c", p) }
+        await Task.yield()
+        let cuatro = Task { await a.eliminar("d", nombre: "d", p) }
+        await Task.yield()
+        a.cerrar()
+        await tres.value
+        await cuatro.value
+        #expect(!o.todo.contains("pide d"))
+        withExtendedLifetime(ag) {}
+    }
+
+    @Test func losArchivadosSeRelenMientrasUnoSeElimina() async throws {
+        let o = Orden()
+        let ag = try FakeAgent { req in
+            if case .hello = req { return [.hello(WireHello(version: ipcVersion))] }
+            o.apunta("lee")
+            let texto = o.todo.count == 1 ? #"[{"id":"c-1","title":"Viaje","deleting":true}]"# : "[]"
+            return [.gatewayPart(WireGatewayPart(status: 200, text: texto, last: true))]
+        }
+        let a = Archivados()
+        await a.seguir(await pasarela(ag))
+        #expect(a.filas?.isEmpty == true && o.todo.count == 2)
+        withExtendedLifetime(ag) {}
     }
 
     @Test func laActividadVaPorPaginas() async throws {

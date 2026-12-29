@@ -21,6 +21,7 @@ struct ListaConversaciones: View {
     @State private var nombre = ""
     @State private var borrando: String?
     @State private var error: String?
+    @State private var aviso: AvisoEliminar?
     @State private var elimina: WireSummary?
     /// The list shows the archived ones instead.
     @State private var guardados = false
@@ -104,10 +105,16 @@ struct ListaConversaciones: View {
             Button("Eliminar", role: .destructive) { Task { await archivados.eliminar(c.id, nombre: nombre(c), agente.pasarela) } }
             Button("Cancelar", role: .cancel) {}
         } message: { Text(Textos.eliminarChat(privado: $0.private)) }
-        .alert(archivados.aviso?.titulo ?? "", isPresented: abierto(Binding { archivados.aviso } set: { archivados.aviso = $0 })) {
+        // One by one, and never over another dialog: it would be lost.
+        .task(id: Turno(quedan: archivados.avisos.count, libre: libre)) {
+            guard libre, !archivados.avisos.isEmpty else { return }
+            try? await Task.sleep(for: .milliseconds(300)) // the one before has to leave
+            if !Task.isCancelled { aviso = archivados.avisos.removeFirst() }
+        }
+        .alert(aviso?.titulo ?? "", isPresented: abierto($aviso)) {
             Button("Aceptar", role: .cancel) {}
         } message: {
-            Text(archivados.aviso?.texto ?? "")
+            Text(aviso?.texto ?? "")
         }
         .alert("No se ha podido", isPresented: abierto($error)) {
             Button("Aceptar", role: .cancel) {}
@@ -180,6 +187,9 @@ struct ListaConversaciones: View {
     private func nombre(_ c: WireSummary) -> String {
         Textos.tituloConversacion(c, primerMensaje: c.id == conv.cabecera?.id ? conv.primerMensaje : nil)
     }
+
+    private var libre: Bool { aviso == nil && elimina == nil && dialogo == nil && borrando == nil && error == nil }
+    private struct Turno: Equatable { let quedan: Int, libre: Bool }
 
     private struct Sesion: Equatable { let cuenta: Int, listo: Bool }
     private struct Vista: Equatable { let guardados: Bool, listo: Bool, ids: Set<String>, eliminando: Set<String> }

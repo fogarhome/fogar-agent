@@ -1196,10 +1196,10 @@ impl EventsHub {
     }
 
     /// Being deleted, with no event (the gateway sends none until it is gone).
-    pub fn set_deleting(&self, conv: &str) {
+    pub fn set_deleting(&self, conv: &str, deleting: bool) {
         let mut st = self.st();
         if let Some(ix) = st.conv_ix(conv) {
-            st.convs[ix].deleting = true;
+            st.convs[ix].deleting = deleting;
         }
     }
 
