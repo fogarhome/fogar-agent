@@ -53,7 +53,7 @@ nonisolated enum FalloPasarela: Error, Equatable {
 nonisolated struct Pasarela: Sendable {
     let socketPath: String
     let verificacion: VerificacionPar
-    private let turno = Turno(libres: 2) // the agent serves 8 connections; the app keeps up to 7
+    private let turno = Turno(libres: 2) // what the agent serves, House's stream apart
     /// Files on their own, one each way: slow ones never hold what the screens ask for.
     private let subida = Turno(libres: 1)
     private let bajada = Turno(libres: 1)
@@ -150,10 +150,12 @@ nonisolated struct Pasarela: Sendable {
         return .gatewayCall(WireGatewayCall(op: op, id: id, sub: sub, body: texto))
     }
 
-    /// The agent's limit for a part is 24 KiB, never half a character.
+    /// Each part when the agent asks for it: with another behind, it could not tell who wrote it
+    /// and would close. Its limit for one is 24 KiB, never half a character.
     private static func mandar(_ cuerpo: Data, por c: FramedConnection) async throws {
         var i = cuerpo.startIndex
         repeat {
+            guard try await respuesta(c) == nil else { throw FalloPasarela.ilegible }
             var j = min(i + 24 * 1024, cuerpo.endIndex)
             while j < cuerpo.endIndex, cuerpo[j] & 0xC0 == 0x80 { j -= 1 }
             let p = WireGatewayBody(text: String(decoding: cuerpo[i..<j], as: UTF8.self), last: j == cuerpo.endIndex)
@@ -175,9 +177,15 @@ nonisolated struct Pasarela: Sendable {
     }
 
     private static func parte(_ c: FramedConnection) async throws -> WireGatewayPart {
+        while true { if let p = try await respuesta(c) { return p } }
+    }
+
+    /// A part of the answer; nil, the next one of the body may go.
+    private static func respuesta(_ c: FramedConnection) async throws -> WireGatewayPart? {
         while true {
             switch try WireCodec.decodeResponse(await c.receive()) {
             case .gatewayPart(let p): return p
+            case .gatewayNext: return nil
             case .gatewayFailed(let f):
                 throw switch f.reason {
                 case .offline: FalloPasarela.sinConexion

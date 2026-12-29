@@ -90,8 +90,31 @@ private nonisolated func motivo(_ e: Adjunto.Estado) -> String? { if case .no(le
         let dos = [a(4 << 20), a(3 << 20)]
         #expect(Adjuntar.problemas(dos, limites)[dos[1].id]?.contains("6 MB") == true)
         #expect(Adjuntar.peso(5 << 20) == "5 MB" && Adjuntar.peso(5_600_000) == "5,3 MB" && Adjuntar.peso(3) == "1 KB")
-        #expect(Adjuntar.nombreArchivo("../.x/y") == "-.x-y" && Adjuntar.nombreArchivo("..") == "Archivo")
+        #expect(Adjuntar.nombreArchivo("../.x/y", mime: "x/y") == "-.x-y" && Adjuntar.nombreArchivo("..", mime: "x/y") == "Archivo")
+        #expect(Adjuntar.nombreArchivo("a/\u{338}b.PDF", mime: "application/pdf").unicodeScalars.contains("/") == false)
+        #expect(Adjuntar.nombreArchivo("foto.command", mime: "image/jpeg") == "foto.command.jpg" && Adjuntar.nombreArchivo("a.JPEG", mime: "image/jpeg") == "a.JPEG")
         #expect(Textos.medio("factura-de-la-luz-de-noviembre.pdf") == "factura-de-la-l…oviembre.pdf")
+    }
+
+    /// Whatever the gateway says, nothing overflows nor goes past what a message carries.
+    @Test func losTopesDelGatewaySeAcotan() throws {
+        let m = Int.max
+        let l = try JSONDecoder().decode(LimitesAdjuntos.self, from: Data(#"{"image_bytes":-1,"image_side":\#(m),"pdf_bytes":\#(m),"text_bytes":5,"count":\#(m),"total_bytes":\#(m)}"#.utf8))
+        #expect(l.image_bytes == 0 && l.image_side == 4096 && l.pdf_bytes == 13 << 19 && l.text_bytes == 5 && l.count == 8 && l.total_bytes == 13 << 19)
+    }
+
+    /// Said to be an image, it is decoded only if it is one of the three, and of a sensible size.
+    @Test func laImagenAjenaSeMiraAntes() throws {
+        #expect(Adjuntar.miniatura(try ruido(40, 40), lado: 20)?.width == 20)
+        #expect(Adjuntar.miniatura(try ruido(40, 40, tipo: .tiff), lado: 20) == nil)
+        #expect(Adjuntar.miniatura(Data([1, 2, 3]), lado: 20) == nil)
+        // A few KB that would take 41 MB.
+        let c = try #require(CGContext(data: nil, width: 6400, height: 6400, bitsPerComponent: 8, bytesPerRow: 6400, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0))
+        let d = NSMutableData()
+        let s = try #require(CGImageDestinationCreateWithData(d, UTType.png.identifier as CFString, 1, nil))
+        CGImageDestinationAddImage(s, try #require(c.makeImage()), nil)
+        #expect(CGImageDestinationFinalize(s) && d.length < 1 << 20)
+        #expect(Adjuntar.miniatura(d as Data, lado: 20) == nil)
     }
 
     @Test func guardarLoMarcaComoDeFuera() async throws {
@@ -100,6 +123,7 @@ private nonisolated func motivo(_ e: Adjunto.Estado) -> String? { if case .no(le
         let u = dir.appendingPathComponent("a.pdf")
         try await Adjuntar.guardar(Data([1, 2]), en: u)
         #expect(try Data(contentsOf: u) == Data([1, 2]))
+        #expect(try FileManager.default.contentsOfDirectory(atPath: dir.path) == ["a.pdf"])
         #expect(try URL(fileURLWithPath: u.path).resourceValues(forKeys: [.quarantinePropertiesKey]).quarantineProperties != nil)
     }
 }
@@ -110,6 +134,10 @@ private nonisolated final class Correo: @unchecked Sendable {
     private var trozos: [String] = []
     private var _cuerpos: [(chat: String, json: [String: Any])] = []
     private var _creados = 0
+    private var _calla = false
+    /// The agent asks for no part.
+    var calla: Bool { get { lock.withLock { _calla } } set { lock.withLock { _calla = newValue } } }
+    var hayTrozos: Bool { lock.withLock { !trozos.isEmpty } }
     private var chat = ""
     var cuerpos: [(chat: String, json: [String: Any])] { lock.withLock { _cuerpos } }
     var creados: Int { lock.withLock { _creados } }
@@ -128,12 +156,12 @@ private nonisolated final class Correo: @unchecked Sendable {
                 return [Self.parte(201, #"{"id":"c-nuevo","agent":"main"}"#)]
             case .gatewayCall(let g) where g.op == .messageSend:
                 (trozos, chat) = ([], g.id ?? "")
-                return []
+                return _calla ? [] : [.gatewayNext]
             case .gatewayCall(let g) where g.op == .messageFile:
                 return [g.sub == "h1/0" ? Self.parte(200, "aG9sYQ==") : Self.parte(404, #"{"detail":"attachment_not_found"}"#)]
             case .gatewayBody(let b):
                 trozos.append(b.text)
-                guard b.last else { return [] }
+                guard b.last else { return [.gatewayNext] }
                 let j = try? JSONSerialization.jsonObject(with: Data(trozos.joined().utf8)) as? [String: Any]
                 _cuerpos.append((chat, j ?? [:]))
                 return [respuesta(_cuerpos.count)]
@@ -144,9 +172,9 @@ private nonisolated final class Correo: @unchecked Sendable {
 }
 
 @Suite(.serialized) struct EnviarAdjuntos {
-    private func montar(_ correo: Correo, inicial: WireConversation = vista()) async throws -> (FakeAgent, ConversationLink, Conversacion) {
+    private func montar(_ correo: Correo, inicial: WireConversation = vista(), pausa: (@Sendable (WireRequest) -> Duration?)? = nil) async throws -> (FakeAgent, ConversationLink, Conversacion) {
         let base = agenteConversacion(Registro(), inicial: inicial)
-        let agente = try FakeAgent { correo.contestar($0) ?? base($0) }
+        let agente = try FakeAgent(pausa: pausa) { correo.contestar($0) ?? base($0) }
         let (link, conv) = try await conectar(agente)
         #expect(await esperar { conv.cabecera != nil })
         #expect(!conv.puedeAdjuntar, "nobody said this gateway can")
@@ -205,6 +233,51 @@ private nonisolated final class Correo: @unchecked Sendable {
         await conv.enviar()
         #expect(correo.creados == 1 && correo.cuerpos.map(\.chat) == ["c-nuevo", "c-nuevo"])
         #expect(conv.texto.isEmpty && conv.adjuntos.isEmpty && conv.aviso == nil)
+        withExtendedLifetime(agente) {}
+    }
+
+    /// The agent takes one part at a time: none goes before it asks. Meanwhile only that chat waits.
+    @Test func cadaTrozoCuandoLoPiden() async throws {
+        let correo = Correo()
+        correo.calla = true
+        let (agente, link, conv) = try await montar(correo)
+        defer { link.stop() }
+        conv.texto = "mira"
+        try await poner(conv, ["a"])
+        let sube = Task { await conv.enviar() }
+        #expect(await esperar { conv.enviando })
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(!correo.hayTrozos)
+        conv.quitarAdjunto(conv.adjuntos[0].id)
+        #expect(conv.adjuntos.count == 1, "it may be there already")
+        await conv.abrir("c2")
+        #expect(await esperar { conv.cabecera?.id == "c2" })
+        conv.texto = "otra cosa"
+        #expect(conv.puedeEnviar && !conv.enviando)
+        // A sign-out while it goes up leaves nothing of it.
+        conv.olvidarCuenta()
+        link.stop()
+        sube.cancel()
+        withExtendedLifetime(agente) {}
+    }
+
+    /// Sent from a new chat, and gone to another while it went up: nothing comes back to the box.
+    @Test func loEnviadoNoVuelveALaCaja() async throws {
+        let correo = Correo()
+        let (agente, link, conv) = try await montar(correo, inicial: vista(id: nil), pausa: { if case .gatewayBody = $0 { .seconds(1) } else { nil } })
+        defer { link.stop() }
+        conv.texto = "mira"
+        try await poner(conv, ["x"])
+        let sube = Task { await conv.enviar() }
+        #expect(await esperar { conv.cabecera?.id == "c-nuevo" })
+        await conv.abrir("c2")
+        #expect(await esperar { conv.cabecera?.id == "c2" })
+        #expect(correo.cuerpos.isEmpty, "still on its way")
+        await sube.value
+        #expect(correo.cuerpos.count == 1)
+        await conv.abrir("c-nuevo")
+        #expect(await esperar { conv.cabecera?.id == "c-nuevo" })
+        #expect(conv.texto.isEmpty && conv.adjuntos.isEmpty)
         withExtendedLifetime(agente) {}
     }
 

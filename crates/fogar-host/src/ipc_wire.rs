@@ -179,8 +179,8 @@ pub struct WireGatewayCall {
 }
 
 /// `gateway_body` (v27): a piece of the JSON of the `message_send` just asked (which has no `body`),
-/// cut anywhere between characters, at most 24 KiB each and 9 MiB together. Nothing answers it but
-/// the call itself, after `last` or before if it could not go on.
+/// cut anywhere between characters, at most 24 KiB each and 9 MiB together. Each one waits for a
+/// `gateway_next`; the call's own answer comes after `last`, or before if it could not go on.
 #[cfg_attr(typeshare, typeshare)]
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1886,6 +1886,7 @@ pub enum WireResponse {
     Automations(WireAutomations),
     AlertDone,
     GatewayPart(WireGatewayPart),
+    GatewayNext,
     GatewayFailed(WireGatewayFailed),
 }
 
@@ -4119,6 +4120,7 @@ fn encode_plain(r: IpcResponse) -> Result<Vec<u8>, IpcError> {
         }),
         IpcResponse::ListenStarted => WireResponse::ListenStarted,
         IpcResponse::ListenStopped => WireResponse::ListenStopped,
+        IpcResponse::GatewayNext => WireResponse::GatewayNext,
         IpcResponse::SystemStateWatch { on } => {
             WireResponse::SystemStateWatch(WireWatchSystemState { on })
         }
@@ -4279,6 +4281,7 @@ fn response_from_wire(w: WireResponse) -> Result<IpcResponse, IpcError> {
         }
         WireResponse::ListenStarted => IpcResponse::ListenStarted,
         WireResponse::ListenStopped => IpcResponse::ListenStopped,
+        WireResponse::GatewayNext => IpcResponse::GatewayNext,
         WireResponse::SystemStateWatch(w) => IpcResponse::SystemStateWatch { on: w.on },
         WireResponse::SystemState(s) => IpcResponse::SystemState(system_state_from_wire(s)),
         WireResponse::VocabularyList(l) => {
@@ -5271,6 +5274,7 @@ mod tests {
             IpcResponse::OlderPage(Box::default()),
             IpcResponse::ListenStarted,
             IpcResponse::ListenStopped,
+            IpcResponse::GatewayNext,
             IpcResponse::Status(report_v9()),
             IpcResponse::Event(report_v9().with_orchestrator(ServiceState::Up)),
             IpcResponse::SystemStateWatch { on: true },
@@ -6447,6 +6451,7 @@ mod tests {
         for (resp, json) in [
             (IpcResponse::ListenStarted, r#"{"type":"listen_started"}"#),
             (IpcResponse::ListenStopped, r#"{"type":"listen_stopped"}"#),
+            (IpcResponse::GatewayNext, r#"{"type":"gateway_next"}"#),
             (IpcResponse::Withdrawn, r#"{"type":"withdrawn"}"#),
             (
                 IpcResponse::NotifyDeviceSet,

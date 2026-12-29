@@ -1132,6 +1132,7 @@ func serve(_ c: FramedConnection, _ agent: StandIn) async {
                 } else if g.op == .messageSend {
                     var todo = "", ultima = false
                     while !ultima {
+                        try await enviar(c, .gatewayNext)
                         guard case .gatewayBody(let b) = try WireCodec.decodeRequest(try await c.receive()) else { return }
                         (todo, ultima) = (todo + b.text, b.last)
                     }

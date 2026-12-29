@@ -14,6 +14,20 @@ nonisolated struct LimitesAdjuntos: Decodable, Equatable, Sendable {
     let total_bytes: Int
 }
 
+extension LimitesAdjuntos {
+    private enum CodingKeys: String, CodingKey { case image_bytes, image_side, pdf_bytes, text_bytes, count, total_bytes }
+
+    /// The gateway's, never beyond what a message can carry through the agent (9 MiB in base64,
+    /// 8 files): a number out of place neither fills the memory nor overflows.
+    nonisolated init(from d: any Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        func n(_ k: CodingKeys, _ tope: Int) throws -> Int { min(max(try c.decode(Int.self, forKey: k), 0), tope) }
+        let bytes = 13 << 19
+        self.init(image_bytes: try n(.image_bytes, bytes), image_side: try n(.image_side, 4096), pdf_bytes: try n(.pdf_bytes, bytes),
+                  text_bytes: try n(.text_bytes, bytes), count: try n(.count, 8), total_bytes: try n(.total_bytes, bytes))
+    }
+}
+
 /// Something chosen, dropped or pasted, not read yet.
 nonisolated enum OrigenAdjunto: Sendable {
     case archivo(URL)
@@ -107,14 +121,22 @@ nonisolated enum Adjuntar {
     /// made small.
     @concurrent static func preparar(_ o: OrigenAdjunto, _ l: LimitesAdjuntos) async -> Adjunto.Estado {
         let noSeLee = Adjunto.Estado.no("No se puede leer. Quítalo para enviar")
+        // More than any camera's or panorama: only decoding it could take all the memory.
+        let enorme = Adjunto.Estado.no("Es una imagen demasiado grande. Quítala para enviar")
+        let topeFoto = 120_000_000
         switch o {
         case .imagen(let d):
-            guard let f = CGImageSourceCreateWithData(d as CFData, nil), let i = foto(f, l) else { return noSeLee }
+            guard let f = CGImageSourceCreateWithData(d as CFData, nil) else { return noSeLee }
+            guard let n = pixeles(f) else { return noSeLee }
+            guard n <= topeFoto else { return enorme }
+            guard let i = foto(f, l) else { return noSeLee }
             return .listo(listo(i, nombre: o.nombre))
         case .archivo(let u):
             guard let v = try? u.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey, .contentTypeKey]),
                   v.isRegularFile == true, let bytes = v.fileSize else { return noSeLee }
             if v.contentType?.conforms(to: .image) == true, let f = CGImageSourceCreateWithURL(u as CFURL, nil), CGImageSourceGetCount(f) > 0 {
+                guard let n = pixeles(f) else { return noSeLee }
+                guard n <= topeFoto else { return enorme }
                 guard let i = foto(f, l) else { return noSeLee }
                 return .listo(listo(i, nombre: u.deletingPathExtension().lastPathComponent + ".jpg"))
             }
@@ -159,6 +181,13 @@ nonisolated enum Adjuntar {
         return nil
     }
 
+    private static func pixeles(_ f: CGImageSource) -> Int? {
+        guard let p = CGImageSourceCopyPropertiesAtIndex(f, 0, nil) as? [CFString: Any],
+              let w = p[kCGImagePropertyPixelWidth] as? Int, let h = p[kCGImagePropertyPixelHeight] as? Int else { return nil }
+        let (n, mucho) = w.multipliedReportingOverflow(by: h)
+        return mucho ? .max : n
+    }
+
     private static func reducida(_ f: CGImageSource, _ lado: Int) -> CGImage? {
         CGImageSourceCreateThumbnailAtIndex(f, 0, [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
@@ -167,18 +196,27 @@ nonisolated enum Adjuntar {
         ] as CFDictionary)
     }
 
-    /// An image of the gateway's, never decoded larger than it is shown.
+    /// An image of the gateway's: only what it may be, whatever it says it is, and never decoded
+    /// larger than it is shown.
     static func miniatura(_ d: Data, lado: Int) -> CGImage? {
-        CGImageSourceCreateWithData(d as CFData, nil).flatMap { reducida($0, lado) }
+        guard let f = CGImageSourceCreateWithData(d as CFData, nil), let tipo = CGImageSourceGetType(f) as String?,
+              [UTType.jpeg, .png, .webP].map(\.identifier).contains(tipo), let n = pixeles(f), n <= 40_000_000 else { return nil }
+        return reducida(f, lado)
     }
 
     /// For the chat, at twice the 220 points it may take.
     @concurrent static func pequena(_ d: Data) async -> CGImage? { miniatura(d, lado: 440) }
 
-    /// A name from the gateway, as a file's: never a path, nor hidden.
-    static func nombreArchivo(_ s: String) -> String {
-        let t = String(s.map { "/:".contains($0) ? "-" : $0 }.drop { $0 == "." })
-        return t.isEmpty ? "Archivo" : t
+    /// A name from the gateway, as a file's: never a path, nor hidden, nor one that opens as
+    /// something else than what it says it is.
+    static func nombreArchivo(_ s: String, mime: String) -> String {
+        var limpio = String.UnicodeScalarView()
+        limpio.append(contentsOf: s.unicodeScalars.map { "/:".unicodeScalars.contains($0) ? "-" : $0 }.drop { $0 == "." })
+        let t = limpio.isEmpty ? "Archivo" : String(limpio)
+        let suyas = ["image/jpeg": ["jpg", "jpeg"], "image/png": ["png"], "image/webp": ["webp"], "application/pdf": ["pdf"],
+                     "text/plain": ["txt"], "text/markdown": ["md"], "text/csv": ["csv"], "application/json": ["json"]][mime]
+        guard let suyas, !suyas.contains((t as NSString).pathExtension.lowercased()) else { return t }
+        return "\(t).\(suyas[0])"
     }
 
     private static func sobreBlanco(_ i: CGImage) -> CGImage? {
@@ -207,13 +245,17 @@ nonisolated enum Adjuntar {
         return try? JSONSerialization.data(withJSONObject: c, options: .withoutEscapingSlashes)
     }
 
-    /// Saved where the person says, marked as come from outside: macOS checks it before opening it.
-    @concurrent static func guardar(_ d: Data, en u: URL) async throws {
-        try d.write(to: u, options: .atomic)
-        var v = URLResourceValues(), u = u
+    /// Saved where the person says, marked as come from outside before it is there: macOS checks it
+    /// before opening it.
+    @concurrent static func guardar(_ d: Data, en destino: URL) async throws {
+        var u = destino.deletingLastPathComponent().appendingPathComponent(".fogar-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: u) } // gone already if all went well
+        try d.write(to: u)
+        var v = URLResourceValues()
         v.quarantineProperties = [kLSQuarantineTypeKey as String: kLSQuarantineTypeOtherDownload as String,
                                   kLSQuarantineAgentNameKey as String: "Fogar"]
         try u.setResourceValues(v)
+        guard rename(u.path, destino.path) == 0 else { throw CocoaError(.fileWriteUnknown) }
     }
 }
 

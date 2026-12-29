@@ -73,6 +73,7 @@ Rules:
 - **Files** (`Views/AdjuntosView.swift`): a paperclip beside the microphone, dropping on the chat or
   ⌘V. Each is a card over the text, seen before it is sent, with its size or, in pink, why it cannot
   go. In the message an image takes up to 220 × 140 pt; anything else is its name and a way to save it.
+  Only the chat whose files go up waits. A take with files in the box leaves its words there.
 - **The list** (`Model/SeccionesChats.swift`): «Te espera», «En marcha», then the groups. A chat is
   in one place only; an empty section is not there; offline there are only groups.
 - **Archived chats** are not in the list: «Archivados», its last row, puts them in its place, with the

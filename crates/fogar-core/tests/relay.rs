@@ -336,17 +336,24 @@ async fn asking_to_delete_a_conversation_reads_the_list_again() {
     }
 }
 
-/// A `message_send` and its body in parts; the connection, for its answer.
-async fn upload(rig: &Rig, id: &str, body: &str) -> FakeIpcClient {
+/// A `message_send`, its body in parts as they are asked for, and its answer; the connection
+/// goes on.
+async fn upload(rig: &Rig, id: &str, body: &str) -> (FakeIpcClient, Result<(u16, String), F>) {
     let mut c = app(rig).await;
     send(&mut c, call(Op::MessageSend, Some(id), None)).await;
     let mut left = body;
     while !left.is_empty() {
+        match c.next().await {
+            Some(IpcResponse::GatewayNext) => {}
+            Some(IpcResponse::GatewayFailed(f)) => return (c, Err(f)),
+            other => panic!("{other:?}"),
+        }
         let (now, rest) = left.split_at(left.len().min(GATEWAY_PART_MAX_BYTES));
         send(&mut c, body_part(now, rest.is_empty())).await;
         left = rest;
     }
-    c
+    let got = answer(&mut c).await;
+    (c, got)
 }
 
 fn body_part(text: &str, last: bool) -> IpcRequest {
@@ -370,8 +377,8 @@ async fn a_message_with_files_goes_up_and_comes_back() {
     let mut chat = app(&rig).await;
     send(&mut chat, IpcRequest::SubscribeConversation).await;
     send(&mut chat, IpcRequest::OpenConversation { id: "c-1".into() }).await;
-    let mut c = upload(&rig, "c-1", &with_file(&data)).await;
-    let (status, said) = answer(&mut c).await.unwrap();
+    let (mut c, got) = upload(&rig, "c-1", &with_file(&data)).await;
+    let (status, said) = got.unwrap();
     assert_eq!(status, 202, "{said}");
     let id = said.split('"').nth(3).unwrap().to_owned();
     // The same connection serves the next request.
@@ -411,7 +418,7 @@ async fn a_message_with_files_goes_up_and_comes_back() {
 }
 
 /// Half a message never leaves, nor one that is too large or not JSON; one goes up at a time;
-/// and the parts of a call that was refused disturb nobody.
+/// and a call that was refused leaves its connection ready.
 #[tokio::test(start_paused = true)]
 async fn an_upload_that_cannot_go_on_sends_nothing() {
     let rig = rig().await;
@@ -419,9 +426,10 @@ async fn an_upload_that_cannot_go_on_sends_nothing() {
     let path = "/conversations/c-1/messages";
     let mut half = app(&rig).await;
     send(&mut half, call(Op::MessageSend, Some("c-1"), None)).await;
+    assert_eq!(half.next().await, Some(IpcResponse::GatewayNext));
     send(&mut half, body_part(r#"{"text":"a"}"#, false)).await;
-    let mut second = upload(&rig, "c-1", r#"{"text":"b"}"#).await;
-    assert_eq!(answer(&mut second).await, Err(F::Busy));
+    let (mut second, got) = upload(&rig, "c-1", r#"{"text":"b"}"#).await;
+    assert_eq!(got, Err(F::Busy));
     assert!(matches!(
         second.request(IpcRequest::Status).await,
         Some(IpcResponse::Status(_))
@@ -429,20 +437,32 @@ async fn an_upload_that_cannot_go_on_sends_nothing() {
     drop(half);
     tokio::time::sleep(Duration::from_millis(100)).await;
 
-    let mut c = upload(&rig, "c-1", r#"{"text":"#).await;
-    assert_eq!(answer(&mut c).await, Err(F::Invalid));
+    assert_eq!(upload(&rig, "c-1", r#"{"text":"#).await.1, Err(F::Invalid));
     let huge = with_file(&"QUJD".repeat(GATEWAY_FILES_BODY_MAX_BYTES / 4));
-    let mut c = upload(&rig, "c-1", &huge).await;
-    assert_eq!(answer(&mut c).await, Err(F::Invalid));
+    assert_eq!(upload(&rig, "c-1", &huge).await.1, Err(F::Invalid));
+    let mut empty = app(&rig).await;
+    send(&mut empty, call(Op::MessageSend, Some("c-1"), None)).await;
+    assert_eq!(empty.next().await, Some(IpcResponse::GatewayNext));
+    send(&mut empty, body_part("", false)).await;
+    assert_eq!(answer(&mut empty).await, Err(F::Invalid));
     let inline = call(Op::MessageSend, Some("c-1"), Some("{}"));
     assert_eq!(ask(&rig, inline).await, Err(F::Invalid));
     // Silent in the middle: closed as any idle connection.
     let mut mute = app(&rig).await;
     send(&mut mute, call(Op::MessageSend, Some("c-1"), None)).await;
+    assert_eq!(mute.next().await, Some(IpcResponse::GatewayNext));
     assert!(mute.next().await.is_none());
     assert_eq!(seen(&rig, "POST", path), 0);
-    let mut c = upload(&rig, "c-1", &with_file("QUJD")).await;
-    assert_eq!(answer(&mut c).await.unwrap().0, 202);
+    // With the screens' calls taken, files still go.
+    let mut streams = Vec::new();
+    for _ in 0..RELAY_IN_FLIGHT {
+        let mut c = app(&rig).await;
+        send(&mut c, call(Op::HouseStream, None, None)).await;
+        assert!(c.next().await.is_some());
+        streams.push(c);
+    }
+    let (_c, got) = upload(&rig, "c-1", &with_file("QUJD")).await;
+    assert_eq!(got.unwrap().0, 202);
     assert_eq!(seen(&rig, "POST", path), 1);
 }
 

@@ -10,7 +10,7 @@ struct FichasAdjuntos: View {
         let _ = cuerpo("FichasAdjuntos")
         let problemas = conv.problemas
         EnLineas(hueco: 8) {
-            ForEach(conv.adjuntos) { a in FichaAdjunto(adjunto: a, problema: problemas[a.id]) { conv.quitarAdjunto(a.id) } }
+            ForEach(conv.adjuntos) { a in FichaAdjunto(adjunto: a, problema: problemas[a.id], sube: conv.subiendo.contains(a.id)) { conv.quitarAdjunto(a.id) } }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .contain)
@@ -21,6 +21,7 @@ struct FichasAdjuntos: View {
 private struct FichaAdjunto: View {
     let adjunto: Adjunto
     let problema: String?
+    let sube: Bool
     let quitar: () -> Void
 
     var body: some View {
@@ -49,7 +50,7 @@ private struct FichaAdjunto: View {
                     .frame(width: aviso == nil ? nil : 190, alignment: .leading)
             }
             .fixedSize()
-            BotonQuitar(etiqueta: "Quitar \(adjunto.nombre)", accion: quitar)
+            BotonQuitar(etiqueta: "Quitar \(adjunto.nombre)", accion: quitar).disabled(sube)
         }
         .padding(.leading, 8)
         .padding([.trailing, .vertical], 5)
@@ -81,9 +82,17 @@ struct AdjuntoVisto: View {
             .contentShape(Rectangle())
             .help(adjunto.name)
             .contextMenu { Button("Guardar la imagen…") { conv.guardarAdjuntoAhora(adjunto, de: mensaje) } }
-            .task(id: mensaje.history_id ?? mensaje.id) {
-                imagen = await conv.miniatura(adjunto, de: mensaje) ?? imagen
-                if !Task.isCancelled { fallo = imagen == nil }
+            .task(id: conv.vivo) {
+                // What will not come is a name to save; anything else is tried again.
+                for n in 0..<6 where imagen == nil && conv.vivo {
+                    do throws(FalloPasarela) { imagen = try await conv.miniatura(adjunto, de: mensaje) } catch {
+                        switch error {
+                        case .ilegible, .rechazado(400..<429, _): fallo = !Task.isCancelled
+                        default: try? await Task.sleep(for: Pasarela.espera(fallos: n))
+                        }
+                    }
+                    if fallo || Task.isCancelled { return }
+                }
             }
         } else {
             HStack(spacing: 8) {

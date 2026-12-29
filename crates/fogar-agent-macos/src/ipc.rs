@@ -830,4 +830,37 @@ mod tests {
             drop(cli);
         });
     }
+
+    /// A message's body in parts, over a verified connection: they pass one at a time, and what
+    /// is written behind one is refused like any other request.
+    #[test]
+    fn a_body_in_parts_passes_one_at_a_time() {
+        use std::io::Write;
+        fogar_testkit::run_async(async {
+            let part = |last| IpcRequest::GatewayBody {
+                text: fogar_ports::ipc::GatewayText::new("a".repeat(24 * 1024)),
+                last,
+            };
+            let (mut conn, cli) = verified_pair(false, &[]);
+            // The whole part may not fit the socket at once: written from its own thread.
+            let write = |r: IpcRequest| {
+                let mut cli = cli.try_clone().expect("dup");
+                std::thread::spawn(move || cli.write_all(&wire(&r)).expect("write"))
+            };
+            for last in [false, false, true] {
+                let w = write(part(last));
+                assert_eq!(conn.recv().await.expect("one at a time"), Some(part(last)));
+                w.join().expect("writer");
+                conn.send(IpcResponse::GatewayNext).await.expect("next");
+            }
+            let mut two = wire(&part(false));
+            two.extend(wire(&IpcRequest::Status));
+            let mut both = cli.try_clone().expect("dup");
+            let w = std::thread::spawn(move || both.write_all(&two));
+            let first = conn.recv().await;
+            drop(conn);
+            let _ = w.join();
+            assert!(first.is_err());
+        });
+    }
 }

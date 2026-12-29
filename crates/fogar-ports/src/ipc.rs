@@ -415,8 +415,8 @@ pub enum IpcRequest {
     /// `GatewayPart` in order, or `GatewayFailed`; `HouseStream` keeps answering until the
     /// gateway ends it. Closing the connection cuts the call at once. One more request may wait
     /// its turn on the connection; a second one, or any during a stream, closes it.
-    /// `MessageSend` has no `body`: it follows in `GatewayBody` parts. The answer of `MessageFile`
-    /// is the file in base64.
+    /// `MessageSend` has no `body`: it follows in `GatewayBody` parts, each sent only after a
+    /// `GatewayNext`. The answer of `MessageFile` is the file in base64.
     GatewayCall {
         op: GatewayOp,
         /// Only for the operations that take one; for `VoiceUpdate`, the `etag` of the last
@@ -430,7 +430,8 @@ pub enum IpcRequest {
         body: Option<GatewayText>,
     },
     /// A piece of the body of the `MessageSend` just asked (v27): its text is the JSON cut where
-    /// the app likes, whole after `last`. Not answered; ignored when that call already was.
+    /// the app likes, whole after `last`. One at a time: with another request queued behind it,
+    /// nobody could tell who wrote a part (ADR-0002) and the connection closes.
     GatewayBody { text: GatewayText, last: bool },
 }
 
@@ -1054,6 +1055,8 @@ pub enum IpcResponse {
         text: GatewayText,
         last: bool,
     },
+    /// The next `GatewayBody` of the `MessageSend` just asked may come (v27).
+    GatewayNext,
     /// `GatewayCall` got no answer. After some parts: they are not one, throw them away.
     GatewayFailed(GatewayFailure),
 }
@@ -1096,7 +1099,8 @@ pub enum IpcResponse {
 /// temporary one (`LoginForm::new_password`, `LoginFailure::PasswordChange*`, `PasswordUnchanged`),
 /// and archiving a conversation (`GatewayOp::ArchivedConversations`, `ConversationArchive`,
 /// `ConversationUnarchive`), and deleting one (`ConversationDelete`, `ConversationSummary::deleting`).
-/// 27 = files in a conversation: sending them (`GatewayOp::MessageSend`, `GatewayBody`, and
+/// 27 = files in a conversation: sending them (`GatewayOp::MessageSend`, `GatewayBody` and
+/// `GatewayNext`, and
 /// `GatewayOp::ConversationCreate` for a new one), `MessageView::attachments`, and their bytes
 /// (`GatewayOp::MessageFile`).
 pub const IPC_VERSION: u32 = 27;

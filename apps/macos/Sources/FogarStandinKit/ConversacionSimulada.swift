@@ -626,7 +626,7 @@ public struct ConversacionSimulada: Sendable {
               case .message(let m)? = hilos[conv]?[i]
         else { return nil }
         hilos[conv]?[i] = .message(WireMessage(id: m.id, text: m.text, mine: m.mine, from_name: m.from_name,
-                                               state: .delivered, error_code: nil, history_id: nil, attachments: []))
+                                               state: .delivered, error_code: nil, history_id: nil, attachments: m.attachments))
         return m.text
     }
 

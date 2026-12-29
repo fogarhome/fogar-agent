@@ -795,8 +795,8 @@ public struct WireGateway: Codable, Sendable, Equatable, Hashable {
 }
 
 /// `gateway_body` (v27): a piece of the JSON of the `message_send` just asked (which has no `body`),
-/// cut anywhere between characters, at most 24 KiB each and 9 MiB together. Nothing answers it but
-/// the call itself, after `last` or before if it could not go on.
+/// cut anywhere between characters, at most 24 KiB each and 9 MiB together. Each one waits for a
+/// `gateway_next`; the call's own answer comes after `last`, or before if it could not go on.
 public struct WireGatewayBody: Codable, Sendable, Equatable, Hashable {
 	public let text: WireGatewayText
 	public let last: Bool
@@ -2024,6 +2024,7 @@ public enum WireResponse: Codable, Sendable, Equatable, Hashable {
 	case automations(WireAutomations)
 	case alertDone
 	case gatewayPart(WireGatewayPart)
+	case gatewayNext
 	case gatewayFailed(WireGatewayFailed)
 
 	enum CodingKeys: String, CodingKey, Codable {
@@ -2081,6 +2082,7 @@ public enum WireResponse: Codable, Sendable, Equatable, Hashable {
 			automations,
 			alertDone = "alert_done",
 			gatewayPart = "gateway_part",
+			gatewayNext = "gateway_next",
 			gatewayFailed = "gateway_failed"
 	}
 
@@ -2322,6 +2324,9 @@ public enum WireResponse: Codable, Sendable, Equatable, Hashable {
 					self = .gatewayPart(content)
 					return
 				}
+			case .gatewayNext:
+				self = .gatewayNext
+				return
 			case .gatewayFailed:
 				if let content = try? container.decode(WireGatewayFailed.self, forKey: .data) {
 					self = .gatewayFailed(content)
@@ -2477,6 +2482,8 @@ public enum WireResponse: Codable, Sendable, Equatable, Hashable {
 		case .gatewayPart(let content):
 			try container.encode(CodingKeys.gatewayPart, forKey: .type)
 			try container.encode(content, forKey: .data)
+		case .gatewayNext:
+			try container.encode(CodingKeys.gatewayNext, forKey: .type)
 		case .gatewayFailed(let content):
 			try container.encode(CodingKeys.gatewayFailed, forKey: .type)
 			try container.encode(content, forKey: .data)

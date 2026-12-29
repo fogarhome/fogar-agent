@@ -466,7 +466,7 @@ private struct MensajeVista: View {
                     .lineSpacing(5)
                     .textSelection(.enabled)
             }
-            ForEach(mensaje.attachments, id: \.index) { AdjuntoVisto(adjunto: $0, mensaje: mensaje).padding(.vertical, 4) }
+            ForEach(mensaje.attachments, id: \.index) { AdjuntoVisto(adjunto: $0, mensaje: mensaje).id(conv.clave($0, de: mensaje)).padding(.vertical, 4) }
             if fallo, let nota {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     if !duda { EstadoIcono(tono: .bad, tam: 12) }
@@ -688,7 +688,7 @@ private struct Composicion: View {
             VStack(spacing: 0) {
                 PanelCaja(trabaja: trabaja)
                 VStack(spacing: 8) {
-                    if !enToma && !conv.adjuntos.isEmpty { FichasAdjuntos() }
+                    if !conv.adjuntos.isEmpty { FichasAdjuntos() }
                     HStack(alignment: .bottom, spacing: 8) {
                         contenido
                             .frame(maxWidth: .infinity, alignment: .leading)

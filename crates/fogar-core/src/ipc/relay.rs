@@ -50,7 +50,13 @@ impl<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers> Conn<K, C, H, T> {
         let Some(call) = checked(op, ids, body.as_ref()) else {
             return failed(GatewayFailure::Invalid);
         };
-        let Ok(_permit) = self.account.relay.clone().try_acquire_owned() else {
+        // Files have their own, one each way: slow ones never hold what the screens ask for.
+        let permits = match call {
+            HttpCall::PostFiles { .. } => &self.account.uploads,
+            HttpCall::MessageFile { .. } => &self.account.downloads,
+            _ => &self.account.relay,
+        };
+        let Ok(_permit) = permits.clone().try_acquire_owned() else {
             Stats::inc(&self.health.stats.rest_busy);
             return failed(GatewayFailure::Busy);
         };
@@ -59,15 +65,8 @@ impl<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers> Conn<K, C, H, T> {
         let Some((addr, token)) = changed.borrow_and_update().clone() else {
             return failed(GatewayFailure::Offline);
         };
-        // Its own permit: one such body in memory at a time.
         let mut body = body.map(|b| Zeroizing::new(b.as_str().as_bytes().to_vec()));
-        let mut _one_upload = None;
         if matches!(call, HttpCall::PostFiles { .. }) {
-            let Ok(permit) = self.account.uploads.clone().try_acquire_owned() else {
-                Stats::inc(&self.health.stats.rest_busy);
-                return failed(GatewayFailure::Busy);
-            };
-            _one_upload = Some(permit);
             // Before any other wait: those would take the parts for a request out of turn.
             match self.body_parts(&mut changed).await {
                 Ok(b) => body = Some(b),
@@ -179,14 +178,17 @@ impl<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers> Conn<K, C, H, T> {
         }
     }
 
-    /// The body of a `MessageSend`, which comes after it (`GatewayBody`). `Err`: how the call
-    /// ends; the parts still to come are ignored by the connection's loop.
+    /// The body of a `MessageSend`, which comes after it, each part when asked for. `Err`: how
+    /// the call ends.
     async fn body_parts(
         &mut self,
         changed: &mut watch::Receiver<SignedIn>,
     ) -> Result<Zeroizing<Vec<u8>>, Option<IpcResponse>> {
         let mut all = Zeroizing::new(Vec::new());
         loop {
+            if !self.send(IpcResponse::GatewayNext).await {
+                return Err(None);
+            }
             let got = tokio::select! {
                 biased;
                 () = self.cancel.cancelled() => return Err(None),
@@ -196,7 +198,10 @@ impl<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers> Conn<K, C, H, T> {
             let Some(Ok(Some(IpcRequest::GatewayBody { text, last }))) = got else {
                 return Err(None);
             };
-            if all.len() + text.as_str().len() > GATEWAY_FILES_BODY_MAX_BYTES {
+            // An empty one would hold the only permit for ever.
+            if (text.as_str().is_empty() && !last)
+                || all.len() + text.as_str().len() > GATEWAY_FILES_BODY_MAX_BYTES
+            {
                 return Err(failed(GatewayFailure::Invalid));
             }
             all.extend_from_slice(text.as_str().as_bytes());

@@ -758,8 +758,8 @@ impl HttpCall {
             | SayThroughDevice { .. } => 20,
             // For a file, until the answer starts: the gateway may wait 10 s for its turn.
             VerifyVoice | CheckPlugin | MessageFile { .. } => 30,
-            // The gateway gives the body 120 s, and then says so.
-            PostFiles { .. } => 130,
+            // The gateway may wait 10 s for its turn and gives the body 120 s, and then says so.
+            PostFiles { .. } => 145,
             SetIsolation | InstallPlugin | DeleteConversation { .. } => 60,
             _ => return None,
         };
@@ -1721,7 +1721,7 @@ mod tests {
                 "POST",
                 "/conversations/x.1/messages",
                 16 * K,
-                130,
+                145,
             ),
             (Op::Users, false, "GET", "/home/users", 256 * K, 0),
             (Op::UserCreate, false, "POST", "/home/users", 16 * K, 0),

@@ -108,8 +108,13 @@ final class Conversacion {
     /// What was left unsent in the others, by conversation. Memory only.
     @ObservationIgnored private var borradores: [String?: String] = [:]
     /// The files in the box, and those left in the others. Memory only.
+    /// shortcut: no limit for all the chats together; add one if somebody leaves files in many.
     private(set) var adjuntos: [Adjunto] = []
     @ObservationIgnored private var adjuntosDe: [String?: [Adjunto]] = [:]
+    /// Those on their way: only their own chat waits for them.
+    private(set) var subiendo: Set<UUID> = []
+    /// Created for a message with files that could not go yet: the next try uses it.
+    @ObservationIgnored private var creado: (id: String, agente: String?)?
     /// The images of the messages seen, small. Only this account's.
     @ObservationIgnored let miniaturas = NSCache<NSString, CGImage>()
     @ObservationIgnored let pasarela: Pasarela
@@ -130,7 +135,7 @@ final class Conversacion {
     /// One sentence about the last thing that went wrong (cleared by the next action).
     private(set) var aviso: String?
     /// A text is on its way (from the box or an «Enviar ya» sent again): one at a time.
-    var enviando: Bool { envios > 0 }
+    var enviando: Bool { envios > 0 || adjuntos.contains { subiendo.contains($0.id) } }
     private var envios = 0
     /// The system's microphone prompt may be open: no second request meanwhile.
     private(set) var pidiendoPermiso = false
@@ -463,6 +468,7 @@ final class Conversacion {
         borradores = [:]
         adjuntos = []
         adjuntosDe = [:]
+        creado = nil
         miniaturas.removeAllObjects()
         tomaDe = nil
         abriendo = nil
@@ -944,10 +950,10 @@ final class Conversacion {
         let suya = chatDeLaCaja
         let mia = caja
         guard t.utf8.count <= Self.textoMaxBytes else { aviso = Textos.rechazoTexto(.tooLong); return }
-        envios += 1
         aviso = nil
-        defer { envios -= 1 }
         if !adjuntos.isEmpty { return await enviarConArchivos(t, ya: ya, de: suya, caja: mia) }
+        envios += 1
+        defer { envios -= 1 }
         if suya == nil { creando = true }
         do {
             switch try await link.pedir(.sendText(WireSendText(text: t, interrupt: ya))) {
@@ -980,10 +986,10 @@ final class Conversacion {
         // One too many is seen, and any of them can go; the rest would fill the window.
         let caben = origenes.prefix(max(0, l.count + 1 - adjuntos.count))
         if caben.count < origenes.count { aviso = "Son demasiados archivos: como mucho van \(l.count) por mensaje." }
-        for o in caben {
-            let a = Adjunto(nombre: o.nombre)
-            adjuntos.append(a)
-            lanzar { [weak self] in
+        let nuevos = caben.map { (Adjunto(nombre: $0.nombre), $0) }
+        adjuntos += nuevos.map(\.0)
+        lanzar { [weak self] in
+            for (a, o) in nuevos { // one at a time: each photo takes its memory
                 let e = await Adjuntar.preparar(o, l)
                 self?.cambiarAdjunto(a.id) { $0.estado = e }
             }
@@ -999,7 +1005,8 @@ final class Conversacion {
         return !o.isEmpty
     }
 
-    func quitarAdjunto(_ id: UUID) { adjuntos.removeAll { $0.id == id } }
+    /// One on its way stays: it may be there already.
+    func quitarAdjunto(_ id: UUID) { adjuntos.removeAll { $0.id == id && !subiendo.contains(id) } }
 
     /// Its box may be another by now.
     private func cambiarAdjunto(_ id: UUID, _ f: (inout Adjunto) -> Void) {
@@ -1015,17 +1022,27 @@ final class Conversacion {
         let van = adjuntos
         let listos = van.compactMap(\.listo)
         let quien = cuenta
+        let ids = Set(van.map(\.id))
+        subiendo.formUnion(ids)
+        defer { subiendo.subtract(ids) }
         do throws(FalloPasarela) {
             var chat = suya
             if chat == nil {
-                chat = try await crearChat()
+                do throws(FalloPasarela) { chat = try await crearChat() } catch {
+                    if cuenta == quien { aviso = "No se envió. " + error.texto }
+                    return
+                }
                 guard cuenta == quien, let chat else { return }
                 // Asked for another meanwhile: they stay in the box of a new one.
-                guard chatDeLaCaja == nil, !cambiando else { return }
+                guard chatDeLaCaja == nil, !cambiando else {
+                    aviso = "No se envió: abriste otro chat. Tu mensaje sigue en «Nuevo»."
+                    return
+                }
                 abriendo = chat
                 guard await cambiar(.openConversation(WireOpen(id: chat)), a: chat, sigue: true) else { return }
+                creado = nil
             }
-            guard cuenta == quien, let chat, let cuerpo = await Adjuntar.cuerpo(t, listos, ya: ya) else { return }
+            guard let chat, let cuerpo = await Adjuntar.cuerpo(t, listos, ya: ya), cuenta == quien else { return }
             let (estado, datos) = try await pasarela.enviar(cuerpo, a: chat)
             guard cuenta == quien else { return }
             guard (200..<300).contains(estado) else {
@@ -1038,24 +1055,29 @@ final class Conversacion {
                 }
                 return
             }
-            let idos = Set(van.map(\.id))
-            adjuntos.removeAll { idos.contains($0.id) }
-            for k in adjuntosDe.keys { adjuntosDe[k]?.removeAll { idos.contains($0.id) } }
-            vaciar(t, de: suya ?? (chatDeLaCaja == chat ? chat : nil), caja: mia)
+            adjuntos.removeAll { ids.contains($0.id) }
+            for k in adjuntosDe.keys { adjuntosDe[k]?.removeAll { ids.contains($0.id) } }
+            // A new one has its own box by now, on screen or among the drafts.
+            vaciar(t, de: chat, caja: mia)
         } catch {
             guard cuenta == quien else { return }
             aviso = Textos.falloAdjuntos(error, nil)
         }
     }
 
-    /// An image of a message, as small as it is shown; nil, it could not be read.
-    func miniatura(_ a: WireAttachment, de m: WireMessage) async -> CGImage? {
-        guard let (chat, id) = sitio(de: m) else { return nil }
-        let clave = "\(chat)/\(id)/\(a.index)" as NSString
+    /// Which file this is, also when its row shows another message (rows go by position).
+    func clave(_ a: WireAttachment, de m: WireMessage) -> String {
+        "\(cuenta)/\(cabecera?.id ?? "")/\(m.id.isEmpty ? m.history_id ?? "" : m.id)/\(a.index)"
+    }
+
+    /// An image of a message, as small as it is shown.
+    func miniatura(_ a: WireAttachment, de m: WireMessage) async throws(FalloPasarela) -> CGImage {
+        guard let (chat, id) = sitio(de: m) else { throw .ilegible }
+        let clave = clave(a, de: m) as NSString
         if let ya = miniaturas.object(forKey: clave) { return ya }
         let quien = cuenta
-        guard let d = try? await pasarela.archivo(a.index, de: id, en: chat), cuenta == quien,
-              let i = await Adjuntar.pequena(d), cuenta == quien else { return nil }
+        let d = try await pasarela.archivo(a.index, de: id, en: chat)
+        guard let i = await Adjuntar.pequena(d), cuenta == quien else { throw .ilegible }
         miniaturas.setObject(i, forKey: clave)
         return i
     }
@@ -1065,9 +1087,11 @@ final class Conversacion {
         lanzar { [weak self] in
             guard let self, let (chat, id) = sitio(de: m) else { return }
             let panel = NSSavePanel()
-            panel.nameFieldStringValue = Adjuntar.nombreArchivo(a.name)
-            guard await panel.begin() == .OK, let u = panel.url else { return }
-            aviso = await guardar(a, de: id, en: chat, a: u)
+            panel.nameFieldStringValue = Adjuntar.nombreArchivo(a.name, mime: a.mime)
+            let quien = cuenta
+            guard await panel.begin() == .OK, let u = panel.url, cuenta == quien else { return }
+            let fallo = await guardar(a, de: id, en: chat, a: u)
+            if cuenta == quien { aviso = fallo }
         }
     }
 
@@ -1090,8 +1114,13 @@ final class Conversacion {
     private func crearChat() async throws(FalloPasarela) -> String {
         struct Creado: Decodable { let id: String }
         var cuerpo: [String: Any] = [:]
-        if let a = agenteNuevo, !a.isEmpty { cuerpo["agent"] = a }
-        return try await pasarela.leer(Creado.self, .conversationCreate, cuerpo: cuerpo).id
+        let agente = agenteNuevo
+        if let creado, creado.agente == agente { return creado.id }
+        if let agente, !agente.isEmpty { cuerpo["agent"] = agente }
+        let quien = cuenta
+        let id = try await pasarela.leer(Creado.self, .conversationCreate, cuerpo: cuerpo).id
+        if cuenta == quien { creado = (id, agente) }
+        return id
     }
 
     /// Any «Enviar ya» on its way goes back to the box first: with no turn running, the cancel
@@ -1142,7 +1171,11 @@ final class Conversacion {
     /// Stop: the transcript stays in the box to edit or send (`review`).
     func parar() { terminar(.review) }
     /// Send the take as it is (`send`).
-    func enviarToma() { terminar(.send) }
+    /// With files in the box its words wait there, to go with them: a take sends only text.
+    func enviarToma() {
+        terminar(adjuntos.isEmpty ? .send : .review)
+        if !adjuntos.isEmpty { aviso = "Tus palabras quedan en la caja: envíalas con los archivos." }
+    }
     /// Esc: throw the take away (`discard`).
     func descartar() { terminar(.discard) }
 

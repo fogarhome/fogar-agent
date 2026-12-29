@@ -324,9 +324,9 @@ extension Textos {
             default: "Es demasiado grande. Quítalo para enviar"
             }
         case .rechazado(_, "unsupported_attachment"), .rechazado(_, "invalid_attachment"): "Fogar no puede leerlo. Quítalo para enviar"
-        case .rechazado(_, "message_too_large"), .rechazado(413, _): "No se envió: es demasiado para un solo mensaje. Envía los archivos por separado."
+        case .rechazado(_, "message_too_large"), .rechazado(413, _), .ilegible: "No se envió: es demasiado para un solo mensaje. Envía los archivos por separado."
         case .rechazado(408, _): "No se envió: tardaba demasiado en subir. Prueba con menos archivos o con mejor conexión."
-        case .ocupado, .rechazado(429, _), .rechazado(503, _): "No se envió: ya se están subiendo otros archivos. Prueba dentro de un momento."
+        case .rechazado(_, "too_many_transfers"), .rechazado(_, "transfers_busy"): "No se envió: ya se están subiendo otros archivos. Prueba dentro de un momento."
         case .rechazado(_, "conversation_deleting"), .rechazado(_, "command_not_permitted"), .rechazado(_, "guest_not_allowed"),
              .rechazado(_, "orchestrator_not_isolated"), .rechazado(_, "orchestrator_isolation_unknown"):
             if case .rechazado(_, let c?) = f { rechazoEnvio(c) ?? f.texto } else { f.texto }

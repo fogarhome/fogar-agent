@@ -28,7 +28,7 @@ import Foundation
 /// one (`WireLogin.new_password`, three `login_failed` reasons), and archiving a conversation
 /// (`archived_conversations`, `conversation_archive`, `conversation_unarchive`), and deleting one
 /// (`conversation_delete`, `WireSummary.deleting`). 27 = files in a conversation (`message_send` with
-/// its body in `gateway_body` parts, `conversation_create`, `message_file`,
+/// its body in `gateway_body` parts, each after a `gateway_next`, `conversation_create`, `message_file`,
 /// `WireMessage.attachments`).
 public let ipcVersion: UInt32 = 27
 

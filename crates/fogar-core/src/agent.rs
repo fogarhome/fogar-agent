@@ -346,6 +346,7 @@ impl<C: Clock> Agent<C> {
                 lock: Arc::new(Semaphore::new(queues::ACCOUNT)),
                 relay: Arc::new(Semaphore::new(queues::RELAY_IN_FLIGHT)),
                 uploads: Arc::new(Semaphore::new(queues::UPLOADS)),
+                downloads: Arc::new(Semaphore::new(queues::DOWNLOADS)),
                 me_owed,
             };
             edge.spawn(crate::ipc::run(
