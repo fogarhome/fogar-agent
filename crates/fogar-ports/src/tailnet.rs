@@ -3,15 +3,17 @@
 //!
 //! - ASYNC: the macOS adapter asks the Tailscale app (a child process, ~100 ms). Desugared
 //!   `fn -> impl Future + Send`, generic like `GatewayHttp`.
-//! - ON DEMAND ONLY: called when the user asks to discover, signs in or out or sends a secret, and
+//! - ON DEMAND ONLY: called when the user asks to discover (the app repeats it every
+//!   few seconds while its sign-in screen is visible and finds nothing), signs in or out or sends a secret, and
 //!   when the link connects anew (for the gateway's planned rotations, every ten minutes at most).
 //! - NOT a select branch: the core wraps the call in its own deadline and drops it on expiry.
 //!   Dropping an in-flight call must not leave anything behind (the adapter kills its child).
 //! - Answers are data, not trust: every address is checked with [`is_tailnet_ip`] by the
 //!   adapter, every name goes through [`TailnetPeer::new`] (a `.ts.net` hostname or nothing), and
 //!   the core still probes each one through `GatewayHttp` with its cleartext policy.
-//!   A peer is not necessarily the user's own machine (nodes can be shared into a tailnet), so a
-//!   gateway found there is only a suggestion: the UI shows its address and the user picks it.
+//! - ONLY THE USER'S OWN MACHINES: the adapter leaves out nodes shared into the tailnet and those
+//!   of other people in it. Signing in by a machine's short name sends the password to the peer
+//!   that has it, so a stranger's machine must never be listed.
 //!
 //! How Windows/Linux would do this: the same `tailscale status --json` (CLI on PATH or the
 //! LocalAPI socket of `tailscaled`); until then they use the core's `NoTailnet` (Unsupported).
@@ -85,7 +87,7 @@ pub trait TailnetPeers: Send + Sync + 'static {
     /// Fixed for the adapter's lifetime. `Unsupported` ⇒ `peers` returns `Unavailable`
     /// without any I/O.
     fn capabilities(&self) -> Support;
-    /// One entry per ONLINE peer, never this machine: an IPv4 tailnet address when the peer
+    /// One entry per ONLINE peer of the same user, never this machine: an IPv4 tailnet address when the peer
     /// has one, else its IPv6 one, plus its name (built with [`TailnetPeer::new`]). No duplicate
     /// addresses, every one passes [`is_tailnet_ip`], at most [`MAX_TAILNET_PEERS`].
     fn peers(&self) -> impl Future<Output = Result<Vec<TailnetPeer>, TailnetError>> + Send;

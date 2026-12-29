@@ -10,7 +10,7 @@ struct InicioCasa: View {
     var body: some View {
         let _ = cuerpo("InicioCasa")
         ScrollViewReader { proxy in
-            Pagina(titulo: "Inicio", maximo: .infinity) {
+            Pagina(titulo: "Inicio") {
                 if habla || casa.sesionSinVoz, let p = casa.pasarela { BotonDecir(puerta: p, sesionVieja: !habla).id(casa.cuenta) }
             } contenido: {
                 ConAncho { ancho in

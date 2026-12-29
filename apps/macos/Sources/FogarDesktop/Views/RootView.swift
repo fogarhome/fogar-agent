@@ -8,6 +8,7 @@ struct RootView: View {
 
     @Environment(AgentLink.self) private var link
     @Environment(Navegacion.self) private var nav
+    @AppStorage("ultimoGateway") private var ultimo = ""
 
     var body: some View {
         let _ = cuerpo("RootView")
@@ -50,6 +51,7 @@ struct RootView: View {
             }
         }
         .onChange(of: link.state.status?.phase, initial: true) { saleDeIniciarSesion() }
+        .onChange(of: link.state.status?.gateway?.address, initial: true) { _, a in if let a { ultimo = a } }
         .onChange(of: nav.seccion) { saleDeIniciarSesion() }
         .confirmationDialog(nav.cambiaClave ? "Se está cambiando una clave" : "Hay cambios sin guardar", isPresented: Binding(get: { nav.salto != nil }, set: { if !$0 { nav.quedarse() } }),
                             presenting: nav.salto) { s in
