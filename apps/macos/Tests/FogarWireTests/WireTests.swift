@@ -248,7 +248,7 @@ import Testing
     /// Requests are compared as JSON objects: JSONEncoder's key order is not stable.
     @Test(arguments: [
         // Fixed test credentials only: a failing expectation prints both sides.
-        (WireRequest.login(WireLogin(address: "https://casa.ts.net", username: "sito", password: "p\"w")),
+        (WireRequest.login(WireLogin(address: "https://casa.ts.net", username: "sito", password: "p\"w", new_password: nil)),
          #"{"type":"login","data":{"address":"https://casa.ts.net","username":"sito","password":"p\"w"}}"#),
         (.logout, #"{"type":"logout"}"#),
         (.hello(WireHello(version: 2)), #"{"type":"hello","data":{"version":2}}"#),
@@ -319,7 +319,7 @@ import Testing
     }
 
     @Test func loginNeverPrintsThePassword() {
-        let req = WireRequest.login(WireLogin(address: "https://casa.ts.net", username: "sito", password: "hunter2"))
+        let req = WireRequest.login(WireLogin(address: "https://casa.ts.net", username: "sito", password: "hunter2", new_password: "hunter2-nueva"))
         for s in [String(describing: req), String(reflecting: req), "\(req)"] {
             #expect(!s.contains("hunter2"), "\(s)")
             #expect(s.contains("<redacted>"), "\(s)")

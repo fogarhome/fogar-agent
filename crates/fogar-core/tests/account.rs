@@ -39,6 +39,7 @@ fn login(address: &str, username: &str, password: &str) -> IpcRequest {
         address: address.into(),
         username: username.into(),
         password: Password::parse(password),
+        new_password: None,
     }))
 }
 
@@ -224,11 +225,50 @@ async fn insecure_transport_is_reported() {
         login_against(403, r#"{"detail":"insecure_transport"}"#).await,
         Some(IpcResponse::LoginFailed(LoginFailure::InsecureTransport))
     );
+    // A password someone else set (gateway 5.40): each answer has its own way out.
+    for (status, code, f) in [
+        (
+            403,
+            "password_change_required",
+            LoginFailure::PasswordChangeRequired,
+        ),
+        (
+            403,
+            "password_change_on_device",
+            LoginFailure::PasswordChangeOnDevice,
+        ),
+        (422, "password_unchanged", LoginFailure::PasswordUnchanged),
+    ] {
+        let body = format!(r#"{{"detail":"{code}"}}"#);
+        assert_eq!(
+            login_against(status, &body).await,
+            Some(IpcResponse::LoginFailed(f))
+        );
+    }
     // Another 403 is not "use https".
     assert_eq!(
         login_against(403, r#"{"detail":"missing_scope"}"#).await,
         Some(IpcResponse::LoginFailed(LoginFailure::GatewayError))
     );
+}
+
+/// The password the person chooses goes with the temporary one, and signs in.
+#[tokio::test(start_paused = true)]
+async fn a_chosen_password_goes_with_the_temporary_one() {
+    let rig = signed_out().start();
+    let mut c = client(&rig).await;
+    let IpcRequest::Login(mut form) = login_ok("127.0.0.1:8004") else {
+        unreachable!()
+    };
+    form.new_password = Password::parse("la mía \"nueva\"");
+    let r = c.request(IpcRequest::Login(form)).await;
+    assert!(matches!(r, Some(IpcResponse::LoggedIn(_))), "{r:?}");
+    let seen = rig.routes.seen();
+    let login = seen.iter().find(|r| r.path == "/auth/login").unwrap();
+    let body: serde_json::Value = serde_json::from_slice(&login.body).unwrap();
+    assert_eq!(body["password"], PASSWORD);
+    assert_eq!(body["new_password"], "la mía \"nueva\"");
+    assert!(rig.agent.shutdown(Duration::from_secs(4)).await.clean);
 }
 
 #[tokio::test(start_paused = true)]

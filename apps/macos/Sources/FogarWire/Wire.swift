@@ -777,6 +777,9 @@ public enum WireGatewayOp: String, Codable, Sendable, Equatable, Hashable {
 	case myDevices = "my_devices"
 	case myDeviceDelete = "my_device_delete"
 	case myPassword = "my_password"
+	case archivedConversations = "archived_conversations"
+	case conversationArchive = "conversation_archive"
+	case conversationUnarchive = "conversation_unarchive"
 	case users
 	case userCreate = "user_create"
 	case userUpdate = "user_update"
@@ -1016,11 +1019,14 @@ public struct WireLogin: Codable, Sendable, Equatable, Hashable {
 	public let address: String
 	public let username: String
 	public let password: WirePassword
+	/// v26, after `password_change_required`: the one the person chooses instead.
+	public let new_password: WirePassword?
 
-	public init(address: String, username: String, password: WirePassword) {
+	public init(address: String, username: String, password: WirePassword, new_password: WirePassword?) {
 		self.address = address
 		self.username = username
 		self.password = password
+		self.new_password = new_password
 	}
 }
 
@@ -1037,6 +1043,9 @@ public enum WireLoginFailure: String, Codable, Sendable, Equatable, Hashable {
 	case storageFailed = "storage_failed"
 	case alreadySignedIn = "already_signed_in"
 	case busy
+	case passwordChangeRequired = "password_change_required"
+	case passwordChangeOnDevice = "password_change_on_device"
+	case passwordUnchanged = "password_unchanged"
 }
 
 public struct WireLoginFailed: Codable, Sendable, Equatable, Hashable {

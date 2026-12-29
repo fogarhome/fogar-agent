@@ -37,6 +37,8 @@ public struct ConversacionSimulada: Sendable {
     static let pasosActividadMax = 32
     /// Newest first, like the core's list.
     public private(set) var lista: [WireSummary] = []
+    /// Out of the list, last archived first.
+    public private(set) var archivadas: [WireSummary] = []
     /// Every conversation's entries (the stand-in keeps them all; the core fetches on open).
     private var hilos: [String: [WireEntry]] = [:]
     public var mic: WireMic
@@ -618,6 +620,16 @@ public struct ConversacionSimulada: Sendable {
     }
 
     /// `move_to_group`: before its first message a conversation has no OpenClaw session (502).
+    /// `false`: there is no such conversation.
+    public mutating func archivar(_ id: String, _ si: Bool) -> Bool {
+        if si, let i = lista.firstIndex(where: { $0.id == id }) {
+            archivadas.insert(lista.remove(at: i), at: 0)
+        } else if !si, let i = archivadas.firstIndex(where: { $0.id == id }) {
+            lista.insert(archivadas.remove(at: i), at: 0)
+        }
+        return (lista + archivadas).contains { $0.id == id }
+    }
+
     public mutating func moverAGrupo(_ id: String, _ grupo: String?) -> WireResponse {
         guard listo, grupos != nil else { return Self.no(.notReady) }
         guard let c = lista.first(where: { $0.id == id }) else { return Self.no(.notFound) }

@@ -3196,6 +3196,11 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink, A: AppOpener> Engine<C, H, L, A> 
                     self.refresh_groups(st);
                     return;
                 }
+                if matches!(ev, Event::ConversationsChanged) {
+                    drop(charge);
+                    self.refresh_list(st);
+                    return;
+                }
                 match ev {
                     // Only a hint: `ring` and `late` are computed when the list is read.
                     Event::Notice => {

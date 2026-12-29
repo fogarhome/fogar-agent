@@ -418,7 +418,19 @@ actor StandIn {
         guard options.peer == .sameSigner, !options.old else { return [soloAppFirmada] }
         guard link == "ready" else { return [.gatewayFailed(WireGatewayFailed(reason: .offline))] }
         if pasarela.fallo == "lento" { try? await Task.sleep(for: .seconds(3)) }
-        return pasarela.contestar(g)
+        switch g.op {
+        case .archivedConversations where pasarela.fallo == nil:
+            let filas = sim.archivadas.map { c -> [String: Any] in
+                ["id": c.id, "title": c.title ?? NSNull() as Any, "last_turn_at": c.last_turn_at ?? NSNull() as Any,
+                 "group": c.group ?? NSNull() as Any, "owner_user_id": c.private ? "u-1" : NSNull() as Any, "archived": true]
+            }
+            return PasarelaSimulada.partes(RespuestaSimulada(200, filas))
+        case .conversationArchive where pasarela.fallo == nil, .conversationUnarchive where pasarela.fallo == nil:
+            let hay = sim.archivar(g.id ?? "", g.op == .conversationArchive)
+            await difundir()
+            return PasarelaSimulada.partes(hay ? RespuestaSimulada(204) : .error(404, "conversation_not_found"))
+        default: return pasarela.contestar(g)
+        }
     }
 
     /// What each open house stream has yet to be sent: every one gets every change, like the gateway's.
@@ -477,6 +489,13 @@ actor StandIn {
             case "lejos": .unreachable
             case "otro": .notAGateway
             case "roto": .gatewayError
+            case "provisional":
+                switch l.new_password {
+                case nil: .passwordChangeRequired
+                case l.password: .passwordUnchanged
+                default: nil
+                }
+            case "antigua": .passwordChangeOnDevice
             case "llavero": .storageFailed
             case "ocupado": .busy
             case "mal": .badAddress

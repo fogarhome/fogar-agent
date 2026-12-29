@@ -437,6 +437,7 @@ async fn a_sign_out_drops_the_id_for_the_next_account() {
         address: "127.0.0.1:8004".into(),
         username: "ana".into(),
         password: Password::parse("hunter2-secreta"),
+        new_password: None,
     }));
     assert!(matches!(
         p.request(login).await,

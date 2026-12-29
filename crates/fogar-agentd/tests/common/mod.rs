@@ -88,6 +88,7 @@ pub(crate) async fn login(
             address: address.into(),
             username: user.into(),
             password: Password::parse(password),
+            new_password: None,
         })))
         .await;
     match r {

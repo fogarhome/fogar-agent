@@ -407,6 +407,7 @@ extension Textos {
         case "invalid_user": "Esa persona no puede tener un perfil en este dispositivo."
         case "scope_not_allowed": "Ese dispositivo no puede tener ese permiso."
         case "invalid_current_password": "Esa no es tu contraseña actual."
+        case "password_unchanged": "Es la misma que tenías. Elige otra."
         case "insecure_transport": "La conexión con Fogar no es segura: por ella no se envían contraseñas."
         default: estado == 422 ? "Fogar no acepta alguno de los datos. Revísalos." : f.texto
         }

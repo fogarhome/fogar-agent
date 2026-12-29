@@ -133,6 +133,43 @@ private nonisolated final class Codigos: @unchecked Sendable {
         #expect(await modelo(corta).cambiarMiContrasena(actual: "vieja", nueva: "nueva-123")?.contains("no se sabe si") == true)
     }
 
+    @Test func archivarSoloDondeSePuedeYSinDarPorHechoUnCorte() async throws {
+        func agente(_ features: String, corta: Bool = false) throws -> FakeAgent {
+            try FakeAgent { req in
+                if case .hello = req { return [.hello(WireHello(version: ipcVersion))] }
+                guard case .gatewayCall(let g) = req else { return [.refused(WireRefused(reason: "not here"))] }
+                if corta, g.op != .me { return [.gatewayFailed(WireGatewayFailed(reason: .offline))] }
+                let (estado, texto): (UInt16, String) = switch (g.op, g.id) {
+                case (.me, nil): (200, #"{"user":{"id":"u","role":"member"}\#(features)}"#)
+                case (.archivedConversations, nil): (200, #"[{"id":"c-1","title":"Viaje","owner_user_id":"u","archived":true},{"id":"c-2","title":null,"owner_user_id":null}]"#)
+                case (.conversationArchive, "c-3"?), (.conversationUnarchive, "c-1"?): (204, "")
+                default: (404, #"{"detail":"conversation_not_found"}"#)
+                }
+                return [.gatewayPart(WireGatewayPart(status: estado, text: texto, last: true))]
+            }
+        }
+        let viejo = Archivados()
+        await viejo.mirar(await pasarela(try agente("")))
+        #expect(!viejo.disponible)
+
+        let p = await pasarela(try agente(#","features":["conversation_archive"]"#))
+        let a = Archivados()
+        await a.mirar(p)
+        #expect(a.disponible && a.filas == nil)
+        await a.cargar(p)
+        #expect(a.filas?.map(\.id) == ["c-1", "c-2"] && a.filas?.map(\.private) == [true, false])
+        #expect(await a.poner("c-3", archivado: true, p) == nil)
+        #expect(await a.poner("c-1", archivado: false, p) == nil)
+        #expect(a.filas?.map(\.id) == ["c-2"])
+        #expect(await a.poner("c-9", archivado: true, p) == "Ya no existe.")
+
+        // A cut may come after the change; and what was on screen stays.
+        let corta = await pasarela(try agente("", corta: true))
+        #expect(await a.poner("c-2", archivado: false, corta)?.contains("no se sabe si") == true)
+        await a.cargar(corta)
+        #expect(a.filas?.map(\.id) == ["c-2"] && a.fallo != nil)
+    }
+
     @Test func laActividadVaPorPaginas() async throws {
         let a = try FakeAgent { req in
             if case .hello = req { return [.hello(WireHello(version: ipcVersion))] }

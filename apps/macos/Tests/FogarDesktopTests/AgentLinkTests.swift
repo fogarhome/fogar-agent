@@ -248,7 +248,8 @@ extension AgentLinkOverASocket {
     @Test func everyLoginFailureHasItsOwnSentence() {
         let all: [WireLoginFailure] = [.badAddress, .needsSecureAddress, .badCredentialsInput, .unreachable,
                                        .notAGateway, .invalidCredentials, .insecureTransport, .tooManyAttempts,
-                                       .gatewayError, .storageFailed, .alreadySignedIn, .busy]
+                                       .gatewayError, .storageFailed, .alreadySignedIn, .busy,
+                                       .passwordChangeRequired, .passwordChangeOnDevice, .passwordUnchanged]
         let sentences = Set(all.map(Textos.fallo))
         #expect(sentences.count == all.count)
         #expect(Textos.fallo(.needsSecureAddress) == "Esa dirección es de tu red de casa: la contraseña viajaría sin cifrar. Usa la dirección https:// del gateway o la de Tailscale (termina en .ts.net).")

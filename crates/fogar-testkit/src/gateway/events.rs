@@ -299,6 +299,8 @@ struct Conv {
     title: Option<String>,
     /// Its OpenClaw `category` (5.18).
     group: Option<String>,
+    /// Out of the list (5.39).
+    archived: bool,
     /// Ordering of the list: the last to talk goes first.
     talked_seq: u64,
     turn_count: u32,
@@ -620,6 +622,7 @@ impl State {
             agent: agent.into(),
             title: title.map(Into::into),
             group: None,
+            archived: false,
             talked_seq: seq,
             turn_count: 0,
             history: VecDeque::new(),
@@ -1177,6 +1180,14 @@ impl EventsHub {
         self.st().links.push((url.to_owned(), state));
     }
 
+    /// Archived or brought back, with no event: publish it apart.
+    pub fn set_archived(&self, conv: &str, archived: bool) {
+        let mut st = self.st();
+        if let Some(ix) = st.conv_ix(conv) {
+            st.convs[ix].archived = archived;
+        }
+    }
+
     /// A conversation's group now.
     pub fn group_of(&self, conv: &str) -> Option<String> {
         let st = self.st();
@@ -1638,7 +1649,7 @@ impl RouteHook for Hook {
                 ))
             }
             Route::List => {
-                let mut order: Vec<&Conv> = st.convs.iter().collect();
+                let mut order: Vec<&Conv> = st.convs.iter().filter(|c| !c.archived).collect();
                 order.sort_by_key(|c| std::cmp::Reverse(c.talked_seq));
                 ok(
                     200,

@@ -479,6 +479,7 @@ fn conv_of(ev: &Event) -> Option<&str> {
         | Event::Audio
         | Event::VocabularyLearned(_)
         | Event::ConversationGroups
+        | Event::ConversationsChanged
         | Event::Notice
         | Event::NoticeSeen { .. }
         | Event::AutomationsChanged

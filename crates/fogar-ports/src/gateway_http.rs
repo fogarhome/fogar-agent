@@ -288,6 +288,12 @@ pub enum HttpCall {
     DeleteMyDevice { id: PathId },
     /// `PUT /auth/me/password`. Body `{"current_password", "new_password"}`.
     SetMyPassword,
+    /// `GET /conversations?archived=true` (5.39).
+    ListArchived,
+    /// `PUT /conversations/{id}/archive`: 204 also when it already was.
+    Archive { id: PathId },
+    /// `DELETE /conversations/{id}/archive`: 204 also when it was not.
+    Unarchive { id: PathId },
     /// `GET /home/users`.
     ListUsers,
     /// `POST /home/users`.
@@ -423,6 +429,7 @@ impl HttpCall {
             | WellKnownLegacy
             | Me
             | ListConversations
+            | ListArchived
             | ListAgents
             | GetConversation { .. }
             | GetMessages { .. }
@@ -472,6 +479,7 @@ impl HttpCall {
             | UpdateHome => "PATCH",
             SetGroup { .. }
             | SetMyPassword
+            | Archive { .. }
             | SetUserPassword { .. }
             | SetDeviceTool { .. }
             | SetDeviceProfile { .. }
@@ -479,6 +487,7 @@ impl HttpCall {
             | UpdateVoice { .. }
             | SetHousePolicy { .. } => "PUT",
             Withdraw { .. }
+            | Unarchive { .. }
             | DeleteTerm { .. }
             | DeleteRule { .. }
             | DeleteGroup { .. }
@@ -593,6 +602,8 @@ impl HttpCall {
             ListMyDevices => "/auth/devices".into(),
             DeleteMyDevice { id } => format!("/auth/devices/{}", id.as_str()),
             SetMyPassword => "/auth/me/password".into(),
+            ListArchived => "/conversations?archived=true".into(),
+            Archive { id } | Unarchive { id } => format!("/conversations/{}/archive", id.as_str()),
             ListUsers | CreateUser => "/home/users".into(),
             UpdateUser { id } | DeleteUser { id } => format!("/home/users/{}", id.as_str()),
             SetUserPassword { id } => format!("/home/users/{}/password", id.as_str()),
@@ -675,6 +686,7 @@ impl HttpCall {
         use HttpCall::*;
         match self {
             ListConversations
+            | ListArchived
             | ListAgents
             | GetConversation { .. }
             | GetMessages { .. }
@@ -747,6 +759,9 @@ impl HttpCall {
             | Me
             | UpdateMe
             | ListConversations
+            | ListArchived
+            | Archive { .. }
+            | Unarchive { .. }
             | ListAgents
             | GetConversation { .. }
             | GetMessages { .. }
@@ -855,7 +870,7 @@ impl HttpCall {
 }
 
 /// What the app may ask the gateway through the relay (`IpcRequest::GatewayCall`). Closed: login,
-/// logout, conversations and the rest of [`HttpCall`] have no name here, so they cannot be asked.
+/// logout, writing in a conversation and the rest of [`HttpCall`] have no name here, so they cannot be asked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GatewayOp {
     Me,
@@ -863,6 +878,9 @@ pub enum GatewayOp {
     MyDevices,
     MyDeviceDelete,
     MyPassword,
+    ArchivedConversations,
+    ConversationArchive,
+    ConversationUnarchive,
     Users,
     UserCreate,
     UserUpdate,
@@ -960,6 +978,9 @@ impl GatewayOp {
             Op::MyDevices => return none.then_some(HttpCall::ListMyDevices),
             Op::MyDeviceDelete => HttpCall::DeleteMyDevice { id: id? },
             Op::MyPassword => return none.then_some(HttpCall::SetMyPassword),
+            Op::ArchivedConversations => return none.then_some(HttpCall::ListArchived),
+            Op::ConversationArchive => HttpCall::Archive { id: id? },
+            Op::ConversationUnarchive => HttpCall::Unarchive { id: id? },
             Op::Users => return none.then_some(HttpCall::ListUsers),
             Op::UserCreate => return none.then_some(HttpCall::CreateUser),
             Op::UserUpdate => HttpCall::UpdateUser { id: id? },
@@ -1606,6 +1627,30 @@ mod tests {
                 0,
             ),
             (Op::MyPassword, false, "PUT", "/auth/me/password", 16 * K, 0),
+            (
+                Op::ArchivedConversations,
+                false,
+                "GET",
+                "/conversations?archived=true",
+                256 * K,
+                0,
+            ),
+            (
+                Op::ConversationArchive,
+                true,
+                "PUT",
+                "/conversations/x.1/archive",
+                16 * K,
+                0,
+            ),
+            (
+                Op::ConversationUnarchive,
+                true,
+                "DELETE",
+                "/conversations/x.1/archive",
+                16 * K,
+                0,
+            ),
             (Op::Users, false, "GET", "/home/users", 256 * K, 0),
             (Op::UserCreate, false, "POST", "/home/users", 16 * K, 0),
             (Op::UserUpdate, true, "PATCH", "/home/users/x.1", 16 * K, 0),

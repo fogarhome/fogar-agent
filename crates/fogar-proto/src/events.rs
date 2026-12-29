@@ -54,6 +54,8 @@ pub enum Event {
     /// §14 (gateway ≥ 5.19): the conversation groups changed (here or in OpenClaw). No data:
     /// read `GET /conversations/groups` and `GET /conversations` again.
     ConversationGroups,
+    /// §14 (gateway ≥ 5.39): a conversation left the list or came back: read it again.
+    ConversationsChanged,
     /// A timer or reminder went off. Its content is not kept: it is a hint to read
     /// `GET /notices` again, where `ring` and `late` are computed for this moment.
     Notice,
@@ -96,6 +98,7 @@ pub fn decode_event(data: &str) -> Event {
             body::<LearnedBody>(data).map(|b| Event::VocabularyLearned(b.into()))
         }
         "conversation_groups" => Some(Event::ConversationGroups),
+        "conversation_archived" | "conversation_unarchived" => Some(Event::ConversationsChanged),
         "notice" => Some(Event::Notice),
         "notice_seen" => body::<IdEv>(data)
             .and_then(|e| e.id)

@@ -4030,6 +4030,11 @@ impl Rig {
     fn catalogue(&self) -> Option<Vec<String>> {
         self.health.groups.borrow().clone().map(|g| g.0)
     }
+    fn listed(&self, id: &str) -> bool {
+        let mut l = ConversationList::default();
+        self.health.chat().render_list(&mut l);
+        l.conversations.iter().any(|c| c.id == id)
+    }
     fn group_in_list(&self, id: &str) -> Option<String> {
         let mut l = ConversationList::default();
         self.health.chat().render_list(&mut l);
@@ -4078,6 +4083,28 @@ async fn groups_are_read_moved_and_followed() {
     };
     assert_eq!(r.group(out).await, Some(Ok(())));
     eventually("ungrouped", || r.group_in_list("c-1").is_none()).await;
+    r.stop().await;
+}
+
+/// Archived or brought back anywhere: only the event says so, and the list is read again.
+#[tokio::test(start_paused = true)]
+async fn an_archived_conversation_leaves_the_list() {
+    let mut r = rig_with(|hub, _| {
+        hub.seed_conversation("c-1", "Serie");
+        hub.seed_conversation("c-2", "Nueva");
+    });
+    r.ready().await;
+    eventually("listed", || r.listed("c-1")).await;
+    for (archived, ev) in [
+        (true, "conversation_archived"),
+        (false, "conversation_unarchived"),
+    ] {
+        r.hub.set_archived("c-1", archived);
+        r.hub
+            .publish_raw(&serde_json::json!({"type": ev, "conversation": "c-1"}));
+        eventually(ev, || r.listed("c-1") != archived).await;
+        assert!(r.listed("c-2"));
+    }
     r.stop().await;
 }
 

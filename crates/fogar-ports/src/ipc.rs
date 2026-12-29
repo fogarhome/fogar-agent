@@ -150,6 +150,9 @@ pub struct LoginForm {
     pub address: String,
     pub username: String,
     pub password: Option<Password>,
+    /// Only after `LoginFailure::PasswordChangeRequired`: the one the person chooses instead of
+    /// `password` (v26).
+    pub new_password: Option<Password>,
 }
 
 /// Requests a UI may send. Closed set (no generic "exec"). The address in `Login` is the person's
@@ -900,6 +903,14 @@ pub enum LoginFailure {
     AlreadySignedIn,
     /// Another sign-in is in progress.
     Busy,
+    /// 403 `password_change_required` (v26): right, but someone else set it; sign in again with
+    /// `LoginForm::new_password`.
+    PasswordChangeRequired,
+    /// 403 `password_change_on_device` (v26): right, but it can only be changed where the person is
+    /// already signed in.
+    PasswordChangeOnDevice,
+    /// 422 `password_unchanged` (v26): the new password is the old one.
+    PasswordUnchanged,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2059,7 +2070,8 @@ mod tests {
         let r = IpcRequest::Login(Box::new(LoginForm {
             address: "https://casa".into(),
             username: "sito".into(),
-            password: Some(p),
+            password: Some(p.clone()),
+            new_password: Some(p),
         }));
         assert!(!format!("{r:?}").contains("hunter2"));
     }

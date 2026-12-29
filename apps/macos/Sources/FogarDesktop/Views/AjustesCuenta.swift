@@ -149,9 +149,8 @@ private struct HojaMiContrasena: View {
     var body: some View {
         Hoja(titulo: "Cambiar tu contraseña", texto: "Donde ya has entrado sigues dentro. Si alguien no debería estarlo, quita su dispositivo en Ajustes, Dispositivos.", fallo: fallo) {
             Group {
-                campo("Contraseña actual", $actual, enfocada: true)
-                campo("Contraseña nueva", $nueva, pista: "8 caracteres o más.")
-                campo("Repite la nueva", $repetida, error: nueva.hasPrefix(repetida) ? nil : "No es igual que la nueva.")
+                CampoSecreto(titulo: "Contraseña actual", texto: $actual, enfocada: true, alAceptar: aceptar)
+                ContrasenaNueva(nueva: $nueva, repetida: $repetida, alAceptar: aceptar)
             }
             .disabled(trabajando)
         } botones: {
@@ -161,15 +160,6 @@ private struct HojaMiContrasena: View {
         }
         .interactiveDismissDisabled(trabajando)
         .onDisappear { (actual, nueva, repetida) = ("", "", "") }
-    }
-
-    private func campo(_ titulo: String, _ texto: Binding<String>, pista: String? = nil, error: String? = nil, enfocada: Bool = false) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(titulo).font(Tipo.etiqueta).foregroundStyle(Color.hueso).accessibilityHidden(true)
-            Caja(titulo: titulo, texto: texto, error: error, secreto: true, alAceptar: aceptar, enfocada: enfocada)
-            if let error { FraseFallo(texto: error) }
-            if let pista { Text(pista).meta() }
-        }
     }
 
     private func aceptar() {

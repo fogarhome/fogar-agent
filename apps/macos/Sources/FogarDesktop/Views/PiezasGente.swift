@@ -353,6 +353,38 @@ struct Hoja<Contenido: View, Botones: View>: View {
     }
 }
 
+/// A password's box under its name.
+struct CampoSecreto: View {
+    let titulo: String
+    @Binding var texto: String
+    var pista: String?
+    var error: String?
+    var enfocada = false
+    let alAceptar: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(titulo).font(Tipo.etiqueta).foregroundStyle(Color.hueso).accessibilityHidden(true)
+            Caja(titulo: titulo, texto: $texto, error: error, secreto: true, alAceptar: alAceptar, enfocada: enfocada)
+            if let error { FraseFallo(texto: error) }
+            if let pista { Text(pista).meta() }
+        }
+    }
+}
+
+/// One's own new password, twice: who mistypes it cannot set it again alone.
+struct ContrasenaNueva: View {
+    @Binding var nueva: String
+    @Binding var repetida: String
+    var enfocada = false
+    let alAceptar: () -> Void
+
+    var body: some View {
+        CampoSecreto(titulo: "Contraseña nueva", texto: $nueva, pista: "8 caracteres o más.", enfocada: enfocada, alAceptar: alAceptar)
+        CampoSecreto(titulo: "Repite la nueva", texto: $repetida, error: nueva.hasPrefix(repetida) ? nil : "No es igual que la nueva.", alAceptar: alAceptar)
+    }
+}
+
 /// Asks for one text (a password, a name to confirm) and does something with it. The text goes when
 /// the sheet does.
 struct HojaTexto: View {
