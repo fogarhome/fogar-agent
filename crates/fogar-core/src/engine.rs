@@ -3635,10 +3635,7 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink, A: AppOpener> Engine<C, H, L, A> 
                 // Shown only in its own conversation (else counted in `rest_failures` only);
                 // if it did arrive, its `message` replaces the failed entry.
                 if reply.is_none() {
-                    let code = match refusal.as_deref() {
-                        Some(c @ "conversation_deleting") => c,
-                        _ => code,
-                    };
+                    let code = refusal.as_deref().and_then(send_refusal).unwrap_or(code);
                     self.store(|c| {
                         let changed = c.send_failed_in(&conv, &text, code, seen);
                         (changed, changed)
@@ -3682,7 +3679,7 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink, A: AppOpener> Engine<C, H, L, A> 
                                 st.new_agent = None;
                                 c
                             }
-                            _ => code,
+                            other => other.and_then(send_refusal).unwrap_or(code),
                         };
                         self.store(|c| {
                             c.create_failed();
@@ -3980,6 +3977,21 @@ fn listen_key(seq: u64) -> String {
 
 fn gate_seq(seq: u64) -> u16 {
     u16::try_from(seq % 65_536).unwrap_or(0)
+}
+
+/// The gateway's own reason a message did not go, when the app has words for it (trying again
+/// would not help, which is what the general ones say).
+fn send_refusal(code: &str) -> Option<&str> {
+    matches!(
+        code,
+        "agent_not_permitted"
+            | "command_not_permitted"
+            | "conversation_deleting"
+            | "guest_not_allowed"
+            | "orchestrator_isolation_unknown"
+            | "orchestrator_not_isolated"
+    )
+    .then_some(code)
 }
 
 /// The code a failed post shows with.

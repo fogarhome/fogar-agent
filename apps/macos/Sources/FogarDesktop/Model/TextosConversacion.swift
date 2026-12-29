@@ -173,7 +173,7 @@ extension Textos {
         case .replaced?: "Fogar pasó a tu siguiente mensaje."
         case .timeout?: "Fogar tardó demasiado y lo dejó."
         case .closed?: "Se cerró la conexión con el gateway."
-        case .error?: t.error_code.flatMap(fraseOrquestador)
+        case .error?: t.error_code.flatMap(fraseOrquestador) ?? t.error_code.flatMap(rechazoEnvio)
             ?? t.error_code.flatMap(nombreSeguro).map { "Algo falló en el gateway (\($0))." } ?? "Algo falló en el gateway."
         }
     }
@@ -186,6 +186,18 @@ extension Textos {
         case "orchestrator_rate_limited": "El modelo está saturado o sin saldo. Prueba más tarde."
         case "orchestrator_timeout": "Fogar tardó demasiado en responder."
         case "orchestrator_agent_unavailable": "Este agente ya no está disponible para este Mac."
+        default: nil
+        }
+    }
+
+    /// The gateway let nothing out, and why: under the message, or as the end of its turn.
+    static func rechazoEnvio(_ code: String) -> String? {
+        switch code {
+        case "conversation_deleting": "No se envió: este chat se está eliminando."
+        case "command_not_permitted": "No se envió: OpenClaw lo tomaría como una orden y tu cuenta no puede darlas. Si solo quieres hablar de ella, empieza con otra palabra."
+        case "guest_not_allowed": "No se envió: un invitado no puede escribir en un chat privado."
+        case "orchestrator_not_isolated": "No se envió: OpenClaw no separa a los agentes entre sí, y así Fogar no contesta en los chats de la casa. Lo arregla quien administra Fogar. Los privados siguen funcionando."
+        case "orchestrator_isolation_unknown": "No se envió: Fogar no ha podido comprobar si OpenClaw separa a los agentes entre sí, y sin saberlo no contesta en los chats de la casa. Lo mira quien administra Fogar. Los privados siguen funcionando."
         default: nil
         }
     }
@@ -319,10 +331,9 @@ extension Textos {
             switch m.error_code {
             case "missing_scope": return "No se envió: tu cuenta no puede escribir."
             case "agent_not_permitted", "agent_not_available": return agenteNoDisponible
-            case "conversation_deleting": return "No se envió: este chat se está eliminando."
             // Our deadline passed with no answer: the gateway may have it.
             case "unknown": return "Puede que se enviara: Fogar tardó en contestar. Mira si aparece antes de volver a escribirlo."
-            default: return "No se envió. Escríbelo otra vez cuando Fogar vuelva."
+            default: return m.error_code.flatMap(rechazoEnvio) ?? "No se envió. Escríbelo otra vez cuando Fogar vuelva."
             }
         case .delivered, .past:
             guard !m.mine, let nombre = m.from_name.flatMap(nombreDispositivo) else { return nil }

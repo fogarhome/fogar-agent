@@ -1531,6 +1531,43 @@ async fn agent_not_permitted_is_shown() {
     r.stop().await;
 }
 
+/// A message the gateway keeps from OpenClaw shows its reason, in a chat or starting one; a code
+/// without words of its own stays the general one. Neither is sent again.
+#[tokio::test(start_paused = true)]
+async fn a_refused_message_says_why() {
+    for (code, shown) in [
+        ("orchestrator_not_isolated", "orchestrator_not_isolated"),
+        ("command_not_permitted", "command_not_permitted"),
+        ("orchestrator_error", "not_sent"),
+    ] {
+        for open in [true, false] {
+            let mut r = rig_with(|hub, _| {
+                hub.seed_conversation("c-1", "Serie");
+                hub.fail_messages(Some(code));
+            });
+            r.ready().await;
+            if open {
+                r.open("c-1").await;
+            }
+            assert_eq!(r.send("hola").await, Some(Ok(())));
+            eventually(code, || {
+                r.health.conversation().entries.iter().any(|e| {
+                    matches!(e, ViewEntry::Message(m) if m.error_code.as_deref() == Some(shown))
+                })
+            })
+            .await;
+            tokio::time::sleep(Duration::from_secs(30)).await;
+            let path = if open {
+                "/conversations/c-1/messages"
+            } else {
+                "/conversations"
+            };
+            assert_eq!(r.calls("POST", path).len(), 1, "no retry");
+            r.stop().await;
+        }
+    }
+}
+
 /// The texts of a page, oldest first.
 fn page_texts(p: &OlderPage) -> Vec<String> {
     p.entries

@@ -189,6 +189,12 @@ extension WireTurn {
         let codigos = ["orchestrator_auth_failed", "orchestrator_model_unavailable", "orchestrator_rate_limited",
                        "orchestrator_timeout", "orchestrator_agent_unavailable"]
         #expect(Set(codigos.compactMap { Textos.desenlace(turno($0)) }).count == codigos.count)
+        // Refused before anything went out: the same words under the message and in its turn.
+        for c in ["command_not_permitted", "guest_not_allowed", "orchestrator_not_isolated", "orchestrator_isolation_unknown", "conversation_deleting"] {
+            let frase = Textos.rechazoEnvio(c)
+            #expect(frase?.hasPrefix("No se envió: ") == true && Textos.desenlace(turno(c)) == frase)
+            #expect(Textos.notaMensaje(mensaje("hola", .failed, codigo: c)) == frase)
+        }
         #expect(Textos.desenlace(turno("orchestrator_timeout")) == "Fogar tardó demasiado en responder.")
         #expect(Textos.desenlace(turno("orchestrator_error")) == "Algo falló en el gateway (orchestrator_error).")
     }

@@ -421,6 +421,8 @@ struct State {
     admin: bool,
     /// `fail_answers`: the 503 code the next answers get.
     answer_failure: Option<&'static str>,
+    /// `fail_messages`: the 502 code the next messages get.
+    message_failure: Option<&'static str>,
     /// OpenClaw's group catalogue, in its order (≤ `GROUPS_CAP`).
     groups: Vec<String>,
     /// `/links/preview` answers: GitHub URL → state; any other URL is `204`.
@@ -908,6 +910,7 @@ impl EventsHub {
             resolved: VecDeque::new(),
             admin: false,
             answer_failure: None,
+            message_failure: None,
             groups: Vec::new(),
             links: Vec::new(),
             automations: Automations::default(),
@@ -1216,6 +1219,12 @@ impl EventsHub {
     /// until `None`.
     pub fn fail_answers(&self, code: Option<&'static str>) {
         self.st().answer_failure = code;
+    }
+
+    /// The next messages (posted or creating a conversation) are refused with 502 `code` (§9: one
+    /// OpenClaw never gets, like `orchestrator_not_isolated`) until `None`.
+    pub fn fail_messages(&self, code: Option<&'static str>) {
+        self.st().message_failure = code;
     }
 
     /// The gateway learned these from the person's dictations: each becomes a `learned` row of
@@ -1793,6 +1802,9 @@ impl RouteHook for Hook {
                     Ok(a) => a,
                     Err(r) => return Some(*r),
                 };
+                if let (Some(code), Some(_)) = (st.message_failure, body["message"].as_str()) {
+                    return Some(detail(502, code));
+                }
                 let id = st.next_n("c");
                 let ix = st.new_conv(id.clone(), &agent, None);
                 let mut v = st.conv_json(&st.convs[ix]);
@@ -1848,6 +1860,9 @@ impl RouteHook for Hook {
                 };
                 if st.convs[ix].deleting {
                     return Some(detail(409, "conversation_deleting"));
+                }
+                if let Some(code) = st.message_failure {
+                    return Some(detail(502, code));
                 }
                 if let Some(r) = body_error(&body, &["text", "interrupt", "speak", "dictation_id"])
                 {
