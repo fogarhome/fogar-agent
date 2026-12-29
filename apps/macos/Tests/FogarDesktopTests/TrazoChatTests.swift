@@ -14,6 +14,11 @@ import Testing
         #expect(t().caida == nil && t().corte == nil && t().detras == nil && t().pomo == nil)
     }
 
+    @Test func elSueloLlegaAlBordeDeLaVentana() {
+        #expect(t(2, rota: true).tierra(alto: 466)?.boundingBox == CGRect(x: 0, y: 400, width: 756, height: 66))
+        #expect(t(nueva: true).tierra(alto: 466) == nil)
+    }
+
     @Test func unaPuertaPorPermisoHastaCinco() {
         #expect(abs(t(1).entera.boundingBox.minY - 306) < 0.01)
         #expect(t(1).detras == nil && t(1).pomo != nil)

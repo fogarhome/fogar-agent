@@ -261,7 +261,7 @@ private struct UltimosDictados: View {
                         HStack(spacing: 10) {
                             Text(d.texto).font(Tipo.texto(14)).foregroundStyle(Color.hueso).lineLimit(1)
                             Spacer(minLength: 0)
-                            Image(systemName: copiado == d.id ? "checkmark" : "doc.on.doc").font(.system(size: 11, weight: .medium))
+                            Image(systemName: copiado == d.id ? "checkmark" : "square.on.square").font(.system(size: 11, weight: .medium))
                                 .foregroundStyle(copiado == d.id ? Color.hueso : Color.huesoTenue).frame(width: 14)
                         }
                     }

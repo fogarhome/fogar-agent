@@ -36,7 +36,10 @@ struct FogarDesktopApp: App {
         let voc = Vocabulario(link: c)
         // Started here, not from a view: a hidden menu bar item must not leave the key deaf.
         let d = DictadoSistema()
-        l.alCambiarCuenta = { [weak conv, weak voc, weak d] in
+        // Here too: an alert comes forward with the menu bar item hidden or no window open.
+        let av = Avisos(link: c, centro: CentroSistema.delSistema())
+        l.alCambiarCuenta = { [weak conv, weak voc, weak d, weak av] in
+            av?.olvidarCuenta()
             conv?.olvidarCuenta()
             voc?.olvidarCuenta()
             d?.olvidarRecientes()
@@ -48,8 +51,7 @@ struct FogarDesktopApp: App {
         _conversacion = State(initialValue: conv)
         _vocabulario = State(initialValue: voc)
         _bandeja = State(initialValue: Bandeja(link: c))
-        // Here too: an alert comes forward with the menu bar item hidden or no window open.
-        _avisos = State(initialValue: Avisos(link: c))
+        _avisos = State(initialValue: av)
     }
 
     /// Before anything is on screen, and from here, not from a view: with the window closed and the
@@ -68,6 +70,10 @@ struct FogarDesktopApp: App {
             delegado.abrirVentana()
             NSApp.activate()
             return false
+        }
+        avisos.alMostrar = {
+            delegado.abrirVentana()
+            NSApp.activate()
         }
         avisos.alAbrir = { id in
             delegado.abrirVentana()
