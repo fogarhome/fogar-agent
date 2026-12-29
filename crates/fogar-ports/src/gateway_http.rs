@@ -294,6 +294,8 @@ pub enum HttpCall {
     Archive { id: PathId },
     /// `DELETE /conversations/{id}/archive`: 204 also when it was not.
     Unarchive { id: PathId },
+    /// `DELETE /conversations/{id}` (5.41): for good. The gateway goes on if nobody waits.
+    DeleteConversation { id: PathId },
     /// `GET /home/users`.
     ListUsers,
     /// `POST /home/users`.
@@ -488,6 +490,7 @@ impl HttpCall {
             | SetHousePolicy { .. } => "PUT",
             Withdraw { .. }
             | Unarchive { .. }
+            | DeleteConversation { .. }
             | DeleteTerm { .. }
             | DeleteRule { .. }
             | DeleteGroup { .. }
@@ -604,6 +607,7 @@ impl HttpCall {
             SetMyPassword => "/auth/me/password".into(),
             ListArchived => "/conversations?archived=true".into(),
             Archive { id } | Unarchive { id } => format!("/conversations/{}/archive", id.as_str()),
+            DeleteConversation { id } => format!("/conversations/{}", id.as_str()),
             ListUsers | CreateUser => "/home/users".into(),
             UpdateUser { id } | DeleteUser { id } => format!("/home/users/{}", id.as_str()),
             SetUserPassword { id } => format!("/home/users/{}/password", id.as_str()),
@@ -732,7 +736,7 @@ impl HttpCall {
             | HouseAction { .. }
             | SayThroughDevice { .. } => 20,
             VerifyVoice | CheckPlugin => 30,
-            SetIsolation | InstallPlugin => 60,
+            SetIsolation | InstallPlugin | DeleteConversation { .. } => 60,
             _ => return None,
         };
         Some(Duration::from_secs(secs))
@@ -762,6 +766,7 @@ impl HttpCall {
             | ListArchived
             | Archive { .. }
             | Unarchive { .. }
+            | DeleteConversation { .. }
             | ListAgents
             | GetConversation { .. }
             | GetMessages { .. }
@@ -881,6 +886,7 @@ pub enum GatewayOp {
     ArchivedConversations,
     ConversationArchive,
     ConversationUnarchive,
+    ConversationDelete,
     Users,
     UserCreate,
     UserUpdate,
@@ -981,6 +987,7 @@ impl GatewayOp {
             Op::ArchivedConversations => return none.then_some(HttpCall::ListArchived),
             Op::ConversationArchive => HttpCall::Archive { id: id? },
             Op::ConversationUnarchive => HttpCall::Unarchive { id: id? },
+            Op::ConversationDelete => HttpCall::DeleteConversation { id: id? },
             Op::Users => return none.then_some(HttpCall::ListUsers),
             Op::UserCreate => return none.then_some(HttpCall::CreateUser),
             Op::UserUpdate => HttpCall::UpdateUser { id: id? },
@@ -1650,6 +1657,14 @@ mod tests {
                 "/conversations/x.1/archive",
                 16 * K,
                 0,
+            ),
+            (
+                Op::ConversationDelete,
+                true,
+                "DELETE",
+                "/conversations/x.1",
+                16 * K,
+                60,
             ),
             (Op::Users, false, "GET", "/home/users", 256 * K, 0),
             (Op::UserCreate, false, "POST", "/home/users", 16 * K, 0),

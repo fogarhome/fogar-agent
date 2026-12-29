@@ -1087,7 +1087,7 @@ pub enum IpcResponse {
 /// 26 = changing one's own password (`GatewayOp::MyPassword`) and choosing it when signing in with a
 /// temporary one (`LoginForm::new_password`, `LoginFailure::PasswordChange*`, `PasswordUnchanged`),
 /// and archiving a conversation (`GatewayOp::ArchivedConversations`, `ConversationArchive`,
-/// `ConversationUnarchive`).
+/// `ConversationUnarchive`), and deleting one (`ConversationDelete`, `ConversationSummary::deleting`).
 pub const IPC_VERSION: u32 = 26;
 
 /// The most `CaptureLevel` pushes a second (v11): enough for a wave, cheap for the app.
@@ -1935,6 +1935,8 @@ pub struct ConversationSummary {
     pub agent: Option<String>,
     /// The name of the device it was started from (v24).
     pub device: Option<String>,
+    /// Being deleted (v26): it takes no message.
+    pub deleting: bool,
 }
 
 impl std::fmt::Debug for ConversationSummary {

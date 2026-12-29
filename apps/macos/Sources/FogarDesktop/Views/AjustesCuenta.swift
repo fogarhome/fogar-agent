@@ -61,7 +61,7 @@ struct AjustesCuenta: View {
             .padding(.trailing, 16).padding(.bottom, 26)
             Spacer(minLength: 0)
             PorCuenta { MiContrasena(link.pasarela) { bien in
-                cierre = bien ? AvisoCierre(texto: "Contraseña cambiada. Donde ya habías entrado sigues dentro.") : nil
+                cierre = bien ? AvisoCierre(texto: "Contraseña cambiada.") : nil
                 if let cierre { AccessibilityNotification.Announcement(cierre.texto).post() }
             } }
                 .padding(.trailing, 16).padding(.bottom, 26)
@@ -147,7 +147,7 @@ private struct HojaMiContrasena: View {
     private var vale: Bool { !actual.isEmpty && BorradorPersona.claveVale(nueva) && repetida == nueva }
 
     var body: some View {
-        Hoja(titulo: "Cambiar tu contraseña", texto: "Donde ya has entrado sigues dentro. Si alguien no debería estarlo, quita su dispositivo en Ajustes, Dispositivos.", fallo: fallo) {
+        Hoja(titulo: "Cambiar tu contraseña", texto: "Donde ya has entrado sigues dentro, salvo si la actual te la puso otra persona: entonces se cierra en tus otros dispositivos.", fallo: fallo) {
             Group {
                 CampoSecreto(titulo: "Contraseña actual", texto: $actual, enfocada: true, alAceptar: aceptar)
                 ContrasenaNueva(nueva: $nueva, repetida: $repetida, alAceptar: aceptar)

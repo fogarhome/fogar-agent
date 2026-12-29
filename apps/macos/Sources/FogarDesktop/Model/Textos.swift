@@ -263,6 +263,11 @@ enum Textos {
         }
     }
 
+    /// The agent never got to try, or it is not known.
+    static func falloElegir(_ e: CommandError) -> String {
+        e == .noAnswer || e == .unexpected ? falloElegir(WireLoginFailure?.none) : fallo(e)
+    }
+
     /// Who is signed in, and where: the person (when the gateway named them) and the home.
     static func cuenta(_ g: WireGateway) -> String {
         let donde = "\(g.name) (\(sinEsquema(g.address)))"

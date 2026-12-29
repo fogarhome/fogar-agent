@@ -472,7 +472,7 @@ struct HojaContrasena: View {
         HojaTexto(titulo: titulo, texto: texto, etiqueta: "Contraseña nueva", pista: "8 caracteres o más.", secreto: true, boton: "Cambiarla", vale: BorradorPersona.claveVale) { clave in
             let f = await modelo.escribir(.userPassword, id: id, cuerpo: ["password": clave], releer: [])
             alAcabar(f == nil)
-            return f?.incierta == true ? "Fogar no ha contestado y no se sabe si la contraseña cambió. Vuelve a ponerla." : f.map(modelo.motivo)
+            return f?.quizaHecho == true ? "Fogar no ha contestado y no se sabe si la contraseña cambió. Vuelve a ponerla." : f.map(modelo.motivo)
         }
     }
 }

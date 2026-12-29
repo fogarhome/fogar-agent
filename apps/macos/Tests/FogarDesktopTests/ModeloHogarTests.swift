@@ -133,7 +133,7 @@ private nonisolated final class Codigos: @unchecked Sendable {
         #expect(await modelo(corta).cambiarMiContrasena(actual: "vieja", nueva: "nueva-123")?.contains("no se sabe si") == true)
     }
 
-    @Test func archivarSoloDondeSePuedeYSinDarPorHechoUnCorte() async throws {
+    @Test func archivarYEliminarDondeSePuedeSinDarPorHechoUnCorte() async throws {
         func agente(_ features: String, corta: Bool = false) throws -> FakeAgent {
             try FakeAgent { req in
                 if case .hello = req { return [.hello(WireHello(version: ipcVersion))] }
@@ -142,32 +142,45 @@ private nonisolated final class Codigos: @unchecked Sendable {
                 let (estado, texto): (UInt16, String) = switch (g.op, g.id) {
                 case (.me, nil): (200, #"{"user":{"id":"u","role":"member"}\#(features)}"#)
                 case (.archivedConversations, nil): (200, #"[{"id":"c-1","title":"Viaje","owner_user_id":"u","archived":true},{"id":"c-2","title":null,"owner_user_id":null}]"#)
-                case (.conversationArchive, "c-3"?), (.conversationUnarchive, "c-1"?): (204, "")
+                case (.conversationArchive, "c-3"?), (.conversationUnarchive, "c-1"?), (.conversationDelete, "c-2"?): (204, "")
+                case (.conversationDelete, "c-5"?): (503, #"{"detail":"conversation_delete_unconfirmed"}"#)
+                case (.conversationDelete, "c-6"?): (503, #"{"detail":"orchestrator_unavailable"}"#)
                 default: (404, #"{"detail":"conversation_not_found"}"#)
                 }
                 return [.gatewayPart(WireGatewayPart(status: estado, text: texto, last: true))]
             }
         }
+        func chat(_ id: String) -> WireSummary {
+            WireSummary(id: id, title: id, private: true, last_turn_at: nil, running: false, group: nil, agent: nil, device: nil, deleting: false)
+        }
         let viejo = Archivados()
         await viejo.mirar(await pasarela(try agente("")))
-        #expect(!viejo.disponible)
+        #expect(!viejo.disponible && !viejo.elimina)
 
-        let p = await pasarela(try agente(#","features":["conversation_archive"]"#))
+        let p = await pasarela(try agente(#","features":["conversation_archive","conversation_delete"]"#))
         let a = Archivados()
         await a.mirar(p)
-        #expect(a.disponible && a.filas == nil)
+        #expect(a.disponible && a.elimina && a.filas == nil)
         await a.cargar(p)
         #expect(a.filas?.map(\.id) == ["c-1", "c-2"] && a.filas?.map(\.private) == [true, false])
-        #expect(await a.poner("c-3", archivado: true, p) == nil)
-        #expect(await a.poner("c-1", archivado: false, p) == nil)
-        #expect(a.filas?.map(\.id) == ["c-2"])
-        #expect(await a.poner("c-9", archivado: true, p) == "Ya no existe.")
+        #expect(await a.poner(chat("c-3"), archivado: true, p) == nil)
+        #expect(await a.poner(chat("c-1"), archivado: false, p) == nil)
+        #expect(a.filas?.map(\.id) == ["c-3", "c-2"])
+        #expect(await a.poner(chat("c-9"), archivado: true, p) == "Ya no existe.")
+
+        // Deleted, or already gone: out. Not known, or surely not: it stays, and each says which.
+        #expect(await a.eliminar("c-2", p) == nil)
+        #expect(await a.eliminar("c-9", p) == nil)
+        #expect(await a.eliminar("c-5", p)?.contains("sigue con ello") == true)
+        #expect(await a.eliminar("c-6", p)?.contains("No se ha borrado nada") == true)
+        #expect(a.filas?.map(\.id) == ["c-3"] && a.eliminando.isEmpty)
 
         // A cut may come after the change; and what was on screen stays.
         let corta = await pasarela(try agente("", corta: true))
-        #expect(await a.poner("c-2", archivado: false, corta)?.contains("no se sabe si") == true)
+        #expect(await a.poner(chat("c-2"), archivado: false, corta)?.contains("no se sabe si") == true)
+        #expect(await a.eliminar("c-3", corta)?.contains("no se sabe si") == true)
         await a.cargar(corta)
-        #expect(a.filas?.map(\.id) == ["c-2"] && a.fallo != nil)
+        #expect(a.filas?.map(\.id) == ["c-3"] && a.fallo != nil)
     }
 
     @Test func laActividadVaPorPaginas() async throws {

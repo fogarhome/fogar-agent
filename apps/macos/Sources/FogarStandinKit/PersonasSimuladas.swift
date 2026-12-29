@@ -31,6 +31,7 @@ struct PersonasSimuladas: AreaSimulada {
         ("chat", "Conversaciones", "Hablar con Fogar", "Con los agentes que tenga cada persona", nil),
         ("chat.approve", "Conversaciones", "Aprobar acciones delicadas de un agente", "Las de la casa piden además poder abrir puertas", "chat"),
         ("chat.groups", "Conversaciones", "Renombrar y borrar grupos", "Afecta a las conversaciones de todos", "chat"),
+        ("chat.delete", "Conversaciones", "Eliminar conversaciones de la casa", "Del todo y para todos", "chat"),
         ("people", "Personas y aparatos", "Añadir y cambiar personas", "Nunca a quien pueda más que quien lo hace", nil),
         ("roles", "Personas y aparatos", "Crear y asignar roles", "Solo con permisos que ya tenga", "people"),
         ("devices", "Personas y aparatos", "Emparejar y quitar aparatos", "", nil),
@@ -99,7 +100,7 @@ struct PersonasSimuladas: AreaSimulada {
                 "user": ["id": p.id, "username": p.usuario, "display_name": p.nombre, "role": p.rol, "role_id": p.rolPropio ?? NSNull() as Any],
                 "scopes": ["conversations:read", "conversations:write", "home:admin", "home:announce", "home:control", "home:read", "tools:provide"],
                 "home": ["id": "h-1", "name": "Casa"], "device": ["id": DispositivosSimulados.este, "name": "MacBook Air"],
-                "permissions": permisos(de: p), "notify_client_id": misAvisos ?? NSNull() as Any, "features": ["conversation_archive", "own_password"],
+                "permissions": permisos(de: p), "notify_client_id": misAvisos ?? NSNull() as Any, "features": ["conversation_archive", "conversation_delete", "own_password"],
             ])
         case .myPassword:
             // The stand-in's only wrong password.

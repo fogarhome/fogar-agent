@@ -301,12 +301,12 @@ private struct HojaElegirContrasena: View {
         (trabajando, fallo) = (true, nil)
         Task {
             defer { trabajando = false }
-            do {
+            do throws(CommandError) {
                 switch try await link.login(address: p.direccion, username: p.usuario, password: p.contrasena, nueva: nueva) {
                 case .loggedIn: cerrar(); dentro()
                 case .failed(let f): fallo = Textos.falloElegir(f)
                 }
-            } catch { fallo = Textos.falloElegir(nil) }
+            } catch { fallo = Textos.falloElegir(error) }
         }
     }
 }

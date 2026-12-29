@@ -175,7 +175,7 @@ private struct CabeceraChat: View {
             }
             if let id {
                 // Not in the list: it is still loading, or this chat is older than what it brings.
-                let c = conv.lista.first { $0.id == id }
+                let c = conv.lista.first { $0.id == id } ?? conv.archivados.filas?.first { $0.id == id }
                 let titulo = c.map { Textos.tituloConversacion($0, primerMensaje: conv.primerMensaje) }
                     ?? conv.primerMensaje.map { Textos.recorte($0) } ?? "Conversación"
                 Text(titulo)

@@ -688,8 +688,10 @@ public struct WireSummary: Codable, Sendable, Equatable, Hashable {
 	public let agent: String?
 	/// v24: the name of the device it was started from.
 	public let device: String?
+	/// v26: being deleted; it takes no message.
+	public let deleting: Bool
 
-	public init(id: String, title: String?, private: Bool, last_turn_at: String?, running: Bool, group: String?, agent: String?, device: String?) {
+	public init(id: String, title: String?, private: Bool, last_turn_at: String?, running: Bool, group: String?, agent: String?, device: String?, deleting: Bool) {
 		self.id = id
 		self.title = title
 		self.private = `private`
@@ -698,6 +700,7 @@ public struct WireSummary: Codable, Sendable, Equatable, Hashable {
 		self.group = group
 		self.agent = agent
 		self.device = device
+		self.deleting = deleting
 	}
 }
 
@@ -780,6 +783,7 @@ public enum WireGatewayOp: String, Codable, Sendable, Equatable, Hashable {
 	case archivedConversations = "archived_conversations"
 	case conversationArchive = "conversation_archive"
 	case conversationUnarchive = "conversation_unarchive"
+	case conversationDelete = "conversation_delete"
 	case users
 	case userCreate = "user_create"
 	case userUpdate = "user_update"

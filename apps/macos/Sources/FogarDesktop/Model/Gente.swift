@@ -325,7 +325,8 @@ nonisolated struct BorradorPersona: Equatable, Sendable {
     }
 
     static func usuarioVale(_ u: String) -> Bool { u.wholeMatch(of: /[A-Za-z0-9][A-Za-z0-9._\-]{0,63}/) != nil }
-    static func claveVale(_ c: String) -> Bool { (8...1024).contains(c.unicodeScalars.count) }
+    /// 8 characters for the gateway; 1024 bytes for the agent, which would not sign in with a longer one.
+    static func claveVale(_ c: String) -> Bool { c.unicodeScalars.count >= 8 && c.utf8.count <= 1024 }
 }
 
 /// A role's page while it is being edited.

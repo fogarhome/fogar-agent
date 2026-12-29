@@ -907,7 +907,7 @@ fn secrets_are_redacted() {
         capabilities: None,
         scopes: None,
         installation_id: Some("sekret-installation".into()),
-        new_password: None,
+        new_password: Some("sekret-new".into()),
     };
     let resp: LoginResponse = serde_json::from_str(
         r#"{"client_id":"c","token":"sekret-login","scopes":[],"user":{"id":"u","username":"a","display_name":"A","role":"member"},"home":null}"#,

@@ -1,8 +1,9 @@
 import FogarWire
 import Foundation
 
-/// The chats put away (gateway 5.39). The agent's list never carries them: they are read when the
-/// person looks at them. Archiving only takes a chat out of the list; writing in it brings it back.
+/// The chats put away (gateway 5.39), and deleting any of them (5.41). The agent's list never
+/// carries the archived ones: they are read when the person looks at them. Archiving only takes a
+/// chat out of the list; writing in it brings it back.
 @Observable final class Archivados {
     /// Of a chat in `GET /conversations`, what a row shows.
     nonisolated struct Chat: Decodable {
@@ -11,23 +12,37 @@ import Foundation
         let last_turn_at: String?
         let owner_user_id: String?
         let group: String?
+        let deleting: Bool?
 
         var fila: WireSummary {
             WireSummary(id: id, title: title, private: owner_user_id != nil, last_turn_at: last_turn_at,
-                        running: false, group: group, agent: nil, device: nil)
+                        running: false, group: group, agent: nil, device: nil, deleting: deleting == true)
         }
     }
 
     /// This gateway can archive (`features` of `/auth/me`).
     private(set) var disponible = false
+    /// And delete for good.
+    private(set) var elimina = false
+    /// Asked here, with no answer yet.
+    private(set) var eliminando: Set<String> = []
     /// nil: not read yet.
     private(set) var filas: [WireSummary]?
     /// Why they could not be read; what was on screen stays.
     private(set) var fallo: String?
 
     func mirar(_ p: Pasarela) async {
-        guard let yo = try? await p.leer(Yo.self, .me), !Task.isCancelled else { return }
-        disponible = yo.features?.contains("conversation_archive") == true
+        var fallos = 0
+        while !Task.isCancelled {
+            if let yo = try? await p.leer(Yo.self, .me) {
+                guard !Task.isCancelled else { return }
+                disponible = yo.features?.contains("conversation_archive") == true
+                elimina = yo.features?.contains("conversation_delete") == true
+                return
+            }
+            try? await Task.sleep(for: Pasarela.espera(fallos: fallos))
+            fallos += 1
+        }
     }
 
     func cargar(_ p: Pasarela) async {
@@ -42,13 +57,31 @@ import Foundation
     }
 
     /// The reason it failed; nil, done. The list itself follows from the gateway's event.
-    func poner(_ id: String, archivado: Bool, _ p: Pasarela) async -> String? {
+    /// shortcut: one brought back that is not among the 50 the agent lists is seen in neither;
+    /// when homes keep more, the list needs pages.
+    func poner(_ c: WireSummary, archivado: Bool, _ p: Pasarela) async -> String? {
         do throws(FalloPasarela) {
-            try await p.pedir(archivado ? .conversationArchive : .conversationUnarchive, id: id)
+            try await p.pedir(archivado ? .conversationArchive : .conversationUnarchive, id: c.id)
         } catch {
-            return error.incierta ? "Fogar no ha contestado y no se sabe si se ha hecho. Mira cómo ha quedado la lista." : error.texto
+            return error.quizaHecho ? "Fogar no ha contestado y no se sabe si se ha hecho. Mira cómo ha quedado la lista." : error.texto
         }
-        if !archivado { filas?.removeAll { $0.id == id } }
+        filas?.removeAll { $0.id == c.id }
+        // Open, it still has a title.
+        if archivado { filas = [c] + (filas ?? []) }
+        return nil
+    }
+
+    /// For good, here and in OpenClaw. The gateway takes minutes sometimes and goes on when nobody
+    /// waits; the agent hears when it is gone. The reason it failed; nil, done.
+    func eliminar(_ id: String, _ p: Pasarela) async -> String? {
+        guard eliminando.insert(id).inserted else { return nil }
+        defer { eliminando.remove(id) }
+        do throws(FalloPasarela) {
+            try await p.pedir(.conversationDelete, id: id)
+        } catch {
+            if case .rechazado(404, _) = error {} else { return Textos.falloEliminar(error) }
+        }
+        filas?.removeAll { $0.id == id }
         return nil
     }
 }

@@ -286,6 +286,25 @@ extension Textos {
         return m.from_name.flatMap(nombreDispositivo) ?? "Alguien de casa"
     }
 
+    static func eliminarChat(privado: Bool) -> String {
+        "Se borran sus mensajes en Fogar y en OpenClaw, y no se puede recuperar."
+            + (privado ? "" : " Es de la casa: deja de estar para todos.")
+            + " Si Fogar está contestando, se para. Lo que ya haya apuntado en su memoria no se borra."
+    }
+
+    static func falloEliminar(_ f: FalloPasarela) -> String {
+        switch f {
+        case .sinRespuesta, .rechazado(_, "conversation_delete_unconfirmed"):
+            "Está tardando más de lo normal. Fogar sigue con ello y el chat desaparecerá solo. Si dentro de un rato sigue ahí, elimínalo otra vez."
+        case .rechazado(_, "orchestrator_unavailable"): "OpenClaw no responde ahora. No se ha borrado nada: prueba más tarde."
+        case .rechazado(_, "orchestrator_admin_required"): "A Fogar le falta permiso en OpenClaw para eliminar chats. No se ha borrado nada; lo arregla quien administra la casa."
+        case .rechazado(_, "orchestrator_error"): "OpenClaw no ha aceptado eliminarlo. No se ha borrado nada."
+        case .rechazado(_, "audit_unavailable"): "Fogar no ha podido apuntarlo en su registro. No se ha borrado nada: prueba otra vez."
+        case let f where f.quizaHecho: "Se ha cortado y no se sabe si se ha eliminado. Si sigue en la lista, elimínalo otra vez."
+        default: f.texto
+        }
+    }
+
     /// The line under a message, when there is something to say.
     static func notaMensaje(_ m: WireMessage) -> String? {
         switch m.state {
@@ -294,6 +313,7 @@ extension Textos {
             switch m.error_code {
             case "missing_scope": return "No se envió: tu cuenta no puede escribir."
             case "agent_not_permitted", "agent_not_available": return agenteNoDisponible
+            case "conversation_deleting": return "No se envió: este chat se está eliminando."
             // Our deadline passed with no answer: the gateway may have it.
             case "unknown": return "Puede que se enviara: Fogar tardó en contestar. Mira si aparece antes de volver a escribirlo."
             default: return "No se envió. Escríbelo otra vez cuando Fogar vuelva."

@@ -4108,6 +4108,34 @@ async fn an_archived_conversation_leaves_the_list() {
     r.stop().await;
 }
 
+/// Deleted anywhere: it leaves the list and, open here, the screen; opening it again brings nothing.
+#[tokio::test(start_paused = true)]
+async fn a_deleted_conversation_leaves_the_list_and_the_screen() {
+    let mut r = rig_with(|hub, _| {
+        hub.seed_conversation("c-1", "Serie");
+        hub.seed_conversation("c-2", "Nueva");
+        hub.set_deleting("c-1");
+    });
+    r.ready().await;
+    eventually("listed", || r.listed("c-1") && r.listed("c-2")).await;
+    let deleting = |r: &Rig, id: &str| {
+        let mut l = ConversationList::default();
+        r.health.chat().render_list(&mut l);
+        l.conversations.iter().any(|c| c.id == id && c.deleting)
+    };
+    assert!(deleting(&r, "c-1") && !deleting(&r, "c-2"));
+    r.open("c-2").await;
+    r.open("c-1").await;
+    // Another one: the open chat stays.
+    r.hub.delete_conversation("c-2");
+    eventually("left the list", || !r.listed("c-2")).await;
+    assert_eq!(r.health.conversation().id.as_deref(), Some("c-1"));
+    r.hub.delete_conversation("c-1");
+    eventually("closed", || r.health.conversation().id.is_none()).await;
+    eventually("empty", || !r.listed("c-1")).await;
+    r.stop().await;
+}
+
 /// Renaming and deleting ask `manage`: a member's 403 is that request's answer, and the chat
 /// stays writable. Errors read as their own failures.
 #[tokio::test(start_paused = true)]

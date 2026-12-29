@@ -189,6 +189,7 @@ pub enum WireGatewayOp {
     ArchivedConversations,
     ConversationArchive,
     ConversationUnarchive,
+    ConversationDelete,
     Users,
     UserCreate,
     UserUpdate,
@@ -275,6 +276,7 @@ gateway_ops! {
     ArchivedConversations
     ConversationArchive
     ConversationUnarchive
+    ConversationDelete
     Users
     UserCreate
     UserUpdate
@@ -1627,6 +1629,8 @@ pub struct WireSummary {
     pub agent: Option<String>,
     /// v24: the name of the device it was started from.
     pub device: Option<String>,
+    /// v26: being deleted; it takes no message.
+    pub deleting: bool,
 }
 
 impl std::fmt::Debug for WireSummary {
@@ -2211,7 +2215,10 @@ pub fn encode_request(r: &IpcRequest) -> Result<Zeroizing<Vec<u8>>, IpcError> {
     // Pre-sized for the worst case (every byte escaped as `\uXXXX`): a reallocation would free
     // an unwiped copy of the password.
     let cap = match &w {
-        WireRequest::Login(l) => (l.address.len() + l.username.len() + l.password.0.len()) * 6,
+        WireRequest::Login(l) => {
+            let new = l.new_password.as_ref().map_or(0, |p| p.0.len());
+            (l.address.len() + l.username.len() + l.password.0.len() + new) * 6
+        }
         WireRequest::GatewayCall(c) => {
             let ids = [&c.id, &c.sub].map(|i| i.as_ref().map_or(0, String::len));
             (ids[0] + ids[1] + c.body.as_ref().map_or(0, |b| b.0.len())) * 6
@@ -2636,6 +2643,7 @@ fn summary_to_wire(c: ConversationSummary) -> WireSummary {
         group: c.group,
         agent: c.agent,
         device: c.device,
+        deleting: c.deleting,
     }
 }
 
@@ -2649,6 +2657,7 @@ fn summary_from_wire(c: WireSummary) -> ConversationSummary {
     s.group = c.group;
     s.agent = c.agent;
     s.device = c.device;
+    s.deleting = c.deleting;
     s
 }
 
@@ -4686,6 +4695,7 @@ mod tests {
         a.group = Some("Casa / 2026".into());
         a.agent = Some("main".into());
         a.device = Some("Tele del salón".into());
+        a.deleting = true;
         let mut b = ConversationSummary::default();
         b.id = "c-2".into();
         b.private = true;
@@ -6003,7 +6013,7 @@ mod tests {
             ),
             (
                 IpcResponse::Conversations(list()),
-                r#"{"type":"conversations","data":{"conversations":[{"id":"0b9d","title":"La serie","private":false,"last_turn_at":"2026-11-27T10:00:00Z","running":true,"group":"Casa / 2026","agent":"main","device":"Tele del salón"},{"id":"c-2","title":null,"private":true,"last_turn_at":null,"running":false,"group":null,"agent":null,"device":null}],"state":"ready"}}"#,
+                r#"{"type":"conversations","data":{"conversations":[{"id":"0b9d","title":"La serie","private":false,"last_turn_at":"2026-11-27T10:00:00Z","running":true,"group":"Casa / 2026","agent":"main","device":"Tele del salón","deleting":true},{"id":"c-2","title":null,"private":true,"last_turn_at":null,"running":false,"group":null,"agent":null,"device":null,"deleting":false}],"state":"ready"}}"#,
             ),
             (
                 IpcResponse::TextRefused(TextRefusal::MissingScope),
@@ -6433,6 +6443,7 @@ mod tests {
             "archived_conversations",
             "conversation_archive",
             "conversation_unarchive",
+            "conversation_delete",
             "users",
             "user_create",
             "user_update",

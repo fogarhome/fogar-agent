@@ -240,7 +240,7 @@ fn account_info(me: &Me) -> AccountInfo {
     .with_permissions(permissions(me))
 }
 
-/// Most permissions kept (the gateway has 13).
+/// Most permissions kept (the gateway has 14).
 const PERMISSIONS_MAX: usize = 64;
 
 /// The person's permissions; an odd or overlong one is left out, never cut into another.
@@ -3197,6 +3197,12 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink, A: AppOpener> Engine<C, H, L, A> 
                     return;
                 }
                 if matches!(ev, Event::ConversationsChanged) {
+                    drop(charge);
+                    self.refresh_list(st);
+                    return;
+                }
+                if let Event::ConversationDeleted { id } = &ev {
+                    self.store(|c| ((), c.deleted(id)));
                     drop(charge);
                     self.refresh_list(st);
                     return;

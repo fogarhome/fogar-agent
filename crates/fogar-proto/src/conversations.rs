@@ -42,6 +42,9 @@ pub struct Conversation {
     /// OpenClaw did not answer.
     #[serde(default)]
     pub group: Option<String>,
+    /// Being deleted, or left half way (gateway ≥ 5.41): it reads, but takes no message.
+    #[serde(default)]
+    pub deleting: bool,
 }
 
 impl fmt::Debug for Conversation {

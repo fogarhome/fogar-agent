@@ -147,6 +147,26 @@ func waitFor(_ link: AgentLink, _ ok: (AgentState) -> Bool) async -> Bool {
         #expect(try await link.login(address: "https://casa.ts.net", username: "sito", password: "fogar") == .loggedIn(ready.gateway!))
     }
 
+    /// Choosing one's own password at sign-in: the new one goes, and what is not known is never told as undone.
+    @Test func laContrasenaElegidaViajaConLaProvisional() async throws {
+        let agent = try FakeAgent { req in
+            switch req {
+            case .hello: [.hello(WireHello(version: ipcVersion))]
+            case .login(let l): [l.new_password == "la mía 123" && l.password == "provisional" ? .loggedIn(ready.gateway!)
+                : .loginFailed(WireLoginFailed(reason: .passwordChangeRequired))]
+            default: [.refused(WireRefused(reason: "not here"))]
+            }
+        }
+        try await Task.sleep(for: .milliseconds(200))
+        let link = AgentLink(socketPath: agent.path, verificacion: .rutaYUsuario)
+        #expect(try await link.login(address: "x", username: "ana", password: "provisional") == .failed(.passwordChangeRequired))
+        #expect(try await link.login(address: "x", username: "ana", password: "provisional", nueva: "la mía 123") == .loggedIn(ready.gateway!))
+        let nose = Textos.falloElegir(CommandError.noAnswer)
+        #expect(nose.contains("No se sabe") && Textos.falloElegir(WireLoginFailure.gatewayError) == nose)
+        #expect(Textos.falloElegir(CommandError.agentNotRunning) == Textos.fallo(CommandError.agentNotRunning))
+        #expect(Textos.falloElegir(WireLoginFailure.passwordUnchanged) == Textos.fallo(WireLoginFailure.passwordUnchanged))
+    }
+
     /// The account is gone from this Mac either way; the person learns the gateway did not hear.
     @Test func logoutWithTheGatewayDownSaysSo() async throws {
         let agent = try FakeAgent(answers(logout: .loggedOut(WireLoggedOut(gateway_reached: false))))

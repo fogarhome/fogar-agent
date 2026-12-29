@@ -301,6 +301,8 @@ struct Conv {
     group: Option<String>,
     /// Out of the list (5.39).
     archived: bool,
+    /// Being deleted (5.41).
+    deleting: bool,
     /// Ordering of the list: the last to talk goes first.
     talked_seq: u64,
     turn_count: u32,
@@ -604,6 +606,7 @@ impl State {
             "owner_user_id": null,
             "message_id": null,
             "group": c.group,
+            "deleting": c.deleting,
         })
     }
 
@@ -623,6 +626,7 @@ impl State {
             title: title.map(Into::into),
             group: None,
             archived: false,
+            deleting: false,
             talked_seq: seq,
             turn_count: 0,
             history: VecDeque::new(),
@@ -1186,6 +1190,20 @@ impl EventsHub {
         if let Some(ix) = st.conv_ix(conv) {
             st.convs[ix].archived = archived;
         }
+    }
+
+    /// Being deleted, with no event (the gateway sends none until it is gone).
+    pub fn set_deleting(&self, conv: &str) {
+        let mut st = self.st();
+        if let Some(ix) = st.conv_ix(conv) {
+            st.convs[ix].deleting = true;
+        }
+    }
+
+    /// Gone for good, with its event.
+    pub fn delete_conversation(&self, conv: &str) {
+        self.st().convs.retain(|c| c.id != conv);
+        self.publish_raw(&json!({"type": "conversation_deleted", "conversation": conv}));
     }
 
     /// A conversation's group now.

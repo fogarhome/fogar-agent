@@ -226,6 +226,7 @@ private func json(_ c: [String: Any]) -> String {
             == #"{"agent":"main","allowed_agents":["main"],"display_name":"Nora","role":"member","role_id":null,"username":"nora"}"#)
         #expect(BorradorPersona.usuarioVale("nora.b-1") && !BorradorPersona.usuarioVale("nora b") && !BorradorPersona.usuarioVale("-nora"))
         #expect(!BorradorPersona.claveVale("1234567") && BorradorPersona.claveVale("12345678"))
+        #expect(BorradorPersona.claveVale(String(repeating: "ñ", count: 512)) && !BorradorPersona.claveVale(String(repeating: "ñ", count: 513)))
     }
 
     /// Another person changed it meanwhile: theirs stays, mine too, and only mine is sent.

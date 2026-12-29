@@ -819,4 +819,6 @@ ws:// LAN + wss:// rustls, macOS UDS IPC with peer check, SwiftUI menu-bar app i
   `new_password`, sent only after `password_change_required`.
 - Archiving goes through the relay; `conversation_archived` and `conversation_unarchived` make the
   agent read the list again. The app reads the archived ones only while they are looked at.
+- Deleting (`conversation_delete`, gateway PR 656): the agent waits 60 s at most, as the gateway goes
+  on by itself; `conversation_deleted` closes the chat if open and drops what was kept of it.
 - NOT verified: against a real gateway.

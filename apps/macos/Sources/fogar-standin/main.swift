@@ -226,7 +226,7 @@ actor StandIn {
         guard gateway != nil else { return nil }
         return WireAccount(display_name: "Sito", username: "sito", role: admin ? "owner" : "member",
                            home: "Casa de Sito", admin: admin,
-                           permissions: admin ? ["house.view", "house.control", "house.open", "house.announce", "chat", "chat.approve", "chat.groups",
+                           permissions: admin ? ["house.view", "house.control", "house.open", "house.announce", "chat", "chat.approve", "chat.groups", "chat.delete",
                                                  "people", "roles", "devices", "status", "audit", "settings"]
                                : ["house.view", "house.control", "chat"])
     }
@@ -429,6 +429,10 @@ actor StandIn {
             let hay = sim.archivar(g.id ?? "", g.op == .conversationArchive)
             await difundir()
             return PasarelaSimulada.partes(hay ? RespuestaSimulada(204) : .error(404, "conversation_not_found"))
+        case .conversationDelete where pasarela.fallo == nil:
+            let hay = sim.eliminar(g.id ?? "")
+            await difundir()
+            return PasarelaSimulada.partes(hay ? RespuestaSimulada(204) : .error(404, "Conversation not found"))
         default: return pasarela.contestar(g)
         }
     }
