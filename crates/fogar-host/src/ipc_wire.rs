@@ -72,6 +72,9 @@ pub struct WireLogin {
     pub address: String,
     pub username: String,
     pub password: WirePassword,
+    /// v26, after `password_change_required`: the one the person chooses instead.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new_password: Option<WirePassword>,
 }
 
 #[cfg_attr(typeshare, typeshare)]
@@ -182,6 +185,11 @@ pub enum WireGatewayOp {
     MeUpdate,
     MyDevices,
     MyDeviceDelete,
+    MyPassword,
+    ArchivedConversations,
+    ConversationArchive,
+    ConversationUnarchive,
+    ConversationDelete,
     Users,
     UserCreate,
     UserUpdate,
@@ -264,6 +272,11 @@ gateway_ops! {
     MeUpdate
     MyDevices
     MyDeviceDelete
+    MyPassword
+    ArchivedConversations
+    ConversationArchive
+    ConversationUnarchive
+    ConversationDelete
     Users
     UserCreate
     UserUpdate
@@ -1616,6 +1629,8 @@ pub struct WireSummary {
     pub agent: Option<String>,
     /// v24: the name of the device it was started from.
     pub device: Option<String>,
+    /// v26: being deleted; it takes no message.
+    pub deleting: bool,
 }
 
 impl std::fmt::Debug for WireSummary {
@@ -1677,6 +1692,9 @@ pub enum WireLoginFailure {
     StorageFailed,
     AlreadySignedIn,
     Busy,
+    PasswordChangeRequired,
+    PasswordChangeOnDevice,
+    PasswordUnchanged,
 }
 
 #[cfg_attr(typeshare, typeshare)]
@@ -1927,7 +1945,14 @@ pub fn decode_request(body: &[u8]) -> Result<IpcRequest, IpcError> {
             WireRequest::Subscribe => IpcRequest::Subscribe,
             WireRequest::Discover => IpcRequest::Discover,
             WireRequest::Login(l) => IpcRequest::Login(Box::new(LoginForm {
-                password: Password::parse(&l.password.0),
+                // A new one that is empty or too long spoils the whole form: signing in without it
+                // would look as if it had been changed.
+                password: Password::parse(&l.password.0).filter(|_| {
+                    l.new_password
+                        .as_ref()
+                        .is_none_or(|n| Password::parse(&n.0).is_some())
+                }),
+                new_password: l.new_password.as_ref().and_then(|n| Password::parse(&n.0)),
                 address: l.address,
                 username: l.username,
             })),
@@ -2046,6 +2071,10 @@ pub fn encode_request(r: &IpcRequest) -> Result<Zeroizing<Vec<u8>>, IpcError> {
                     .map(|p| p.expose().to_owned())
                     .unwrap_or_default(),
             ),
+            new_password: l
+                .new_password
+                .as_ref()
+                .map(|p| WirePassword(p.expose().to_owned())),
         }),
         IpcRequest::Logout => WireRequest::Logout,
         IpcRequest::Reconnect => WireRequest::Reconnect,
@@ -2186,7 +2215,10 @@ pub fn encode_request(r: &IpcRequest) -> Result<Zeroizing<Vec<u8>>, IpcError> {
     // Pre-sized for the worst case (every byte escaped as `\uXXXX`): a reallocation would free
     // an unwiped copy of the password.
     let cap = match &w {
-        WireRequest::Login(l) => (l.address.len() + l.username.len() + l.password.0.len()) * 6,
+        WireRequest::Login(l) => {
+            let new = l.new_password.as_ref().map_or(0, |p| p.0.len());
+            (l.address.len() + l.username.len() + l.password.0.len() + new) * 6
+        }
         WireRequest::GatewayCall(c) => {
             let ids = [&c.id, &c.sub].map(|i| i.as_ref().map_or(0, String::len));
             (ids[0] + ids[1] + c.body.as_ref().map_or(0, |b| b.0.len())) * 6
@@ -2236,6 +2268,9 @@ fn login_failure_to_wire(f: LoginFailure) -> WireLoginFailure {
         LoginFailure::StorageFailed => WireLoginFailure::StorageFailed,
         LoginFailure::AlreadySignedIn => WireLoginFailure::AlreadySignedIn,
         LoginFailure::Busy => WireLoginFailure::Busy,
+        LoginFailure::PasswordChangeRequired => WireLoginFailure::PasswordChangeRequired,
+        LoginFailure::PasswordChangeOnDevice => WireLoginFailure::PasswordChangeOnDevice,
+        LoginFailure::PasswordUnchanged => WireLoginFailure::PasswordUnchanged,
         // GatewayError and any future failure: "try again".
         _ => WireLoginFailure::GatewayError,
     }
@@ -2255,6 +2290,9 @@ fn login_failure_from_wire(f: WireLoginFailure) -> LoginFailure {
         WireLoginFailure::StorageFailed => LoginFailure::StorageFailed,
         WireLoginFailure::AlreadySignedIn => LoginFailure::AlreadySignedIn,
         WireLoginFailure::Busy => LoginFailure::Busy,
+        WireLoginFailure::PasswordChangeRequired => LoginFailure::PasswordChangeRequired,
+        WireLoginFailure::PasswordChangeOnDevice => LoginFailure::PasswordChangeOnDevice,
+        WireLoginFailure::PasswordUnchanged => LoginFailure::PasswordUnchanged,
     }
 }
 
@@ -2605,6 +2643,7 @@ fn summary_to_wire(c: ConversationSummary) -> WireSummary {
         group: c.group,
         agent: c.agent,
         device: c.device,
+        deleting: c.deleting,
     }
 }
 
@@ -2618,6 +2657,7 @@ fn summary_from_wire(c: WireSummary) -> ConversationSummary {
     s.group = c.group;
     s.agent = c.agent;
     s.device = c.device;
+    s.deleting = c.deleting;
     s
 }
 
@@ -4655,6 +4695,7 @@ mod tests {
         a.group = Some("Casa / 2026".into());
         a.agent = Some("main".into());
         a.device = Some("Tele del salón".into());
+        a.deleting = true;
         let mut b = ConversationSummary::default();
         b.id = "c-2".into();
         b.private = true;
@@ -4950,6 +4991,7 @@ mod tests {
                 address: "https://casa".into(),
                 username: "sito".into(),
                 password: Password::parse(" con espacios \" y \\ "),
+                new_password: Password::parse("la mía \" nueva"),
             })),
             IpcRequest::Logout,
         ]
@@ -5211,6 +5253,9 @@ mod tests {
                 LoginFailure::StorageFailed,
                 LoginFailure::AlreadySignedIn,
                 LoginFailure::Busy,
+                LoginFailure::PasswordChangeRequired,
+                LoginFailure::PasswordChangeOnDevice,
+                LoginFailure::PasswordUnchanged,
             ]
             .map(IpcResponse::LoginFailed),
         )
@@ -5968,7 +6013,7 @@ mod tests {
             ),
             (
                 IpcResponse::Conversations(list()),
-                r#"{"type":"conversations","data":{"conversations":[{"id":"0b9d","title":"La serie","private":false,"last_turn_at":"2026-11-27T10:00:00Z","running":true,"group":"Casa / 2026","agent":"main","device":"Tele del salón"},{"id":"c-2","title":null,"private":true,"last_turn_at":null,"running":false,"group":null,"agent":null,"device":null}],"state":"ready"}}"#,
+                r#"{"type":"conversations","data":{"conversations":[{"id":"0b9d","title":"La serie","private":false,"last_turn_at":"2026-11-27T10:00:00Z","running":true,"group":"Casa / 2026","agent":"main","device":"Tele del salón","deleting":true},{"id":"c-2","title":null,"private":true,"last_turn_at":null,"running":false,"group":null,"agent":null,"device":null,"deleting":false}],"state":"ready"}}"#,
             ),
             (
                 IpcResponse::TextRefused(TextRefusal::MissingScope),
@@ -6349,6 +6394,7 @@ mod tests {
             address: "https://casa.ts.net".into(),
             username: "sito".into(),
             password: Password::parse("p\"w"),
+            new_password: None,
         })))
         .unwrap();
         assert_eq!(
@@ -6393,6 +6439,11 @@ mod tests {
             "me_update",
             "my_devices",
             "my_device_delete",
+            "my_password",
+            "archived_conversations",
+            "conversation_archive",
+            "conversation_unarchive",
+            "conversation_delete",
             "users",
             "user_create",
             "user_update",
@@ -6561,6 +6612,7 @@ mod tests {
             address: "https://casa".into(),
             username: "sito".into(),
             password: Password::parse("hunter2 \"x\""),
+            new_password: Password::parse("hunter2-nueva"),
         }));
         let body = encode_request(&r).unwrap();
         let w: WireRequest = serde_json::from_slice(&body).unwrap();
@@ -6575,6 +6627,13 @@ mod tests {
         for bad in ["", long.as_str()] {
             let json = format!(
                 r#"{{"type":"login","data":{{"address":"x","username":"u","password":"{bad}"}}}}"#
+            );
+            assert!(matches!(
+                decode_request(json.as_bytes()).unwrap(),
+                IpcRequest::Login(l) if l.password.is_none()
+            ));
+            let json = format!(
+                r#"{{"type":"login","data":{{"address":"x","username":"u","password":"p","new_password":"{bad}"}}}}"#
             );
             assert!(matches!(
                 decode_request(json.as_bytes()).unwrap(),

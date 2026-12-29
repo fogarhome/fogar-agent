@@ -75,7 +75,7 @@ public struct PasarelaSimulada: Sendable {
     /// The first bytes of a house stream (`status`, `snapshot`).
     public func apertura() -> String { areas.lazy.compactMap { $0 as? CasaSimulada }.first?.apertura() ?? "" }
 
-    static func partes(_ r: RespuestaSimulada) -> [WireResponse] {
+    public static func partes(_ r: RespuestaSimulada) -> [WireResponse] {
         let todo = Array(r.json)
         let trozos = stride(from: 0, to: max(todo.count, 1), by: 6000).map { String(todo[$0..<min($0 + 6000, todo.count)]) }
         return trozos.enumerated().map { i, t in

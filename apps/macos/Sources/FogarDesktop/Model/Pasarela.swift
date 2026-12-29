@@ -20,6 +20,14 @@ nonisolated enum FalloPasarela: Error, Equatable {
     /// Read again and say what is known; never repeat it alone.
     var incierta: Bool { self == .sinRespuesta || self == .sinConexion || self == .ilegible }
 
+    /// The same, also when a proxy on the way lost the gateway's answer (it has no code of ours).
+    var quizaHecho: Bool {
+        switch self {
+        case .rechazado(502, nil), .rechazado(504, nil): true
+        default: incierta
+        }
+    }
+
     /// For the person when the screen has nothing more precise for that code.
     var texto: String {
         switch self {

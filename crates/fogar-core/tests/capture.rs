@@ -775,6 +775,7 @@ async fn the_draft_does_not_outlive_the_account() {
         address: "127.0.0.1".into(),
         username: "joan".into(),
         password: Password::parse("la-de-joan"),
+        new_password: None,
     }));
     let r = c.request(login).await;
     assert!(matches!(r, Some(IpcResponse::LoggedIn(_))), "{r:?}");

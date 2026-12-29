@@ -153,6 +153,7 @@ private nonisolated final class Cuenta: @unchecked Sendable {
     @Test func soloEsInciertoLoQuePudoSalir() {
         #expect([FalloPasarela.sinRespuesta, .sinConexion, .ilegible].allSatisfy { $0.incierta })
         #expect(![FalloPasarela.sinProteger, .sinAgente, .ocupado, .rechazado(500, codigo: nil)].contains { $0.incierta })
+        #expect(FalloPasarela.rechazado(502, codigo: nil).quizaHecho && !FalloPasarela.rechazado(502, codigo: "orchestrator_error").quizaHecho)
     }
 
     /// With the account unknown the page and its draft stay; General only when it is known, or signed out.

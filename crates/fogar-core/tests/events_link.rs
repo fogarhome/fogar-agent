@@ -331,6 +331,7 @@ async fn account_change_restarts_the_link() {
             address: "127.0.0.1".into(),
             username: "sito".into(),
             password: fogar_ports::ipc::Password::parse("pw"),
+            new_password: None,
         })))
         .await;
     assert!(matches!(r, Some(IpcResponse::LoggedIn(_))), "{r:?}");

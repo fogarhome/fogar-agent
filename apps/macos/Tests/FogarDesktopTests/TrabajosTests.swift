@@ -13,7 +13,7 @@ private nonisolated func corriendo(_ c: String, desde: Int? = nil, pasos: [WireS
                      expires_at: nil, resolved: nil, cut: false)
     }
     private func chat(_ id: String, corre: Bool = false) -> WireSummary {
-        WireSummary(id: id, title: id, private: true, last_turn_at: nil, running: corre, group: nil, agent: nil, device: nil)
+        WireSummary(id: id, title: id, private: true, last_turn_at: nil, running: corre, group: nil, agent: nil, device: nil, deleting: false)
     }
 
     @Test func unTrabajoPorConversacionYSoloLoQueSeSabe() {

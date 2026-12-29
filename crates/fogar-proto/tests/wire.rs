@@ -660,6 +660,7 @@ fn scope_other_is_never_sent() {
         capabilities: None,
         scopes: Some(vec![Scope::ConversationsWrite, Scope::Other]),
         installation_id: None,
+        new_password: None,
     };
     assert!(serde_json::to_string(&req).is_err());
     for (s, w) in [
@@ -705,6 +706,7 @@ fn login_request_shape() {
         capabilities: None,
         scopes: None,
         installation_id: None,
+        new_password: None,
     };
     assert_eq!(
         serde_json::to_string(&req).unwrap(),
@@ -714,9 +716,10 @@ fn login_request_shape() {
     req.capabilities = Some(vec!["mic".into(), "speaker".into()]);
     req.scopes = Some(vec![Scope::ConversationsWrite]);
     req.installation_id = Some("0123456789abcdef0123456789abcdef".into());
+    req.new_password = Some("la mía".into());
     assert_eq!(
         serde_json::to_string(&req).unwrap(),
-        r#"{"username":"ana","password":"pw","device_name":"Mac de Ana","client_type":"app","capabilities":["mic","speaker"],"scopes":["conversations:write"],"installation_id":"0123456789abcdef0123456789abcdef"}"#
+        r#"{"username":"ana","password":"pw","device_name":"Mac de Ana","client_type":"app","capabilities":["mic","speaker"],"scopes":["conversations:write"],"installation_id":"0123456789abcdef0123456789abcdef","new_password":"la mía"}"#
     );
 }
 
@@ -777,6 +780,21 @@ fn me_decodes_and_ignores_device() {
         .unwrap(),
         r#"{"notify_client_id":null}"#
     );
+}
+
+/// One odd mark never loses the list.
+#[test]
+fn an_odd_deleting_mark_is_false() {
+    for (mark, want) in [
+        ("true", true),
+        ("null", false),
+        ("\"si\"", false),
+        ("1", false),
+    ] {
+        let json = format!(r#"{{"id":"c","agent":"main","created_at":"t","deleting":{mark}}}"#);
+        let c: Conversation = serde_json::from_str(&json).unwrap();
+        assert_eq!(c.deleting, want, "{mark}");
+    }
 }
 
 #[test]
@@ -904,6 +922,7 @@ fn secrets_are_redacted() {
         capabilities: None,
         scopes: None,
         installation_id: Some("sekret-installation".into()),
+        new_password: Some("sekret-new".into()),
     };
     let resp: LoginResponse = serde_json::from_str(
         r#"{"client_id":"c","token":"sekret-login","scopes":[],"user":{"id":"u","username":"a","display_name":"A","role":"member"},"home":null}"#,

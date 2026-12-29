@@ -1531,6 +1531,72 @@ async fn agent_not_permitted_is_shown() {
     r.stop().await;
 }
 
+/// A deletion that fails in the end has no event: the list is asked again while one is going on,
+/// and no more after.
+#[tokio::test(start_paused = true)]
+async fn a_deletion_that_fails_in_the_end_leaves_the_mark() {
+    let mut r = rig_with(|hub, _| {
+        hub.seed_conversation("c-1", "Serie");
+        hub.set_deleting("c-1", true);
+    });
+    r.ready().await;
+    let deleting = |r: &Rig| {
+        let mut l = ConversationList::default();
+        r.health.chat().render_list(&mut l);
+        l.conversations.iter().any(|c| c.deleting)
+    };
+    eventually("marked", || deleting(&r)).await;
+    r.hub.set_deleting("c-1", false);
+    tokio::time::sleep(UNKNOWN_REFRESH_EVERY + Duration::from_secs(1)).await;
+    assert!(!deleting(&r) && r.listed("c-1"));
+    let reads = r.calls("GET", "/conversations").len();
+    tokio::time::sleep(UNKNOWN_REFRESH_EVERY * 4).await;
+    assert_eq!(r.calls("GET", "/conversations").len(), reads);
+    r.stop().await;
+}
+
+/// A message the gateway keeps from OpenClaw shows its reason, in a chat or starting one; a code
+/// without words of its own stays the general one. Neither is sent again.
+#[tokio::test(start_paused = true)]
+async fn a_refused_message_says_why() {
+    for (code, shown) in [
+        ("orchestrator_not_isolated", "orchestrator_not_isolated"),
+        (
+            "orchestrator_isolation_unknown",
+            "orchestrator_isolation_unknown",
+        ),
+        ("command_not_permitted", "command_not_permitted"),
+        ("guest_not_allowed", "guest_not_allowed"),
+        ("orchestrator_error", "not_sent"),
+    ] {
+        for open in [true, false] {
+            let mut r = rig_with(|hub, _| {
+                hub.seed_conversation("c-1", "Serie");
+                hub.fail_messages(Some(code));
+            });
+            r.ready().await;
+            if open {
+                r.open("c-1").await;
+            }
+            assert_eq!(r.send("hola").await, Some(Ok(())));
+            eventually(code, || {
+                r.health.conversation().entries.iter().any(|e| {
+                    matches!(e, ViewEntry::Message(m) if m.error_code.as_deref() == Some(shown))
+                })
+            })
+            .await;
+            tokio::time::sleep(Duration::from_secs(30)).await;
+            let path = if open {
+                "/conversations/c-1/messages"
+            } else {
+                "/conversations"
+            };
+            assert_eq!(r.calls("POST", path).len(), 1, "no retry");
+            r.stop().await;
+        }
+    }
+}
+
 /// The texts of a page, oldest first.
 fn page_texts(p: &OlderPage) -> Vec<String> {
     p.entries
@@ -4030,6 +4096,11 @@ impl Rig {
     fn catalogue(&self) -> Option<Vec<String>> {
         self.health.groups.borrow().clone().map(|g| g.0)
     }
+    fn listed(&self, id: &str) -> bool {
+        let mut l = ConversationList::default();
+        self.health.chat().render_list(&mut l);
+        l.conversations.iter().any(|c| c.id == id)
+    }
     fn group_in_list(&self, id: &str) -> Option<String> {
         let mut l = ConversationList::default();
         self.health.chat().render_list(&mut l);
@@ -4078,6 +4149,63 @@ async fn groups_are_read_moved_and_followed() {
     };
     assert_eq!(r.group(out).await, Some(Ok(())));
     eventually("ungrouped", || r.group_in_list("c-1").is_none()).await;
+    r.stop().await;
+}
+
+/// Archived or brought back anywhere: only the event says so, and the list is read again.
+#[tokio::test(start_paused = true)]
+async fn an_archived_conversation_leaves_the_list() {
+    let mut r = rig_with(|hub, _| {
+        hub.seed_conversation("c-1", "Serie");
+        hub.seed_conversation("c-2", "Nueva");
+    });
+    r.ready().await;
+    eventually("listed", || r.listed("c-1")).await;
+    for (archived, ev) in [
+        (true, "conversation_archived"),
+        (false, "conversation_unarchived"),
+    ] {
+        r.hub.set_archived("c-1", archived);
+        r.hub
+            .publish_raw(&serde_json::json!({"type": ev, "conversation": "c-1"}));
+        eventually(ev, || r.listed("c-1") != archived).await;
+        assert!(r.listed("c-2"));
+    }
+    r.stop().await;
+}
+
+/// Deleted anywhere: it leaves the list and, open here, the screen. Meanwhile it takes no message.
+#[tokio::test(start_paused = true)]
+async fn a_deleted_conversation_leaves_the_list_and_the_screen() {
+    let mut r = rig_with(|hub, _| {
+        hub.seed_conversation("c-1", "Serie");
+        hub.seed_conversation("c-2", "Nueva");
+        hub.set_deleting("c-1", true);
+    });
+    r.ready().await;
+    eventually("listed", || r.listed("c-1") && r.listed("c-2")).await;
+    let deleting = |r: &Rig, id: &str| {
+        let mut l = ConversationList::default();
+        r.health.chat().render_list(&mut l);
+        l.conversations.iter().any(|c| c.id == id && c.deleting)
+    };
+    assert!(deleting(&r, "c-1") && !deleting(&r, "c-2"));
+    r.open("c-2").await;
+    r.open("c-1").await;
+    assert_eq!(r.send("tarde").await, Some(Ok(())));
+    eventually("refused", || {
+        r.health.conversation().entries.iter().any(|e| {
+            matches!(e, ViewEntry::Message(m) if m.error_code.as_deref() == Some("conversation_deleting"))
+        })
+    })
+    .await;
+    // Another one: the open chat stays.
+    r.hub.delete_conversation("c-2");
+    eventually("left the list", || !r.listed("c-2")).await;
+    assert_eq!(r.health.conversation().id.as_deref(), Some("c-1"));
+    r.hub.delete_conversation("c-1");
+    eventually("closed", || r.health.conversation().id.is_none()).await;
+    eventually("empty", || !r.listed("c-1")).await;
     r.stop().await;
 }
 

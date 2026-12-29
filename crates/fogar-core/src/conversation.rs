@@ -201,6 +201,8 @@ pub struct ConvItem {
     pub agent: Option<String>,
     /// The name of the device it was started from.
     pub device: Option<String>,
+    /// Being deleted: it takes no message.
+    pub deleting: bool,
 }
 
 impl std::fmt::Debug for ConvItem {
@@ -479,6 +481,8 @@ fn conv_of(ev: &Event) -> Option<&str> {
         | Event::Audio
         | Event::VocabularyLearned(_)
         | Event::ConversationGroups
+        | Event::ConversationsChanged
+        | Event::ConversationDeleted { .. }
         | Event::Notice
         | Event::NoticeSeen { .. }
         | Event::AutomationsChanged
@@ -1328,6 +1332,17 @@ impl Chat {
         had_open || had_unsent
     }
 
+    /// Deleted for good: nothing of it stays, on screen or kept.
+    pub fn deleted(&mut self, id: &str) -> bool {
+        let id = bounded(id);
+        let closed = self.open_id() == Some(id) && self.close();
+        self.stop_running(id);
+        self.recent.retain(|o| o.id != id);
+        let listed = self.list.len();
+        self.list.retain(|c| c.id != id);
+        closed || self.list.len() != listed
+    }
+
     /// Signed out: forget everything.
     pub fn clear(&mut self) -> bool {
         let changed = !self.list.is_empty()
@@ -1383,6 +1398,7 @@ impl Chat {
                 group: crate::groups::member(c.group.as_deref()),
                 agent: shown(&c.agent, AGENT_MAX_BYTES),
                 device: shown(&c.client_name, ID_MAX_BYTES),
+                deleting: c.deleting,
             })
             .collect();
         set(&mut self.list, list) | set(&mut self.list_state, ListState::Ready)
@@ -1539,6 +1555,7 @@ impl Chat {
             group: crate::groups::member(c.group.as_deref()),
             agent: shown(&c.agent, AGENT_MAX_BYTES),
             device: shown(&c.client_name, ID_MAX_BYTES),
+            deleting: c.deleting,
         }];
         list.extend(self.list.drain(..).filter(|x| x.id != id));
         list.truncate(LIST_MAX);
@@ -1752,6 +1769,7 @@ impl Chat {
                     && a.group == b.group
                     && a.agent == b.agent
                     && a.device == b.device
+                    && a.deleting == b.deleting
             });
         if same {
             return false;
@@ -1770,6 +1788,7 @@ impl Chat {
                 s.group = c.group.clone();
                 s.agent = c.agent.clone();
                 s.device = c.device.clone();
+                s.deleting = c.deleting;
                 s
             })
             .collect();
@@ -2922,6 +2941,24 @@ mod tests {
         c.close();
         c.open("c-1");
         assert!(order(&c).is_empty());
+    }
+
+    /// Deleted for good: neither open nor among the last ones left does anything of it stay.
+    #[test]
+    fn a_deleted_conversation_leaves_nothing_behind() {
+        for left in [false, true] {
+            let mut c = opened(5, &[("user", "secreto")]);
+            if left {
+                c.open("c-2");
+            }
+            c.on_event(Some(6), start("c-1", "t-1"));
+            assert!(c.live("c-1").is_some());
+            c.deleted("c-1");
+            assert!(c.live("c-1").is_none());
+            assert_eq!(c.open_id(), left.then_some("c-2"));
+            c.open("c-1");
+            assert!(order(&c).is_empty(), "left {left}");
+        }
     }
 
     #[test]

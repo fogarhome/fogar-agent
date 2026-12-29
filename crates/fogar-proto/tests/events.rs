@@ -448,6 +448,20 @@ fn conversation_groups_shapes() {
         decode_event(r#"{"type":"conversation_groups","conversation":null}"#),
         Event::ConversationGroups
     );
+    for ty in ["conversation_archived", "conversation_unarchived"] {
+        assert_eq!(
+            decode_event(&format!(r#"{{"type":"{ty}","conversation":"c-1"}}"#)),
+            Event::ConversationsChanged
+        );
+    }
+    assert_eq!(
+        decode_event(r#"{"type":"conversation_deleted","conversation":"c-1"}"#),
+        Event::ConversationDeleted { id: "c-1".into() }
+    );
+    assert_eq!(
+        decode_event(r#"{"type":"conversation_deleted"}"#),
+        Event::ConversationsChanged
+    );
     let g: Groups =
         serde_json::from_str(r#"{"groups":["Trabajo","Casa sentinel"],"x":1}"#).unwrap();
     assert_eq!(g.groups, ["Trabajo", "Casa sentinel"]);

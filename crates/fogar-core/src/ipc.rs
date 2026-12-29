@@ -980,8 +980,14 @@ async fn serve_requests<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers>(
                     address,
                     username,
                     password,
+                    new_password,
                 } = *form;
-                let login = c.account.login(&address, &username, password.as_ref());
+                let login = c.account.login(
+                    &address,
+                    &username,
+                    password.as_ref(),
+                    new_password.as_ref(),
+                );
                 match op(&c.cancel, login).await {
                     Some(Ok(info)) => IpcResponse::LoggedIn(Box::new(info)),
                     Some(Err(f)) => IpcResponse::LoginFailed(f),

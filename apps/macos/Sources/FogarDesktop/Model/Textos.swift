@@ -247,8 +247,25 @@ enum Textos {
         case .gatewayError: "El gateway ha fallado al iniciar sesión. Prueba otra vez."
         case .storageFailed: "No se pudo guardar la sesión en el Llavero."
         case .alreadySignedIn: "Este Mac ya tiene una sesión iniciada. Ciérrala primero en Ajustes."
+        case .passwordChangeRequired: "Esa contraseña te la puso otra persona. Elige la tuya para entrar."
+        case .passwordChangeOnDevice: "Esa contraseña te la puso otra persona y aquí no se puede cambiar. Cámbiala donde ya hayas entrado, o pide al dueño una provisional."
+        case .passwordUnchanged: "Es la misma que tenías. Elige otra."
         case .busy: "Ya hay un inicio de sesión en marcha. Espera a que termine."
         }
+    }
+
+    /// Choosing one's own password at sign-in. Without a clear answer (nil too) it may have changed.
+    static func falloElegir(_ f: WireLoginFailure?) -> String {
+        switch f {
+        case nil, .gatewayError, .invalidCredentials, .storageFailed, .passwordChangeRequired:
+            "No se sabe si la contraseña ha cambiado. Cierra esto y prueba a entrar con la nueva; si no vale, repite con la que te dieron."
+        case let f?: fallo(f)
+        }
+    }
+
+    /// The agent never got to try, or it is not known.
+    static func falloElegir(_ e: CommandError) -> String {
+        e == .noAnswer || e == .unexpected ? falloElegir(WireLoginFailure?.none) : fallo(e)
     }
 
     /// Who is signed in, and where: the person (when the gateway named them) and the home.

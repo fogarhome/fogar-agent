@@ -49,6 +49,9 @@ pub struct LoginRequest<'a> {
     /// ignores it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub installation_id: Option<Cow<'a, str>>,
+    /// Only after `403 password_change_required` (5.40): the password the person chooses.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub new_password: Option<Cow<'a, str>>,
 }
 
 impl fmt::Debug for LoginRequest<'_> {

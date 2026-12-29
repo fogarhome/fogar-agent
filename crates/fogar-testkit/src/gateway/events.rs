@@ -299,6 +299,10 @@ struct Conv {
     title: Option<String>,
     /// Its OpenClaw `category` (5.18).
     group: Option<String>,
+    /// Out of the list (5.39).
+    archived: bool,
+    /// Being deleted (5.41).
+    deleting: bool,
     /// Ordering of the list: the last to talk goes first.
     talked_seq: u64,
     turn_count: u32,
@@ -417,6 +421,8 @@ struct State {
     admin: bool,
     /// `fail_answers`: the 503 code the next answers get.
     answer_failure: Option<&'static str>,
+    /// `fail_messages`: the 502 code the next messages get.
+    message_failure: Option<&'static str>,
     /// OpenClaw's group catalogue, in its order (≤ `GROUPS_CAP`).
     groups: Vec<String>,
     /// `/links/preview` answers: GitHub URL → state; any other URL is `204`.
@@ -602,6 +608,7 @@ impl State {
             "owner_user_id": null,
             "message_id": null,
             "group": c.group,
+            "deleting": c.deleting,
         })
     }
 
@@ -620,6 +627,8 @@ impl State {
             agent: agent.into(),
             title: title.map(Into::into),
             group: None,
+            archived: false,
+            deleting: false,
             talked_seq: seq,
             turn_count: 0,
             history: VecDeque::new(),
@@ -901,6 +910,7 @@ impl EventsHub {
             resolved: VecDeque::new(),
             admin: false,
             answer_failure: None,
+            message_failure: None,
             groups: Vec::new(),
             links: Vec::new(),
             automations: Automations::default(),
@@ -1177,6 +1187,28 @@ impl EventsHub {
         self.st().links.push((url.to_owned(), state));
     }
 
+    /// Archived or brought back, with no event: publish it apart.
+    pub fn set_archived(&self, conv: &str, archived: bool) {
+        let mut st = self.st();
+        if let Some(ix) = st.conv_ix(conv) {
+            st.convs[ix].archived = archived;
+        }
+    }
+
+    /// Being deleted, with no event (the gateway sends none until it is gone).
+    pub fn set_deleting(&self, conv: &str, deleting: bool) {
+        let mut st = self.st();
+        if let Some(ix) = st.conv_ix(conv) {
+            st.convs[ix].deleting = deleting;
+        }
+    }
+
+    /// Gone for good, with its event.
+    pub fn delete_conversation(&self, conv: &str) {
+        self.st().convs.retain(|c| c.id != conv);
+        self.publish_raw(&json!({"type": "conversation_deleted", "conversation": conv}));
+    }
+
     /// A conversation's group now.
     pub fn group_of(&self, conv: &str) -> Option<String> {
         let st = self.st();
@@ -1187,6 +1219,12 @@ impl EventsHub {
     /// until `None`.
     pub fn fail_answers(&self, code: Option<&'static str>) {
         self.st().answer_failure = code;
+    }
+
+    /// The next messages (posted or creating a conversation) are refused with 502 `code` (§9: one
+    /// OpenClaw never gets, like `orchestrator_not_isolated`) until `None`.
+    pub fn fail_messages(&self, code: Option<&'static str>) {
+        self.st().message_failure = code;
     }
 
     /// The gateway learned these from the person's dictations: each becomes a `learned` row of
@@ -1638,7 +1676,7 @@ impl RouteHook for Hook {
                 ))
             }
             Route::List => {
-                let mut order: Vec<&Conv> = st.convs.iter().collect();
+                let mut order: Vec<&Conv> = st.convs.iter().filter(|c| !c.archived).collect();
                 order.sort_by_key(|c| std::cmp::Reverse(c.talked_seq));
                 ok(
                     200,
@@ -1764,6 +1802,9 @@ impl RouteHook for Hook {
                     Ok(a) => a,
                     Err(r) => return Some(*r),
                 };
+                if let (Some(code), Some(_)) = (st.message_failure, body["message"].as_str()) {
+                    return Some(detail(502, code));
+                }
                 let id = st.next_n("c");
                 let ix = st.new_conv(id.clone(), &agent, None);
                 let mut v = st.conv_json(&st.convs[ix]);
@@ -1817,6 +1858,12 @@ impl RouteHook for Hook {
                 let Some(ix) = st.conv_ix(id) else {
                     return Some(detail(404, "Conversation not found"));
                 };
+                if st.convs[ix].deleting {
+                    return Some(detail(409, "conversation_deleting"));
+                }
+                if let Some(code) = st.message_failure {
+                    return Some(detail(502, code));
+                }
                 if let Some(r) = body_error(&body, &["text", "interrupt", "speak", "dictation_id"])
                 {
                     return Some(r);

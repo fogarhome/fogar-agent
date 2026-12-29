@@ -72,6 +72,11 @@ Rules:
 - **The queue and the permission** rise from the box in one panel (`Views/PanelCaja.swift`).
 - **The list** (`Model/SeccionesChats.swift`): «Te espera», «En marcha», then the groups. A chat is
   in one place only; an empty section is not there; offline there are only groups.
+- **Archived chats** are not in the list: «Archivados», its last row, puts them in its place, with the
+  way back in the header. «Archivar» and «Desarchivar» are in each row's menu. Writing in an archived
+  chat brings it back by itself.
+- **«Eliminar…»**, last in that menu, asks first and says what goes and what stays. The row says
+  «Eliminándose…» until it is gone.
 - **An open chat stands at its last message** (`Views/SitioHilo.swift`). Only the person's own
   scrolling takes it off the end; then neither older pages nor new messages move it. A page of older
   messages is asked for once a climb, not one after another.

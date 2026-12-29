@@ -1726,6 +1726,7 @@ pub mod ipc_server {
             address: address.into(),
             username: "sito".into(),
             password: Password::parse(password),
+            new_password: None,
         }))
     }
 

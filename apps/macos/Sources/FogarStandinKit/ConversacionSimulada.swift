@@ -37,6 +37,8 @@ public struct ConversacionSimulada: Sendable {
     static let pasosActividadMax = 32
     /// Newest first, like the core's list.
     public private(set) var lista: [WireSummary] = []
+    /// Out of the list, last archived first.
+    public private(set) var archivadas: [WireSummary] = []
     /// Every conversation's entries (the stand-in keeps them all; the core fetches on open).
     private var hilos: [String: [WireEntry]] = [:]
     public var mic: WireMic
@@ -602,7 +604,7 @@ public struct ConversacionSimulada: Sendable {
     private mutating func agrupar(_ cambio: (String?) -> String?) {
         lista = lista.map {
             WireSummary(id: $0.id, title: $0.title, private: $0.private, last_turn_at: $0.last_turn_at,
-                        running: $0.running, group: cambio($0.group), agent: $0.agent, device: $0.device)
+                        running: $0.running, group: cambio($0.group), agent: $0.agent, device: $0.device, deleting: $0.deleting)
         }
     }
 
@@ -615,6 +617,26 @@ public struct ConversacionSimulada: Sendable {
             grupos?.append(n)
         }
         return .groupDone
+    }
+
+    /// `false`: there is no such conversation.
+    public mutating func archivar(_ id: String, _ si: Bool) -> Bool {
+        if si, let i = lista.firstIndex(where: { $0.id == id }) {
+            archivadas.insert(lista.remove(at: i), at: 0)
+        } else if !si, let i = archivadas.firstIndex(where: { $0.id == id }) {
+            lista.insert(archivadas.remove(at: i), at: 0)
+        }
+        return (lista + archivadas).contains { $0.id == id }
+    }
+
+    /// `false`: there is no such conversation.
+    public mutating func eliminar(_ id: String) -> Bool {
+        guard (lista + archivadas).contains(where: { $0.id == id }) else { return false }
+        lista.removeAll { $0.id == id }
+        archivadas.removeAll { $0.id == id }
+        hilos[id] = nil
+        if abierta == id { abierta = nil }
+        return true
     }
 
     /// `move_to_group`: before its first message a conversation has no OpenClaw session (502).
@@ -630,7 +652,7 @@ public struct ConversacionSimulada: Sendable {
         }
         lista = lista.map { $0.id == id ? WireSummary(id: $0.id, title: $0.title, private: $0.private,
                                                        last_turn_at: $0.last_turn_at, running: $0.running, group: g,
-                                                       agent: $0.agent, device: $0.device) : $0 }
+                                                       agent: $0.agent, device: $0.device, deleting: $0.deleting) : $0 }
         return .groupDone
     }
 
@@ -658,7 +680,7 @@ public struct ConversacionSimulada: Sendable {
 
     private mutating func crear(_ id: String, titulo: String?, privada: Bool, cuando: String?) {
         lista.insert(WireSummary(id: id, title: titulo, private: privada, last_turn_at: cuando, running: false, group: nil,
-                                 agent: "main", device: "MacBook Air de Sito"), at: 0)
+                                 agent: "main", device: "MacBook Air de Sito", deleting: false), at: 0)
         if lista.count > LimitesConversacion.listaMax { lista.removeLast() }
         hilos[id] = hilos[id] ?? []
     }
@@ -668,7 +690,7 @@ public struct ConversacionSimulada: Sendable {
         let c = lista.remove(at: i)
         let nueva = WireSummary(id: c.id, title: c.title, private: c.private,
                                 last_turn_at: enMarcha ? c.last_turn_at : "2026-11-27T12:00:00Z", running: enMarcha,
-                                group: c.group, agent: c.agent, device: c.device)
+                                group: c.group, agent: c.agent, device: c.device, deleting: c.deleting)
         lista.insert(nueva, at: enMarcha ? 0 : i)
     }
 

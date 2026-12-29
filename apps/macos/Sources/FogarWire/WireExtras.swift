@@ -24,7 +24,11 @@ import Foundation
 /// `conversation_patch` (`ConversacionIncremental` rebuilds it); 24 = the gateway's settings and
 /// house (`gateway_call`, `gateway_part`, `gateway_failed`) and what the account may do
 /// (`WireAccount.permissions`); 25 = 23 and 24 together. 21 is taken by another change.
-public let ipcVersion: UInt32 = 25
+/// 26 = changing one's own password (`my_password`) and choosing it when signing in with a temporary
+/// one (`WireLogin.new_password`, three `login_failed` reasons), and archiving a conversation
+/// (`archived_conversations`, `conversation_archive`, `conversation_unarchive`), and deleting one
+/// (`conversation_delete`, `WireSummary.deleting`).
+public let ipcVersion: UInt32 = 26
 
 public enum WireCodec {
     public static func encode(_ value: some Encodable) throws -> Data {

@@ -5,8 +5,9 @@ import SwiftUI
 /// sidebar list (its selection, arrows, focus and VoiceOver are the system's; its veil is ours),
 /// with what waits for the person and where Fogar is answering now (on this Mac or another device)
 /// in sections of their own on top. With groups (IPC v15, OpenClaw's), one section per group; «Mover a grupo» in
-/// each row's menu; renaming and deleting a group, in its header's menu, only for an administrator
-/// (the gateway's `manage`). Nothing is kept by the app.
+/// each row's menu, next to «Archivar» (gateway 5.39: «Archivados», at the end, shows them) and
+/// «Eliminar…» (5.41); renaming and deleting a group, in its header's menu, only for an
+/// administrator (the gateway's `manage`). Nothing is kept by the app.
 struct ListaConversaciones: View {
     @Environment(Conversacion.self) private var conv
     @Environment(AgentLink.self) private var agente
@@ -20,7 +21,12 @@ struct ListaConversaciones: View {
     @State private var nombre = ""
     @State private var borrando: String?
     @State private var error: String?
+    @State private var aviso: AvisoEliminar?
+    @State private var elimina: WireSummary?
+    /// The list shows the archived ones instead.
+    @State private var guardados = false
 
+    private var archivados: Archivados { conv.archivados }
     /// Renaming and deleting rewrite everyone's conversations: administrators only.
     private var admin: Bool { agente.state.status?.account?.admin == true }
     /// A read-only account sees the groups but changes none.
@@ -32,12 +38,18 @@ struct ListaConversaciones: View {
         let listo = agente.state.status?.phase == .ready
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 2) {
-                Text("Chats").titularFogar(18)
+                if guardados {
+                    Button { guardados = false } label: { Label("Volver a los chats", systemImage: "chevron.left") }
+                        .buttonStyle(BotonIcono())
+                        .help("Volver a los chats")
+                        .padding(.leading, -8)
+                }
+                Text(guardados ? "Archivados" : "Chats").titularFogar(18)
                     .lineLimit(1)
                     .fixedSize()
                 Spacer(minLength: 8)
-                BotonNueva()
-                if conv.grupos != nil && escribe {
+                if !guardados { BotonNueva() }
+                if !guardados && conv.grupos != nil && escribe {
                     Button { pedirNombre(.crear(mover: nil)) } label: {
                         Label("Nuevo grupo", systemImage: "folder.badge.plus")
                     }
@@ -51,31 +63,24 @@ struct ListaConversaciones: View {
             .padding(.trailing, 10)
             .frame(height: RootView.cabecera)
             List(selection: seleccion) {
-                if let aviso = conv.avisoLista(listo: listo) { filaAviso(aviso) }
-                let piden = Dictionary(grouping: bandeja.pendientes, by: \.conversation).mapValues(\.count)
-                let secciones = Conversacion.seccionesChats(conv.lista, catalogo: conv.grupos, piden: piden,
-                                                            enLinea: conv.vivo && listo)
-                ForEach(secciones) { seccion in
-                    // One unnamed section is the list as it was: no header.
-                    if secciones.count > 1 || seccion.tipo != .grupo(nil) {
-                        Section {
-                            filas(seccion, abierta: abierta, piden: piden)
-                            if seccion.conversaciones.isEmpty {
-                                Text("Sin conversaciones").font(Tipo.texto(12.5)).foregroundStyle(Color.huesoTenue)
-                                    .selectionDisabled()
-                            }
-                        } header: { encabezado(seccion.tipo) }
-                    } else {
-                        filas(seccion, abierta: abierta, piden: piden)
-                    }
-                }
+                if guardados { filasGuardadas(abierta: abierta, listo: listo) } else { filasVivas(abierta: abierta, listo: listo) }
             }
             .listStyle(.sidebar)
             .focused($enLista)
             .scrollContentBackground(.hidden)
         }
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("Chats")
+        .accessibilityLabel(guardados ? "Archivados" : "Chats")
+        // Another account, or the gateway back (it may have been updated).
+        .task(id: Sesion(cuenta: conv.cuenta, listo: listo)) {
+            if listo { await archivados.mirar(agente.pasarela) }
+        }
+        .onChange(of: conv.cuenta) { guardados = false }
+        // What is written in, or brought back on another device, returns to the list.
+        .task(id: Vista(guardados: guardados, listo: listo, ids: guardados ? Set(conv.lista.map(\.id)) : [],
+                        eliminando: archivados.eliminando)) {
+            if guardados && listo { await archivados.seguir(agente.pasarela) }
+        }
         .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged).receive(on: RunLoop.main)) { _ in hoy = .now }
         .alert(dialogo?.titulo ?? "", isPresented: abierto($dialogo)) {
             // Read now: the alert clears `dialogo` as it closes.
@@ -94,6 +99,22 @@ struct ListaConversaciones: View {
             Button("Cancelar", role: .cancel) {}
         } message: {
             Text(Textos.borrarGrupoAviso(borrando ?? ""))
+        }
+        .confirmationDialog("¿Eliminar «\(elimina.map(nombre) ?? "")»?",
+                            isPresented: abierto($elimina), presenting: elimina) { c in
+            Button("Eliminar", role: .destructive) { Task { await archivados.eliminar(c.id, nombre: nombre(c), agente.pasarela) } }
+            Button("Cancelar", role: .cancel) {}
+        } message: { Text(Textos.eliminarChat(privado: $0.private)) }
+        // One by one, and never over another dialog: it would be lost.
+        .task(id: Turno(quedan: archivados.avisos.count, libre: libre)) {
+            guard libre, !archivados.avisos.isEmpty else { return }
+            try? await Task.sleep(for: .milliseconds(300)) // the one before has to leave
+            if !Task.isCancelled { aviso = archivados.avisos.removeFirst() }
+        }
+        .alert(aviso?.titulo ?? "", isPresented: abierto($aviso)) {
+            Button("Aceptar", role: .cancel) {}
+        } message: {
+            Text(aviso?.texto ?? "")
         }
         .alert("No se ha podido", isPresented: abierto($error)) {
             Button("Aceptar", role: .cancel) {}
@@ -146,15 +167,80 @@ struct ListaConversaciones: View {
         ForEach(seccion.conversaciones, id: \.id) { c in
             FilaConversacion(conversacion: c, seccion: seccion.tipo, permisos: piden[c.id] ?? 0,
                              conGrupos: conv.grupos != nil, hoy: hoy,
-                             primerMensaje: c.id == abierta ? conv.primerMensaje : nil)
+                             primerMensaje: c.id == abierta ? conv.primerMensaje : nil,
+                             eliminando: c.deleting || archivados.eliminando.contains(c.id))
                 .tag(c.id)
                 .background(SinResalte())
                 .listRowBackground(velo(c.id == (conv.abriendo ?? abierta)))
                 .selectionDisabled(!conv.vivo)
                 // Offline: dimmed, as the rows will not open.
                 .opacity(conv.vivo ? 1 : Medida.apagado)
-                .contextMenu { menuMover(c) }
+                .contextMenu {
+                    if !guardados { menuMover(c) }
+                    menuArchivar(c)
+                    menuEliminar(c)
+                }
         }
+    }
+
+    /// As its row says it.
+    private func nombre(_ c: WireSummary) -> String {
+        Textos.tituloConversacion(c, primerMensaje: c.id == conv.cabecera?.id ? conv.primerMensaje : nil)
+    }
+
+    private var libre: Bool { aviso == nil && elimina == nil && dialogo == nil && borrando == nil && error == nil }
+    private struct Turno: Equatable { let quedan: Int, libre: Bool }
+
+    private struct Sesion: Equatable { let cuenta: Int, listo: Bool }
+    private struct Vista: Equatable { let guardados: Bool, listo: Bool, ids: Set<String>, eliminando: Set<String> }
+
+    @ViewBuilder
+    private func filasVivas(abierta: String?, listo: Bool) -> some View {
+        if let aviso = conv.avisoLista(listo: listo) { filaAviso(aviso) }
+        let piden = Dictionary(grouping: bandeja.pendientes, by: \.conversation).mapValues(\.count)
+        let secciones = Conversacion.seccionesChats(conv.lista, catalogo: conv.grupos, piden: piden,
+                                                    enLinea: conv.vivo && listo)
+        ForEach(secciones) { seccion in
+            // One unnamed section is the list as it was: no header.
+            if secciones.count > 1 || seccion.tipo != .grupo(nil) {
+                Section {
+                    filas(seccion, abierta: abierta, piden: piden)
+                    if seccion.conversaciones.isEmpty {
+                        Text("Sin conversaciones").font(Tipo.texto(12.5)).foregroundStyle(Color.huesoTenue)
+                            .selectionDisabled()
+                    }
+                } header: { encabezado(seccion.tipo) }
+            } else {
+                filas(seccion, abierta: abierta, piden: piden)
+            }
+        }
+        if archivados.disponible {
+            Button { guardados = true } label: {
+                HStack(spacing: 8) { Image(systemName: "archivebox"); Text("Archivados") }
+                    .font(Tipo.texto(13)).foregroundStyle(Color.huesoSuave)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .padding(.vertical, 6)
+            .selectionDisabled()
+        }
+    }
+
+    @ViewBuilder
+    private func filasGuardadas(abierta: String?, listo: Bool) -> some View {
+        if let aviso = conv.avisoLista(listo: listo), aviso == .sinAgente || aviso == .sinGateway {
+            filaAviso(aviso)
+        } else if let fallo = archivados.fallo {
+            FraseFallo(texto: fallo).selectionDisabled()
+        } else if archivados.filas == nil {
+            Giro().frame(width: 12, height: 12).foregroundStyle(Color.huesoSuave)
+                .accessibilityLabel("Cargando los archivados").selectionDisabled()
+        } else if archivados.filas?.isEmpty == true {
+            Text("No hay chats archivados.").font(Tipo.texto(13)).foregroundStyle(Color.huesoTenue)
+                .selectionDisabled()
+        }
+        filas(SeccionChats(tipo: .grupo(nil), conversaciones: archivados.filas ?? []), abierta: abierta, piden: [:])
     }
 
     /// The chosen row, as in every other list of the app; with the keyboard in the list, outlined.
@@ -206,6 +292,27 @@ struct ListaConversaciones: View {
             } else {
                 Button(Textos.grupoSinMensajes) {}.disabled(true)
             }
+        }
+    }
+
+    @ViewBuilder
+    private func menuArchivar(_ c: WireSummary) -> some View {
+        if archivados.disponible, escribe {
+            let archivar = !guardados
+            if archivar && conv.grupos != nil { Divider() }
+            Button((archivar ? "Archivar" : "Desarchivar") + (c.private ? "" : " para toda la casa"),
+                   systemImage: archivar ? "archivebox" : "tray.and.arrow.up") {
+                hacer { await archivados.poner(c, archivado: archivar, agente.pasarela) }
+            }
+        }
+    }
+
+    /// One's own, whoever has it; the home's, who may. One left half way can be asked again.
+    @ViewBuilder
+    private func menuEliminar(_ c: WireSummary) -> some View {
+        if archivados.elimina, escribe, c.private || agente.puede("chat.delete") {
+            Button("Eliminar…", systemImage: "trash", role: .destructive) { elimina = c }
+                .disabled(archivados.eliminando.contains(c.id))
         }
     }
 
@@ -332,12 +439,14 @@ private struct FilaConversacion: View {
     let hoy: Date
     /// Names it while the gateway has no title (the open one only).
     let primerMensaje: String?
+    let eliminando: Bool
 
     var body: some View {
         let _ = cuerpo("FilaConversacion")
         let titulo = Textos.tituloConversacion(conversacion, primerMensaje: primerMensaje)
-        let fecha = conversacion.last_turn_at.flatMap { Textos.cuando($0, ahora: hoy) }
+        let fecha = eliminando ? "Eliminándose…" : conversacion.last_turn_at.flatMap { Textos.cuando($0, ahora: hoy) }
         let pasa: String? = switch seccion {
+        case _ where eliminando: nil
         case .espera: Textos.pidePermiso(permisos)
         case .marcha: "en marcha"
         case .grupo: nil

@@ -106,6 +106,7 @@ final class Conversacion {
     @ObservationIgnored private var borradores: [String?: String] = [:]
     /// Bumped when the account changes.
     private(set) var cuenta = 0
+    private(set) var archivados = Archivados()
     /// Bumped when the box moves on to another draft (or account): it is a new field, or ⌘Z would
     /// bring back the text of the one before.
     private(set) var caja = 0
@@ -434,6 +435,8 @@ final class Conversacion {
     /// a late view still carrying their draft must not copy it again.
     func olvidarCuenta() {
         cuenta += 1
+        archivados.cerrar()
+        archivados = Archivados()
         caja += 1
         texto = ""
         borradores = [:]

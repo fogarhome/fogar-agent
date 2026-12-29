@@ -85,6 +85,8 @@ private struct Formulario: View {
     @State private var errorCredenciales: String?
     @State private var errorGeneral: String?
     @State private var entrando = false
+    /// What was typed, right but set by someone else: kept only while the person chooses their own.
+    @State private var provisional: Provisional?
     @FocusState private var focoDireccion: Bool
     @FocusState private var focoUsuario: Bool
     @FocusState private var focoContrasena: Bool
@@ -162,7 +164,8 @@ private struct Formulario: View {
                 try? await Task.sleep(for: .seconds(5))
             }
         }
-        .onDisappear { contrasena = "" }
+        .onDisappear { contrasena = ""; provisional = nil }
+        .sheet(item: $provisional) { p in HojaElegirContrasena(p: p) { nav.ir(.conversacion) } }
     }
 
     @ViewBuilder private var encontrados: some View {
@@ -242,9 +245,11 @@ private struct Formulario: View {
                     nav.ir(.conversacion)
                 case .failed(let f):
                     switch f {
+                    case .passwordChangeRequired:
+                        provisional = Provisional(direccion: dir, usuario: u, contrasena: c)
                     case .badAddress, .unreachable, .notAGateway, .needsSecureAddress, .insecureTransport:
                         errorDireccion = Textos.fallo(f); focoDireccion = true
-                    case .invalidCredentials, .badCredentialsInput:
+                    case .invalidCredentials, .badCredentialsInput, .passwordChangeOnDevice:
                         errorCredenciales = Textos.fallo(f); focoContrasena = true
                     default:
                         errorGeneral = Textos.fallo(f)
@@ -253,6 +258,55 @@ private struct Formulario: View {
             } catch {
                 errorGeneral = Textos.fallo(error)
             }
+        }
+    }
+}
+
+private struct Provisional: Identifiable {
+    let id = UUID()
+    let direccion: String
+    let usuario: String
+    let contrasena: String
+}
+
+/// The password someone else set only serves to choose one's own (gateway 5.40): the same sign-in
+/// again, with the new one.
+private struct HojaElegirContrasena: View {
+    let p: Provisional
+    let dentro: () -> Void
+    @Environment(AgentLink.self) private var link
+    @Environment(\.dismiss) private var cerrar
+    @State private var nueva = ""
+    @State private var repetida = ""
+    @State private var fallo: String?
+    @State private var trabajando = false
+
+    private var vale: Bool { BorradorPersona.claveVale(nueva) && repetida == nueva }
+
+    var body: some View {
+        Hoja(titulo: "Elige tu contraseña", texto: "La que has escrito te la puso otra persona y solo sirve una vez. Con la nueva entrarás aquí, en la web y en tus otros dispositivos; donde ya habías entrado se cerrará la sesión.", fallo: fallo) {
+            Group { ContrasenaNueva(nueva: $nueva, repetida: $repetida, enfocada: true, alAceptar: aceptar) }
+                .disabled(trabajando)
+        } botones: {
+            Button("Cancelar", role: .cancel) { cerrar() }.buttonStyle(Pildora(pequena: true)).keyboardShortcut(.cancelAction).disabled(trabajando)
+            Button("Guardar y entrar", action: aceptar).buttonStyle(Pildora(variante: .principal, pequena: true, ocupado: trabajando))
+                .disabled(trabajando || !vale)
+        }
+        .interactiveDismissDisabled(trabajando)
+        .onDisappear { (nueva, repetida) = ("", "") }
+    }
+
+    private func aceptar() {
+        guard vale, !trabajando else { return }
+        (trabajando, fallo) = (true, nil)
+        Task {
+            defer { trabajando = false }
+            do throws(CommandError) {
+                switch try await link.login(address: p.direccion, username: p.usuario, password: p.contrasena, nueva: nueva) {
+                case .loggedIn: cerrar(); dentro()
+                case .failed(let f): fallo = Textos.falloElegir(f)
+                }
+            } catch { fallo = Textos.falloElegir(error) }
         }
     }
 }

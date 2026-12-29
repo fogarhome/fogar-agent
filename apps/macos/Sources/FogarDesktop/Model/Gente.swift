@@ -139,6 +139,8 @@ nonisolated struct Yo: Decodable, Equatable, Sendable {
     /// What this session may do at most; it keeps the ones it signed in with.
     let scopes: [String]?
     let notify_client_id: String?
+    /// What this gateway can do that an older one cannot; nil in one from before this list.
+    let features: [String]?
 
     /// The role gives `permiso`, but this session is from before `alcance` existed: signing in once
     /// more brings it. False too when it cannot be told: an older gateway, or a role other than the
@@ -323,7 +325,8 @@ nonisolated struct BorradorPersona: Equatable, Sendable {
     }
 
     static func usuarioVale(_ u: String) -> Bool { u.wholeMatch(of: /[A-Za-z0-9][A-Za-z0-9._\-]{0,63}/) != nil }
-    static func claveVale(_ c: String) -> Bool { (8...1024).contains(c.unicodeScalars.count) }
+    /// 8 characters for the gateway; 1024 bytes for the agent, which would not sign in with a longer one.
+    static func claveVale(_ c: String) -> Bool { c.unicodeScalars.count >= 8 && c.utf8.count <= 1024 }
 }
 
 /// A role's page while it is being edited.
@@ -405,6 +408,7 @@ extension Textos {
         case "invalid_user": "Esa persona no puede tener un perfil en este dispositivo."
         case "scope_not_allowed": "Ese dispositivo no puede tener ese permiso."
         case "invalid_current_password": "Esa no es tu contraseña actual."
+        case "password_unchanged": "Es la misma que tenías. Elige otra."
         case "insecure_transport": "La conexión con Fogar no es segura: por ella no se envían contraseñas."
         default: estado == 422 ? "Fogar no acepta alguno de los datos. Revísalos." : f.texto
         }

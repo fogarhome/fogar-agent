@@ -173,7 +173,7 @@ extension Textos {
         case .replaced?: "Fogar pasó a tu siguiente mensaje."
         case .timeout?: "Fogar tardó demasiado y lo dejó."
         case .closed?: "Se cerró la conexión con el gateway."
-        case .error?: t.error_code.flatMap(fraseOrquestador)
+        case .error?: t.error_code.flatMap(fraseOrquestador) ?? t.error_code.flatMap(rechazoEnvio)
             ?? t.error_code.flatMap(nombreSeguro).map { "Algo falló en el gateway (\($0))." } ?? "Algo falló en el gateway."
         }
     }
@@ -186,6 +186,18 @@ extension Textos {
         case "orchestrator_rate_limited": "El modelo está saturado o sin saldo. Prueba más tarde."
         case "orchestrator_timeout": "Fogar tardó demasiado en responder."
         case "orchestrator_agent_unavailable": "Este agente ya no está disponible para este Mac."
+        default: nil
+        }
+    }
+
+    /// The gateway let nothing out, and why: under the message, or as the end of its turn.
+    static func rechazoEnvio(_ code: String) -> String? {
+        switch code {
+        case "conversation_deleting": "No se envió: este chat se está eliminando."
+        case "command_not_permitted": "No se envió: OpenClaw lo tomaría como una orden y tu cuenta no puede darlas. Si solo quieres hablar de ella, empieza con otra palabra."
+        case "guest_not_allowed": "No se envió: un invitado no puede escribir en un chat privado."
+        case "orchestrator_not_isolated": "No se envió: OpenClaw no separa a los agentes entre sí, y así Fogar no contesta en los chats de la casa. Lo arregla quien administra Fogar. Los privados siguen funcionando."
+        case "orchestrator_isolation_unknown": "No se envió: Fogar no ha podido comprobar si OpenClaw separa a los agentes entre sí, y sin saberlo no contesta en los chats de la casa. Lo mira quien administra Fogar. Los privados siguen funcionando."
         default: nil
         }
     }
@@ -286,6 +298,33 @@ extension Textos {
         return m.from_name.flatMap(nombreDispositivo) ?? "Alguien de casa"
     }
 
+    static func eliminarChat(privado: Bool) -> String {
+        "Se borran sus mensajes en Fogar y en OpenClaw, y no se puede recuperar."
+            + (privado ? "" : " Es de la casa: deja de estar para todos.")
+            + " Si Fogar está contestando, se para. Lo que ya haya apuntado en su memoria no se borra."
+    }
+
+    static func tituloEliminar(_ f: FalloPasarela, _ nombre: String) -> String {
+        switch f {
+        case .sinRespuesta, .rechazado(_, "conversation_delete_unconfirmed"): "Eliminando «\(nombre)»"
+        case let f where f.quizaHecho: "No se sabe si se ha eliminado «\(nombre)»"
+        default: "No se ha eliminado «\(nombre)»"
+        }
+    }
+
+    static func falloEliminar(_ f: FalloPasarela) -> String {
+        switch f {
+        case .sinRespuesta, .rechazado(_, "conversation_delete_unconfirmed"):
+            "Está tardando más de lo normal. Lo más probable es que Fogar siga con ello y el chat desaparezca solo. Si dentro de un rato sigue ahí, elimínalo otra vez."
+        case .rechazado(_, "orchestrator_unavailable"): "OpenClaw no responde ahora. No se ha borrado nada: prueba más tarde."
+        case .rechazado(_, "orchestrator_admin_required"): "A Fogar le falta permiso en OpenClaw para eliminar chats. No se ha borrado nada; lo arregla quien administra la casa."
+        case .rechazado(_, "orchestrator_error"): "OpenClaw no ha aceptado eliminarlo. No se ha borrado nada."
+        case .rechazado(_, "audit_unavailable"): "Fogar no ha podido apuntarlo en su registro. No se ha borrado nada: prueba otra vez."
+        case let f where f.quizaHecho: "Se ha cortado la conexión. Si el chat sigue en la lista, elimínalo otra vez."
+        default: f.texto
+        }
+    }
+
     /// The line under a message, when there is something to say.
     static func notaMensaje(_ m: WireMessage) -> String? {
         switch m.state {
@@ -296,7 +335,7 @@ extension Textos {
             case "agent_not_permitted", "agent_not_available": return agenteNoDisponible
             // Our deadline passed with no answer: the gateway may have it.
             case "unknown": return "Puede que se enviara: Fogar tardó en contestar. Mira si aparece antes de volver a escribirlo."
-            default: return "No se envió. Escríbelo otra vez cuando Fogar vuelva."
+            default: return m.error_code.flatMap(rechazoEnvio) ?? "No se envió. Escríbelo otra vez cuando Fogar vuelva."
             }
         case .delivered, .past:
             guard !m.mine, let nombre = m.from_name.flatMap(nombreDispositivo) else { return nil }

@@ -158,6 +158,10 @@ extension Textos {
         "orchestrator_agent_unavailable": "Este agente ya no está disponible aquí", "orchestrator_disconnected": "OpenClaw se desconectó a mitad",
         "turn_timeout": "OpenClaw dejó de responder", "turn_overflow": "OpenClaw dejó de responder", "turn_cancelled": "Otro dispositivo paró la respuesta",
         "turn_absorbed": "OpenClaw lo juntó con otra respuesta", "internal_error": "Error interno del gateway",
+        "orchestrator_not_isolated": "OpenClaw no separa a los agentes entre sí",
+        "orchestrator_isolation_unknown": "No se sabe si OpenClaw separa a los agentes entre sí",
+        "command_not_permitted": "Era una orden de OpenClaw y esa cuenta no puede darlas",
+        "guest_not_allowed": "Un invitado escribió en un chat privado", "conversation_deleting": "El chat se estaba eliminando",
     ]
 
     // MARK: This Mac's agent

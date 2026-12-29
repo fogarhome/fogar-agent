@@ -352,6 +352,7 @@ impl<C: Clock, H: GatewayHttp, T: TailnetPeers> Account<C, H, T> {
         address: &str,
         username: &str,
         password: Option<&Password>,
+        new_password: Option<&Password>,
     ) -> Result<GatewayInfo, LoginFailure> {
         let addr = GatewayAddr::parse(address).map_err(|_| LoginFailure::BadAddress)?;
         let secure = self
@@ -404,10 +405,14 @@ impl<C: Clock, H: GatewayHttp, T: TailnetPeers> Account<C, H, T> {
             capabilities: None,
             scopes: Some(SCOPES.to_vec()),
             installation_id: installation_id.as_deref().map(Cow::Borrowed),
+            new_password: new_password.map(|p| Cow::Borrowed(p.expose())),
         };
         // Pre-sized for the worst case (every byte escaped as `\uXXXX`): a reallocation would
         // free an unwiped copy of the password.
-        let raw = username.len() + password.expose().len() + self.cfg.client_name.len();
+        let raw = username.len()
+            + password.expose().len()
+            + new_password.map_or(0, |p| p.expose().len())
+            + self.cfg.client_name.len();
         let mut body = Zeroizing::new(Vec::with_capacity(raw * 6 + 384));
         serde_json::to_writer(&mut *body, &req).map_err(|_| LoginFailure::GatewayError)?;
         drop(req);
@@ -428,10 +433,15 @@ impl<C: Clock, H: GatewayHttp, T: TailnetPeers> Account<C, H, T> {
         match reply.status {
             201 => {}
             401 => return Err(LoginFailure::InvalidCredentials),
-            403 if serde_json::from_slice::<ApiError>(&reply.body)
-                .is_ok_and(|e| e.code() == Some("insecure_transport")) =>
-            {
-                return Err(LoginFailure::InsecureTransport);
+            403 | 422 => {
+                let e = serde_json::from_slice::<ApiError>(&reply.body).ok();
+                return Err(match e.as_ref().and_then(ApiError::code) {
+                    Some("insecure_transport") => LoginFailure::InsecureTransport,
+                    Some("password_change_required") => LoginFailure::PasswordChangeRequired,
+                    Some("password_change_on_device") => LoginFailure::PasswordChangeOnDevice,
+                    Some("password_unchanged") => LoginFailure::PasswordUnchanged,
+                    _ => LoginFailure::GatewayError,
+                });
             }
             // shortcut: `Retry-After` is not reported (`HttpReply` has no headers); upgrade when
             // the port exposes it.

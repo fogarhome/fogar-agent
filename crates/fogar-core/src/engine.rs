@@ -240,7 +240,7 @@ fn account_info(me: &Me) -> AccountInfo {
     .with_permissions(permissions(me))
 }
 
-/// Most permissions kept (the gateway has 13).
+/// Most permissions kept (the gateway has 14).
 const PERMISSIONS_MAX: usize = 64;
 
 /// The person's permissions; an odd or overlong one is left out, never cut into another.
@@ -279,6 +279,9 @@ pub(crate) enum Command {
     /// The relay's own `PATCH /auth/me` went well: what the gateway answered, and the account it
     /// was asked with (seen: any later change of it discards this).
     MeUpdated(Box<Me>, watch::Receiver<SignedIn>, oneshot::Sender<()>),
+    /// The relay asked to delete a conversation: done, refused or unknown, the list says how it is
+    /// (the gateway has no event for one that starts or fails).
+    ReadList(oneshot::Sender<()>),
     /// The person pressed the microphone button (only `ipc.rs` can build the `Start`). `owner`
     /// closes when the connection that asked goes away.
     CaptureStart {
@@ -372,6 +375,7 @@ impl std::fmt::Debug for Command {
             }
             Command::SetNotify(on, _) => write!(f, "SetNotify({on})"),
             Command::MeUpdated(..) => f.write_str("MeUpdated"),
+            Command::ReadList(_) => f.write_str("ReadList"),
             Command::CaptureStart { start, .. } => write!(f, "CaptureStart({start:?})"),
             Command::SetCaptureMode(mode, _) => write!(f, "SetCaptureMode({mode:?})"),
             Command::CaptureEnd(then, _) => write!(f, "CaptureEnd({then:?})"),
@@ -2156,7 +2160,7 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink, A: AppOpener> Engine<C, H, L, A> 
     }
 
     fn effect(&self, st: &mut State, fx: Effect) {
-        if fx.refresh_list && st.list_at.is_none() {
+        if fx.refresh_list {
             // A conversation that stays unlisted (beyond `LIST_MAX`, or one the gateway does
             // not list us) while it streams asks again at most every `UNKNOWN_REFRESH_EVERY`.
             let now = self.clock.now();
@@ -2168,8 +2172,11 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink, A: AppOpener> Engine<C, H, L, A> 
                 }
                 None => soon,
             };
-            st.list_at = Some(at);
-            st.unknown_refreshed = Some(at);
+            // A later one due (a deletion going on, a failed read) does not hold it back.
+            if st.list_at.is_none_or(|t| at.0 < t.0) {
+                st.list_at = Some(at);
+                st.unknown_refreshed = Some(at);
+            }
         }
         if fx.reopen {
             Stats::inc(&self.stats.open_overflows);
@@ -2451,6 +2458,10 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink, A: AppOpener> Engine<C, H, L, A> 
             }
             Command::MeUpdated(me, account, reply) => {
                 self.me_updated(st, &me, &account);
+                let _ = reply.send(());
+            }
+            Command::ReadList(reply) => {
+                self.refresh_list(st);
                 let _ = reply.send(());
             }
             Command::New(agent, reply) => {
@@ -3196,6 +3207,17 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink, A: AppOpener> Engine<C, H, L, A> 
                     self.refresh_groups(st);
                     return;
                 }
+                if matches!(ev, Event::ConversationsChanged) {
+                    drop(charge);
+                    self.refresh_list(st);
+                    return;
+                }
+                if let Event::ConversationDeleted { id } = &ev {
+                    self.store(|c| ((), c.deleted(id)));
+                    drop(charge);
+                    self.refresh_list(st);
+                    return;
+                }
                 match ev {
                     // Only a hint: `ring` and `late` are computed when the list is read.
                     Event::Notice => {
@@ -3422,6 +3444,10 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink, A: AppOpener> Engine<C, H, L, A> 
                 if let Some(list) = reply.as_ref().and_then(decode::<Vec<Conversation>>) {
                     st.list_missing = false;
                     self.store(|c| ((), c.set_list(&list)));
+                    // No event says that a deletion failed after all: only the list does.
+                    if st.online && list.iter().any(|c| c.deleting) {
+                        st.list_at = Some(self.clock.now().saturating_add(UNKNOWN_REFRESH_EVERY));
+                    }
                 } else {
                     self.store(|c| ((), c.list_failed()));
                     // The person's conversations are not there: asked again until the list
@@ -3616,6 +3642,7 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink, A: AppOpener> Engine<C, H, L, A> 
                 // Shown only in its own conversation (else counted in `rest_failures` only);
                 // if it did arrive, its `message` replaces the failed entry.
                 if reply.is_none() {
+                    let code = refusal.as_deref().and_then(send_refusal).unwrap_or(code);
                     self.store(|c| {
                         let changed = c.send_failed_in(&conv, &text, code, seen);
                         (changed, changed)
@@ -3659,7 +3686,7 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink, A: AppOpener> Engine<C, H, L, A> 
                                 st.new_agent = None;
                                 c
                             }
-                            _ => code,
+                            other => other.and_then(send_refusal).unwrap_or(code),
                         };
                         self.store(|c| {
                             c.create_failed();
@@ -3957,6 +3984,21 @@ fn listen_key(seq: u64) -> String {
 
 fn gate_seq(seq: u64) -> u16 {
     u16::try_from(seq % 65_536).unwrap_or(0)
+}
+
+/// The gateway's own reason a message did not go, when the app has words for it (trying again
+/// would not help, which is what the general ones say).
+fn send_refusal(code: &str) -> Option<&str> {
+    matches!(
+        code,
+        "agent_not_permitted"
+            | "command_not_permitted"
+            | "conversation_deleting"
+            | "guest_not_allowed"
+            | "orchestrator_isolation_unknown"
+            | "orchestrator_not_isolated"
+    )
+    .then_some(code)
 }
 
 /// The code a failed post shows with.

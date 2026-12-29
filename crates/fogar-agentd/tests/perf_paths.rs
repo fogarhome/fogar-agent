@@ -261,6 +261,7 @@ async fn login(app: &mut App, gw: &MockGateway) {
             address: gw.addr().to_string(),
             username: "sito".into(),
             password: Password::parse("contraseña-1"),
+            new_password: None,
         })))
         .await;
     assert!(matches!(r, IpcResponse::LoggedIn(_)), "{r:?}");
