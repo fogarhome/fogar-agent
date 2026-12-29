@@ -177,7 +177,6 @@ extension View {
                 .padding(.leading, 16).padding(.trailing, 10).padding(.vertical, 9)
                 .background(RoundedRectangle(cornerRadius: Medida.radioBloque).fill(Color.piedra))
                 .overlay(RoundedRectangle(cornerRadius: Medida.radioBloque).strokeBorder(Color.veta, lineWidth: 1))
-                .frame(maxWidth: 760)
                 .padding(.horizontal, margen).padding(.vertical, 12)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 // What scrolls under it fades out instead of showing around it.

@@ -30,6 +30,16 @@ final class Avisos {
     var mostrar = false
     /// Brings the window to the conversation of a clicked alert.
     @ObservationIgnored var alAbrir: (String) -> Void = { _ in }
+    /// Brings the window forward, for an alert without a conversation.
+    @ObservationIgnored var alMostrar: () -> Void = {}
+    /// Where an alert waits once closed or ignored.
+    @ObservationIgnored private let centro: (any CentroAvisos)?
+    /// Answered in Notification Center before the agent had said which alerts there are.
+    @ObservationIgnored private var porAtender: [(id: String, que: RespuestaAviso, cuando: Date)] = []
+    /// Rang on this Mac: if it stops before it is seen, Notification Center keeps it.
+    @ObservationIgnored private var sonaron: Set<String> = []
+    /// The account is gone and its alerts may still be here: none is kept until the next push.
+    @ObservationIgnored private var olvidada = false
     /// The panel has the keyboard, because the person asked for it.
     private(set) var conTeclado = false
 
@@ -65,15 +75,17 @@ final class Avisos {
     @ObservationIgnored private let enPantalla: Bool
     @ObservationIgnored private lazy var panel = enPantalla ? PanelAviso(modelo: self) : nil
 
-    init(link: ConversationLink, enPantalla: Bool = true, defaults: UserDefaults = .standard, ahora: @escaping () -> Date = Date.init,
+    init(link: ConversationLink, enPantalla: Bool = true, centro: (any CentroAvisos)? = nil, defaults: UserDefaults = .standard, ahora: @escaping () -> Date = Date.init,
          dormir: @escaping (Duration) async -> Void = { try? await Task.sleep(for: $0) }) {
         self.link = link
         self.enPantalla = enPantalla
+        self.centro = centro
         self.defaults = defaults
         mostrados = Set(defaults.stringArray(forKey: Self.claveRecogidos) ?? [])
         self.ahora = ahora
         self.dormir = dormir
         link.alCambiarAlertas = { [weak self] in self?.alLlegar() }
+        centro?.alResponder = { [weak self] id, que in Task { await self?.responder(id, que) } }
     }
 
     // MARK: What there is
@@ -116,6 +128,13 @@ final class Avisos {
 
     private func alLlegar() {
         let viva = link.enlace == .viva
+        olvidada = false
+        // `nil` is also an agent that has just restarted: what is kept stays until it says.
+        if link.alertas != nil {
+            let ids = Set(alertas.map(\.id))
+            centro?.conservar(ids)
+            sonaron.formIntersection(ids)
+        }
         seguirPedida()
         if pedida.map(ocupados.contains) != true { cambiando = false }
         if let a = flotante {
@@ -130,12 +149,34 @@ final class Avisos {
                 // Said to a connection that went away, it may never have been heard.
                 if viva, caida, visible, porOir { avisarALaVista(a.id) }
             } else {
-                cerrar() // Seen on another device, or the feature went away.
+                cerrar() // Seen on another device, or not known now: then it comes back with the list.
+                if link.alertas == nil { mostrados.remove(a.id); anunciados.remove(a.id) }
             }
         }
         caida = !viva
         callarSiNadieMira()
         siguiente()
+        if viva, link.alertas != nil, !porAtender.isEmpty {
+            let respuestas = porAtender
+            porAtender = []
+            // What was asked a while ago must not take the focus now: «Continuar» waits again.
+            func tarde(_ r: (id: String, que: RespuestaAviso, cuando: Date)) -> Bool {
+                (r.que == .abrir || r.que == .continuar) && ahora().timeIntervalSince(r.cuando) >= 30
+            }
+            for r in respuestas where r.que == .continuar && tarde(r) {
+                if let a = alertas.first(where: { $0.id == r.id }) { guardar(a) }
+            }
+            let vivas = respuestas.filter { !tarde($0) }
+            Task { for r in vivas { await responder(r.id, r.que) } }
+        }
+    }
+
+    /// Signed out, or another account: nothing of it stays in Notification Center.
+    func olvidarCuenta() {
+        porAtender = []
+        sonaron = []
+        olvidada = true
+        centro?.conservar([])
     }
 
     /// The voice asked for ends when it stops sounding, or with the connection.
@@ -153,6 +194,7 @@ final class Avisos {
     /// If none is on the panel: first what rings, then the silent ones, the ones that stay last; of
     /// each, the one due first.
     private func siguiente() {
+        guardarLosPerdidos()
         func turno(_ a: WireAlert) -> (Int, Int, String) { (porSonar(a) ? 0 : a.sticky ? 2 : 1, a.due_ms, a.id) }
         guard !abierto, let a = porMostrar.min(by: { turno($0) < turno($1) }) else { return }
         dibujado = a
@@ -160,6 +202,17 @@ final class Avisos {
         sonado = a.voice == .playing
         porOir = false
         panel?.mostrar()
+    }
+
+    /// It rang here and stopped unseen, behind a locked screen or another alert.
+    private func guardarLosPerdidos() {
+        sonaron.formUnion(alertas.filter(suena).map(\.id))
+        for x in alertas where sonaron.contains(x.id) && !llama(x) && !mostrados.contains(x.id) && x.id != flotante?.id {
+            // Not known yet whether this Mac gets the orders': it may still come forward.
+            if x.kind == .order, link.vista?.notify_device == nil { continue }
+            recoger(x.id)
+            guardar(x)
+        }
     }
 
     /// The panel says whether it can be seen now. The first time it can, the agent is told, and
@@ -170,8 +223,7 @@ final class Avisos {
         if v { apagada = false }
         if v, !anunciados.contains(a.id) {
             guard llama(a) else {
-                // It stopped ringing behind a locked screen: it waits in the list.
-                cerrar()
+                cerrar() // It stopped ringing behind a locked screen.
                 siguiente()
                 return
             }
@@ -238,13 +290,23 @@ final class Avisos {
         panel?.ocultar()
     }
 
-    /// Esc: closed by the person, with the voice nobody asked for; then the next one.
-    func descartar() {
+    /// Esc, the ✕ or a swipe: closed by the person, with the voice nobody asked for; then the next one.
+    func descartar() { quitar(guardando: true) }
+
+    private func quitar(guardando: Bool) {
         // Also before it was fully in view: it does not come back.
-        if let a = flotante { recoger(a.id) }
+        if let a = flotante {
+            recoger(a.id)
+            if guardando { guardar(a) }
+        }
         cerrar()
         callarSiNadieMira()
         siguiente()
+    }
+
+    /// Out of the way, still unseen: Notification Center keeps it too.
+    private func guardar(_ a: WireAlert, fallo: String? = nil) {
+        if !olvidada, alertas.contains(where: { $0.id == a.id }) { centro?.poner(a, fallo: fallo) }
     }
 
     /// The panel has faded: the words go with it.
@@ -277,6 +339,8 @@ final class Avisos {
         cierre = Task { [weak self, dormir] in
             await dormir(plazo)
             guard !Task.isCancelled, let self else { return }
+            // One that stays only gives way: it comes back.
+            if let a = flotante, !a.sticky { guardar(a) }
             cerrar()
             siguiente()
         }
@@ -284,16 +348,37 @@ final class Avisos {
 
     // MARK: What the person does
 
-    /// A click on the alert: its conversation. One that stays has been dealt with then: it is put
-    /// away, still unseen.
+    /// A click on the alert: its conversation. The alert has done its job then: it is put away, still
+    /// unseen.
     func abrir(_ a: WireAlert) {
         guard let c = a.conversation else { return }
-        if a.sticky {
-            recoger(a.id)
-            if flotante?.id == a.id { descartar() }
-        }
+        recoger(a.id)
+        if flotante?.id == a.id { quitar(guardando: false) }
+        centro?.quitar(a.id)
         mostrar = false
         alAbrir(c)
+    }
+
+    /// What the person chose in Notification Center, which has already let go of it.
+    private func responder(_ id: String, _ que: RespuestaAviso) async {
+        guard link.enlace == .viva, link.alertas != nil else {
+            porAtender.append((id, que, ahora()))
+            if que == .abrir { alMostrar() }
+            return
+        }
+        guard let a = alertas.first(where: { $0.id == id }) else {
+            if que == .abrir { alMostrar() }
+            return
+        }
+        switch que {
+        case .abrir:
+            if a.conversation == nil { alMostrar(); mostrar = true } else { abrir(a) }
+            return // An error from before is not new.
+        case .hecho: await hecho(id)
+        case .posponer: await posponer(id)
+        case .continuar: await continuar(a)
+        }
+        if let fallo = fallos[id] { guardar(a, fallo: fallo) }
     }
 
     /// «Hecho»: seen on every device.

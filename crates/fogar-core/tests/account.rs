@@ -382,7 +382,6 @@ async fn lan_address_needs_secure_without_network() {
         "169.254.1.1",
         "[fd00::1]:8004",
         "green-house.local",
-        "green-house",
         "8.8.8.8",
     ] {
         let mut b = signed_out();
@@ -432,6 +431,51 @@ async fn loopback_needs_secure_without_network() {
         assert!(rest(&rig.routes).is_empty(), "{address}: no request at all");
         assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 0);
         assert!(!rig.secrets.contains(SecretKey::GatewayAccount));
+        assert!(rig.agent.shutdown(Duration::from_secs(4)).await.clean);
+    }
+}
+
+/// What people type for a gateway on Tailscale (its short name, its IP, no port, no `https`) signs
+/// in at the full name it answers by; a machine that Tailscale does not list, nowhere.
+#[tokio::test(start_paused = true)]
+async fn login_finds_the_full_name_of_a_tailnet_machine() {
+    const FULL: &str = "https://green-house.tail1234.ts.net:8004";
+    const CLEAR: &str = "http://100.64.0.10:8004";
+    let insecure = Err(LoginFailure::NeedsSecureAddress);
+    for (typed, serving, expected) in [
+        ("https://green-house:8004", FULL, Ok(FULL)),
+        ("green-house", FULL, Ok(FULL)),
+        ("https://100.64.0.10:8004", FULL, Ok(FULL)),
+        ("100.64.0.10:8004", FULL, Ok(FULL)),
+        ("green-house.tail1234.ts.net", FULL, Ok(FULL)),
+        ("https://green-house.tail1234.ts.net", FULL, Ok(FULL)),
+        ("green", FULL, insecure),
+        (
+            "https://100.64.0.99:8004",
+            FULL,
+            Err(LoginFailure::Unreachable),
+        ),
+        ("green-house.other.ts.net", FULL, insecure),
+        // Only plain http, to the IP that Tailscale lists; never for someone who typed https.
+        ("green-house", CLEAR, Ok(CLEAR)),
+        (
+            "https://green-house:8004",
+            CLEAR,
+            Err(LoginFailure::Unreachable),
+        ),
+    ] {
+        let mut b = signed_out();
+        b.http_addrs = vec![serving];
+        b.tailnet =
+            FakeTailnet::with_named_peers(&[("100.64.0.10", Some("green-house.tail1234.ts.net."))]);
+        let rig = b.start();
+        let mut c = client(&rig).await;
+        let r = match c.request(login_ok(typed)).await {
+            Some(IpcResponse::LoggedIn(info)) => Ok(info.address),
+            Some(IpcResponse::LoginFailed(f)) => Err(f),
+            r => panic!("{typed}: {r:?}"),
+        };
+        assert_eq!(r, expected.map(String::from), "{typed}, serving {serving}");
         assert!(rig.agent.shutdown(Duration::from_secs(4)).await.clean);
     }
 }

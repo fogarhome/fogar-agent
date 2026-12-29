@@ -58,7 +58,8 @@ Rules:
 
 ## The chat and Fogar's line (Sito, 2026-12-27, from the approved prototype)
 
-- **The line is the box's edge** (`LineaViva/LineaChat.swift`). It runs along the floor, climbs
+- **The line is the box's edge** (`LineaViva/LineaChat.swift`). Under it all is one piece, box and
+  floor, down to the window's edge (Sito, 2026-12-29). It runs along the floor, climbs
   around the box and goes on. Its shape says the state, never only its colour [WCAG 1.4.1]:
   - a door for each permission this chat waits for (five at most), beside its card, one card at a time
     (answered, one quiet line under its turn says what and by whom, while the app is open; closed
@@ -146,7 +147,11 @@ Rules:
 Three kinds, one look each:
 
 - **Discs** (send, cancel, mic, «Parar y revisar»): `Pulsable`.
-- **Text actions** (Quitar, Enviar ya, Deshacer, Borrar, Escuchar): `AccionTexto`.
+- **Icons alone** (copy, listen, stop beside what sounds, take away): `BotonIcono`, `BotonQuitar`. What everyone
+  knows by its icon and repeats on a screen carries no word (Sito, 2026-12-29): the name is in the tooltip and
+  for VoiceOver. A word stays where the icon would leave a doubt (Enviar ya, Posponer), where it cannot be
+  undone, or where what it acts on is not beside it («Parar la voz», at the top of the window).
+- **Text actions** (Enviar ya, Deshacer, Posponer): `AccionTexto`.
 - **Buttons that go somewhere**, inside a sentence (Abrir Mi vocabulario): `EnlaceBoton`, drawn as a link.
 
 | State | Text action | Disc |
@@ -182,7 +187,8 @@ Three kinds, one look each:
 - **Target size.** At least 24 pt [Norma, WCAG 2.5.8]: text actions have a 24 pt
   minimum height, step rows 28; discs are 34 pt.
 - **Icons.** One meaning per glyph: `stop.fill` cancels Fogar's answer, `checkmark` ends a take and
-  keeps the text, and «Parar» under a reply stops the voice next to its own word.
+  keeps the text, `square.on.square` copies, and `speaker.wave.2` under a reply turns into `stop.fill`
+  while its voice plays.
 - **Steps.** They hang from Fogar's line: a loop for one done, a pink cut for one that failed,
   dashes for one left halfway, the ember for the one running. More than five done in a row fold
   into one; a failure never does. The chevron sits on the right in a slot every row keeps, so durations line up. A row
@@ -228,7 +234,10 @@ Three kinds, one look each:
 
 - **A timer or reminder that rings on this Mac**, or an order that ended or waits, top right of the screen with the pointer, where
   macOS shows its notifications; over full screen too, and it never takes the focus. The window is
-  exactly the card, so clicks beside it reach the app below. Same background as the dictation panel.
+  exactly the card, so clicks beside it reach the app below.
+- **It looks like the system's** (Sito, 2026-12-29), which cannot be restyled and hides its actions in
+  a menu: macOS 26's glass, the app's icon and the words, but with listen, done, put off and close
+  always in sight as icons. Before macOS 26, the dictation panel's background.
 - **One at a time**, the one due first, with how many more wait. Never the same one twice.
 - **Its voice starts only once the panel can really be seen.** It closes 8 s after its voice (or as
   long as a long silent text takes to read), never under the pointer, the keyboard or VoiceOver.
@@ -238,7 +247,13 @@ Three kinds, one look each:
   and does not come back when the app opens again. One that waits for a permission offers «Continuar», the
   one highlighted button here, and «No continuar» instead of «Visto» and «Posponer», which would give it
   up without saying so [NN/g, error prevention]. «Visto», not «Hecho»: it may have failed. «Continuar» opens its chat, where the permission is asked.
-- **One that stays** (the person chose so for that order) waits until a button, Esc or its chat takes it
+- **It can always be put out of the way**, unseen, as a system notification: the ✕ at the top right, two
+  fingers to the right, Esc, or a click on it, which opens its chat (Sito, 2026-12-29). No chevron: it was
+  read as «take it away».
+- **Closed or ignored, it waits in Notification Center** (`CentroSistema`; Sito, 2026-12-29), `passive`:
+  no banner or sound a second time. The same actions there; one that fails comes back saying why. Seen
+  anywhere, it goes. macOS asks for permission the first time; without it, the app's list is enough.
+- **One that stays** (the person chose so for that order) waits until one of those or a button takes it
   away, still unseen. It gives way to any alert that does not stay, or that has yet to ring, and comes back.
 - **The pointer holds an alert**, except a silent one, or one that stays, when another rings.
 - **What rings goes first**, then the silent ones, then the ones that stay.
@@ -293,7 +308,7 @@ A reply is read as blocks (`Model/BloquesMarkdown.swift`, like the dashboard) an
   sideways inside; the window never grows. A cell is up to 260 pt wide, then it wraps.
 - **VoiceOver.** Headings are headings, and a table is read row by row, each value after its
   column's name.
-- **Copying.** A selection stays inside one block, so «Copiar» copies the whole reply as written.
+- **Copying.** A selection stays inside one block, so the copy button takes the whole reply as written.
 
 ## Ajustes (`Theme/Ajustes.swift`)
 

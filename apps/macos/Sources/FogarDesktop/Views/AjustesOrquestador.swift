@@ -10,7 +10,6 @@ struct AjustesOrquestador: View {
     @State private var orq: Orquestador?
     @State private var pregunta: Pregunta?
     @State private var rechazo: WireActionRefusal?
-    @State private var copiado: String?
 
     private enum Pregunta: Equatable { case reconectar, aislar, instalar(String) }
 
@@ -119,7 +118,7 @@ struct AjustesOrquestador: View {
                 VStack(alignment: .leading, spacing: 10) {
                     Text("OpenClaw espera que apruebes este gateway. Ejecuta esto en la máquina de OpenClaw; se conecta solo al aprobarlo.")
                         .font(Tipo.texto(15)).foregroundStyle(Color.hueso).fixedSize(horizontal: false, vertical: true)
-                    if let c = acceso?.approve_command { orden(c, "Copiar la orden") }
+                    if let c = acceso?.approve_command { orden(c, "la orden") }
                 }
                 .modifier(EnFila())
             } else if acceso?.pairing == "identity_required" {
@@ -129,18 +128,13 @@ struct AjustesOrquestador: View {
         }
     }
 
-    private func orden(_ texto: String, _ boton: String) -> some View {
+    private func orden(_ texto: String, _ que: String) -> some View {
         HStack(alignment: .top, spacing: 10) {
             Text(verbatim: texto).font(.system(size: 12, design: .monospaced)).foregroundStyle(Color.hueso)
                 .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                 .padding(10).frame(maxWidth: .infinity, alignment: .leading)
                 .background(RoundedRectangle(cornerRadius: 9).fill(Color.noche))
-            Button(copiado == texto ? "Copiado" : "Copiar") {
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(texto, forType: .string)
-                copiado = texto
-            }
-            .buttonStyle(Pildora(pequena: true)).accessibilityLabel(copiado == texto ? "Copiado" : boton)
+            BotonCopiar(texto: texto, que: que)
         }
     }
 
@@ -236,7 +230,7 @@ struct AjustesOrquestador: View {
                          : p?.reason == "openclaw_not_found" ? "Fogar no encuentra OpenClaw en su máquina. Copia estas órdenes en el servidor donde está:"
                          : "Si el gateway no puede instalarlo, copia estas órdenes en el servidor donde está OpenClaw.")
                         .meta().fixedSize(horizontal: false, vertical: true)
-                    orden(Textos.pasosPlugin(v), "Copiar las órdenes")
+                    orden(Textos.pasosPlugin(v), "las órdenes")
                 }
                 .padding(.leading, 16)
             }
