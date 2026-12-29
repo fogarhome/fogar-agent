@@ -58,7 +58,8 @@ Rules:
 
 ## The chat and Fogar's line (Sito, 2026-12-27, from the approved prototype)
 
-- **The line is the box's edge** (`LineaViva/LineaChat.swift`). It runs along the floor, climbs
+- **The line is the box's edge** (`LineaViva/LineaChat.swift`). Under it all is one piece, box and
+  floor, down to the window's edge (Sito, 2026-12-29). It runs along the floor, climbs
   around the box and goes on. Its shape says the state, never only its colour [WCAG 1.4.1]:
   - a door for each permission this chat waits for (five at most), beside its card, one card at a time
     (answered, one quiet line under its turn says what and by whom, while the app is open; closed

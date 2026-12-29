@@ -17,8 +17,12 @@ struct PanelCaja: View {
                 if !cola.isEmpty { Pendientes(lista: cola, trabaja: trabaja, alto: permisos.isEmpty ? 124 : 90) }
                 if !permisos.isEmpty { PermisoEnChat(permisos: permisos) }
             }
-            .background(Self.forma.fill(Color.noche.opacity(0.58)))
-            .overlay { Self.forma.strokeBorder(Color.veloAlto, lineWidth: 1) }
+            // On behind the box, past its round corners: its sides end in the line's, with no corner out.
+            .background {
+                Self.forma.fill(Color.noche.opacity(0.58))
+                    .overlay { Self.forma.strokeBorder(Color.veloAlto, lineWidth: 1) }
+                    .padding(.bottom, -TrazoChat.esquina)
+            }
             .transition(.opacity)
         }
     }

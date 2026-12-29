@@ -15,7 +15,8 @@ struct TrazoChat: Equatable {
 
     /// The doors that show behind the first; the rest are in the card's count.
     static let maxPuertas = 5
-    private static let esquina: CGFloat = 14, suelo: CGFloat = 9
+    static let esquina: CGFloat = 14
+    private static let suelo: CGFloat = 9
     /// Door: from the box's left edge, its width and its height.
     static let puerta = CGRect(x: 26, y: 0, width: 56, height: 94)
     /// Where the cut falls along the top of the box.
@@ -41,6 +42,17 @@ struct TrazoChat: Equatable {
         }
         if puertas > 0 { abrePuerta(p) }
         baja(p, b, t, f)
+        return p
+    }
+
+    /// What the line stands on: the box and the floor are one piece, down to the window's edge.
+    func tierra(alto: CGFloat) -> CGPath? {
+        guard !nueva else { return nil }
+        let p = CGMutablePath()
+        p.addPath(TrazoChat(ancho: ancho, caja: caja).entera)
+        p.addLine(to: .init(x: ancho, y: alto))
+        p.addLine(to: .init(x: 0, y: alto))
+        p.closeSubpath()
         return p
     }
 

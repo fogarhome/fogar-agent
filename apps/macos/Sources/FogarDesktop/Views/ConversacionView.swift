@@ -102,7 +102,7 @@ struct ConversacionView: View {
             Composicion(listo: listo, trabaja: trabaja, nueva: nueva, cajaEnfocada: $cajaEnfocada)
                 .frame(maxWidth: nueva ? Self.anchoNueva : .infinity)
                 .padding(.horizontal, 28)
-                .padding(.bottom, 18)
+                .padding(.bottom, nueva ? 18 : 12)
                 .padding(.top, 8)
                 .layoutPriority(1) // short of room, the thread gives way, not the text being written
             if nueva {
@@ -125,6 +125,14 @@ struct ConversacionView: View {
                 .animation(.easeInOut(duration: 0.8), value: trabaja)
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
+        }
+        // Under the embers, which show on it.
+        .backgroundPreferenceValue(MarcoCaja.self) { caja in
+            GeometryReader { g in
+                if let caja, let tierra = TrazoChat(ancho: g.size.width, caja: g[caja], nueva: nueva).tierra(alto: g.size.height) {
+                    Path(tierra).fill(Color.columna)
+                }
+            }
         }
         .overlayPreferenceValue(MarcoCaja.self) { caja in
             GeometryReader { g in
