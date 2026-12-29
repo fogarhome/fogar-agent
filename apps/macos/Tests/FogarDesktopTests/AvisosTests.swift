@@ -49,9 +49,18 @@ nonisolated private func encargo(_ id: String = "e", _ resultado: WireOrderOutco
     }
 }
 
+/// Notification Center, without macOS's.
+@MainActor private final class CentroFalso: CentroAvisos {
+    var alResponder: (String, RespuestaAviso) -> Void = { _, _ in }
+    private(set) var tiene: [String: String?] = [:]
+    func poner(_ a: WireAlert, fallo: String?) { tiene.updateValue(fallo, forKey: a.id) }
+    func quitar(_ id: String) { tiene.removeValue(forKey: id) }
+    func conservar(_ ids: Set<String>) { tiene = tiene.filter { ids.contains($0.key) } }
+}
+
 /// The model with alerts pushed by hand, without an agent or a panel.
-@MainActor private func modelo(_ r: Reloj, _ d: UserDefaults? = nil) -> Avisos {
-    Avisos(link: ConversationLink(socketPath: "/nonexistent"), enPantalla: false, defaults: d ?? ajustes("modelo"),
+@MainActor private func modelo(_ r: Reloj, _ d: UserDefaults? = nil, centro: CentroFalso? = nil) -> Avisos {
+    Avisos(link: ConversationLink(socketPath: "/nonexistent"), enPantalla: false, centro: centro, defaults: d ?? ajustes("modelo"),
            ahora: { r.ahora }, dormir: { await r.dormir($0) })
 }
 
@@ -105,6 +114,52 @@ nonisolated private func encargo(_ id: String = "e", _ resultado: WireOrderOutco
         r.vencer()
         #expect(await esperar { !m.abierto })
         #expect(m.alertas.count == 1)
+    }
+
+    /// Closed or ignored, it is kept; opened or seen anywhere, it is not.
+    @Test func cerradoOIgnoradoQuedaEnElCentro() async {
+        let r = Reloj(), c = CentroFalso(), m = modelo(r, centro: c)
+        llegan(m, [aviso("a", hace: 9), aviso("b", hace: 5), aviso("c")])
+        m.enVista(true)
+        #expect(c.tiene.isEmpty, "still on the panel")
+        m.descartar()
+        #expect(Set(c.tiene.keys) == ["a"] && m.flotante?.id == "b")
+        m.enVista(true)
+        #expect(await esperar { !r.plazos.isEmpty })
+        #expect(await esperar { r.vencer(); return m.flotante?.id == "c" })
+        #expect(Set(c.tiene.keys) == ["a", "b"])
+        m.enVista(true)
+        m.abrir(m.alertas[0])
+        #expect(!m.abierto && Set(c.tiene.keys) == ["a", "b"], "its chat is open: nothing to keep")
+        llegan(m, [aviso("b", hace: 5), aviso("c")])
+        #expect(Set(c.tiene.keys) == ["b"], "seen on another device")
+        llegan(m, nil)
+        #expect(Set(c.tiene.keys) == ["b"], "the agent restarted: not known is not seen")
+        m.olvidarCuenta()
+        #expect(c.tiene.isEmpty)
+        r.vencer()
+    }
+
+    /// The agent restarts with an alert in view: it comes back with the list.
+    @Test func elQueEstabaALaVistaVuelveTrasReiniciarElAgente() {
+        let r = Reloj(), m = modelo(r)
+        llegan(m, [aviso()])
+        m.enVista(true)
+        llegan(m, nil)
+        #expect(!m.abierto)
+        llegan(m, [aviso()])
+        #expect(m.flotante?.id == "a")
+        r.vencer()
+    }
+
+    @Test func losQueDejanDeSonarBloqueadoQuedanTodosEnElCentro() {
+        let r = Reloj(), c = CentroFalso(), m = modelo(r, centro: c)
+        llegan(m, [aviso("a", kind: .timer, hasta: 600), aviso("b", kind: .timer, hasta: 600)])
+        m.enVista(false)
+        r.ahora = t0.addingTimeInterval(601)
+        m.enVista(true)
+        #expect(!m.abierto && Set(c.tiene.keys) == ["a", "b"])
+        r.vencer()
     }
 
     /// 500 characters are not read in eight seconds.
@@ -437,7 +492,7 @@ nonisolated private func encargo(_ id: String = "e", _ resultado: WireOrderOutco
 /// Over a real socket, with an agent that answers like the core.
 @Suite(.serialized) struct AvisosPorElSocket {
     private func montar(_ registro: Registro, _ alertas: [WireAlert],
-                        cerrarTras: (@Sendable (WireRequest) -> Bool)? = nil, _ propia: @escaping @Sendable (WireRequest) -> [WireResponse]?)
+                        cerrarTras: (@Sendable (WireRequest) -> Bool)? = nil, centro: CentroFalso? = nil, _ propia: @escaping @Sendable (WireRequest) -> [WireResponse]?)
         async throws -> (FakeAgent, Avisos, Reloj) {
         let base = agenteConversacion(registro)
         let agent = try FakeAgent(cerrarTras: cerrarTras) { req in
@@ -451,7 +506,7 @@ nonisolated private func encargo(_ id: String = "e", _ resultado: WireOrderOutco
         try await Task.sleep(for: .milliseconds(200))
         let r = Reloj()
         let link = ConversationLink(socketPath: agent.path, verificacion: .rutaYUsuario)
-        let m = Avisos(link: link, enPantalla: false, defaults: ajustes("socket"), ahora: { r.ahora }, dormir: { await r.dormir($0) })
+        let m = Avisos(link: link, enPantalla: false, centro: centro, defaults: ajustes("socket"), ahora: { r.ahora }, dormir: { await r.dormir($0) })
         link.start()
         return (agent, m, r)
     }
@@ -625,6 +680,35 @@ nonisolated private func encargo(_ id: String = "e", _ resultado: WireOrderOutco
         await m.escuchar("a")
         #expect(m.fallos["a"] == Textos.fallo(CommandError.agentNotRunning))
         #expect(m.ocupados.isEmpty)
+    }
+
+    /// Answered in Notification Center, also before the app knows its alerts (the click opened it).
+    @Test func loContestadoEnElCentroSeHace() async throws {
+        let registro = Registro(), c = CentroFalso()
+        let (agent, m, r) = try await montar(registro, [aviso("a"), aviso("b", hace: 9)], centro: c) { req in
+            switch req {
+            case .alertShown, .alertSeen: [.alertDone]
+            case .snoozeAlert: [.actionRefused(WireActionRefused(reason: .limitReached))]
+            default: nil
+            }
+        }
+        defer { m.link.stop(); r.vencer(); _ = agent }
+        c.alResponder("a", .hecho)
+        #expect(await esperar { registro.cuantos(.alertSeen(WireAlertId(id: "a"))) == 1 })
+        c.alResponder("b", .posponer)
+        #expect(await esperar { c.tiene["b"] == .some(Textos.rechazoAccion(.limitReached)) }, "back, with why")
+        // The click opens it (`abrir`, by itself or by showing the window): the old error does not bring it back.
+        var abiertos = 0
+        m.alAbrir = { _ in abiertos += 1 }
+        m.alMostrar = { abiertos += 1 }
+        c.quitar("b") // macOS lets go of the one clicked.
+        c.alResponder("b", .abrir)
+        #expect(await esperar { abiertos == 1 })
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(c.tiene["b"] == nil)
+        c.alResponder("ya-no-esta", .hecho)
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(registro.cuantos(.alertSeen(WireAlertId(id: "ya-no-esta"))) == 0)
     }
 
     /// «Continuar» opens the chat only once the agent goes on: the permission is asked there.

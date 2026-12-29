@@ -246,6 +246,9 @@ Three kinds, one look each:
 - **It can always be put out of the way**, unseen, as a system notification: the ✕ at the top right, two
   fingers to the right, Esc, or a click on it, which opens its chat (Sito, 2026-12-29). No chevron: it was
   read as «take it away».
+- **Closed or ignored, it waits in Notification Center** (`CentroSistema`; Sito, 2026-12-29), `passive`:
+  no banner or sound a second time. The same actions there; one that fails comes back saying why. Seen
+  anywhere, it goes. macOS asks for permission the first time; without it, the app's list is enough.
 - **One that stays** (the person chose so for that order) waits until one of those or a button takes it
   away, still unseen. It gives way to any alert that does not stay, or that has yet to ring, and comes back.
 - **The pointer holds an alert**, except a silent one, or one that stays, when another rings.

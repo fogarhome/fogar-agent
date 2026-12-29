@@ -9,7 +9,7 @@ struct ContenidoAviso: View {
     /// Where VoiceOver is, while it is on the alert.
     @AccessibilityFocusState private var lector: Parte?
 
-    private enum Parte { case mensaje, hecho, posponer, voz }
+    private enum Parte { case mensaje, hecho, posponer, voz, cerrar }
 
     var body: some View {
         // Nothing is drawn at rest: the hidden panel must cost nothing.
@@ -40,7 +40,9 @@ struct ContenidoAviso: View {
             .padding(16)
             // Not «Visto»: it only gets out of the way.
             .overlay(alignment: .topTrailing) {
-                BotonQuitar(etiqueta: "Cerrar: sigue en la lista de avisos") { modelo.descartar() }.padding(10)
+                BotonQuitar(etiqueta: "Cerrar: sigue en la lista de avisos") { modelo.descartar() }
+                    .accessibilityFocused($lector, equals: .cerrar)
+                    .padding(10)
             }
             .frame(width: PanelAviso.ancho, alignment: .leading)
             .fixedSize(horizontal: false, vertical: true)

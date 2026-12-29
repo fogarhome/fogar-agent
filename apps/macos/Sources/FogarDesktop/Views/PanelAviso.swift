@@ -199,7 +199,9 @@ final class PanelAviso {
     private final class Panel: NSPanel {
         var conTeclado = false
         /// From when the alert on show takes clicks and keys; `nil`: not yet.
-        var desde: TimeInterval?
+        var desde: TimeInterval? { didSet { if desde == nil { gesto = false } } }
+        /// The fingers came down on this alert, once it could be read.
+        private var gesto = false
         var alEscape: () -> Void = {}
         var alDeslizar: (Deslizamiento.Paso) -> Void = { _ in }
         private var dedos = Deslizamiento()
@@ -225,8 +227,9 @@ final class PanelAviso {
             if e.type == .leftMouseDown || e.type == .keyDown,
                !PanelAviso.acepta(e.timestamp, desde: desde, repetida: e.type == .keyDown && e.isARepeat) { return }
             // Before the text's own scroll, which would keep it. Fingers only: a wheel has no phase.
-            if e.type == .scrollWheel, desde != nil {
-                if e.phase == .began { dedos = Deslizamiento() }
+            if e.type == .scrollWheel, !e.phase.isEmpty || !e.momentumPhase.isEmpty {
+                if e.phase == .began { dedos = Deslizamiento(); gesto = PanelAviso.acepta(e.timestamp, desde: desde) }
+                guard gesto else { return super.sendEvent(e) }
                 let s: CGFloat = e.isDirectionInvertedFromDevice ? 1 : -1
                 if e.phase == .began || e.phase == .changed {
                     if let p = dedos.mover(x: e.scrollingDeltaX * s, y: e.scrollingDeltaY) { alDeslizar(p) }
