@@ -233,7 +233,10 @@ Three kinds, one look each:
 
 - **A timer or reminder that rings on this Mac**, or an order that ended or waits, top right of the screen with the pointer, where
   macOS shows its notifications; over full screen too, and it never takes the focus. The window is
-  exactly the card, so clicks beside it reach the app below. Same background as the dictation panel.
+  exactly the card, so clicks beside it reach the app below.
+- **It looks like the system's** (Sito, 2026-12-29), which cannot be restyled and hides its actions in
+  a menu: macOS 26's glass, the app's icon and the words, but with listen, done, put off and close
+  always in sight as icons. Before macOS 26, the dictation panel's background.
 - **One at a time**, the one due first, with how many more wait. Never the same one twice.
 - **Its voice starts only once the panel can really be seen.** It closes 8 s after its voice (or as
   long as a long silent text takes to read), never under the pointer, the keyboard or VoiceOver.

@@ -31,15 +31,16 @@ final class CentroSistema: NSObject, CentroAvisos, UNUserNotificationCenterDeleg
     private override init() {
         super.init()
         centro.delegate = self
-        func boton(_ r: RespuestaAviso, _ titulo: String, _ o: UNNotificationActionOptions = []) -> UNNotificationAction {
-            UNNotificationAction(identifier: r.rawValue, title: titulo, options: o)
+        func boton(_ r: RespuestaAviso, _ titulo: String, _ o: UNNotificationActionOptions = [], icono: String? = nil) -> UNNotificationAction {
+            UNNotificationAction(identifier: r.rawValue, title: titulo, options: o,
+                                 icon: icono.map { UNNotificationActionIcon(systemImageName: $0) })
         }
         func clase(_ id: String, _ b: [UNNotificationAction]) -> UNNotificationCategory {
             UNNotificationCategory(identifier: id, actions: b, intentIdentifiers: [])
         }
         centro.setNotificationCategories([
-            clase("Hecho", [boton(.hecho, "Hecho"), boton(.posponer, Textos.posponer)]),
-            clase("Visto", [boton(.hecho, "Visto"), boton(.posponer, Textos.posponer)]),
+            clase("Hecho", [boton(.hecho, "Hecho", icono: "checkmark"), boton(.posponer, Textos.posponer, icono: "clock")]),
+            clase("Visto", [boton(.hecho, "Visto", icono: "checkmark"), boton(.posponer, Textos.posponer, icono: "clock")]),
             clase("espera", [boton(.continuar, Textos.continuar, .foreground), boton(.hecho, Textos.noContinuar)]),
         ])
     }

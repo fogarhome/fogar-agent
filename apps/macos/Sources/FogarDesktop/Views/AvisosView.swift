@@ -14,39 +14,33 @@ struct ContenidoAviso: View {
     var body: some View {
         // Nothing is drawn at rest: the hidden panel must cost nothing.
         if let a = modelo.dibujado {
-            VStack(alignment: .leading, spacing: 14) {
-                // The longest one (500 characters) scrolls instead of filling the screen. The button goes
-                // inside the scroll, never around it, or the scroll would take the click.
-                ViewThatFits(in: .vertical) {
-                    abrible(a) { VStack(alignment: .leading, spacing: 6) { cabecera(a); texto(a) } }
-                    VStack(alignment: .leading, spacing: 6) {
-                        abrible(a) { cabecera(a) }
-                        ScrollView { abrible(a) { texto(a) } }
+            let espera = a.outcome == .waiting
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(alignment: .top, spacing: 10) {
+                    Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 36, height: 36).accessibilityHidden(true)
+                    // The longest one (500 characters) scrolls instead of filling the screen. The button goes
+                    // inside the scroll, never around it, or the scroll would take the click.
+                    ViewThatFits(in: .vertical) {
+                        abrible(a) { mensaje(a) }
+                        ScrollView { abrible(a) { mensaje(a) } }
                     }
-                }
-                // Eight lines and a half: the cut one says there is more.
-                .frame(maxHeight: 212)
-                .fixedSize(horizontal: false, vertical: true)
-                VStack(alignment: .leading, spacing: 10) {
+                    // Eight lines and a half: the cut one says there is more.
+                    .frame(maxHeight: 212)
+                    .fixedSize(horizontal: false, vertical: true)
                     // A press started on one alert does not end on the next.
-                    botones(a).id(a.id)
-                    if let fallo = modelo.fallos[a.id] {
-                        LineaFallo(texto: fallo)
-                    } else if let nota = a.voice.flatMap(Textos.vozAviso) {
-                        Text(nota).meta()
-                    }
+                    iconos(a, espera: espera).id(a.id)
+                }
+                if espera { permiso(a).id(a.id) }
+                if let fallo = modelo.fallos[a.id] {
+                    LineaFallo(texto: fallo)
+                } else if let nota = a.voice.flatMap(Textos.vozAviso) {
+                    Text(nota).meta()
                 }
             }
-            .padding(16)
-            // Not «Visto»: it only gets out of the way.
-            .overlay(alignment: .topTrailing) {
-                BotonQuitar(etiqueta: "Cerrar: sigue en la lista de avisos") { modelo.descartar() }
-                    .accessibilityFocused($lector, equals: .cerrar)
-                    .padding(10)
-            }
+            .padding(14)
             .frame(width: PanelAviso.ancho, alignment: .leading)
             .fixedSize(horizontal: false, vertical: true)
-            .background { FondoFlotante(radio: Medida.radioVidrio) }
+            .modifier(Cristal())
             .accessibilityElement(children: .contain)
             .accessibilityLabel("Aviso de Fogar")
             // The buttons are new with each alert: VoiceOver goes to the new words, and still holds it.
@@ -71,54 +65,78 @@ struct ContenidoAviso: View {
         }
     }
 
-    private func cabecera(_ a: WireAlert) -> some View {
-        HStack(spacing: 8) {
-            // The flame is «happening now»; it breathes while the voice does.
-            Group {
-                if modelo.hablando(a) { Brasa(tam: 7) } else { Circle().fill(Color.llama) }
+    private func mensaje(_ a: WireAlert) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(Textos.texto(a)).font(Tipo.texto(14, peso: 600)).foregroundStyle(Color.hueso)
+            if let e = Textos.estado(a) { Text(e).font(Tipo.texto(13)).foregroundStyle(Color.hueso) }
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                // The flame is «happening now»; it breathes while the voice does.
+                Group {
+                    if modelo.hablando(a) { Brasa(tam: 7) } else { Circle().fill(Color.llama) }
+                }
+                .frame(width: 7, height: 7)
+                .accessibilityHidden(true)
+                Text([Textos.cabecera(a, ahora: Date()), modelo.enCola > 0 ? Textos.masEsperan(modelo.enCola) : nil]
+                    .compactMap(\.self).joined(separator: " · "))
             }
-            .frame(width: 7, height: 7)
-            .accessibilityHidden(true)
-            Text(Textos.cabecera(a, ahora: Date())).lineLimit(2).fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 8)
-            if modelo.enCola > 0 { Text(Textos.masEsperan(modelo.enCola)).fixedSize() }
+            .meta()
         }
-        .meta()
-        .padding(.trailing, 24) // The ✕.
-    }
-
-    private func texto(_ a: WireAlert) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(Textos.texto(a)).font(Tipo.texto(16, peso: 550)).foregroundStyle(Color.hueso)
-            if let e = Textos.estado(a) { Text(e).font(Tipo.texto(14)).foregroundStyle(Color.huesoSuave) }
-        }
-        .lineSpacing(3)
+        .lineSpacing(2)
         .multilineTextAlignment(.leading)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
     }
 
-    private func botones(_ a: WireAlert) -> some View {
-        let ocupado = modelo.ocupados.contains(a.id)
-        return HStack(spacing: 8) {
-            // «Seen» gives up an order that waits, and so would putting it off: it says so.
-            let espera = a.outcome == .waiting
-            Button(espera ? Textos.continuar : Textos.visto(a)) {
-                Task { if espera { await modelo.continuar(a) } else { await modelo.hecho(a.id) } }
+    /// Always in sight, without a menu; the name comes with the pointer.
+    private func iconos(_ a: WireAlert, espera: Bool) -> some View {
+        HStack(spacing: 2) {
+            Group {
+                BotonVozAviso(aviso: a, modelo: modelo).accessibilityFocused($lector, equals: .voz)
+                if !espera {
+                    icono(Textos.visto(a), "checkmark", .hecho) { await modelo.hecho(a.id) }
+                        // Return only while the person has the keyboard here.
+                        .keyboardShortcut(modelo.conTeclado ? .defaultAction : nil)
+                    icono(Textos.posponer, "clock", .posponer) { await modelo.posponer(a.id) }
+                }
             }
-            // Return only while the person has the keyboard here.
-            .keyboardShortcut(modelo.conTeclado ? .defaultAction : nil)
-            .buttonStyle(Pildora(variante: espera ? .principal : .discreto, pequena: true))
-            .accessibilityFocused($lector, equals: .hecho)
-            Button(espera ? Textos.noContinuar : Textos.posponer) {
-                Task { if espera { await modelo.hecho(a.id) } else { await modelo.posponer(a.id) } }
-            }
-            .accessibilityFocused($lector, equals: .posponer)
-            Spacer(minLength: 0)
-            BotonVozAviso(aviso: a, modelo: modelo)
-                .accessibilityFocused($lector, equals: .voz)
+            .disabled(modelo.ocupados.contains(a.id))
+            // Not «Visto»: it only gets out of the way.
+            icono("Cerrar: sigue en la lista de avisos", "xmark", .cerrar) { modelo.descartar() }
         }
-        .buttonStyle(Pildora(pequena: true))
-        .disabled(ocupado)
+        .padding(.vertical, 4) // On the app icon's middle.
+    }
+
+    private func icono(_ nombre: String, _ simbolo: String, _ parte: Parte, _ accion: @escaping () async -> Void) -> some View {
+        Button { Task { await accion() } } label: { Label(nombre, systemImage: simbolo) }
+            .buttonStyle(BotonIcono())
+            .help(nombre)
+            .accessibilityFocused($lector, equals: parte)
+    }
+
+    /// In words: «seen» gives up an order that waits, and so would putting it off.
+    private func permiso(_ a: WireAlert) -> some View {
+        HStack(spacing: 8) {
+            Button(Textos.continuar) { Task { await modelo.continuar(a) } }
+                .keyboardShortcut(modelo.conTeclado ? .defaultAction : nil)
+                .buttonStyle(Pildora(variante: .principal, pequena: true))
+                .accessibilityFocused($lector, equals: .hecho)
+            Button(Textos.noContinuar) { Task { await modelo.hecho(a.id) } }
+                .buttonStyle(Pildora(pequena: true))
+                .accessibilityFocused($lector, equals: .posponer)
+        }
+        .padding(.leading, 46) // Under the words.
+        .disabled(modelo.ocupados.contains(a.id))
+    }
+}
+
+/// macOS's own glass, with enough tint for the words over any app behind.
+private struct Cristal: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(macOS 26, *) {
+            content.glassEffect(.regular.tint(Color.noche.opacity(0.55)), in: .rect(cornerRadius: Medida.radioVidrio))
+        } else {
+            content.background { FondoFlotante(radio: Medida.radioVidrio) }
+        }
     }
 }
 
