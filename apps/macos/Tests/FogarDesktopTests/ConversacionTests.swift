@@ -239,6 +239,9 @@ nonisolated final class Registro: @unchecked Sendable {
     private var _pedidos: [WireRequest] = []
     var pedidos: [WireRequest] { lock.withLock { _pedidos } }
     func anotar(_ r: WireRequest) { lock.withLock { _pedidos.append(r) } }
+    /// The last one, without what every connection asks for by itself once it is live: those may
+    /// reach the agent at any moment, also after a request on a connection of its own.
+    var ultimo: WireRequest? { pedidos.last { $0 != .watchApprovals && $0 != .watchAlerts } }
     func cuantos(_ r: WireRequest) -> Int { lock.withLock { _pedidos.filter { $0 == r }.count } }
 }
 
@@ -439,6 +442,8 @@ nonisolated func agenteConversacion(_ registro: Registro, inicial: WireConversat
         }
         let (link, _) = try await conectar(agent)
         defer { link.stop() }
+        // The connection's own requests first: the answer to a later one would pass for this one's.
+        #expect(await esperar { registro.pedidos.contains(.watchAlerts) })
         await #expect(throws: CommandError.noAnswer) { _ = try await link.pedir(.cancelTurn, plazo: .milliseconds(300)) }
         #expect(await esperar { link.enlace == .viva && agent.accepted >= 2 })
     }
@@ -454,6 +459,24 @@ nonisolated func agenteConversacion(_ registro: Registro, inicial: WireConversat
         async let detras = link.pedir(.cancelTurn)
         #expect(try await lenta == .textAccepted)
         #expect(try await detras == .turnCancelSent)
+        #expect(agent.accepted == 1)
+    }
+
+    /// An answer that reached the Mac in time counts, however late the app reads it: a main thread
+    /// busy past the deadline, with other frames ahead of the answer, does not cut a live connection.
+    @Test(.sinCompetir) func laRespuestaQueLlegoATiempoValeAunqueLaAppSeRetrase() async throws {
+        let base = agenteConversacion(Registro())
+        let lista = WireResponse.conversations(WireConversations(conversations: [], state: .ready))
+        let agent = try FakeAgent(pausa: { $0 == .cancelTurn ? .milliseconds(150) : nil }) { req in
+            if case .cancelTurn = req { return Array(repeating: lista, count: 3) + [.turnCancelSent] }
+            return base(req)
+        }
+        let (link, _) = try await conectar(agent)
+        defer { link.stop() }
+        async let respuesta = link.pedir(.cancelTurn, plazo: .seconds(1))
+        try await Task.sleep(for: .milliseconds(50)) // written, its deadline running
+        usleep(1_300_000)
+        #expect(try await respuesta == .turnCancelSent)
         #expect(agent.accepted == 1)
     }
 
@@ -930,7 +953,7 @@ nonisolated func agenteConversacion(_ registro: Registro, inicial: WireConversat
         #expect(await esperar { conv.escucha(de: respuesta) == .playing })
         #expect(conv.aviso == nil)
         await conv.pararEscucha()
-        #expect(registro.pedidos.last == .stopListening)
+        #expect(registro.ultimo == .stopListening)
         #expect(await esperar { conv.escucha(de: respuesta) == nil })
         #expect(agent.accepted == conexiones, "on the subscribed connection, not one of its own")
         await conv.escuchar(turno("t9", outcome: .done, reply: "Otra."))
@@ -1021,23 +1044,21 @@ nonisolated func agenteConversacion(_ registro: Registro, inicial: WireConversat
                 return base(req)
             }
         }
-        // Only the pages: other connections may ask for something in between.
-        func ultima() -> WireRequest? { registro.pedidos.last { if case .loadOlder = $0 { true } else { false } } }
         let (link, conv) = try await conectar(agent)
         defer { link.stop() }
         #expect(await esperar { conv.hayMasAntiguos })
         let conexiones = agent.accepted
         await conv.verMasAntiguos()
-        #expect(ultima() == .loadOlder(WireLoadOlder(before: "a")), "from the view's start")
+        #expect(registro.ultimo == .loadOlder(WireLoadOlder(before: "a")), "from the view's start")
         #expect(conv.anteriores == [pasado("viejo1"), pasado("viejo2")] && conv.anclaPagina == 0)
         conv.texto = "nuevo"
         await conv.enviar()
         #expect(await esperar { conv.anteriores == [pasado("viejo1"), pasado("viejo2"), pasado("a")] })
         await conv.verMasAntiguos()
-        #expect(ultima() == .loadOlder(WireLoadOlder(before: "viejo1")), "from the last page, not the view")
+        #expect(registro.ultimo == .loadOlder(WireLoadOlder(before: "viejo1")), "from the last page, not the view")
         #expect(conv.anteriores.count == 3, "another conversation's page is dropped")
         await conv.verMasAntiguos()
-        #expect(ultima() == .loadOlder(WireLoadOlder(before: "viejo1")), "still where it was")
+        #expect(registro.ultimo == .loadOlder(WireLoadOlder(before: "viejo1")), "still where it was")
         #expect(conv.anteriores.count == Conversacion.anterioresMax && !conv.hayMasAntiguos)
         #expect(Array(conv.anteriores.suffix(3)) == [pasado("viejo1"), pasado("viejo2"), pasado("a")])
         await conv.quitar(pendiente.id)
@@ -1051,7 +1072,7 @@ nonisolated func agenteConversacion(_ registro: Registro, inicial: WireConversat
         defer { link2.stop() }
         #expect(await esperar { conv2.hayMasAntiguos })
         await conv2.verMasAntiguos()
-        #expect(registro.pedidos.last == .loadOlder(WireLoadOlder(before: "a")))
+        #expect(registro.ultimo == .loadOlder(WireLoadOlder(before: "a")))
         link2.stop()
         // Another conversation: what was kept goes with it.
         await conv.abrir("c2")
@@ -1103,13 +1124,13 @@ nonisolated func agenteConversacion(_ registro: Registro, inicial: WireConversat
         #expect(conv.anteriores.isEmpty, "read again: what was kept starts over")
         #expect(conv.hayMasAntiguos)
         await conv.verMasAntiguos()
-        #expect(registro.pedidos.last == .loadOlder(WireLoadOlder(before: "z")))
+        #expect(registro.ultimo == .loadOlder(WireLoadOlder(before: "z")))
         conv.texto = "dos"
         await conv.enviar()
         #expect(await esperar { conv.vista?.older_from == nil && conv.vista?.has_older == true })
         #expect(conv.anteriores.isEmpty && conv.hayMasAntiguos, "asked from the view")
         await conv.verMasAntiguos()
-        #expect(registro.pedidos.last == .loadOlder(WireLoadOlder(before: nil)))
+        #expect(registro.ultimo == .loadOlder(WireLoadOlder(before: nil)))
         #expect(!conv.hayMasAntiguos, "not again until the view says from where")
         conv.texto = "tres"
         await conv.enviar()

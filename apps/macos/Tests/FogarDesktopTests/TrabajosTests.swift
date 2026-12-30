@@ -103,6 +103,21 @@ private nonisolated func corriendo(_ c: String, desde: Int? = nil, pasos: [WireS
         #expect(link.enMarcha == [], "one on its way when it stopped")
     }
 
+    /// Coming in sight while the connection still asks for its approvals and alerts: asked once,
+    /// after them (the agent closes on a request with another one behind it).
+    @Test func alMirarNadaMasConectarSePideUnaVez() async throws {
+        let r = Registro()
+        let agent = try FakeAgent(pausa: { if case .watchAlerts = $0 { .milliseconds(500) } else { nil } }, agente(r, [[corriendo("a")]]))
+        let (link, _) = try await conectar(agent)
+        defer { link.stop() }
+        #expect(await esperar { r.pedidos.contains(.watchApprovals) })
+        link.mirarActividad(true)
+        #expect(await esperar { link.enMarcha == [corriendo("a")] })
+        // Answered in order: whatever else was asked before this one has reached the agent.
+        #expect(try await link.pedir(.cancelTurn) == .turnCancelSent)
+        #expect(r.cuantos(on) == 1)
+    }
+
     @Test func otraConexionVuelveAPedirlo() async throws {
         let r = Registro()
         let agent = try FakeAgent(cerrarTras: { if case .watchActivity = $0 { r.cuantos($0) == 1 } else { false } },

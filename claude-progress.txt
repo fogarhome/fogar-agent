@@ -838,3 +838,11 @@ ws:// LAN + wss:// rustls, macOS UDS IPC with peer check, SwiftUI menu-bar app i
   If the sending fails, text and files stay in that chat's box, so no second empty chat is made.
 - Photos are always made small: above the limits the model may not get them and nobody says so.
 - Verified / NOT verified: see features.json message-files.
+
+## 2026-12-30 · Fogar Desktop: the tests that failed now and then
+- Two were the app's: Actividad opened while the connection was still making its first requests was
+  asked for twice; and a request's deadline cut a live connection when the main thread was behind,
+  with the answer already there. `ConversationLink.vigilaActividad` and `vencer`; a test for each.
+- The rest were the tests': `veinteKBEnQuinientosTrozos` held the main thread 4 s (6 to 9 on the CI
+  Macs), so every other test's deadlines ran out; two others assumed an order between requests.
+- NOT verified: macOS CI, and the app in use on the M2.

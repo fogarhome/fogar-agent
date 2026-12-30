@@ -99,13 +99,18 @@ import Testing
 
     /// 20 KB arriving in 500 tokens (it took 9.9 s in all before the blocks, 4 s now; the shared CI Macs
     /// need 6 to 9.3 s). Its budget is this thread's own time, and it takes turns with the heavy
-    /// counting suites (`.sinCompetir`).
-    @Test(.sinCompetir) func veinteKBEnQuinientosTrozos() {
+    /// counting suites (`.sinCompetir`). Between tokens it lets the main thread go, as in the app: held
+    /// for the whole of it, the deadlines of every other test ran out.
+    @Test(.sinCompetir) func veinteKBEnQuinientosTrozos() async {
         let parte = "## Título\n\nUn párrafo con **negrita**, `código` y [enlace](https://fogar.example/a) que sigue.\n\n- uno\n- dos\n\n| a | b |\n|--|--|\n| 1 | 2 |\n\n"
         let s = String(repeating: parte, count: 20_000 / parte.utf8.count)
-        let antes = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
-        for n in 1...500 { _ = RespuestaMarkdown.plano(String(s.prefix(s.count * n / 500))) }
-        let t = Duration.nanoseconds(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - antes)
+        var t = Duration.zero
+        for n in 1...500 {
+            let antes = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+            _ = RespuestaMarkdown.plano(String(s.prefix(s.count * n / 500)))
+            t += .nanoseconds(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - antes)
+            await Task.yield()
+        }
         #expect(t < .seconds(15), "\(t)")
     }
 }
