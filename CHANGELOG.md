@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.31.2](https://github.com/fogarhome/fogar-agent/compare/v1.31.1...v1.31.2) (2026-12-30)
+
+### Bug Fixes
+
+* **macos:** la app no corta una conexión sana ni pide la actividad dos veces ([#163](https://github.com/fogarhome/fogar-agent/issues/163)) ([fb1cece](https://github.com/fogarhome/fogar-agent/commit/fb1cecee5084a39ea8353b2f2b8212db55216b09))
+
 ## [1.31.1](https://github.com/fogarhome/fogar-agent/compare/v1.31.0...v1.31.1) (2026-12-30)
 
 ### Bug Fixes
