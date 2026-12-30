@@ -180,6 +180,9 @@ final class ConversationLink {
     /// The side-request lane (`pedirAparte`): one runs, the rest wait in order. Bounded by the
     /// model (one page, one notice switch, one withdraw per pending message on screen).
     @ObservationIgnored private var aparteOcupado = false
+    /// This connection's first requests are answered: from here a change of `mirando` is asked for
+    /// at once; before, they end by asking for what is looked at then, so it is asked only once.
+    @ObservationIgnored private var vigilaActividad = false
     /// Bumped when the account changes: what the one before left waiting in the lane is not sent.
     @ObservationIgnored private var cuenta = 0
     /// Forgotten on a live connection that has not pushed a view since: if it ends first, what is
@@ -231,7 +234,7 @@ final class ConversationLink {
         cuenta += 1
         // Asked again: what the agent already pushed for whoever is next must not be lost here.
         enMarcha = nil
-        if mirando { Task { await pedirActividad(true) } }
+        if mirando, vigilaActividad { Task { await pedirActividad(true) } }
         olvidoPendiente = enlace == .viva
         olvidoAlertas = olvidoPendiente
         olvidoAutomatizaciones = olvidoPendiente
@@ -316,6 +319,8 @@ final class ConversationLink {
                         recibir(.alerts(WireAlerts(alerts: nil)))
                         recibir(.automations(WireAutomations(automations: nil)))
                     }
+                    guard conexion === c else { return }
+                    vigilaActividad = true
                     if mirando { await pedirActividad(true) }
                 }
                 backoff = .milliseconds(500)
@@ -466,7 +471,7 @@ final class ConversationLink {
             guard conexion === c else { return }
             plazoEntera?.cancel()
             plazoEntera = Task { [weak self] in
-                try? await Task.sleep(for: .seconds(10))
+                await Self.vencer(.seconds(10))
                 guard !Task.isCancelled, let self,
                       self.pidiendoEntera == id || self.esperandoSuscrita == id
                 else { return }
@@ -491,6 +496,7 @@ final class ConversationLink {
     private func soltar(_ c: FramedConnection) {
         c.cancel()
         if conexion === c { conexion = nil }
+        vigilaActividad = false
         permisos = nil
         // The next connection starts with a whole view.
         incremental = ConversacionIncremental()
@@ -515,6 +521,17 @@ final class ConversationLink {
         nap = t
         await withTaskCancellationHandler { await t.value } onCancel: { t.cancel() }
         nap = nil
+    }
+
+    /// Waits for a deadline that only counts if the app kept up: woken late, its main thread was
+    /// busy and the answer may have arrived unread, so it waits again (three times at most).
+    private static func vencer(_ plazo: Duration) async {
+        for _ in 0..<3 {
+            let fin = ContinuousClock.now + plazo
+            // Said, or the system may wake it a tenth of the wait late, which would pass for a busy app.
+            try? await Task.sleep(until: fin, tolerance: .milliseconds(10))
+            if Task.isCancelled || ContinuousClock.now - fin < .milliseconds(100) { return }
+        }
     }
 
     /// `hello`, then the process that answered is checked again before anything else is sent.
@@ -558,7 +575,7 @@ final class ConversationLink {
                     guard pendientes.contains(where: { $0.id == id }) else { return }
                     // The deadline: past it the answers' order is lost, so the connection goes.
                     plazos[id] = Task { [weak self] in
-                        try? await Task.sleep(for: plazo)
+                        await Self.vencer(plazo)
                         guard !Task.isCancelled, let self, self.pendientes.contains(where: { $0.id == id }) else { return }
                         c.cancel()
                     }
@@ -600,7 +617,7 @@ final class ConversationLink {
     func mirarActividad(_ on: Bool) {
         guard mirando != on else { return }
         mirando = on
-        if enlace == .viva { Task { await pedirActividad(on) } }
+        if vigilaActividad { Task { await pedirActividad(on) } }
     }
 
     private func pedirActividad(_ on: Bool) async {
