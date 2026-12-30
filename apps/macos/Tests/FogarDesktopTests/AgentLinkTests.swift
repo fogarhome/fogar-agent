@@ -273,6 +273,9 @@ extension AgentLinkOverASocket {
         let sentences = Set(all.map(Textos.fallo))
         #expect(sentences.count == all.count)
         #expect(Textos.fallo(.needsSecureAddress) == "Esa dirección es de tu red de casa: la contraseña viajaría sin cifrar. Usa la dirección https:// del gateway o la de Tailscale (termina en .ts.net).")
+        // Read by an owner and by who has no hand on the gateway: both learn how to go on.
+        #expect(Textos.fallo(.passwordChangeOnDevice).hasPrefix("La contraseña está bien") && Textos.fallo(.passwordChangeOnDevice).contains("fogar-gw users reset-password")
+            && Textos.fallo(.passwordChangeOnDevice).contains("pídesela a quien lleva el gateway"))
         #expect(Textos.fallo(.invalidCredentials) == "Usuario o contraseña incorrectos.")
         #expect(Textos.fallo(.insecureTransport) == "El gateway no acepta la contraseña por esta vía. Usa su dirección https:// o la de Tailscale.")
         #expect(Textos.fallo(.tooManyAttempts) == "Demasiados intentos. Espera un poco y vuelve a probar.")

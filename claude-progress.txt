@@ -814,7 +814,8 @@ ws:// LAN + wss:// rustls, macOS UDS IPC with peer check, SwiftUI menu-bar app i
 ## 2026-12-29 · One's own password and archived chats (IPC v26; 25 = 23 and 24 together)
 - `my_password` is `PUT /auth/me/password`, with the current password and without permission over
   people. The app offers it only if `features` of `/auth/me` lists `own_password`; with an older
-  gateway the previous way stays, for who may manage people.
+  gateway there is no way from the app (until 2026-12-30, as one more person of the home: the gateway
+  refuses that to everyone since 5.40, `others_credential`).
 - A password someone else set only serves to choose one's own (gateway 5.40): `login` takes
   `new_password`, sent only after `password_change_required`.
 - Archiving goes through the relay; `conversation_archived` and `conversation_unarchived` make the

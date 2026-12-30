@@ -249,6 +249,7 @@ private func json(_ c: [String: Any]) -> String {
     @Test func frasesDelGateway() {
         #expect(Textos.motivoGente(.rechazado(409, codigo: "last_owner")).contains("último dueño"))
         #expect(Textos.motivoGente(.rechazado(403, codigo: "own_role")) == "Tu propio rol lo cambia otra persona.")
+        #expect(Textos.motivoGente(.rechazado(403, codigo: "others_credential")).contains("solo las cambia ella"))
         #expect(Textos.motivoGente(.rechazado(403, codigo: "missing_scope")) == FalloPasarela.rechazado(403, codigo: nil).texto)
         #expect(Textos.motivoGente(.sinConexion) == FalloPasarela.sinConexion.texto)
     }

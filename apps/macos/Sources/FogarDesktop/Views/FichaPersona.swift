@@ -152,7 +152,7 @@ struct PersonaNueva: View {
     var body: some View {
         let e = errores
         let vale = [e.nombre, e.usuario, e.clave, e.agentes].allSatisfy { $0 == nil }
-        Ficha(titulo: "Añadir una persona", notas: ["Entrará con este usuario y esta contraseña."]) {
+        Ficha(titulo: "Añadir una persona", notas: ["Entrará con este usuario y esta contraseña, que es provisional: al entrar elegirá la suya."]) {
             Grupo {
                 VStack(spacing: 0) {
                     CampoForma(titulo: "Nombre", texto: $b.nombre, error: intentado ? e.nombre : nil)
@@ -239,6 +239,7 @@ struct FichaPersona: View {
     let alcance: Alcance
     let eleccion: EleccionPersonas
     let turno: Int
+    @Environment(Navegacion.self) private var nav
     @State private var base: BorradorPersona
     @State private var b: BorradorPersona
     @State private var guardando = false
@@ -249,10 +250,8 @@ struct FichaPersona: View {
     private enum Donde { case agente, aparatos, cuenta }
     @State private var falloAparte: (en: Donde, texto: String)?
     @State private var desactiva = false
-    @State private var cambiaClave = false
     @State private var borra = false
     @State private var retira: AparatoHogar?
-    @State private var claveCambiada = false
 
     /// `rol`: the one it opens with, proposed and not saved.
     init(modelo: ModeloHogar, persona: Persona, rol: String? = nil, alcance: Alcance, eleccion: EleccionPersonas) {
@@ -292,10 +291,6 @@ struct FichaPersona: View {
             (b, base) = (b.sobre(nueva, desde: base), nueva)
         }
         .enlazada(eleccion, sucio: !cambios.isEmpty, puede: puedeGuardar, guardar: guardar)
-        .sheet(isPresented: $cambiaClave) {
-            HojaContrasena(modelo: modelo, id: persona.id, titulo: "Contraseña nueva para \(persona.display_name)",
-                           texto: "Los dispositivos donde ya entró siguen dentro.") { claveCambiada = $0 }
-        }
         .confirmationDialog("¿Quitarle el acceso a \(persona.display_name)?", isPresented: $desactiva) {
             Button("Quitar el acceso", role: .destructive) { hacer(.userUpdate, activa: false) }
             Button("Cancelar", role: .cancel) {}
@@ -388,13 +383,21 @@ struct FichaPersona: View {
 
     private var cuenta: some View {
         Grupo(titulo: "Cuenta") {
-            FilaAjuste(titulo: "Contraseña", detalle: claveCambiada ? "Cambiada. Los dispositivos donde ya entró siguen dentro." : "Los dispositivos donde ya entró siguen dentro.") {
-                Button("Cambiar…") { cambiaClave = true }.buttonStyle(Pildora(pequena: true)).accessibilityLabel("Cambiar su contraseña")
+            // The gateway lets nobody set it from here, not even an owner their own (`others_credential`).
+            if yo {
+                FilaAjuste(titulo: "Contraseña", detalle: "La cambias en Cuenta, con la que tienes ahora.") {
+                    if modelo.puedeCambiarContrasena { Button("Ir a Cuenta") { nav.abrirAjustes(.cuenta) }.buttonStyle(Pildora(pequena: true)) }
+                }
+            } else if !persona.is_active {
+                FilaAjuste(titulo: "Contraseña", detalle: "Sin acceso no le sirve ninguna. Devuélveselo antes.") {}
+            } else {
+                FilaAjuste(titulo: "Contraseña", detalle: "Solo la cambia \(persona.display_name), en su Cuenta. Si la ha olvidado, ponle una provisional en el ordenador del gateway:") {}
+                OrdenCopiable(texto: Textos.ponerProvisional(persona.username)).padding(.horizontal, 16).padding(.bottom, 11)
             }
             if alcance.quita(persona) {
                 Separador()
                 FilaAjuste(titulo: persona.is_active ? "Quitarle el acceso" : "Devolverle el acceso",
-                           detalle: persona.is_active ? "No podrá entrar. Se puede volver a dar." : "Vuelve a entrar con su contraseña de siempre.") {
+                           detalle: persona.is_active ? "No podrá entrar. Se puede volver a dar." : "Vuelve a entrar con la contraseña que tenía.") {
                     Button(persona.is_active ? "Desactivar…" : "Activar") { if persona.is_active { desactiva = true } else { hacer(.userUpdate, activa: true) } }
                         .buttonStyle(Pildora(pequena: true, ocupado: guardando)).disabled(guardando)
                 }
@@ -456,23 +459,6 @@ struct FichaPersona: View {
         Task {
             let f = await modelo.quitar(.deviceDelete, id: a.id, releer: [.aparatos, .hogar]) { modelo.aparato(a.id) != nil }
             falloAparte = f.map { (.aparatos, $0) }
-        }
-    }
-}
-
-/// A new password for someone, without the current one: also one's own, for who may manage people.
-struct HojaContrasena: View {
-    let modelo: ModeloHogar
-    let id: String
-    let titulo: String
-    let texto: String
-    let alAcabar: (Bool) -> Void
-
-    var body: some View {
-        HojaTexto(titulo: titulo, texto: texto, etiqueta: "Contraseña nueva", pista: "8 caracteres o más.", secreto: true, boton: "Cambiarla", vale: BorradorPersona.claveVale) { clave in
-            let f = await modelo.escribir(.userPassword, id: id, cuerpo: ["password": clave], releer: [])
-            alAcabar(f == nil)
-            return f?.quizaHecho == true ? "Fogar no ha contestado y no se sabe si la contraseña cambió. Vuelve a ponerla." : f.map(modelo.motivo)
         }
     }
 }

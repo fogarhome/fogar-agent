@@ -411,10 +411,12 @@ private struct FichaDispositivo: View {
     @ViewBuilder private var acceso: some View {
         Grupo(titulo: "Acceso") {
             if !esteMac {
-                FilaAjuste(titulo: "Cambiar la clave", detalle: "La de ahora deja de valer y se enseña una nueva, una sola vez.") {
-                    Button("Cambiar…") { rota = true }.buttonStyle(Pildora(pequena: true, ocupado: guardando)).disabled(guardando)
+                if modelo.alcance?.cambiaClave(aparato) == true {
+                    FilaAjuste(titulo: "Cambiar la clave", detalle: "La de ahora deja de valer y se enseña una nueva, una sola vez.") {
+                        Button("Cambiar…") { rota = true }.buttonStyle(Pildora(pequena: true, ocupado: guardando)).disabled(guardando)
+                    }
+                    Separador()
                 }
-                Separador()
                 FilaAjuste(titulo: aparato.is_active ? "Desactivar" : "Activar",
                            detalle: aparato.is_active ? "No podrá entrar. Conserva sus ajustes y su clave." : "Vuelve a entrar con su clave de siempre.") {
                     Button(aparato.is_active ? "Desactivar…" : "Activar") { if aparato.is_active { desactiva = true } else { activar() } }.buttonStyle(Pildora(pequena: true)).disabled(guardando)

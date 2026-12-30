@@ -233,6 +233,9 @@ enum Textos {
         }
     }
 
+    /// What the gateway's own machine runs: the only way to give someone a password.
+    static func ponerProvisional(_ usuario: String) -> String { "fogar-gw users reset-password \(usuario)" }
+
     /// One sentence per `login_failed` reason (gateway client protocol §0).
     static func fallo(_ f: WireLoginFailure) -> String {
         switch f {
@@ -247,8 +250,8 @@ enum Textos {
         case .gatewayError: "El gateway ha fallado al iniciar sesión. Prueba otra vez."
         case .storageFailed: "No se pudo guardar la sesión en el Llavero."
         case .alreadySignedIn: "Este Mac ya tiene una sesión iniciada. Ciérrala primero en Ajustes."
-        case .passwordChangeRequired: "Esa contraseña te la puso otra persona. Elige la tuya para entrar."
-        case .passwordChangeOnDevice: "Esa contraseña te la puso otra persona y aquí no se puede cambiar. Cámbiala donde ya hayas entrado, o pide al dueño una provisional."
+        case .passwordChangeRequired: "Esa contraseña es provisional. Elige la tuya para entrar."
+        case .passwordChangeOnDevice: "La contraseña está bien, pero es de antes y no sirve en un dispositivo nuevo hasta que la cambies. Cámbiala donde ya hayas entrado, aquí o en la web. Si no puedes, hace falta una provisional: pídesela a quien lleva el gateway o, si eres tú, ponla en su ordenador con \(ponerProvisional("tu-usuario"))"
         case .passwordUnchanged: "Es la misma que tenías. Elige otra."
         case .busy: "Ya hay un inicio de sesión en marcha. Espera a que termine."
         }
@@ -258,7 +261,7 @@ enum Textos {
     static func falloElegir(_ f: WireLoginFailure?) -> String {
         switch f {
         case nil, .gatewayError, .invalidCredentials, .storageFailed, .passwordChangeRequired:
-            "No se sabe si la contraseña ha cambiado. Cierra esto y prueba a entrar con la nueva; si no vale, repite con la que te dieron."
+            "No se sabe si la contraseña ha cambiado. Cierra esto y prueba a entrar con la nueva; si no vale, repite con la provisional."
         case let f?: fallo(f)
         }
     }

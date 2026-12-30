@@ -17,6 +17,9 @@ import Testing
         #expect(pedir(&p, .userUpdate, "u-3", #"{"display_name":"Leo B"}"#).0 == 200)
         #expect((pedir(&p, .users).1 as? [[String: Any]])?.first { $0["id"] as? String == "u-3" }?["display_name"] as? String == "Leo B")
         #expect(pedir(&p, .roleDelete, "r-1").0 == 409)
+        // Nobody sets another's password or key, nor their own password without the current one.
+        #expect(pedir(&p, .userPassword, "u-1", #"{"password":"12345678"}"#).0 == 403)
+        #expect(pedir(&p, .deviceRotateKey, "d-6").0 == 403 && pedir(&p, .deviceRotateKey, "d-1").0 == 200)
         // «Zona horaria» uses the same operation.
         _ = pedir(&p, .homeUpdate, nil, #"{"timezone":"Atlantic/Canary"}"#)
         _ = pedir(&p, .homeUpdate, nil, #"{"notify_client_id":null}"#)

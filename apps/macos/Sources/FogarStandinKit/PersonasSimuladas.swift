@@ -163,7 +163,7 @@ struct PersonasSimuladas: AreaSimulada {
             if ultimo { return .error(409, "last_owner") }
             personas.remove(at: i)
             return RespuestaSimulada(204)
-        case .userPassword: return RespuestaSimulada(204)
+        case .userPassword: return .error(403, "others_credential")
         case .userAgentRetry:
             personas[i].propio?.motivo = nil
         default:

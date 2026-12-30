@@ -122,13 +122,8 @@ import Foundation
 
     // MARK: Who may do what
 
-    /// How I can change my password: with the current one, or as one more person of the home (an
-    /// older gateway, with permission over people); nil, no way.
-    enum ViaContrasena { case propia, comoPersona }
-    var viaContrasena: ViaContrasena? {
-        if yo?.features?.contains("own_password") == true { return .propia }
-        return alcance?.tiene("people") == true ? .comoPersona : nil
-    }
+    /// With the current one, where the gateway has it.
+    var puedeCambiarContrasena: Bool { yo?.features?.contains("own_password") == true }
 
     var alcance: Alcance? {
         guard let yo else { return nil }

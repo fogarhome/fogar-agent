@@ -216,6 +216,22 @@ private struct Marco: ViewModifier {
     }
 }
 
+/// A command to run on another computer, whole and ready to copy.
+struct OrdenCopiable: View {
+    let texto: String
+    var que = "la orden"
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            Text(verbatim: texto).font(.system(size: 12, design: .monospaced)).foregroundStyle(Color.hueso)
+                .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                .padding(10).frame(maxWidth: .infinity, alignment: .leading)
+                .background(RoundedRectangle(cornerRadius: 9).fill(Color.noche))
+            BotonCopiar(texto: texto, que: que)
+        }
+    }
+}
+
 /// The two squares, a tick for a moment once copied. Its name is in the tooltip.
 struct BotonCopiar: View {
     let texto: String

@@ -101,6 +101,13 @@ private func json(_ c: [String: Any]) -> String {
         #expect(Textos.origen(try aparato(), zona: zona) == "Huella aabb ccdd")
     }
 
+    /// The gateway refuses the key of another person's device to everyone, an owner too.
+    @Test func laClaveDelDeOtroNoSeOfrece() throws {
+        let dueno = Alcance(yo: "yo", dueno: true, permisos: ["devices"], agentes: nil, roles: Roles())
+        #expect(try dueno.cambiaClave(aparato()) && dueno.cambiaClave(aparato(#","user_id":"yo""#)))
+        #expect(try !dueno.cambiaClave(aparato(#","user_id":"otra""#)))
+    }
+
     @Test func loQueDaUnCodigo() {
         var p = PermisosCodigo()
         #expect(json(p.plantilla) == #"{"scopes":["conversations:write"]}"#)
