@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.31.1](https://github.com/fogarhome/fogar-agent/compare/v1.31.0...v1.31.1) (2026-12-30)
+
+### Bug Fixes
+
+* **macos:** la app deja de ofrecer contraseñas y claves ajenas que el gateway rechaza ([#162](https://github.com/fogarhome/fogar-agent/issues/162)) ([0c1230a](https://github.com/fogarhome/fogar-agent/commit/0c1230a31bd6bffea2f526d68c71d3fc60d5bda2))
+
 ## [1.31.0](https://github.com/fogarhome/fogar-agent/compare/v1.30.0...v1.31.0) (2026-12-30)
 
 ### Features
