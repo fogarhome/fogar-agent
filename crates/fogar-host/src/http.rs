@@ -32,7 +32,7 @@ use fogar_ports::gateway_http::{
 use rustls::ClientConfig;
 use secrecy::{ExposeSecret, SecretString, zeroize::Zeroizing};
 use std::{io, sync::Arc, time::Duration};
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 /// Largest response head (status line + headers) accepted.
 const MAX_HEAD_BYTES: usize = 8 * 1024;
@@ -97,10 +97,10 @@ impl<R: Resolver> HttpGateway<R> {
         body: Option<Zeroizing<Vec<u8>>>,
     ) -> Result<HttpReply, HttpError> {
         let exchange = async {
-            let mut s = self
+            let (mut s, early) = self
                 .send(addr, call, "application/json", token, None, body)
                 .await?;
-            read_response(&mut s, call.max_body()).await
+            read_response(&mut (&early[..]).chain(&mut s), call.max_body()).await
         };
         let within = call.deadline().unwrap_or(self.cfg.call_timeout);
         tokio::time::timeout(within, exchange)
@@ -108,7 +108,8 @@ impl<R: Resolver> HttpGateway<R> {
             .map_err(|_| transport(io::ErrorKind::TimedOut.into()))?
     }
 
-    /// Dials `addr` and writes the request; returns the connection for the response.
+    /// Dials `addr` and writes the request; returns the connection for the response, and what of
+    /// it already came (`write_body`).
     async fn send(
         &self,
         addr: &GatewayAddr,
@@ -117,7 +118,7 @@ impl<R: Resolver> HttpGateway<R> {
         token: Option<&SecretString>,
         last_event_id: Option<&str>,
         body: Option<Zeroizing<Vec<u8>>>,
-    ) -> Result<Conn, HttpError> {
+    ) -> Result<(Conn, Zeroizing<Vec<u8>>), HttpError> {
         // Everything but discovery carries the password or the token.
         let secret = !matches!(call, HttpCall::WellKnown | HttpCall::WellKnownLegacy);
         let mut s = dial(
@@ -169,12 +170,43 @@ impl<R: Resolver> HttpGateway<R> {
             s.write_all(b"\r\n").await.map_err(transport)?;
         }
         s.write_all(b"\r\n").await.map_err(transport)?;
-        if let Some(b) = &body {
-            s.write_all(b).await.map_err(transport)?;
+        let early = match &body {
+            Some(b) => write_body(&mut s, b).await.map_err(transport)?,
+            None => Zeroizing::default(),
+        };
+        // An answer that is already here needs no more of the request.
+        if early.is_empty() {
+            s.flush().await.map_err(transport)?;
         }
-        s.flush().await.map_err(transport)?;
-        Ok(s)
+        Ok((s, early))
     }
+}
+
+/// Writes `body` until the server answers: one that refuses a large body (413, 429, 503) does it
+/// without reading the rest and closes, and what it said must not be lost in a failed write (the
+/// person would be told that it may have been sent). Returns what came of the answer.
+async fn write_body<S: AsyncRead + AsyncWrite + Unpin>(
+    s: &mut S,
+    body: &[u8],
+) -> io::Result<Zeroizing<Vec<u8>>> {
+    let (mut r, mut w) = tokio::io::split(s);
+    let mut early = Zeroizing::new(vec![0u8; MAX_HEAD_BYTES]);
+    let n = tokio::select! {
+        biased;
+        n = r.read(&mut early) => match n? {
+            0 => return Err(io::ErrorKind::UnexpectedEof.into()),
+            n => n,
+        },
+        written = w.write_all(body) => match written {
+            Ok(()) => 0,
+            Err(e) => match r.read(&mut early).await {
+                Ok(n) if n > 0 => n,
+                _ => return Err(e),
+            },
+        },
+    };
+    early.truncate(n);
+    Ok(early)
 }
 
 fn transport(e: io::Error) -> HttpError {
@@ -217,16 +249,18 @@ impl<R: Resolver> GatewayHttp for HttpGateway<R> {
             _ => "application/octet-stream",
         };
         let open = async {
-            let mut s = self
+            let (mut s, early) = self
                 .send(addr, call, accept, Some(token), last_event_id, body)
                 .await?;
-            let (status, framing, early) = read_head(&mut s).await?;
+            // The head buffer takes all of `early` in one read: nothing is left behind in it.
+            let (status, framing, early) = read_head(&mut (&early[..]).chain(&mut s)).await?;
             Ok(StreamReply {
                 status,
                 body: HttpStreamBody::new(s, framing, early),
             })
         };
-        tokio::time::timeout(self.cfg.call_timeout, open)
+        let within = call.deadline().unwrap_or(self.cfg.call_timeout);
+        tokio::time::timeout(within, open)
             .await
             .map_err(|_| transport(io::ErrorKind::TimedOut.into()))?
     }
@@ -639,6 +673,40 @@ mod tests {
     #[test]
     fn parses_and_bounds_responses() {
         fogar_testkit::run_async(parses_and_bounds());
+    }
+
+    /// A server that refuses a large body answers and closes without reading it: its answer is
+    /// what the caller gets, not the failed write.
+    #[test]
+    fn an_answer_before_the_whole_body_is_read() {
+        fogar_testkit::run_async(async {
+            for (said, status) in [
+                (
+                    &b"HTTP/1.1 413 X\r\nContent-Length: 2\r\n\r\n{}"[..],
+                    Some(413),
+                ),
+                (b"", None),
+            ] {
+                let (mut us, mut server) = tokio::io::duplex(1024);
+                let serve = async move {
+                    let mut head = [0u8; 16];
+                    server.read_exact(&mut head).await.unwrap();
+                    server.write_all(said).await.unwrap();
+                    drop(server);
+                };
+                let body = vec![b'x'; 1 << 20];
+                let ask = async {
+                    let early = write_body(&mut us, &body).await.ok()?;
+                    let mut all = (&early[..]).chain(&mut us);
+                    Some(read_response(&mut all, MAX_BODY_BYTES).await.unwrap())
+                };
+                let (got, ()) = tokio::join!(ask, serve);
+                assert_eq!(
+                    got.map(|r| (r.status, r.body.len())),
+                    status.map(|s| (s, 2))
+                );
+            }
+        });
     }
 
     /// Hands out one byte per `read`: the head terminator and the body cross read boundaries.

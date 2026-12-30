@@ -292,6 +292,15 @@ extension Textos {
     /// conversation read again: whether it went is not known.
     static let reenvioEnLaCajaSinSaber = "Tu mensaje pendiente ha vuelto a la caja. Mira si ya aparece en la conversación antes de enviarlo."
 
+    /// A file's name, cut in the middle: how it ends says what it is.
+    static func medio(_ s: String) -> String { s.count <= 28 ? s : s.prefix(15) + "…" + s.suffix(12) }
+
+    /// A message as VoiceOver reads it.
+    static func leido(_ m: WireMessage) -> String {
+        let archivos = m.attachments.map(\.name).joined(separator: ", ")
+        return "\(autorMensaje(m)): \(m.text)" + (archivos.isEmpty ? "" : "\(m.text.isEmpty ? "" : ". ")Archivos: \(archivos)")
+    }
+
     /// Who wrote a message, for VoiceOver.
     static func autorMensaje(_ m: WireMessage) -> String {
         if m.mine { return "Tú" }
@@ -301,7 +310,29 @@ extension Textos {
     static func eliminarChat(privado: Bool) -> String {
         "Se borran sus mensajes en Fogar y en OpenClaw, y no se puede recuperar."
             + (privado ? "" : " Es de la casa: deja de estar para todos.")
-            + " Si Fogar está contestando, se para. Lo que ya haya apuntado en su memoria no se borra."
+            + " Si Fogar está contestando, se para. Lo que ya haya apuntado en su memoria no se borra, y los archivos que enviaste pueden quedar guardados en OpenClaw."
+    }
+
+    /// A message with files that did not go, or may not have.
+    static func falloAdjuntos(_ f: FalloPasarela, _ r: RechazoAdjuntos?) -> String {
+        switch f {
+        case .rechazado(_, "attachment_too_large"):
+            switch (r?.limit, r?.max) {
+            case ("count", let n?): "No se envió: como mucho van \(n) archivos por mensaje."
+            case ("total_bytes", let n?): "No se envió: entre todos, el máximo son \(Adjuntar.peso(n))."
+            case (_, let n?) where r?.limit != "image_side": "El máximo son \(Adjuntar.peso(n)). Quítalo para enviar"
+            default: "Es demasiado grande. Quítalo para enviar"
+            }
+        case .rechazado(_, "unsupported_attachment"), .rechazado(_, "invalid_attachment"): "Fogar no puede leerlo. Quítalo para enviar"
+        case .rechazado(_, "message_too_large"), .rechazado(413, _), .noVale: "No se envió: es demasiado para un solo mensaje. Envía los archivos por separado."
+        case .rechazado(408, _): "No se envió: tardaba demasiado en subir. Prueba con menos archivos o con mejor conexión."
+        case .rechazado(_, "too_many_transfers"), .rechazado(_, "transfers_busy"): "No se envió: ya se están subiendo otros archivos. Prueba dentro de un momento."
+        case .rechazado(_, "conversation_deleting"), .rechazado(_, "command_not_permitted"), .rechazado(_, "guest_not_allowed"),
+             .rechazado(_, "orchestrator_not_isolated"), .rechazado(_, "orchestrator_isolation_unknown"):
+            if case .rechazado(_, let c?) = f { rechazoEnvio(c) ?? f.texto } else { f.texto }
+        case let f where f.quizaHecho: "Puede que se enviara: Fogar no ha contestado. Mira si aparece en el chat antes de enviarlo otra vez."
+        default: "No se envió. " + f.texto
+        }
     }
 
     static func tituloEliminar(_ f: FalloPasarela, _ nombre: String) -> String {

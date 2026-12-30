@@ -100,7 +100,8 @@ struct PersonasSimuladas: AreaSimulada {
                 "user": ["id": p.id, "username": p.usuario, "display_name": p.nombre, "role": p.rol, "role_id": p.rolPropio ?? NSNull() as Any],
                 "scopes": ["conversations:read", "conversations:write", "home:admin", "home:announce", "home:control", "home:read", "tools:provide"],
                 "home": ["id": "h-1", "name": "Casa"], "device": ["id": DispositivosSimulados.este, "name": "MacBook Air"],
-                "permissions": permisos(de: p), "notify_client_id": misAvisos ?? NSNull() as Any, "features": ["conversation_archive", "conversation_delete", "own_password"],
+                "permissions": permisos(de: p), "notify_client_id": misAvisos ?? NSNull() as Any, "features": ["conversation_archive", "conversation_delete", "own_password", "attachments"],
+                "attachment_limits": ["image_bytes": 250_000, "image_side": 1200, "pdf_bytes": 5 << 20, "text_bytes": 256 << 10, "count": 4, "total_bytes": 6 << 20],
             ])
         case .myPassword:
             // The stand-in's only wrong password.

@@ -40,14 +40,15 @@
 use fogar_ports::{
     audio::MicPermission,
     ipc::{
-        CONVERSATION_MAX_TEXT_BYTES, CONVERSATION_MAX_TURNS, ConversationList, ConversationSummary,
-        ConversationView, ListState, MessageState, MessageView, Notice, OlderPage, ProgressKind,
-        RunningTurn, TurnOutcome, TurnSource, TurnView, ViewEntry,
+        ATTACHMENT_NAME_MAX_BYTES, ATTACHMENTS_MAX, AttachmentView, CONVERSATION_MAX_TEXT_BYTES,
+        CONVERSATION_MAX_TURNS, ConversationList, ConversationSummary, ConversationView, ListState,
+        MessageState, MessageView, Notice, OlderPage, ProgressKind, RunningTurn, TurnOutcome,
+        TurnSource, TurnView, ViewEntry,
     },
 };
 use fogar_proto::{
     conversations::{Agents, Conversation, ConversationState, History, HistoryMessage, Role},
-    events::{ErrorEv, Event, MessageEv, MsgState, TurnEndEv, TurnStartEv, TurnStepEv},
+    events::{Attachment, ErrorEv, Event, MessageEv, MsgState, TurnEndEv, TurnStartEv, TurnStepEv},
     server::{ProgressPhase, TurnEndReason, TurnOrigin},
 };
 use std::collections::VecDeque;
@@ -244,6 +245,33 @@ pub struct MsgEntry {
     pub error_code: Option<String>,
     /// The history id (OpenClaw's) of a `Past` message: where an older page starts.
     pub hist_id: Option<String>,
+    /// As the view shows them ([`attachments`]).
+    pub attachments: Vec<AttachmentView>,
+}
+
+/// What a message carries, bounded and with names that are safe to show. One without its place
+/// is left out: nobody could ask for it.
+fn attachments(list: &[Attachment]) -> Vec<AttachmentView> {
+    list.iter()
+        .filter_map(|a| {
+            Some(AttachmentView {
+                index: a.index?,
+                name: clean(&a.name, ATTACHMENT_NAME_MAX_BYTES),
+                mime: clean(&a.mime, ATTACHMENT_NAME_MAX_BYTES),
+                size: a.size.unwrap_or(0),
+                width: a.width,
+                height: a.height,
+            })
+        })
+        .take(ATTACHMENTS_MAX)
+        .collect()
+}
+
+/// What the attachments of a message cost a text budget: their texts and the JSON around them.
+fn attachment_bytes(list: &[AttachmentView]) -> usize {
+    list.iter()
+        .map(|a| 96 + json_len(&a.name) + json_len(&a.mime))
+        .sum()
 }
 
 impl std::fmt::Debug for MsgEntry {
@@ -255,6 +283,7 @@ impl std::fmt::Debug for MsgEntry {
             .field("from_name_bytes", &self.from_name.as_ref().map(String::len))
             .field("status", &self.status)
             .field("error_code", &self.error_code)
+            .field("attachments", &self.attachments)
             .finish()
     }
 }
@@ -302,17 +331,20 @@ pub enum Entry {
 }
 
 impl Entry {
-    /// What it costs the view's text budget: its text plus its step headers.
+    /// What it costs the view's text budget: its text plus its attachments or step headers.
     fn text_len(&self) -> usize {
         match self {
-            Entry::Msg(m) => m.text.len(),
+            Entry::Msg(m) => m.text.len() + attachment_bytes(&m.attachments),
             Entry::Turn(t) => t.reply.len() + steps::shown(&t.steps).1,
         }
     }
     /// Its text, and what its steps leave of the text budget.
     fn text_mut(&mut self) -> (&mut String, usize) {
         match self {
-            Entry::Msg(m) => (&mut m.text, CONVERSATION_MAX_TEXT_BYTES),
+            Entry::Msg(m) => {
+                let a = attachment_bytes(&m.attachments);
+                (&mut m.text, CONVERSATION_MAX_TEXT_BYTES.saturating_sub(a))
+            }
             Entry::Turn(t) => {
                 let s = steps::shown(&t.steps).1;
                 (&mut t.reply, CONVERSATION_MAX_TEXT_BYTES.saturating_sub(s))
@@ -343,7 +375,14 @@ impl std::fmt::Debug for Buffer {
 /// Bytes an event holds (its texts plus a fixed overhead).
 fn ev_bytes(ev: &Event) -> usize {
     64 + match ev {
-        Event::Message(m) => m.text.len() + m.from.name.as_ref().map_or(0, String::len),
+        Event::Message(m) => {
+            let files = m.attachments.iter();
+            m.text.len()
+                + m.from.name.as_ref().map_or(0, String::len)
+                + files
+                    .map(|a| 96 + a.name.len() + a.mime.len())
+                    .sum::<usize>()
+        }
         Event::Token(t) => t.text.len(),
         Event::TurnStart(t) => {
             t.text.as_ref().map_or(0, String::len)
@@ -516,6 +555,7 @@ fn msg_entry(m: &MessageEv) -> MsgEntry {
         },
         error_code: None,
         hist_id: None,
+        attachments: attachments(&m.attachments),
     }
 }
 
@@ -548,6 +588,7 @@ fn hist_entry(m: HistoryMessage) -> Option<Entry> {
             status: MsgStatus::Past,
             error_code: None,
             hist_id,
+            attachments: attachments(&m.attachments),
         })),
         Role::Assistant => Some(Entry::Turn(TurnEntry {
             steps: steps::from_history(m.steps),
@@ -626,7 +667,10 @@ pub fn older_page(conv: &str, h: History) -> OlderPage {
         }
     }
     for m in msgs.iter().rev() {
-        let c = json_len(&m.text) + OLDER_ENTRY_OVERHEAD + older_steps_bytes(m);
+        let c = json_len(&m.text)
+            + OLDER_ENTRY_OVERHEAD
+            + older_steps_bytes(m)
+            + attachment_bytes(&attachments(&m.attachments));
         if keep > 0 && used + c > OLDER_PAGE_BYTES {
             break;
         }
@@ -1635,6 +1679,7 @@ impl Chat {
             status: MsgStatus::Failed,
             error_code: Some(bounded(code).to_owned()),
             hist_id: None,
+            attachments: Vec::new(),
         });
         let entries = match self.open.as_mut() {
             Some(o) => &mut o.entries,
@@ -1822,6 +1867,7 @@ fn write_entry(e: &Entry, slot: &mut ViewEntry) -> bool {
                 | set(&mut v.state, state)
                 | set_clone(&mut v.error_code, &m.error_code)
                 | set_clone(&mut v.history_id, &m.hist_id)
+                | set_clone(&mut v.attachments, &m.attachments)
         }
         (Entry::Turn(t), ViewEntry::Turn(v)) => {
             let source = if t.push {

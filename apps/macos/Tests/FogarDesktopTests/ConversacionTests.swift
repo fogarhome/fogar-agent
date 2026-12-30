@@ -12,7 +12,7 @@ nonisolated func turno(_ id: String, _ source: WireSource = .mine, outcome: Wire
 
 nonisolated func mensaje(_ texto: String, _ state: WireMessageState = .delivered, mio: Bool = true,
                          de: String? = nil, codigo: String? = nil) -> WireMessage {
-    WireMessage(id: "m-\(texto)", text: texto, mine: mio, from_name: de, state: state, error_code: codigo, history_id: nil)
+    WireMessage(id: "m-\(texto)", text: texto, mine: mio, from_name: de, state: state, error_code: codigo, history_id: nil, attachments: [])
 }
 
 /// A view: `entradas` in order (messages and turns), or just `turns`.
@@ -32,7 +32,7 @@ nonisolated func vista(_ turns: [WireTurn] = [], entradas: [WireEntry] = [], id:
 
 /// A history entry (its history id is its text), as the agent's view and the older pages carry them.
 nonisolated func pasado(_ texto: String) -> WireEntry {
-    .message(WireMessage(id: "", text: texto, mine: false, from_name: nil, state: .past, error_code: nil, history_id: texto))
+    .message(WireMessage(id: "", text: texto, mine: false, from_name: nil, state: .past, error_code: nil, history_id: texto, attachments: []))
 }
 
 nonisolated func resumen(_ id: String, _ titulo: String?, enMarcha: Bool = false) -> WireSummary {
@@ -869,10 +869,10 @@ nonisolated func agenteConversacion(_ registro: Registro, inicial: WireConversat
         // By history id, never by text: the agent may cut its first entry's text, and two
         // entries may say the same.
         let corta = WireEntry.message(WireMessage(id: "", text: "b", mine: false, from_name: nil, state: .past,
-                                                  error_code: nil, history_id: "bbbb"))
+                                                  error_code: nil, history_id: "bbbb", attachments: []))
         #expect(Conversacion.caidas(antes: [a, pasado("bbbb")], ahora: [corta]) == [a])
         let mismoTexto = WireEntry.message(WireMessage(id: "", text: "a", mine: false, from_name: nil, state: .past,
-                                                       error_code: nil, history_id: "otra"))
+                                                       error_code: nil, history_id: "otra", attachments: []))
         #expect(Conversacion.caidas(antes: [a, b], ahora: [mismoTexto]) == nil)
         // A view that holds what the app already kept: the history was read again.
         #expect(Conversacion.releida([b, c], anteriores: [a, b]))
@@ -1145,7 +1145,7 @@ nonisolated func agenteConversacion(_ registro: Registro, inicial: WireConversat
     @Test func sinIdDeHistorialSeParaSinAviso() async throws {
         let registro = Registro()
         let sinId = WireEntry.message(WireMessage(id: "", text: "viejo", mine: false, from_name: nil, state: .past,
-                                                  error_code: nil, history_id: nil))
+                                                  error_code: nil, history_id: nil, attachments: []))
         let base = agenteConversacion(registro, inicial: vista(entradas: [sinId], masAntiguos: true, desde: nil))
         let agent = try FakeAgent { req in
             if case .loadOlder = req {
@@ -1565,7 +1565,7 @@ nonisolated func agenteConversacion(_ registro: Registro, inicial: WireConversat
         let base = agenteConversacion(registro, inicial: vista([turno("t1")], entradas: [.message(mio)]))
         // The core's `hist_entry`: the message delivered, read again from history, with no id.
         let entregado = WireEntry.message(WireMessage(id: "", text: "luego", mine: true, from_name: nil, state: .past,
-                                                      error_code: nil, history_id: "h2"))
+                                                      error_code: nil, history_id: "h2", attachments: []))
         let agent = try FakeAgent { req in
             switch req {
             case .withdraw:

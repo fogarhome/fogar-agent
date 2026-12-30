@@ -19,8 +19,11 @@ use crate::{
     account::SignedIn, link::read_capped, queues::GATEWAY_PART_JSON_BYTES, stats::LinkState,
 };
 use fogar_ports::{
-    gateway_http::{GatewayOp, HttpCall, HttpError, MAX_BODY_BYTES, ResponseBody},
-    ipc::{GATEWAY_BODY_MAX_BYTES, GATEWAY_PART_MAX_BYTES, GatewayFailure, GatewayText},
+    gateway_http::{GatewayOp, HttpCall, HttpError, MAX_BODY_BYTES, MAX_FILE_BYTES, ResponseBody},
+    ipc::{
+        GATEWAY_BODY_MAX_BYTES, GATEWAY_FILES_BODY_MAX_BYTES, GATEWAY_PART_MAX_BYTES,
+        GatewayFailure, GatewayText,
+    },
 };
 use secrecy::zeroize::Zeroizing;
 use std::io;
@@ -47,7 +50,13 @@ impl<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers> Conn<K, C, H, T> {
         let Some(call) = checked(op, ids, body.as_ref()) else {
             return failed(GatewayFailure::Invalid);
         };
-        let Ok(_permit) = self.account.relay.clone().try_acquire_owned() else {
+        // Files have their own, one each way: slow ones never hold what the screens ask for.
+        let permits = match call {
+            HttpCall::PostFiles { .. } => &self.account.uploads,
+            HttpCall::MessageFile { .. } => &self.account.downloads,
+            _ => &self.account.relay,
+        };
+        let Ok(_permit) = permits.clone().try_acquire_owned() else {
             Stats::inc(&self.health.stats.rest_busy);
             return failed(GatewayFailure::Busy);
         };
@@ -56,6 +65,14 @@ impl<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers> Conn<K, C, H, T> {
         let Some((addr, token)) = changed.borrow_and_update().clone() else {
             return failed(GatewayFailure::Offline);
         };
+        let mut body = body.map(|b| Zeroizing::new(b.as_str().as_bytes().to_vec()));
+        if matches!(call, HttpCall::PostFiles { .. }) {
+            // Before any other wait: those would take the parts for a request out of turn.
+            match self.body_parts(&mut changed).await {
+                Ok(b) => body = Some(b),
+                Err(end) => return end,
+            }
+        }
         let mut queue = (!call.is_stream()).then_some(pipelined);
         // Connected, the link has just asked for the token every call carries; otherwise nobody has.
         let vouched = matches!(self.health.view.borrow().state, LinkState::Ready { .. });
@@ -68,7 +85,6 @@ impl<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers> Conn<K, C, H, T> {
                 Err(cut) => return cut.answer(),
             }
         }
-        let body = body.map(|b| Zeroizing::new(b.as_str().as_bytes().to_vec()));
         let (http, clock) = (self.account.http.clone(), self.clock.clone());
         let within = call.deadline().unwrap_or(self.account.cfg.http_timeout);
         if !call.is_stream() {
@@ -76,8 +92,10 @@ impl<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers> Conn<K, C, H, T> {
             let ask = deadline(&*clock, within, ask);
             let got = self.unless_cut(&mut changed, &mut queue, ask).await;
             // Also with the app gone: the gateway goes on with it.
-            if matches!(call, HttpCall::DeleteConversation { .. })
-                && !matches!(got, Err(Cut::Account))
+            if matches!(
+                call,
+                HttpCall::DeleteConversation { .. } | HttpCall::CreateConversation
+            ) && !matches!(got, Err(Cut::Account))
                 && !self.cancel.is_cancelled()
             {
                 self.ask(Command::ReadList).await;
@@ -93,6 +111,9 @@ impl<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers> Conn<K, C, H, T> {
                         if self.ask(told).await.is_none() {
                             self.account.me_owed.notify_one();
                         }
+                    }
+                    if matches!(call, HttpCall::PostFiles { .. }) && r.status == 202 {
+                        self.ask(Command::FilesSent).await;
                     }
                     self.whole(&changed, r.status, &r.body).await
                 }
@@ -118,6 +139,9 @@ impl<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers> Conn<K, C, H, T> {
                 Ok(None) => failed(GatewayFailure::Timeout),
                 Err(cut) => cut.answer(),
             };
+        }
+        if matches!(call, HttpCall::MessageFile { .. }) {
+            return self.file(&mut changed, stream.status, stream.body).await;
         }
         // Bytes as they come; only a character split between two chunks waits for its end.
         let silence = self.account.cfg.events_read_timeout;
@@ -151,6 +175,87 @@ impl<K: IpcConn, C: Clock, H: GatewayHttp, T: TailnetPeers> Conn<K, C, H, T> {
                 text = rest;
             }
             held.drain(..valid);
+        }
+    }
+
+    /// The body of a `MessageSend`, which comes after it, each part when asked for. `Err`: how
+    /// the call ends.
+    async fn body_parts(
+        &mut self,
+        changed: &mut watch::Receiver<SignedIn>,
+    ) -> Result<Zeroizing<Vec<u8>>, Option<IpcResponse>> {
+        let mut all = Zeroizing::new(Vec::new());
+        loop {
+            if !self.send(IpcResponse::GatewayNext).await {
+                return Err(None);
+            }
+            let got = tokio::select! {
+                biased;
+                () = self.cancel.cancelled() => return Err(None),
+                _ = changed.changed() => return Err(failed(GatewayFailure::Offline)),
+                r = recv_within(&*self.clock, &mut self.conn, Some(self.limits.idle_timeout)) => r,
+            };
+            let Some(Ok(Some(IpcRequest::GatewayBody { text, last }))) = got else {
+                return Err(None);
+            };
+            // An empty one would hold the only permit for ever.
+            if (text.as_str().is_empty() && !last)
+                || all.len() + text.as_str().len() > GATEWAY_FILES_BODY_MAX_BYTES
+            {
+                return Err(failed(GatewayFailure::Invalid));
+            }
+            all.extend_from_slice(text.as_str().as_bytes());
+            if last {
+                let json = serde_json::from_slice::<serde::de::IgnoredAny>(&all).is_ok();
+                return json
+                    .then_some(all)
+                    .ok_or_else(|| failed(GatewayFailure::Invalid));
+            }
+        }
+    }
+
+    /// A file's bytes in base64, as they come: any three make four characters of their own.
+    async fn file<B: ResponseBody>(
+        &mut self,
+        changed: &mut watch::Receiver<SignedIn>,
+        status: u16,
+        mut body: B,
+    ) -> Option<IpcResponse> {
+        let (clock, silence) = (self.clock.clone(), self.account.cfg.events_read_timeout);
+        let (mut held, mut total): (Vec<u8>, usize) = (Vec::new(), 0);
+        loop {
+            let chunk = deadline(&*clock, silence, body.chunk());
+            let done = match self.unless_cut(changed, &mut None, chunk).await {
+                Ok(Some(Ok(Some(bytes)))) => {
+                    total += bytes.len();
+                    if total > MAX_FILE_BYTES {
+                        return failed(GatewayFailure::TooLarge);
+                    }
+                    held.extend_from_slice(&bytes);
+                    false
+                }
+                Ok(Some(Ok(None))) => true,
+                Ok(Some(Err(e))) => return failed(failure(&e)),
+                Ok(None) => return failed(GatewayFailure::Timeout),
+                Err(cut) => return cut.answer(),
+            };
+            let ready = if done { held.len() } else { held.len() / 3 * 3 };
+            let text = base64(&held[..ready]);
+            held.drain(..ready);
+            let mut text = text.as_str();
+            while !text.is_empty() {
+                let (now, rest) = split_part(text);
+                if account_changed(changed) {
+                    return failed(GatewayFailure::Offline);
+                }
+                if !self.send(part(status, now, false)).await {
+                    return None;
+                }
+                text = rest;
+            }
+            if done {
+                return Some(part(status, "", true));
+            }
         }
     }
 
@@ -232,7 +337,7 @@ fn account_changed(changed: &watch::Receiver<SignedIn>) -> bool {
 }
 
 /// The call, if the request is one the gateway could take: the right ids, and a body only on a
-/// write, bounded, that is JSON.
+/// write, bounded, that is JSON. That of `PostFiles` comes after the call (`body_parts`).
 fn checked(
     op: GatewayOp,
     (id, sub): (Option<&str>, Option<&str>),
@@ -241,10 +346,30 @@ fn checked(
     let call = op.call(id, sub)?;
     let body_ok = body.is_none_or(|b| {
         call.method() != "GET"
+            && !matches!(call, HttpCall::PostFiles { .. })
             && b.as_str().len() <= GATEWAY_BODY_MAX_BYTES
             && serde_json::from_str::<serde::de::IgnoredAny>(b.as_str()).is_ok()
     });
     body_ok.then_some(call)
+}
+
+/// Standard base64, with padding.
+fn base64(bytes: &[u8]) -> String {
+    const ABC: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for c in bytes.chunks(3) {
+        let at = |i: usize| u32::from(c.get(i).copied().unwrap_or(0));
+        let n = at(0) << 16 | at(1) << 8 | at(2);
+        for i in 0..4 {
+            let six = (n >> (18 - 6 * i)) & 63;
+            out.push(if i > c.len() {
+                '='
+            } else {
+                char::from(ABC[six as usize])
+            });
+        }
+    }
+    out
 }
 
 fn failure(e: &HttpError) -> GatewayFailure {
@@ -302,6 +427,20 @@ mod tests {
         assert_eq!(split_part(""), ("", ""));
         let exact = "a".repeat(GATEWAY_PART_MAX_BYTES);
         assert_eq!(split_part(&exact), (exact.as_str(), ""));
+    }
+
+    #[test]
+    fn base64_is_the_standard_one() {
+        for (bytes, text) in [
+            (&b""[..], ""),
+            (b"f", "Zg=="),
+            (b"fo", "Zm8="),
+            (b"foo", "Zm9v"),
+            (b"foob", "Zm9vYg=="),
+            (&[0xfb, 0xff, 0xfe], "+//+"),
+        ] {
+            assert_eq!(base64(bytes), text);
+        }
     }
 
     #[test]

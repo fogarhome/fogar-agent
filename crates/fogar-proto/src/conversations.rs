@@ -164,6 +164,9 @@ pub struct HistoryMessage {
     /// [`crate::events::STEPS_MAX`].
     #[serde(default, deserialize_with = "crate::events::lenient_steps")]
     pub steps: Vec<HistoryStep>,
+    /// What a person's message carries (5.42); `null` without any.
+    #[serde(default, deserialize_with = "crate::events::lenient_steps")]
+    pub attachments: Vec<crate::events::Attachment>,
 }
 
 impl fmt::Debug for HistoryMessage {
@@ -174,6 +177,7 @@ impl fmt::Debug for HistoryMessage {
             .field("text", &"<redacted>")
             .field("timestamp", &self.timestamp)
             .field("steps", &self.steps.len())
+            .field("attachments", &self.attachments.len())
             .finish()
     }
 }

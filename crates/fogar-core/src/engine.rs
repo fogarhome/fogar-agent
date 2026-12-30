@@ -279,9 +279,12 @@ pub(crate) enum Command {
     /// The relay's own `PATCH /auth/me` went well: what the gateway answered, and the account it
     /// was asked with (seen: any later change of it discards this).
     MeUpdated(Box<Me>, watch::Receiver<SignedIn>, oneshot::Sender<()>),
-    /// The relay asked to delete a conversation: done, refused or unknown, the list says how it is
-    /// (the gateway has no event for one that starts or fails).
+    /// The relay asked to delete a conversation, or to create one: done, refused or unknown, the
+    /// list says how it is (the gateway has no event for a deletion that starts or fails).
     ReadList(oneshot::Sender<()>),
+    /// The relay sent a message with files. If its text was dictated, the `dictation_id` that
+    /// waits is not of the next one.
+    FilesSent(oneshot::Sender<()>),
     /// The person pressed the microphone button (only `ipc.rs` can build the `Start`). `owner`
     /// closes when the connection that asked goes away.
     CaptureStart {
@@ -376,6 +379,7 @@ impl std::fmt::Debug for Command {
             Command::SetNotify(on, _) => write!(f, "SetNotify({on})"),
             Command::MeUpdated(..) => f.write_str("MeUpdated"),
             Command::ReadList(_) => f.write_str("ReadList"),
+            Command::FilesSent(_) => f.write_str("FilesSent"),
             Command::CaptureStart { start, .. } => write!(f, "CaptureStart({start:?})"),
             Command::SetCaptureMode(mode, _) => write!(f, "SetCaptureMode({mode:?})"),
             Command::CaptureEnd(then, _) => write!(f, "CaptureEnd({then:?})"),
@@ -2462,6 +2466,11 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink, A: AppOpener> Engine<C, H, L, A> 
             }
             Command::ReadList(reply) => {
                 self.refresh_list(st);
+                let _ = reply.send(());
+            }
+            Command::FilesSent(reply) => {
+                Stats::inc(&self.stats.texts_sent);
+                st.dictation_id = None;
                 let _ = reply.send(());
             }
             Command::New(agent, reply) => {

@@ -15,6 +15,8 @@ nonisolated enum FalloPasarela: Error, Equatable {
     /// The gateway said no: its HTTP status and its `detail` code (`last_owner`, `missing_scope`…).
     case rechazado(Int, codigo: String?)
     case ilegible
+    /// The agent did not take it as it was, too large for instance: nothing was sent.
+    case noVale
 
     /// A write may have gone through: the relay says `offline` for any cut, also after sending.
     /// Read again and say what is known; never repeat it alone.
@@ -41,6 +43,7 @@ nonisolated enum FalloPasarela: Error, Equatable {
         case .rechazado(429, _): "Demasiados intentos. Espera un poco."
         case .rechazado(500..., _): "Fogar ha tenido un problema."
         case .rechazado: "Fogar no ha aceptado el cambio."
+        case .noVale: "No se puede enviar así."
         case .ilegible: "Fogar ha contestado algo que esta app no entiende."
         }
     }
@@ -53,7 +56,10 @@ nonisolated enum FalloPasarela: Error, Equatable {
 nonisolated struct Pasarela: Sendable {
     let socketPath: String
     let verificacion: VerificacionPar
-    private let turno = Turno(libres: 2) // the agent serves 8 connections; the app keeps up to 5
+    private let turno = Turno(libres: 2) // what the agent serves, House's stream apart
+    /// Files on their own, one each way: slow ones never hold what the screens ask for.
+    private let subida = Turno(libres: 1)
+    private let bajada = Turno(libres: 1)
 
     init(socketPath: String, verificacion: VerificacionPar) {
         self.socketPath = socketPath
@@ -73,14 +79,37 @@ nonisolated struct Pasarela: Sendable {
 
     /// The gateway's answer whatever its status, for a screen that also reads a refusal's body.
     func responder(_ op: WireGatewayOp, id: String? = nil, sub: String? = nil, cuerpo: [String: Any]? = nil) async throws(FalloPasarela) -> (estado: Int, datos: Data) {
-        let llamada = try Self.llamada(op, id, sub, cuerpo)
+        // The agent's own longest deadline for these is 60 s, and it always answers.
+        try await responder(Self.llamada(op, id, sub, cuerpo), en: turno, plazo: .seconds(70))
+    }
+
+    /// `message_send`: the message to chat `id`, its files inside. The answer whatever its status.
+    /// `sigue`: still for the same account, once its turn comes.
+    func enviar(_ cuerpo: Data, a id: String, sigue: @escaping @MainActor () -> Bool) async throws(FalloPasarela) -> (estado: Int, datos: Data) {
+        try await responder(Self.llamada(.messageSend, id, nil, nil), trozos: cuerpo, en: subida, plazo: .seconds(160), sigue: sigue)
+    }
+
+    /// The bytes of a file of a message.
+    func archivo(_ indice: UInt32, de mensaje: String, en id: String, sigue: @escaping @MainActor () -> Bool) async throws(FalloPasarela) -> Data {
+        let (estado, datos) = try await responder(Self.llamada(.messageFile, id, "\(mensaje)/\(indice)", nil), en: bajada, plazo: .seconds(160), sigue: sigue)
+        guard (200..<300).contains(estado) else { throw .rechazado(estado, codigo: Self.codigo(datos)) }
+        guard let d = Data(base64Encoded: datos) else { throw .ilegible }
+        return d
+    }
+
+    private func responder(_ llamada: WireRequest, trozos: Data? = nil, en turno: Turno, plazo: Duration,
+                           sigue: @escaping @MainActor () -> Bool = { true }) async throws(FalloPasarela) -> (estado: Int, datos: Data) {
         await turno.entrar()
+        guard await sigue() else {
+            await turno.salir()
+            throw .sinConexion
+        }
         let r: Result<(Int, Data), FalloPasarela>
         do {
-            // The agent's own longest deadline is 60 s, and it always answers.
-            r = .success(try await withDeadline(.seconds(70)) { [self] in
+            r = .success(try await withDeadline(plazo) { [self] in
                 let c = try await abrir(llamada)
                 defer { c.cancel() }
+                if let trozos { try await Self.mandar(trozos, por: c) }
                 var todo = Data()
                 while true {
                     let p = try await Self.parte(c)
@@ -130,6 +159,20 @@ nonisolated struct Pasarela: Sendable {
         return .gatewayCall(WireGatewayCall(op: op, id: id, sub: sub, body: texto))
     }
 
+    /// Each part when the agent asks for it: with another behind, it could not tell who wrote it
+    /// and would close. Its limit for one is 24 KiB, never half a character.
+    private static func mandar(_ cuerpo: Data, por c: FramedConnection) async throws {
+        var i = cuerpo.startIndex
+        repeat {
+            guard try await respuesta(c) == nil else { throw FalloPasarela.ilegible }
+            var j = min(i + 24 * 1024, cuerpo.endIndex)
+            while j < cuerpo.endIndex, cuerpo[j] & 0xC0 == 0x80 { j -= 1 }
+            let p = WireGatewayBody(text: String(decoding: cuerpo[i..<j], as: UTF8.self), last: j == cuerpo.endIndex)
+            try await c.send(WireCodec.encode(WireRequest.gatewayBody(p)))
+            i = j
+        } while i < cuerpo.endIndex
+    }
+
     private func abrir(_ llamada: WireRequest) async throws -> FramedConnection {
         let c = try await FramedConnection.connect(path: socketPath, verificacion: verificacion)
         do {
@@ -143,16 +186,23 @@ nonisolated struct Pasarela: Sendable {
     }
 
     private static func parte(_ c: FramedConnection) async throws -> WireGatewayPart {
+        while true { if let p = try await respuesta(c) { return p } }
+    }
+
+    /// A part of the answer; nil, the next one of the body may go.
+    private static func respuesta(_ c: FramedConnection) async throws -> WireGatewayPart? {
         while true {
             switch try WireCodec.decodeResponse(await c.receive()) {
             case .gatewayPart(let p): return p
+            case .gatewayNext: return nil
             case .gatewayFailed(let f):
                 throw switch f.reason {
                 case .offline: FalloPasarela.sinConexion
                 case .insecure: FalloPasarela.sinProteger
                 case .timeout: FalloPasarela.sinRespuesta
                 case .busy: FalloPasarela.ocupado
-                case .tooLarge, .invalid: FalloPasarela.ilegible
+                case .tooLarge: FalloPasarela.ilegible
+                case .invalid: FalloPasarela.noVale
                 }
             case .refused: throw FalloPasarela.sinAgente
             default: continue

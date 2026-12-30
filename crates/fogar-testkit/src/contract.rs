@@ -1842,11 +1842,20 @@ pub mod ipc_server {
             text: GatewayText::new(c.repeat(GATEWAY_PART_MAX_BYTES / c.len())),
             last,
         };
+        let up = |last| IpcRequest::GatewayBody {
+            text: GatewayText::new("\"".repeat(GATEWAY_PART_MAX_BYTES)),
+            last,
+        };
         let serve = async {
             let (_peer, mut conn) = server.accept().await.expect("accept");
             assert_eq!(conn.recv().await.expect("recv"), Some(call()));
             for (c, last) in [("a", false), ("\"", false), ("🔥", true), ("b", false)] {
                 conn.send(part(c, last)).await.expect("part");
+            }
+            // And up (v27), one at a time.
+            for last in [false, true] {
+                assert_eq!(conn.recv().await.expect("recv"), Some(up(last)));
+                conn.send(IpcResponse::GatewayNext).await.expect("next");
             }
             assert_eq!(conn.recv().await.expect("recv"), Some(IpcRequest::Status));
             drop(conn);
@@ -1857,6 +1866,9 @@ pub mod ipc_server {
             assert_eq!(c.next().await, Some(part("\"", false)));
             assert_eq!(c.next().await, Some(part("🔥", true)));
             assert_eq!(c.next().await, Some(part("b", false)));
+            for last in [false, true] {
+                assert_eq!(c.request(up(last)).await, Some(IpcResponse::GatewayNext));
+            }
             assert_eq!(c.request(IpcRequest::Status).await, None);
         };
         bounded(async { tokio::join!(serve, client) }).await;
@@ -2609,6 +2621,14 @@ pub mod gateway_http {
             );
             assert_eq!(seen.body, body.unwrap_or_default(), "{route}");
         }
+        // The largest message with files (v27) arrives whole.
+        let files = vec![b'a'; fogar_ports::ipc::GATEWAY_FILES_BODY_MAX_BYTES];
+        let route = "/conversations/c-1/messages";
+        routes.set("POST", route, 202, "{}");
+        let call = HttpCall::PostFiles { id: id("c-1") };
+        let r = ask(call, Some(&files)).await.expect("files");
+        assert_eq!(r.status, 202);
+        assert!(routes.seen().pop().unwrap().body == files, "not the same");
     }
 
     /// §20 (gateway 5.11 / 5.16): the three approval calls reach their route with their method,

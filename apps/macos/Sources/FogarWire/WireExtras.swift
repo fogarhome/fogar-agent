@@ -27,8 +27,10 @@ import Foundation
 /// 26 = changing one's own password (`my_password`) and choosing it when signing in with a temporary
 /// one (`WireLogin.new_password`, three `login_failed` reasons), and archiving a conversation
 /// (`archived_conversations`, `conversation_archive`, `conversation_unarchive`), and deleting one
-/// (`conversation_delete`, `WireSummary.deleting`).
-public let ipcVersion: UInt32 = 26
+/// (`conversation_delete`, `WireSummary.deleting`). 27 = files in a conversation (`message_send` with
+/// its body in `gateway_body` parts, each after a `gateway_next`, `conversation_create`, `message_file`,
+/// `WireMessage.attachments`).
+public let ipcVersion: UInt32 = 27
 
 public enum WireCodec {
     public static func encode(_ value: some Encodable) throws -> Data {
@@ -54,6 +56,17 @@ extension WireLogin: CustomStringConvertible, CustomDebugStringConvertible {
 /// Passwords go up in a call, and device keys and pairing codes come down in its answer.
 extension WireGatewayCall: CustomStringConvertible, CustomDebugStringConvertible {
     public var description: String { "WireGatewayCall(\(op), \(body?.utf8.count ?? 0) B)" }
+    public var debugDescription: String { description }
+}
+
+extension WireGatewayBody: CustomStringConvertible, CustomDebugStringConvertible {
+    public var description: String { "WireGatewayBody(\(text.utf8.count) B, last: \(last))" }
+    public var debugDescription: String { description }
+}
+
+/// A file's name is a person's words.
+extension WireAttachment: CustomStringConvertible, CustomDebugStringConvertible {
+    public var description: String { "WireAttachment(\(index), \(size) B)" }
     public var debugDescription: String { description }
 }
 
@@ -154,7 +167,7 @@ struct MensajeTolerante: Decodable {
     let wire: WireMessage
 
     enum K: String, CodingKey {
-        case id, text, mine, from_name, state, error_code, history_id
+        case id, text, mine, from_name, state, error_code, history_id, attachments
     }
 
     init(from decoder: Decoder) throws {
@@ -167,7 +180,9 @@ struct MensajeTolerante: Decodable {
             from_name: try c.decodeIfPresent(String.self, forKey: .from_name),
             state: WireMessageState(rawValue: estado) ?? WireMessageState.delivered,
             error_code: try c.decodeIfPresent(String.self, forKey: .error_code),
-            history_id: try c.decodeIfPresent(String.self, forKey: .history_id))
+            history_id: try c.decodeIfPresent(String.self, forKey: .history_id),
+            // v27: files it cannot read never cost the message's text.
+            attachments: (try? c.decodeIfPresent([WireAttachment].self, forKey: .attachments)) ?? [])
     }
 }
 

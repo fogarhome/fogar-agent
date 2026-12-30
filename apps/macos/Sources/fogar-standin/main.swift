@@ -429,6 +429,18 @@ actor StandIn {
             let hay = sim.archivar(g.id ?? "", g.op == .conversationArchive)
             await difundir()
             return PasarelaSimulada.partes(hay ? RespuestaSimulada(204) : .error(404, "conversation_not_found"))
+        case .conversationCreate where pasarela.fallo == nil:
+            let id = sim.crearVacio()
+            await difundir()
+            return PasarelaSimulada.partes(RespuestaSimulada(201, ["id": id]))
+        case .messageSend where pasarela.fallo == nil:
+            let cuerpo = g.body.flatMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] } ?? [:]
+            let r = sim.enviarArchivos(cuerpo, en: g.id ?? "")
+            await difundir()
+            if let t = r.texto, r.entregado, let en = g.id { responder(a: t.isEmpty ? "tus archivos" : t, en: en) }
+            return PasarelaSimulada.partes(r.0)
+        case .messageFile where pasarela.fallo == nil:
+            return PasarelaSimulada.partes(g.sub.flatMap(sim.archivo).map(RespuestaSimulada.init(crudo:)) ?? .error(404, "attachment_not_found"))
         case .conversationDelete where pasarela.fallo == nil:
             let hay = sim.eliminar(g.id ?? "")
             await difundir()
@@ -536,7 +548,7 @@ actor StandIn {
              .listVocabulary, .addVocabularyTerm, .addVocabularyRule, .deleteVocabulary, .stepIo,
              .createGroup, .moveToGroup, .renameGroup, .deleteGroup, .askGithubState,
              .watchAlerts, .alertShown, .listenAlert, .alertSeen, .snoozeAlert, .cancelAutomation, .continueOrder,
-             .gatewayCall, .watchActivity:
+             .gatewayCall, .gatewayBody, .watchActivity:
             // Like the core: the conversation is strictly for the signed app (no dev opt-in);
             // `serve` sends these to `conversar` before they get here. The approvals (v10) are
             // served by `serve` before this too (signed app only).
@@ -1117,6 +1129,14 @@ func serve(_ c: FramedConnection, _ agent: StandIn) async {
                         if let t = await agent.latidoCasa(id) { try await enviar(c, .gatewayPart(WireGatewayPart(status: 200, text: t, last: false))) }
                     }
                     try await enviar(c, .gatewayPart(WireGatewayPart(status: 200, text: "", last: true)))
+                } else if g.op == .messageSend {
+                    var todo = "", ultima = false
+                    while !ultima {
+                        try await enviar(c, .gatewayNext)
+                        guard case .gatewayBody(let b) = try WireCodec.decodeRequest(try await c.receive()) else { return }
+                        (todo, ultima) = (todo + b.text, b.last)
+                    }
+                    for p in await agent.pasar(WireGatewayCall(op: g.op, id: g.id, sub: nil, body: todo)) { try await enviar(c, p) }
                 } else {
                     for p in await agent.pasar(g) { try await enviar(c, p) }
                 }

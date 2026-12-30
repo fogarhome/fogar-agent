@@ -156,6 +156,38 @@ pub struct MessageEv {
     pub from: MessageFrom,
     #[serde(default = "msg_other", deserialize_with = "lenient_state")]
     pub state: MsgState,
+    /// What it carries (5.42), without its bytes.
+    #[serde(default, deserialize_with = "lenient_steps")]
+    pub attachments: Vec<Attachment>,
+}
+
+/// A file or a picture of a message (5.42, §16). Its bytes are asked apart, by `index`.
+#[derive(Clone, PartialEq, Eq, Deserialize)]
+pub struct Attachment {
+    /// `None`: not a number, so its bytes cannot be asked for.
+    #[serde(default, deserialize_with = "lenient_u32")]
+    pub index: Option<u32>,
+    #[serde(default, deserialize_with = "lenient_string")]
+    pub name: String,
+    #[serde(default, deserialize_with = "lenient_string")]
+    pub mime: String,
+    #[serde(default, deserialize_with = "lenient_u32")]
+    pub size: Option<u32>,
+    /// Only of a picture, and not always.
+    #[serde(default, deserialize_with = "lenient_u32")]
+    pub width: Option<u32>,
+    #[serde(default, deserialize_with = "lenient_u32")]
+    pub height: Option<u32>,
+}
+
+impl fmt::Debug for Attachment {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Attachment")
+            .field("index", &self.index)
+            .field("name", &Redacted(self.name.len()))
+            .field("size", &self.size)
+            .finish_non_exhaustive()
+    }
 }
 
 impl fmt::Debug for MessageEv {
@@ -166,6 +198,7 @@ impl fmt::Debug for MessageEv {
             .field("text", &Redacted(self.text.len()))
             .field("from", &self.from)
             .field("state", &self.state)
+            .field("attachments", &self.attachments.len())
             .finish()
     }
 }

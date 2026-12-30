@@ -26,6 +26,9 @@ public struct RespuestaSimulada: Sendable {
             .map { String(decoding: $0, as: UTF8.self) } ?? ""
     }
 
+    /// `texto` as it is, not JSON.
+    public init(crudo texto: String) { (estado, json) = (200, texto) }
+
     public static func error(_ estado: UInt16, _ codigo: String) -> Self { Self(estado, ["detail": codigo]) }
 }
 
