@@ -118,14 +118,9 @@ private struct MiContrasena: View {
     var body: some View {
         // The group is always there: it is what loads.
         ZStack {
-            if let yo = modelo.alcance, let via = modelo.viaContrasena {
+            if modelo.puedeCambiarContrasena {
                 Button("Cambiar contraseña…") { abierta = true }.buttonStyle(Pildora(pequena: true)).fixedSize()
-                    .sheet(isPresented: $abierta) {
-                        switch via {
-                        case .propia: HojaMiContrasena(modelo: modelo, alAcabar: cambiada)
-                        case .comoPersona: HojaContrasena(modelo: modelo, id: yo.yo, titulo: "Tu contraseña nueva", texto: "Donde ya has entrado sigues dentro.", alAcabar: cambiada)
-                        }
-                    }
+                    .sheet(isPresented: $abierta) { HojaMiContrasena(modelo: modelo, alAcabar: cambiada) }
             }
         }
         .carga(modelo, link)
@@ -147,7 +142,7 @@ private struct HojaMiContrasena: View {
     private var vale: Bool { !actual.isEmpty && BorradorPersona.claveVale(nueva) && repetida == nueva }
 
     var body: some View {
-        Hoja(titulo: "Cambiar tu contraseña", texto: "Donde ya has entrado sigues dentro, salvo si la actual te la puso otra persona: entonces se cierra en tus otros dispositivos.", fallo: fallo) {
+        Hoja(titulo: "Cambiar tu contraseña", texto: "Donde ya has entrado sigues dentro, salvo si la actual es provisional: entonces se cierra en tus otros dispositivos.", fallo: fallo) {
             Group {
                 CampoSecreto(titulo: "Contraseña actual", texto: $actual, enfocada: true, alAceptar: aceptar)
                 ContrasenaNueva(nueva: $nueva, repetida: $repetida, alAceptar: aceptar)

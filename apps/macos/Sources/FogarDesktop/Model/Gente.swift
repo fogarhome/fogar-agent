@@ -181,6 +181,9 @@ nonisolated struct Alcance: Equatable, Sendable {
     /// An administrator loses the role, the access or the account only by an owner's hand.
     func quita(_ p: Persona) -> Bool { p.id != yo && toca(p) && (dueno || p.role != "admin") }
 
+    /// The key of another person's device lets in as them: only the home's own and mine.
+    func cambiaClave(_ a: AparatoHogar) -> Bool { a.user_id == nil || a.user_id == yo }
+
     /// The roles I can give; without the permission for roles, only the plain member's to someone new.
     var daRoles: [Rol] {
         roles.roles.filter { $0.id == "owner" ? dueno : llega($0) && (tiene("roles") || $0.id == "member") }
@@ -409,6 +412,7 @@ extension Textos {
         case "invalid_user": "Esa persona no puede tener un perfil en este dispositivo."
         case "scope_not_allowed": "Ese dispositivo no puede tener ese permiso."
         case "invalid_current_password": "Esa no es tu contraseña actual."
+        case "others_credential": "La contraseña y las claves de cada persona solo las cambia ella."
         case "password_unchanged": "Es la misma que tenías. Elige otra."
         case "insecure_transport": "La conexión con Fogar no es segura: por ella no se envían contraseñas."
         default: estado == 422 ? "Fogar no acepta alguno de los datos. Revísalos." : f.texto

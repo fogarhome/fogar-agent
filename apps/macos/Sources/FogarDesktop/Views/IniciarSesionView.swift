@@ -284,7 +284,7 @@ private struct HojaElegirContrasena: View {
     private var vale: Bool { BorradorPersona.claveVale(nueva) && repetida == nueva }
 
     var body: some View {
-        Hoja(titulo: "Elige tu contraseña", texto: "La que has escrito te la puso otra persona y solo sirve una vez. Con la nueva entrarás aquí, en la web y en tus otros dispositivos; donde ya habías entrado se cerrará la sesión.", fallo: fallo) {
+        Hoja(titulo: "Elige tu contraseña", texto: "La que has escrito es provisional y solo sirve una vez. Con la nueva entrarás aquí, en la web y en tus otros dispositivos; donde ya habías entrado se cerrará la sesión.", fallo: fallo) {
             Group { ContrasenaNueva(nueva: $nueva, repetida: $repetida, enfocada: true, alAceptar: aceptar) }
                 .disabled(trabajando)
         } botones: {

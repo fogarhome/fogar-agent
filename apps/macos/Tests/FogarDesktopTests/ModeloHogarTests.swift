@@ -100,7 +100,7 @@ private nonisolated final class Codigos: @unchecked Sendable {
         #expect(yo.device?.id == "d")
     }
 
-    @Test func miContrasenaConLaActualODeLaFormaAntigua() async throws {
+    @Test func miContrasenaSoloConLaActual() async throws {
         func agente(_ extra: String, _ codigo: UInt16 = 204, _ detalle: String = "") throws -> FakeAgent {
             try FakeAgent { req in
                 if case .hello = req { return [.hello(WireHello(version: ipcVersion))] }
@@ -117,11 +117,11 @@ private nonisolated final class Codigos: @unchecked Sendable {
             await m.cargar()
             return m
         }
-        #expect(await modelo(try agente(#","permissions":[]"#)).viaContrasena == nil)
-        #expect(await modelo(try agente(#","permissions":["people"],"features":["otra"]"#)).viaContrasena == .comoPersona)
+        #expect(await modelo(try agente(#","permissions":[]"#)).puedeCambiarContrasena == false)
+        #expect(await modelo(try agente(#","permissions":["people"],"features":["otra"]"#)).puedeCambiarContrasena == false)
         let nuevo = try agente(#","permissions":["people"],"features":["otra","own_password"]"#)
         let m = await modelo(nuevo)
-        #expect(m.viaContrasena == .propia)
+        #expect(m.puedeCambiarContrasena)
         #expect(await m.cambiarMiContrasena(actual: "vieja", nueva: "nueva-123") == nil)
         let mal = try agente(#","permissions":[],"features":["own_password"]"#, 403, #"{"detail":"invalid_current_password"}"#)
         #expect(await modelo(mal).cambiarMiContrasena(actual: "vieja", nueva: "nueva-123") == "Esa no es tu contraseña actual.")

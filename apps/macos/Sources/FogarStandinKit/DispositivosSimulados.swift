@@ -176,6 +176,7 @@ struct DispositivosSimulados: AreaSimulada {
         case .deviceUpdate:
             aparatos[i].merge(c) { $1 }
         case .deviceRotateKey:
+            if let de = aparatos[i]["user_id"] as? String, de != PersonasSimuladas.yo { return .error(403, "others_credential") }
             aparatos[i]["key_fp"] = Self.huella()
             return RespuestaSimulada(200, aparatos[i].merging(["client_key": Self.clave()]) { $1 })
         case .myDeviceDelete:
