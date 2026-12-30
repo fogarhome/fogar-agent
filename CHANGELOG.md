@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.31.0](https://github.com/fogarhome/fogar-agent/compare/v1.30.0...v1.31.0) (2026-12-30)
+
+### Features
+
+* **macos:** fotos y archivos en el chat ([#161](https://github.com/fogarhome/fogar-agent/issues/161)) ([3a61a25](https://github.com/fogarhome/fogar-agent/commit/3a61a2542e91dd28e8e85533581f26e2cea8fb33))
+
 ## [1.30.0](https://github.com/fogarhome/fogar-agent/compare/v1.29.4...v1.30.0) (2026-12-29)
 
 ### Features
