@@ -33,7 +33,7 @@ private final class Grifo {
     func dar(_ id: String, _ t: String) async { await dar(id, .success(Data(t.utf8))) }
 }
 
-private extension Visor {
+extension Visor {
     var texto: String? { if case .listo(.texto(let t, _)) = estado { t } else { nil } }
     var fallo: FalloVisor? { if case .fallo(let f) = estado { f } else { nil } }
     var tarda: Bool? { if case .cargando(let t) = estado { t } else { nil } }

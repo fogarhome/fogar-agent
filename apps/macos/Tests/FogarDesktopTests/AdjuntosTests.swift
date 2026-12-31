@@ -198,6 +198,31 @@ private nonisolated final class Correo: @unchecked Sendable {
         #expect(await esperar { conv.adjuntos.allSatisfy { $0.listo != nil } })
     }
 
+    /// What waits in the box is looked at from what the app already has: nothing goes up or comes down for it.
+    @Test func losDeLaCajaSeVenAntesDeEnviar() async throws {
+        let correo = Correo()
+        let (agente, link, conv) = try await montar(correo, inicial: vista(id: nil))
+        defer { link.stop(); withExtendedLifetime(agente) {} }
+        try await poner(conv, ["uno", "dos", "tres"])
+        let v = conv.visor
+        conv.ver(conv.adjuntos[1])
+        #expect(await esperar { v.texto == "dos" })
+        #expect(v.archivos.count == 3 && v.actual?.local == true && correo.cuerpos.isEmpty && correo.creados == 0)
+        // Taken out, it closes; another one does not.
+        conv.quitarAdjunto(conv.adjuntos[0].id)
+        #expect(v.texto == "dos" && v.archivos.count == 2)
+        conv.quitarAdjunto(conv.adjuntos[0].id)
+        #expect(v.cerrado && conv.adjuntos.count == 1)
+        // Sent in a chat that begins with it, it is still being read.
+        conv.ver(conv.adjuntos[0])
+        #expect(await esperar { v.texto == "tres" })
+        await conv.enviar()
+        #expect(await esperar { conv.adjuntos.isEmpty && correo.cuerpos.count == 1 })
+        #expect(v.texto == "tres")
+        v.quitar()
+        #expect(v.cerrado && v.datos == nil)
+    }
+
     @Test func vanEnterosYSinTexto() async throws {
         let correo = Correo()
         let (agente, link, conv) = try await montar(correo)
