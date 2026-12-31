@@ -1210,6 +1210,35 @@ public struct WireRenameGroup: Codable, Sendable, Equatable, Hashable {
 	}
 }
 
+/// A file of a reply (v28); its bytes, with `message_file` and the sub `message_id/index`.
+public struct WireReplyFile: Codable, Sendable, Equatable, Hashable {
+	/// The message it is in (a turn may leave files in several); null: not known.
+	public let message_id: String?
+	/// Null: there is nothing to ask for, and `error` says why.
+	public let index: UInt32?
+	/// It may say what the person asked for: never printed.
+	public let name: String
+	public let mime: String
+	/// Bytes; 0: not known.
+	public let size: UInt32
+	public let width: UInt32?
+	public let height: UInt32?
+	/// Why its bytes cannot be had: the gateway's code, an open list (one not known reads as
+	/// `attachment_not_delivered`). `attachment_pending`: it is on its way.
+	public let error: String?
+
+	public init(message_id: String?, index: UInt32?, name: String, mime: String, size: UInt32, width: UInt32?, height: UInt32?, error: String?) {
+		self.message_id = message_id
+		self.index = index
+		self.name = name
+		self.mime = mime
+		self.size = size
+		self.width = width
+		self.height = height
+		self.error = error
+	}
+}
+
 public enum WireProgress: String, Codable, Sendable, Equatable, Hashable {
 	case preparing
 	case thinking
@@ -1457,8 +1486,12 @@ public struct WireTurn: Codable, Sendable, Equatable, Hashable {
 	public let history_id: String?
 	/// Its steps (v13), in start order.
 	public let steps: [WireStep]
+	/// The files of the reply (v28), at most 8; with some, `reply` may be empty.
+	public let files: [WireReplyFile]
+	/// How many more it has that are not in `files`.
+	public let files_left_out: UInt32
 
-	public init(turn_id: String, source: WireSource, by_name: String?, by_self: Bool, reply: String, progress: WireProgress?, tool: String?, outcome: WireOutcome?, error_code: String?, history_id: String?, steps: [WireStep]) {
+	public init(turn_id: String, source: WireSource, by_name: String?, by_self: Bool, reply: String, progress: WireProgress?, tool: String?, outcome: WireOutcome?, error_code: String?, history_id: String?, steps: [WireStep], files: [WireReplyFile], files_left_out: UInt32) {
 		self.turn_id = turn_id
 		self.source = source
 		self.by_name = by_name
@@ -1470,6 +1503,8 @@ public struct WireTurn: Codable, Sendable, Equatable, Hashable {
 		self.error_code = error_code
 		self.history_id = history_id
 		self.steps = steps
+		self.files = files
+		self.files_left_out = files_left_out
 	}
 }
 

@@ -29,8 +29,8 @@ import Foundation
 /// (`archived_conversations`, `conversation_archive`, `conversation_unarchive`), and deleting one
 /// (`conversation_delete`, `WireSummary.deleting`). 27 = files in a conversation (`message_send` with
 /// its body in `gateway_body` parts, each after a `gateway_next`, `conversation_create`, `message_file`,
-/// `WireMessage.attachments`).
-public let ipcVersion: UInt32 = 27
+/// `WireMessage.attachments`). 28 = the files of a reply (`WireTurn.files` and `files_left_out`).
+public let ipcVersion: UInt32 = 28
 
 public enum WireCodec {
     public static func encode(_ value: some Encodable) throws -> Data {
@@ -68,6 +68,27 @@ extension WireGatewayBody: CustomStringConvertible, CustomDebugStringConvertible
 extension WireAttachment: CustomStringConvertible, CustomDebugStringConvertible {
     public var description: String { "WireAttachment(\(index), \(size) B)" }
     public var debugDescription: String { description }
+}
+
+extension WireReplyFile: CustomStringConvertible, CustomDebugStringConvertible {
+    public var description: String {
+        "WireReplyFile(\(message_id ?? "-")/\(index.map(String.init) ?? "-"), \(size) B, \(error ?? "ok"))"
+    }
+    public var debugDescription: String { description }
+}
+
+extension WireTurn {
+    /// A turn without files. Never to copy one: `files` and `files_left_out` would be lost.
+    public init(
+        turn_id: String, source: WireSource, by_name: String?, by_self: Bool, reply: String,
+        progress: WireProgress?, tool: String?, outcome: WireOutcome?, error_code: String?,
+        history_id: String?, steps: [WireStep]
+    ) {
+        self.init(
+            turn_id: turn_id, source: source, by_name: by_name, by_self: by_self, reply: reply,
+            progress: progress, tool: tool, outcome: outcome, error_code: error_code,
+            history_id: history_id, steps: steps, files: [], files_left_out: 0)
+    }
 }
 
 extension WireGatewayPart: CustomStringConvertible, CustomDebugStringConvertible {
@@ -140,6 +161,7 @@ struct TurnoTolerante: Decodable {
 
     enum K: String, CodingKey {
         case turn_id, source, by_name, by_self, reply, progress, tool, outcome, error_code, history_id, steps
+        case files, files_left_out
     }
 
     init(from decoder: Decoder) throws {
@@ -159,7 +181,10 @@ struct TurnoTolerante: Decodable {
             error_code: try c.decodeIfPresent(String.self, forKey: .error_code),
             history_id: try c.decodeIfPresent(String.self, forKey: .history_id),
             // v13: steps it cannot read never cost the turn's text.
-            steps: (try? c.decodeIfPresent([WireStep].self, forKey: .steps)) ?? [])
+            steps: (try? c.decodeIfPresent([WireStep].self, forKey: .steps)) ?? [],
+            // v28: nor do its files.
+            files: (try? c.decodeIfPresent([WireReplyFile].self, forKey: .files)) ?? [],
+            files_left_out: (try? c.decodeIfPresent(UInt32.self, forKey: .files_left_out)) ?? 0)
     }
 }
 

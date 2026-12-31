@@ -82,7 +82,8 @@ public struct ConversacionIncremental: Sendable, Equatable {
             entradas[entradas.count - 1] = .turn(WireTurn(
                 turn_id: t.turn_id, source: t.source, by_name: t.by_name, by_self: t.by_self,
                 reply: t.reply + a, progress: t.progress, tool: t.tool, outcome: t.outcome,
-                error_code: t.error_code, history_id: t.history_id, steps: t.steps))
+                error_code: t.error_code, history_id: t.history_id, steps: t.steps,
+                files: t.files, files_left_out: t.files_left_out))
         }
         entradas.append(contentsOf: p.tail)
         // `head` replaces every field but the entries.

@@ -28,7 +28,7 @@ use fogar_ports::{
 };
 use fogar_testkit::{
     EventsHub, FakeIpc, FakeIpcClient, FakeMic, FakeSpeaker, Learn, MockConfig, MockGateway,
-    StreamStep, gateway::Planted, tone_chunks,
+    ReplyFile, StreamStep, gateway::Planted, tone_chunks,
 };
 use std::{sync::atomic::Ordering, time::Duration};
 
@@ -1342,6 +1342,7 @@ async fn screens_against_the_mock_gateway() {
 
     // A file: up in parts, each when asked for, and back the same.
     hub.seed_conversation("c-9", "Nueve");
+    hub.set_config(|c| c.reply_files = vec![vec![ReplyFile::pdf("a.pdf", b"%PDF-a")]]);
     let data = "QUJD".repeat(256 * 1024);
     let json = format!(
         r#"{{"text":"mira","attachments":[{{"name":"a.txt","mime":"text/plain","data":"{data}"}}]}}"#
@@ -1369,22 +1370,49 @@ async fn screens_against_the_mock_gateway() {
     let sent = routes.seen().into_iter().rfind(|r| r.method == "POST");
     assert!(sent.unwrap().body == json.as_bytes(), "not the same body");
     let id = text.as_str().split('"').nth(3).unwrap();
-    let mut get = gateway_call(Op::MessageFile, Some("c-9"), None);
-    if let IpcRequest::GatewayCall { sub, .. } = &mut get {
-        *sub = Some(format!("{id}/0"));
-    }
-    let mut down = ipc.client().await;
-    let mut next = within(wait, down.request(get)).await;
-    let mut back = String::new();
-    while let Some(IpcResponse::GatewayPart { status, text, last }) = next {
-        assert_eq!(status, 200, "{}", text.as_str());
-        back.push_str(text.as_str());
-        if last {
-            break;
+    let fetch = async |sub: String| {
+        let mut get = gateway_call(Op::MessageFile, Some("c-9"), None);
+        if let IpcRequest::GatewayCall { sub: to, .. } = &mut get {
+            *to = Some(sub);
         }
-        next = within(wait, down.next()).await;
-    }
-    assert!(back == data, "not the same file");
+        let mut down = ipc.client().await;
+        let mut next = within(wait, down.request(get)).await;
+        let mut back = String::new();
+        while let Some(IpcResponse::GatewayPart { status, text, last }) = next {
+            assert_eq!(status, 200, "{}", text.as_str());
+            back.push_str(text.as_str());
+            if last {
+                break;
+            }
+            next = within(wait, down.next()).await;
+        }
+        back
+    };
+    assert!(fetch(format!("{id}/0")).await == data, "not the same file");
+
+    // And the one the agent leaves in its reply: the conversation says how to ask for it.
+    let open = IpcRequest::OpenConversation { id: "c-9".into() };
+    assert_eq!(
+        within(wait, app.request(open)).await,
+        Some(IpcResponse::ConversationOpened)
+    );
+    let left = within(wait, async {
+        loop {
+            let entries = h.conversation().entries;
+            let found = entries.into_iter().find_map(|e| match e {
+                ViewEntry::Turn(t) => t.files.into_iter().next(),
+                _ => None,
+            });
+            match found {
+                Some(f) => break f,
+                None => tokio::time::sleep(Duration::from_millis(10)).await,
+            }
+        }
+    })
+    .await;
+    assert_eq!((left.name.as_str(), left.size), ("a.pdf", 6));
+    let sub = format!("{}/{}", left.message_id.unwrap(), left.index.unwrap());
+    assert_eq!(fetch(sub).await, "JVBERi1h");
 
     // The gateway ends it.
     let sse = |s: &str| StreamStep::Bytes(s.as_bytes().to_vec());
