@@ -1710,9 +1710,6 @@ fn body_error(body: &Value, allowed: &[&str]) -> Option<HookReply> {
 }
 
 impl State {
-    /// `GET /auth/me` (`_me`): the device's effective scopes, so a scope taken away
-    /// (`missing_scope`) shows here as well as in the 403s. The undocumented `device` is left out
-    /// (clients ignore it).
     /// §1: what this gateway does, by name and in order.
     fn features(&self) -> Vec<&'static str> {
         let mut f = vec![
@@ -1725,6 +1722,9 @@ impl State {
         f
     }
 
+    /// `GET /auth/me` (`_me`): the device's effective scopes, so a scope taken away
+    /// (`missing_scope`) shows here as well as in the 403s. The undocumented `device` is left out
+    /// (clients ignore it).
     fn me_json(&self) -> Value {
         let mut scopes = Vec::new();
         if !self.auth.no_read {
