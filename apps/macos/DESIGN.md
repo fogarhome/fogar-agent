@@ -75,6 +75,13 @@ Rules:
   go. In the message an image takes up to 220 × 140 pt; anything else is a row (330 pt at most): its
   name cut in the middle, what it is, its size and a way to save it. All of them open in the viewer,
   those in the box too; the one open is marked with an outline.
+  **Fogar's** go under the text of its reply, in its order and in the same cards, larger: images up to
+  320 × 220 pt, rows of 420. A reply may be only its files: then there is nothing to copy nor to hear.
+  One that cannot be had is an outlined row, with nothing to press, that says what happens and what can
+  be done; the mark is only for what went wrong. One on its way is as tall as the row it will be. When it
+  comes, what is being read stays where it was and the viewer goes on with what it has open.
+  «Guardar todos…», with two or more: one folder, never over a file that is there («informe 2.pdf»), and
+  the pill says how many it has done; only what failed is said, together by reason.
   Only the chat whose files go up waits. A take with files in the box leaves its words there.
 - **The list** (`Model/SeccionesChats.swift`): «Te espera», «En marcha», then the groups. A chat is
   in one place only; an empty section is not there; offline there are only groups.
@@ -115,7 +122,9 @@ Rules:
 - **A CSV is seen in columns** (`TablaCSV`): a row in a line, moved sideways, the first one in bold.
   It is still text, lined up with spaces: it is searched, enlarged and copied as any other, and saved
   as it came. One that does not read as a CSV, or is too large in columns, is seen as it is.
-- **Keys:** ← → from file to file, unless it is enlarged or something is being written; ⌘F, ⌘G and
+- **A file that goes while it is open** (Fogar's reply no longer has it, or it can no longer be had)
+  closes, and it is said over the box: never a screen of something that is not there.
+- **Keys:** ← → from file to file of its message or reply, unless it is enlarged or something is being written; ⌘F, ⌘G and
   ⇧⌘G, ⌘S (one question at a time), ⌘+, ⌘− and ⌘0. Esc takes one thing at a time: the take, the
   search, the list on top, the image, the document. Closed, the keyboard goes back to the file that was pressed, or to the box
   when the Mac's keyboard navigation is off (a button cannot take it then).
