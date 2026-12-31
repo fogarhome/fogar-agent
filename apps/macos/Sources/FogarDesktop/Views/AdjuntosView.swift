@@ -84,7 +84,7 @@ struct AdjuntoVisto: View {
                     return
                 } catch {
                     switch error {
-                    case .ilegible, .noVale, .rechazado(400..<429, _): break
+                    case .ilegible, .demasiado, .noVale, .rechazado(400..<429, _): break
                     default:
                         if (try? await Task.sleep(for: Pasarela.espera(fallos: n))) != nil { continue }
                     }

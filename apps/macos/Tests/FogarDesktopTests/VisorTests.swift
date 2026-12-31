@@ -1,0 +1,355 @@
+import AppKit
+import FogarWire
+import ImageIO
+import PDFKit
+import Testing
+import UniformTypeIdentifiers
+@testable import FogarDesktop
+
+/// Files that come when the test says.
+private final class Grifo {
+    private var esperan: [(id: String, k: CheckedContinuation<Result<Data, FalloPasarela>, Never>)] = []
+    private(set) var pedidos: [String] = []
+    private(set) var siguen: [String: () -> Bool] = [:]
+    /// In every closure of its files: with the last of them, it goes.
+    var testigo: Testigo? = Testigo()
+    final class Testigo {}
+
+    func archivo(_ id: String, mime: String = "text/plain", bytes: Int = 4) -> ArchivoVisible {
+        ArchivoVisible(id: id, nombre: "\(id).x", mime: mime, bytes: bytes) { [weak self, testigo] sigue throws(FalloPasarela) in
+            defer { withExtendedLifetime(testigo) {} }
+            guard let self else { throw .sinAgente }
+            pedidos.append(id)
+            siguen[id] = sigue
+            return try await withCheckedContinuation { self.esperan.append((id, $0)) }.get()
+        }
+    }
+
+    func dar(_ id: String, _ r: Result<Data, FalloPasarela>) async {
+        #expect(await esperar { self.esperan.contains { $0.id == id } })
+        guard let i = esperan.firstIndex(where: { $0.id == id }) else { return }
+        esperan.remove(at: i).k.resume(returning: r)
+    }
+    func dar(_ id: String, _ t: String) async { await dar(id, .success(Data(t.utf8))) }
+}
+
+private extension Visor {
+    var texto: String? { if case .listo(.texto(let t, _)) = estado { t } else { nil } }
+    var fallo: FalloVisor? { if case .fallo(let f) = estado { f } else { nil } }
+    var tarda: Bool? { if case .cargando(let t) = estado { t } else { nil } }
+    var imagen: CGImage? { if case .listo(.imagen(let i, _)) = estado { i } else { nil } }
+    var cerrado: Bool { if case .cerrado = estado { true } else { false } }
+}
+
+/// A flat image, a few KB whatever its size.
+private nonisolated func lisa(_ w: Int, _ h: Int, tipo: UTType = .png, orientacion: Int = 1) throws -> Data {
+    let c = try #require(CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0))
+    let d = NSMutableData()
+    let s = try #require(CGImageDestinationCreateWithData(d, tipo.identifier as CFString, 1, nil))
+    CGImageDestinationAddImage(s, try #require(c.makeImage()), [kCGImagePropertyOrientation: orientacion] as CFDictionary)
+    #expect(CGImageDestinationFinalize(s))
+    return d as Data
+}
+
+private nonisolated func papel(paginas: Int = 1, clave: String? = nil, enlace: Bool = false) throws -> Data {
+    let d = NSMutableData()
+    let info = clave.map { [kCGPDFContextUserPassword: $0, kCGPDFContextOwnerPassword: $0] as CFDictionary }
+    let c = try #require(CGContext(consumer: CGDataConsumer(data: d)!, mediaBox: nil, info))
+    for _ in 0..<paginas {
+        c.beginPDFPage(nil)
+        if enlace { c.setURL(URL(string: "https://fogar.example/x")! as CFURL, for: CGRect(x: 50, y: 50, width: 100, height: 20)) }
+        c.endPDFPage()
+    }
+    c.closePDF()
+    return d as Data
+}
+
+@Suite struct AbrirArchivos {
+    @Test func seAbreSePasaYSeCierra() async throws {
+        let g = Grifo(), v = Visor()
+        #expect(v.cerrado && v.actual == nil && !v.puedeGuardar)
+        v.abrir([g.archivo("a"), g.archivo("b"), g.archivo("c", mime: "application/zip")], en: 0)
+        #expect(v.tarda == false && !v.puedeGuardar && !v.hayAnterior && v.haySiguiente)
+        await g.dar("a", "uno")
+        #expect(await esperar { v.texto == "uno" })
+        #expect(v.datos == Data("uno".utf8) && v.puedeGuardar)
+        v.anterior()
+        #expect(v.texto == "uno" && g.pedidos == ["a"], "there is none before")
+        v.siguiente()
+        #expect(v.datos == nil && v.tarda == false, "the one before is gone first")
+        await g.dar("b", "dos")
+        #expect(await esperar { v.texto == "dos" })
+        // Nothing to draw: said at once, and not brought until it is saved.
+        v.siguiente()
+        guard case .listo(.sinVista) = v.estado else { Issue.record("\(v.estado)"); return }
+        #expect(v.puedeGuardar && !v.haySiguiente && g.pedidos == ["a", "b"])
+        v.siguiente()
+        #expect(v.posicion == 2)
+        v.cerrar()
+        #expect(v.cerrado && v.archivos.isEmpty && v.datos == nil)
+        v.abrir([g.archivo("a")], en: 3)
+        #expect(v.cerrado)
+    }
+
+    /// The one asked for last is the one seen, whatever comes first, fails or is cancelled.
+    @Test func loViejoNoPisaALoActual() async throws {
+        let g = Grifo(), v = Visor()
+        v.abrir([g.archivo("a"), g.archivo("b")], en: 0)
+        #expect(await esperar { g.pedidos == ["a"] })
+        #expect(g.siguen["a"]?() == true)
+        v.siguiente()
+        #expect(g.siguen["a"]?() == false, "still in the queue, it is not brought")
+        #expect(await esperar { g.pedidos == ["a", "b"] })
+        await g.dar("b", "dos")
+        #expect(await esperar { v.texto == "dos" })
+        await g.dar("a", "tarde")
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(v.texto == "dos" && v.datos == Data("dos".utf8))
+        // And one that fails late.
+        v.abrir([g.archivo("c")], en: 0)
+        #expect(await esperar { g.pedidos.last == "c" })
+        v.abrir([g.archivo("d")], en: 0)
+        await g.dar("d", "cuatro")
+        #expect(await esperar { v.texto == "cuatro" })
+        await g.dar("c", .failure(.sinRespuesta))
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(v.texto == "cuatro")
+        // Closed while it comes: it does not open again.
+        v.abrir([g.archivo("e")], en: 0)
+        #expect(await esperar { g.pedidos.last == "e" })
+        v.cerrar()
+        await g.dar("e", "cinco")
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(v.cerrado && v.datos == nil)
+    }
+
+    @Test func tardaYSeReintenta() async throws {
+        let g = Grifo(), v = Visor(paciencia: .milliseconds(30))
+        v.abrir([g.archivo("a")], en: 0)
+        #expect(v.tarda == false)
+        #expect(await esperar { v.tarda == true })
+        await g.dar("a", .failure(.sinRespuesta))
+        #expect(await esperar { v.fallo == .noLlega(.sinRespuesta) })
+        #expect(!v.puedeGuardar && v.fallo?.reintentable == true)
+        try await Task.sleep(for: .milliseconds(80))
+        #expect(v.fallo != nil, "the clock of a finished load says nothing")
+        v.reintentar()
+        #expect(v.tarda == false)
+        await g.dar("a", "ya")
+        #expect(await esperar { v.texto == "ya" })
+        v.reintentar()
+        #expect(v.texto == "ya", "nothing failed")
+    }
+
+    /// The agent may still hold the one just dropped: asked again, not said.
+    @Test func ocupadoEsperaUnPoco() async throws {
+        let g = Grifo(), v = Visor()
+        v.abrir([g.archivo("a")], en: 0)
+        await g.dar("a", .failure(.ocupado))
+        await g.dar("a", .failure(.rechazado(503, codigo: "transfers_busy")))
+        #expect(v.tarda != nil)
+        await g.dar("a", "ya")
+        #expect(await esperar { v.texto == "ya" })
+        #expect(g.pedidos.count == 3)
+    }
+
+    @Test func cadaFalloDiceQuePasa() async throws {
+        let v = Visor(), g = Grifo()
+        func con(_ r: Result<Data, FalloPasarela>, _ mime: String = "text/plain") async -> FalloVisor? {
+            v.abrir([g.archivo("a", mime: mime)], en: 0)
+            await g.dar("a", r)
+            _ = await esperar { v.tarda == nil }
+            return v.fallo
+        }
+        #expect(await con(.failure(.rechazado(404, codigo: "attachment_not_found"))) == .yaNoExiste)
+        #expect(await con(.failure(.rechazado(404, codigo: "Conversation not found"))) == .yaNoExiste)
+        #expect(await con(.failure(.rechazado(404, codigo: "Not Found"))) == .noLlega(.rechazado(404, codigo: "Not Found")), "a gateway without the route")
+        #expect(await con(.failure(.demasiado)) == .demasiadoGrande)
+        #expect(await con(.success(Data())) == .vacio)
+        #expect(await con(.success(Data([0x61, 0xF1, 0x62]))) == .codificacion)
+        #expect(v.puedeGuardar && v.datos?.count == 3, "it is here: it can be saved")
+        #expect(await con(.success(Data([1, 2, 3])), "image/png") == .danado)
+        #expect(await con(.success(try lisa(40, 40, tipo: .tiff)), "image/png") == .danado)
+        #expect(await con(.success(try lisa(6400, 6400)), "image/png") == .imagenEnorme)
+        #expect(await con(.success(Data("%PDF-nada".utf8)), "application/pdf") == .danado)
+        #expect(await con(.success(try papel(clave: "x")), "application/pdf") == .conContrasena)
+        // Known before asking.
+        let antes = g.pedidos.count
+        v.abrir([g.archivo("z", mime: "application/zip", bytes: ArchivoVisible.maxBytes + 1)], en: 0)
+        #expect(v.fallo == .demasiadoGrande && g.pedidos.count == antes && !v.puedeGuardar)
+
+        let todos: [FalloVisor] = [.yaNoExiste, .demasiadoGrande, .imagenEnorme, .vacio, .danado, .conContrasena, .codificacion]
+            + [.sinAgente, .sinConexion, .sinRespuesta, .ocupado, .sinProteger, .ilegible, .noVale, .rechazado(403, codigo: nil),
+               .rechazado(404, codigo: nil), .rechazado(502, codigo: "orchestrator_error"), .rechazado(503, codigo: "orchestrator_unavailable")].map(FalloVisor.noLlega)
+        for f in todos { #expect(f.texto.hasSuffix(".") && !f.texto.contains("enviado:") && !f.texto.contains("cambio"), "\(f)") }
+        #expect(FalloVisor.noLlega(.rechazado(403, codigo: nil)).reintentable == false)
+    }
+
+    /// Closed, nothing of the file is left, and its name is in no description.
+    @Test func alCerrarNoQuedaNada() async throws {
+        let g = Grifo(), v = Visor()
+        weak let testigo = g.testigo
+        v.abrir([g.archivo("secreto", mime: "application/pdf"), g.archivo("otro", mime: "application/pdf")], en: 0)
+        g.testigo = nil
+        await g.dar("secreto", .success(try papel(paginas: 2)))
+        #expect(await esperar { v.puedeGuardar })
+        weak var doc: PDFDocument?
+        if case .listo(.pdf(let d)) = v.estado { doc = d }
+        #expect(doc?.pageCount == 2 && testigo != nil)
+        let a = try #require(v.actual)
+        #expect(!"\(a)".contains("secreto") && !String(reflecting: a).contains("secreto") && !"\([a])".contains("secreto"))
+        _ = consume a
+        v.cerrar()
+        #expect(await esperar { doc == nil && testigo == nil })
+    }
+}
+
+@Suite struct LeerContenido {
+    private let hueco = CGSize(width: 300, height: 300)
+
+    @Test func laImagenAlTamanoQueSeVe() async throws {
+        let v = Visor(), g = Grifo()
+        v.ajustar(a: CGSize(width: 300, height: 200))
+        v.abrir([g.archivo("a", mime: "image/jpeg")], en: 0)
+        // 6: taken with the phone upright, the pixels lying down.
+        await g.dar("a", .success(try lisa(1200, 800, tipo: .jpeg, orientacion: 6)))
+        #expect(await esperar { v.imagen != nil })
+        guard case .listo(.imagen(let i, let entera)) = v.estado else { return }
+        #expect(entera == CGSize(width: 800, height: 1200) && i.height == 200 && i.width < i.height, "\(entera) \(i.width)×\(i.height)")
+        // Zoomed, it is decoded for it; smaller again, it stays; never past its own size.
+        v.ajustar(a: CGSize(width: 600, height: 600))
+        v.ajustar(a: CGSize(width: 900, height: 900))
+        #expect(await esperar { v.imagen?.height == 900 })
+        v.ajustar(a: CGSize(width: 100, height: 100))
+        v.ajustar(a: CGSize(width: 9000, height: 9000))
+        #expect(await esperar { v.imagen?.height == 1200 })
+        v.ajustar(a: CGSize(width: 1, height: 1))
+        v.cerrar()
+        v.ajustar(a: CGSize(width: 9000, height: 9000))
+        #expect(v.cerrado)
+    }
+
+    /// Links go; a form keeps what it was filled in with, and is only read.
+    @Test func elPDFNoLlevaANingunSitio() async throws {
+        let crudo = try #require(PDFDocument(data: try papel(paginas: 3, enlace: true)))
+        let campo = PDFAnnotation(bounds: CGRect(x: 50, y: 200, width: 200, height: 30), forType: .widget, withProperties: nil)
+        campo.widgetFieldType = .text
+        campo.fieldName = "nombre"
+        campo.widgetStringValue = "Ana"
+        campo.action = PDFActionURL(url: try #require(URL(string: "https://fogar.example/y")))
+        try #require(crudo.page(at: 1)).addAnnotation(campo)
+        let d = try #require(crudo.dataRepresentation())
+        let antes = try #require(PDFDocument(data: d))
+        #expect((0..<3).allSatisfy { antes.page(at: $0)?.annotations.contains { $0.type == "Link" } == true }, "the sample has them")
+
+        guard case .pdf(let doc) = try await ContenidoVisor.leer(d, .pdf, hueco: hueco) else { Issue.record("no"); return }
+        let notas = (0..<3).flatMap { doc.page(at: $0)?.annotations ?? [] }
+        #expect(doc.pageCount == 3 && notas.map(\.type) == ["Widget"])
+        #expect(notas.first?.isReadOnly == true && notas.first?.action == nil && notas.first?.widgetStringValue == "Ana")
+    }
+
+    @Test func elTextoTalCualYConTope() async throws {
+        func lee(_ d: Data) async throws -> (String, Bool)? {
+            if case .texto(let t, let c) = try await ContenidoVisor.leer(d, .texto, hueco: hueco) { (t, c) } else { nil }
+        }
+        let html = "<script>alert(1)</script> **no** ![x](https://fogar.example/x.png)\r\n"
+        let tal = try #require(try await lee(Data(html.utf8)))
+        #expect(tal == (html, false))
+        #expect(try await lee(Data([0xEF, 0xBB, 0xBF, 0x61]))?.0 == "a", "without the mark")
+        let justo = try #require(try await lee(Data(repeating: 0x61, count: ContenidoVisor.maxTexto)))
+        #expect(!justo.1)
+        // The cut falls inside a character.
+        let largo = try #require(try await lee(Data(("a" + String(repeating: "ñ", count: ContenidoVisor.maxTexto)).utf8)))
+        #expect(largo.1 && largo.0.utf8.count == ContenidoVisor.maxTexto - 1 && largo.0.last == "ñ")
+        // A strange byte past the cut is still a strange encoding.
+        await #expect(throws: FalloVisor.codificacion) { try await lee(Data(repeating: 0x61, count: ContenidoVisor.maxTexto) + [0xF1, 0x62]) }
+    }
+
+    @Test func queSeVePorDentro() {
+        let g = Grifo()
+        func clase(_ m: String) -> ArchivoVisible.Clase? { g.archivo("a", mime: m).clase }
+        #expect(["text/plain", "text/markdown", "text/csv", "application/json"].allSatisfy { clase($0) == .texto })
+        #expect(clase("image/webp") == .imagen && clase("application/pdf") == .pdf)
+        #expect(["image/svg+xml", "text/html", "application/zip", "application/octet-stream", ""].allSatisfy { clase($0) == nil })
+    }
+}
+
+/// The whole way: the chat, the agent's socket and the viewer.
+@Suite(.serialized) struct VisorDelChat {
+    private static let adjuntos = [
+        WireAttachment(index: 0, name: "a.txt", mime: "text/plain", size: 4, width: nil, height: nil),
+        WireAttachment(index: 1, name: "b.txt", mime: "text/plain", size: 4, width: nil, height: nil),
+        WireAttachment(index: 2, name: "c.txt", mime: "text/plain", size: 4, width: nil, height: nil),
+    ]
+    private static let mensaje = WireMessage(id: "m1", text: "", mine: true, from_name: nil, state: .past, error_code: nil, history_id: "h1", attachments: adjuntos)
+
+    private func montar(pausa: Duration? = nil) async throws -> (FakeAgent, ConversationLink, Conversacion) {
+        let base = agenteConversacion(Registro(), inicial: vista())
+        let agente = try FakeAgent(pausa: { if case .gatewayCall = $0 { pausa } else { nil } }) { req in
+            guard case .gatewayCall(let g) = req, g.op == .messageFile else { return base(req) }
+            func parte(_ s: UInt16, _ t: String) -> [WireResponse] { [.gatewayPart(WireGatewayPart(status: s, text: t, last: true))] }
+            return switch g.sub {
+            case "h1/0": parte(200, "aG9sYQ==") // «hola»
+            case "h1/1": [.gatewayFailed(WireGatewayFailed(reason: .tooLarge))]
+            default: parte(404, #"{"detail":"attachment_not_found"}"#)
+            }
+        }
+        let (link, conv) = try await conectar(agente)
+        #expect(await esperar { conv.cabecera?.id == "c1" })
+        return (agente, link, conv)
+    }
+
+    @Test func seVeSePasaYSeGuarda() async throws {
+        let (agente, link, conv) = try await montar()
+        defer { link.stop() }
+        conv.ver(Self.adjuntos[0], de: Self.mensaje)
+        #expect(conv.visor.archivos.map(\.nombre) == ["a.txt", "b.txt", "c.txt"])
+        #expect(await esperar { conv.visor.texto == "hola" })
+        let u = FileManager.default.temporaryDirectory.appendingPathComponent("fogar-visor-\(UUID().uuidString).txt")
+        defer { try? FileManager.default.removeItem(at: u) }
+        #expect(await conv.guardar(try #require(conv.visor.actual), en: u) == nil)
+        #expect(try Data(contentsOf: u) == Data("hola".utf8) && conv.visor.guardando == nil)
+        #expect(try u.resourceValues(forKeys: [.quarantinePropertiesKey]).quarantineProperties != nil)
+        conv.visor.siguiente()
+        #expect(await esperar { conv.visor.fallo == .demasiadoGrande }, "the agent's own limit")
+        conv.visor.siguiente()
+        #expect(await esperar { conv.visor.fallo == .yaNoExiste })
+        withExtendedLifetime(agente) {}
+    }
+
+    @Test func seCierraConSuChatYSuCuenta() async throws {
+        let (agente, link, conv) = try await montar()
+        defer { link.stop() }
+        conv.ver(Self.adjuntos[0], de: Self.mensaje)
+        #expect(await esperar { conv.visor.texto == "hola" })
+        link.recibir(.conversation(vista([turno("t1", outcome: .done)])))
+        #expect(conv.visor.texto == "hola", "the same chat goes on")
+        await conv.abrir("c2")
+        #expect(await esperar { conv.cabecera?.id == "c2" })
+        #expect(conv.visor.cerrado && conv.visor.datos == nil)
+
+        conv.ver(Self.adjuntos[0], de: Self.mensaje)
+        #expect(await esperar { conv.visor.texto == "hola" })
+        let guardado = try #require(conv.visor.actual)
+        conv.olvidarCuenta()
+        #expect(conv.visor.cerrado && conv.visor.datos == nil && conv.visor.archivos.isEmpty)
+        await #expect(throws: FalloPasarela.sinConexion) { try await guardado.pedir { true } }
+        withExtendedLifetime(agente) {}
+    }
+
+    @Test func laCuentaCambiaMientrasViene() async throws {
+        let (agente, link, conv) = try await montar(pausa: .milliseconds(400))
+        defer { link.stop() }
+        conv.ver(Self.adjuntos[0], de: Self.mensaje)
+        let a = try #require(conv.visor.actual)
+        let otra = Task { () -> FalloPasarela? in
+            do throws(FalloPasarela) { _ = try await a.pedir { true }; return nil } catch { return error }
+        }
+        try await Task.sleep(for: .milliseconds(150))
+        conv.olvidarCuenta()
+        #expect(await otra.value == .sinConexion)
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(conv.visor.cerrado && conv.visor.datos == nil)
+        withExtendedLifetime(agente) {}
+    }
+}

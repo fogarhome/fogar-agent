@@ -118,6 +118,8 @@ final class Conversacion {
     /// The images of the messages seen, small. Only this account's.
     @ObservationIgnored let miniaturas = NSCache<NSString, CGImage>()
     @ObservationIgnored let pasarela: Pasarela
+    /// The file seen large, of the chat on screen.
+    @ObservationIgnored let visor = Visor()
     /// Bumped when the account changes.
     private(set) var cuenta = 0
     private(set) var archivados = Archivados()
@@ -355,6 +357,7 @@ final class Conversacion {
 
     /// Called before `link.vista` moves on to `v` (so `vista` is still the previous view).
     private func actualizar(_ v: WireConversation) {
+        if vista?.id != v.id { visor.cerrar() }
         cambiarCaja(a: v.id)
         guardarRecibos(recibos, en: v)
         if v.id != nil, agenteNuevo != nil { agenteNuevo = nil }
@@ -462,6 +465,7 @@ final class Conversacion {
     /// a late view still carrying their draft must not copy it again.
     func olvidarCuenta() {
         cuenta += 1
+        visor.cerrar()
         archivados.cerrar()
         archivados = Archivados()
         caja += 1
@@ -1092,23 +1096,51 @@ final class Conversacion {
         return i
     }
 
-    /// Asks where, and then brings it.
-    func guardarAdjuntoAhora(_ a: WireAttachment, de m: WireMessage) {
-        lanzar { [weak self] in
-            guard let self, let (chat, id) = sitio(de: m) else { return }
-            let panel = NSSavePanel()
-            panel.nameFieldStringValue = Adjuntar.nombreArchivo(a.name, mime: a.mime)
-            let quien = cuenta
-            guard await panel.begin() == .OK, let u = panel.url, cuenta == quien else { return }
-            let fallo = await guardar(a, de: id, en: chat, a: u)
-            if cuenta == quien { aviso = fallo }
+    /// A file of a message for the viewer. It goes on being that one, of this account, whatever
+    /// is on screen later.
+    func archivo(_ a: WireAttachment, de m: WireMessage) -> ArchivoVisible? {
+        guard let (chat, id) = sitio(de: m) else { return nil }
+        let quien = cuenta
+        return ArchivoVisible(id: clave(a, de: m), nombre: a.name, mime: a.mime, bytes: Int(a.size)) { [weak self, pasarela] sigue throws(FalloPasarela) in
+            let d = try await pasarela.archivo(a.index, de: id, en: chat) { self?.cuenta == quien && sigue() }
+            guard self?.cuenta == quien else { throw .sinConexion }
+            return d
         }
     }
 
-    func guardar(_ a: WireAttachment, de id: String, en chat: String, a u: URL) async -> String? {
-        let quien = cuenta
+    /// Seen large, with the other files of its message at hand.
+    func ver(_ a: WireAttachment, de m: WireMessage) {
+        let todos = m.attachments.compactMap { archivo($0, de: m) }
+        guard let i = todos.firstIndex(where: { $0.id == clave(a, de: m) }) else { aviso = "Este archivo todavía no se puede abrir. Prueba dentro de un momento."; return }
+        visor.abrir(todos, en: i)
+    }
+
+    func guardarAdjuntoAhora(_ a: WireAttachment, de m: WireMessage) {
+        if let a = archivo(a, de: m) { guardarAhora(a) }
+    }
+
+    /// Asks where, and then brings it.
+    func guardarAhora(_ a: ArchivoVisible) {
+        lanzar { [weak self] in
+            guard let self else { return }
+            let panel = NSSavePanel()
+            panel.nameFieldStringValue = Adjuntar.nombreArchivo(a.nombre, mime: a.mime)
+            let quien = cuenta
+            guard await panel.begin() == .OK, let u = panel.url, cuenta == quien else { return }
+            let fallo = await guardar(a, en: u)
+            guard cuenta == quien else { return }
+            // Said where the person looks: the open viewer may cover the chat.
+            if visor.actual != nil { visor.aviso = fallo } else { aviso = fallo }
+        }
+    }
+
+    /// The one open in the viewer is here already.
+    func guardar(_ a: ArchivoVisible, en u: URL) async -> String? {
+        visor.guardando = a.id
+        defer { if visor.guardando == a.id { visor.guardando = nil } }
         do {
-            let d = try await pasarela.archivo(a.index, de: id, en: chat) { [weak self] in self?.cuenta == quien }
+            let abierto = visor.actual?.id == a.id ? visor.datos : nil
+            let d = if let abierto { abierto } else { try await a.pedir { true } }
             try await Adjuntar.guardar(d, en: u)
             return nil
         } catch {

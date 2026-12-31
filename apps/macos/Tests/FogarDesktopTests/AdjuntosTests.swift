@@ -396,9 +396,12 @@ private nonisolated final class Correo: @unchecked Sendable {
         defer { try? FileManager.default.removeItem(at: dir) }
         let a = WireAttachment(index: 0, name: "a.txt", mime: "text/plain", size: 4, width: nil, height: nil)
         let u = dir.appendingPathComponent("a.txt")
-        #expect(await conv.guardar(a, de: "h1", en: "c1", a: u) == nil)
+        func de(_ h: String) throws -> ArchivoVisible {
+            try #require(conv.archivo(a, de: WireMessage(id: "", text: "", mine: true, from_name: nil, state: .past, error_code: nil, history_id: h, attachments: [a])))
+        }
+        #expect(await conv.guardar(try de("h1"), en: u) == nil)
         #expect(try Data(contentsOf: u) == Data("hola".utf8))
-        #expect(await conv.guardar(a, de: "h2", en: "c1", a: u) == "No se ha guardado. Ya no existe.")
+        #expect(await conv.guardar(try de("h2"), en: u) == "No se ha guardado. Ya no existe.")
         // Withdrawn to be sent again, its files would be lost.
         let m = WireMessage(id: "m1", text: "", mine: true, from_name: nil, state: .pending, error_code: nil, history_id: nil, attachments: [a])
         #expect(!conv.puedeEnviarYa(pendiente: m) && m.enUnaLinea == "a.txt" && Textos.leido(m) == "Tú: Archivos: a.txt")

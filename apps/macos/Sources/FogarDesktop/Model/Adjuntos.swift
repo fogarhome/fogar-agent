@@ -114,7 +114,7 @@ nonisolated enum Adjuntar {
         return (Double(n) / Double(1 << 20)).formatted(.number.precision(.fractionLength(0...1)).locale(Locale(identifier: "es_ES"))) + " MB"
     }
 
-    private static let textos = ["txt": "text/plain", "md": "text/markdown", "csv": "text/csv", "json": "application/json"]
+    static let textos = ["txt": "text/plain", "md": "text/markdown", "csv": "text/csv", "json": "application/json"]
     static let tipos: [UTType] = [.image, .pdf] + textos.keys.compactMap { UTType(filenameExtension: $0) }
 
     /// Reads it, off the main actor. Never more than what may be sent, except a photo, which is
@@ -181,28 +181,39 @@ nonisolated enum Adjuntar {
         return nil
     }
 
-    private static func pixeles(_ f: CGImageSource) -> Int? {
+    private static func medidas(_ f: CGImageSource) -> (w: Int, h: Int, tumbada: Bool)? {
         guard let p = CGImageSourceCopyPropertiesAtIndex(f, 0, nil) as? [CFString: Any],
-              let w = p[kCGImagePropertyPixelWidth] as? Int, let h = p[kCGImagePropertyPixelHeight] as? Int else { return nil }
+              let w = p[kCGImagePropertyPixelWidth] as? Int, let h = p[kCGImagePropertyPixelHeight] as? Int, w > 0, h > 0 else { return nil }
+        return (w, h, (p[kCGImagePropertyOrientation] as? Int ?? 1) > 4)
+    }
+
+    private static func pixeles(_ f: CGImageSource) -> Int? {
+        guard let (w, h, _) = medidas(f) else { return nil }
         let (n, mucho) = w.multipliedReportingOverflow(by: h)
         return mucho ? .max : n
     }
 
-    private static func reducida(_ f: CGImageSource, _ lado: Int) -> CGImage? {
+    static func reducida(_ f: CGImageSource, _ lado: Int) -> CGImage? {
         CGImageSourceCreateThumbnailAtIndex(f, 0, [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true, // decoded here, not when it is drawn
             kCGImageSourceThumbnailMaxPixelSize: lado,
         ] as CFDictionary)
     }
 
-    /// An image of the gateway's: only what it may be, whatever it says it is, and never decoded
-    /// larger than it is shown.
-    static func miniatura(_ d: Data, lado: Int) -> CGImage? {
+    static let imagenes = ["image/jpeg", "image/png", "image/webp"]
+
+    /// An image of the gateway's: only what it may be, whatever it says it is. With its size, upright.
+    static func ajena(_ d: Data) throws(FalloVisor) -> (CGImageSource, entera: CGSize) {
         guard let f = CGImageSourceCreateWithData(d as CFData, nil), let tipo = CGImageSourceGetType(f) as String?,
-              [UTType.jpeg, .png, .webP].map(\.identifier).contains(tipo), let n = pixeles(f), n <= 40_000_000 else { return nil }
-        return reducida(f, lado)
+              [UTType.jpeg, .png, .webP].map(\.identifier).contains(tipo), let m = medidas(f), let n = pixeles(f) else { throw .danado }
+        guard n <= 40_000_000 else { throw .imagenEnorme }
+        return (f, m.tumbada ? CGSize(width: m.h, height: m.w) : CGSize(width: m.w, height: m.h))
     }
+
+    /// Never decoded larger than it is shown.
+    static func miniatura(_ d: Data, lado: Int) -> CGImage? { (try? ajena(d)).flatMap { reducida($0.0, lado) } }
 
     /// For the chat, at twice the 220 points it may take.
     @concurrent static func pequena(_ d: Data) async -> CGImage? { miniatura(d, lado: 440) }
@@ -268,5 +279,5 @@ extension WireMessage {
 
 extension WireAttachment {
     /// One that this app draws (not an SVG, which is a document).
-    nonisolated var esImagen: Bool { ["image/jpeg", "image/png", "image/webp"].contains(mime) }
+    nonisolated var esImagen: Bool { Adjuntar.imagenes.contains(mime) }
 }
