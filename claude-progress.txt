@@ -846,3 +846,29 @@ ws:// LAN + wss:// rustls, macOS UDS IPC with peer check, SwiftUI menu-bar app i
 - The rest were the tests': `veinteKBEnQuinientosTrozos` held the main thread 4 s (6 to 9 on the CI
   Macs), so every other test's deadlines ran out; two others assumed an order between requests.
 - NOT verified: macOS CI, and the app in use on the M2.
+
+## 2026-12-31 · Files the agent leaves in its replies (IPC v28)
+- The gateway waits 2 s for a file and then ends the turn with `attachment_pending`: only reading the
+  history again brings it. The core keeps every file of a turn (200 at most, `STEPS_MAX`) and cuts
+  to 8 only in the view, so one past the eighth is still waited for and the count is exact up to
+  200 («at least» beyond).
+- A re-read replaces the files of a message whole, without pairing them; one on its way never
+  replaces one that came, whichever answer arrives last.
+- A turn that is only a file names no message: it is the last of its files' messages. Its history row
+  can arrive before its `turn_end`; without a message with its text to match, the text decides.
+- Re-reads: only a `turn_end` with a file on its way renews the 5 tries, and never past 50 reads. Those
+  start again when the person opens the conversation and when a read leaves no file on its way;
+  giving up does not renew them. A page without the message says that nobody could look.
+- Known limit: a reply that is only a file, after a message absorbed by its turn (steer), can show
+  above the message it answers; opening the conversation again puts it right.
+- Known limit: a live text that the history splits in several messages can show twice, after a
+  `turn_end` that names only files, until the conversation is opened again.
+- Known limit: a stopped turn that left only the file is in no history: after about a minute the file
+  says that nobody could look.
+- `WireTurn(...)` in Swift without files compiles as before: the copies of a turn that the app makes
+  (`EnvioPorPartes`, `ConversacionSimulada`) lose them until they pass them on.
+- `e2e-gateway`: the gateway asks a person to choose their password at the first sign-in (5.40) and
+  keeps who leaves in the list for a while (5.44); the test does and expects that now.
+- This branch tracks the gateway's next/chat (GATEWAY_LATEST): back to main before next/chat is merged.
+  GATEWAY_REF and SPEC_GATEWAY_COMMIT change to its commit there (the provenance check fails until then).
+- Verified / NOT verified: see features.json reply-files.

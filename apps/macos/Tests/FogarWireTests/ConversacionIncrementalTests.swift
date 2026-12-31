@@ -122,6 +122,32 @@ import Testing
         #expect(t2.source == .push && t2.progress == .working)
     }
 
+    /// v28: more text never costs a turn its files; files it cannot read never cost the turn.
+    @Test func losArchivosDeUnaRespuesta() throws {
+        let archivo = #"{"message_id":"a-7","index":0,"name":"i.pdf","mime":"application/pdf","size":9,"width":null,"height":null,"error":null}"#
+        func turno(_ files: String) throws -> WireTurn {
+            let json = #"{"turn_id":"t1","source":"robot","by_name":null,"by_self":true,"reply":"ho","progress":null,"tool":null,"outcome":"done","error_code":null,"history_id":null,"steps":[],"files":[\#(files)],"files_left_out":3}"#
+            return try JSONDecoder().decode(TurnoTolerante.self, from: Data(json.utf8)).wire
+        }
+        let t = try turno(archivo)
+        #expect(t.files.count == 1 && t.files_left_out == 3)
+        let raro = try turno("7")
+        #expect(raro.reply == "ho" && raro.files.isEmpty)
+        let b = base()
+        let v = WireConversation(id: b.id, activity: b.activity, live: b.live, draft: b.draft, entries: [.turn(t)],
+                                 state: b.state, mic: b.mic, transcriber: b.transcriber, notice: b.notice,
+                                 read_only: b.read_only, agents: b.agents, default_agent: b.default_agent,
+                                 notify_device: b.notify_device, has_older: b.has_older, older_from: b.older_from,
+                                 listen: b.listen, learned: b.learned)
+        var inc = ConversacionIncremental(vista: v, seq: 0)
+        let nueva = inc.aplicar(WireConversationPatch(seq: 1, head: nil, drop: 0, keep: 1, append: "la", tail: [], count: 1))
+        guard case .turn(let junto)? = nueva?.entries.first else {
+            Issue.record("not applied")
+            return
+        }
+        #expect(junto.reply == "hola" && junto.files == t.files && junto.files_left_out == 3)
+    }
+
     /// `seq` wraps like Rust's `wrapping_add`: after frame `UInt32.max` comes frame 0.
     @Test func laNumeracionDaLaVuelta() {
         var inc = ConversacionIncremental(vista: base(), seq: .max)

@@ -860,6 +860,62 @@ fn snapshot_steps_are_lenient_and_capped() {
     assert_eq!(s.turn.unwrap().steps.len(), STEPS_MAX);
 }
 
+/// `reply_attachments`: a reply's files, in `turn_end` and in the history; a pending one has no
+/// index, an unknown `error` stays as sent, and an odd one never loses the event.
+#[test]
+fn reply_files_decode() {
+    let Event::TurnEnd(e) = decode_event(
+        r#"{"type":"turn_end","turn_id":"t","reason":"done","attachments":[
+            {"message_id":"a7","index":0,"name":"informe.pdf","mime":"application/pdf","size":193},
+            {"message_id":"a8","index":null,"name":"g.png","mime":"application/octet-stream","size":0,"error":"attachment_pending"},
+            {"index":null,"name":"x","error":"del_futuro","nuevo":{"a":1}},
+            {"message_id":7,"index":"0","name":null,"error":[]},
+            5]}"#,
+    ) else {
+        panic!("not a turn_end")
+    };
+    let files: Vec<_> = e
+        .attachments
+        .iter()
+        .map(|a| (a.message_id.as_deref(), a.index, a.error.as_deref()))
+        .collect();
+    assert_eq!(
+        files,
+        [
+            (Some("a7"), Some(0), None),
+            (Some("a8"), None, Some("attachment_pending")),
+            (None, None, Some("del_futuro")),
+            (None, None, None),
+        ]
+    );
+    let printed = format!("{e:?}");
+    assert!(!printed.contains("informe") && !printed.contains("del_futuro"));
+    // An older gateway, or no files.
+    for more in ["", r#","attachments":null"#, r#","attachments":"no""#] {
+        let json = format!(r#"{{"type":"turn_end","turn_id":"t"{more}}}"#);
+        assert!(
+            matches!(decode_event(&json), Event::TurnEnd(e) if e.attachments.is_empty()),
+            "{json}"
+        );
+    }
+    // The contract's own example (§16).
+    let h: HistoryMessage = serde_json::from_str(
+        r#"{"id": "a7", "role": "assistant", "text": "Aquí lo tienes.", "steps": null, "attachments": [
+  {"index": 0, "name": "gastos.png", "mime": "image/png", "size": 83211, "width": 1280, "height": 720},
+  {"index": 1, "name": "plano.svg", "mime": "application/octet-stream", "size": 0, "error": "attachment_not_allowed"}]}"#,
+    )
+    .unwrap();
+    let [png, svg] = &h.attachments[..] else {
+        panic!("{h:?}")
+    };
+    assert_eq!(
+        (png.index, png.width, &png.error),
+        (Some(0), Some(1280), &None)
+    );
+    assert_eq!(svg.index, Some(1));
+    assert_eq!(svg.error.as_deref(), Some("attachment_not_allowed"));
+}
+
 /// 5.42: a message's attachments, live and in the history; an odd one never loses the message.
 #[test]
 fn attachments_decode() {

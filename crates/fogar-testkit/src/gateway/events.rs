@@ -37,8 +37,14 @@
 //! order, `posted_dictation_ids`), `POST /conversations` does not (`extra="forbid"`: 422), `learn`
 //! publishes `vocabulary_learned` and plants the rows, `/me/vocabulary*` is `vocab.rs`.
 //! 5.1 (3f88571, `CancelTurn`, `MessageCreate`): `cancel {"turn_id"}` stops only that turn
-//! (not the open one: `{"cancelled": false}`, and no `cancel_head`); `""` text (or `message`) is
-//! FastAPI's 422 list, whitespace only is `422 empty_message`.
+//! (not the open one: `{"cancelled": false}`, and no `cancel_head`); a `POST …/messages` without
+//! text nor files is `422 empty_message` (`""` in a create's `message` is still FastAPI's list).
+//! Files in a reply (§5 and §16, `reply_attachments`): `HubConfig::reply_files` are what the agent
+//! leaves in each turn, one list per message (the last one goes with the text, the others in
+//! messages of their own before it). The turn's messages are in the history when its text ends;
+//! its `turn_end` waits up to [`REPLY_FILE_WAIT`] for a late file, then says `attachment_pending`
+//! (without `index`), as the history does until [`REPLY_FILE_LOST`]: from then on
+//! `attachment_not_delivered`. A turn that was stopped names only what it had left.
 //! Approvals (§20 at v5.17.0, literal from `api/approval_routes.py` / `services/approvals.py`):
 //! a test adds one (`request_approval`, as OpenClaw would) and it is published as
 //! `approval_requested`; at most [`APPROVALS_MAX`] pending and 8 per conversation (a further one
@@ -99,6 +105,39 @@ const APPROVALS_PER_CONVERSATION: usize = 8;
 /// Closed approval ids remembered to answer 409 instead of 404 (`_RECENT`).
 const APPROVALS_RECENT: usize = 256;
 
+/// How long a `turn_end` waits for a file of its reply.
+pub const REPLY_FILE_WAIT: Duration = Duration::from_secs(2);
+/// From the reply to the moment a file that has not come is given up.
+pub const REPLY_FILE_LOST: Duration = Duration::from_secs(10);
+
+/// A file the agent leaves in a reply (`HubConfig::reply_files`).
+#[derive(Debug, Clone, Default)]
+pub struct ReplyFile {
+    pub name: String,
+    pub mime: String,
+    pub data: Vec<u8>,
+    /// OpenClaw has it this long after the reply (past [`REPLY_FILE_LOST`]: never).
+    pub late: Duration,
+    /// It cannot be had: the contract's code.
+    pub error: Option<&'static str>,
+}
+
+impl ReplyFile {
+    /// A PDF that is there at once.
+    pub fn pdf(name: &str, data: &[u8]) -> Self {
+        Self {
+            name: name.into(),
+            mime: "application/pdf".into(),
+            data: data.into(),
+            ..Self::default()
+        }
+    }
+
+    pub fn late(self, late: Duration) -> Self {
+        Self { late, ..self }
+    }
+}
+
 /// Which scope a test takes away from the token.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Scope {
@@ -118,6 +157,12 @@ pub struct HubConfig {
     /// The scripted reply: one `token` per entry, `token_gap` before each.
     pub reply: Vec<String>,
     pub token_gap: Duration,
+    /// The files of every reply, by message (see the module's text).
+    pub reply_files: Vec<Vec<ReplyFile>>,
+    /// `false`: a gateway without `reply_attachments`: a reply's files are nowhere.
+    pub reply_attachments: bool,
+    /// A pending file of a `turn_end` does not say its message.
+    pub pending_without_message: bool,
     /// From a message queued (or the turn before ending) to its `turn_start`: the window in
     /// which "stop" withdraws the message instead of stopping a turn. GUESSED: the gateway's
     /// real delay is OpenClaw's; non-zero so the window exists.
@@ -223,6 +268,9 @@ impl Default for HubConfig {
             stream_for: Duration::from_secs(25),
             reply: vec!["Hola".into(), " mundo".into()],
             token_gap: Duration::ZERO,
+            reply_files: Vec::new(),
+            reply_attachments: true,
+            pending_without_message: false,
             first_token_after: Duration::from_millis(200),
             device_id: "dev-mac".into(),
             device_name: "Mac".into(),
@@ -284,6 +332,51 @@ struct File {
 fn files_json(files: &[File]) -> Value {
     let one = |(i, f): (usize, &File)| json!({"index": i, "name": f.name, "mime": f.mime, "size": f.data.len()});
     files.iter().enumerate().map(one).collect()
+}
+
+/// The code a reply's file has `since` its message was there, if it cannot be had.
+fn reply_file_error(f: &ReplyFile, since: Duration) -> Option<&'static str> {
+    f.error.or_else(|| match since {
+        s if s >= f.late && f.late < REPLY_FILE_LOST => None,
+        s if s < REPLY_FILE_LOST => Some("attachment_pending"),
+        _ => Some("attachment_not_delivered"),
+    })
+}
+
+fn reply_files_json(m: &HistMsg) -> Vec<Value> {
+    let one = |(i, f): (usize, &ReplyFile)| match reply_file_error(f, m.since.elapsed()) {
+        None => json!({"index": i, "name": f.name, "mime": f.mime, "size": f.data.len()}),
+        Some(e) => json!({
+            "index": (e != "attachment_pending").then_some(i), "name": f.name,
+            "mime": "application/octet-stream", "size": 0, "error": e,
+        }),
+    };
+    m.reply_files.iter().enumerate().map(one).collect()
+}
+
+/// The answer of the bytes' route for a reply's file.
+fn reply_file(m: &HistMsg, i: usize) -> HookReply {
+    let Some(f) = m.reply_files.get(i) else {
+        return detail(404, "attachment_not_found");
+    };
+    match reply_file_error(f, m.since.elapsed()) {
+        None => HookReply::Plain {
+            status: 200,
+            body: f.data.clone(),
+        },
+        Some(e) => {
+            let status = match e {
+                "attachment_pending" => 409,
+                "attachment_deleted" | "attachment_expired" => 410,
+                "attachment_too_large" => 413,
+                "attachment_not_allowed" => 422,
+                "attachment_not_found" | "attachment_not_delivered" => 404,
+                "orchestrator_error" => 502,
+                _ => 503,
+            };
+            detail(status, e)
+        }
+    }
 }
 
 /// `MessageCreate.attachments`: base64 without line breaks or prefix, or the 422.
@@ -354,6 +447,9 @@ struct Turn {
     cancel: CancellationToken,
     /// Set before `cancel` fires: `cancelled`.
     reason: Option<&'static str>,
+    /// The history ids of the messages it left, and the one with its text.
+    left: Vec<String>,
+    said: Option<String>,
 }
 
 #[derive(Debug)]
@@ -365,6 +461,9 @@ struct HistMsg {
     files: Vec<File>,
     /// The run id it was sent with: its files are asked for by either.
     run: Option<String>,
+    /// The files of a reply, and since when it is there.
+    reply_files: Vec<ReplyFile>,
+    since: Instant,
 }
 
 #[derive(Debug)]
@@ -733,7 +832,60 @@ impl State {
             text: text.into(),
             files: Vec::new(),
             run: None,
+            reply_files: Vec::new(),
+            since: Instant::now(),
         });
+    }
+
+    /// A message of the agent with files; its history id.
+    fn add_reply(&mut self, ix: usize, text: &str, files: Vec<ReplyFile>) -> String {
+        let id = self.add_history(ix, "assistant", text);
+        if let Some(h) = self.convs[ix].history.back_mut() {
+            h.reply_files = files;
+        }
+        id
+    }
+
+    /// The files the next reply leaves with its text, and in the messages before it.
+    fn scripted_files(&self) -> (Vec<ReplyFile>, Vec<Vec<ReplyFile>>) {
+        let mut all = match self.cfg.reply_attachments {
+            true => self.cfg.reply_files.clone(),
+            false => Vec::new(),
+        };
+        (all.pop().unwrap_or_default(), all)
+    }
+
+    /// The `turn_end` of `t`: the message with its text and the files it left.
+    fn turn_end_json(&self, ix: usize, t: &Turn, reason: &str) -> Value {
+        let c = &self.convs[ix];
+        let mut ev = json!({
+            "type": "turn_end", "turn_id": t.id, "conversation": c.id, "reason": reason,
+        });
+        if let Some(id) = t.said.as_ref().filter(|_| self.cfg.turn_end_message_id) {
+            ev["message_id"] = json!(id);
+        }
+        let mut files = Vec::new();
+        for m in &c.history {
+            let Some(id) = m.id.as_ref().filter(|id| t.left.contains(id)) else {
+                continue;
+            };
+            for mut f in reply_files_json(m) {
+                let pending = f["error"] == "attachment_pending";
+                // A stopped turn names only what it delivered.
+                let came = !pending && f["error"] != "attachment_not_delivered";
+                if !came && reason != "done" {
+                    continue;
+                }
+                if !(pending && self.cfg.pending_without_message) {
+                    f["message_id"] = json!(id);
+                }
+                files.push(f);
+            }
+        }
+        if !files.is_empty() {
+            ev["attachments"] = json!(files);
+        }
+        ev
     }
 
     /// Queues a message of `device`; `true` when a driver must be spawned for it.
@@ -777,10 +929,8 @@ impl State {
         let conv_id = self.convs[ix].id.clone();
         if let Some(t) = self.convs[ix].turn.take() {
             t.cancel.cancel();
-            self.publish(&json!({
-                "type": "turn_end", "turn_id": t.id, "conversation": conv_id,
-                "reason": "interrupted",
-            }));
+            let ev = self.turn_end_json(ix, &t, "interrupted");
+            self.publish(&ev);
         } else if let Some(mut m) = self.convs[ix].queue.pop_front() {
             m.state = MsgState::Withdrawn;
             let ev = self.msg_json(&m, &conv_id);
@@ -808,6 +958,8 @@ impl State {
             text: String::new(),
             cancel: CancellationToken::new(),
             reason: None,
+            left: Vec::new(),
+            said: None,
         };
         let ev = self.turn_json(&turn, conv_id);
         let cancel = turn.cancel.clone();
@@ -824,6 +976,12 @@ impl State {
             h.run = Some(m.id.clone());
         }
         self.publish(&ev);
+        for files in self.scripted_files().1 {
+            let id = self.add_reply(ix, "", files);
+            if let Some(t) = self.convs[ix].turn.as_mut() {
+                t.left.push(id);
+            }
+        }
         Some((self.cfg.reply.clone(), self.cfg.token_gap, cancel))
     }
 
@@ -839,6 +997,37 @@ impl State {
         self.publish(&ev);
     }
 
+    /// The reply is whole: it is in the history. How long its `turn_end` waits for its files.
+    fn finish_reply(&mut self, conv_id: &str) -> Duration {
+        let Some(ix) = self.conv_ix(conv_id) else {
+            return Duration::ZERO;
+        };
+        let Some(t) = self.convs[ix].turn.as_ref().filter(|t| t.reason.is_none()) else {
+            return Duration::ZERO;
+        };
+        let (text, files) = (t.text.clone(), self.scripted_files().0);
+        let alone = text.is_empty() && !files.is_empty();
+        let id = self.add_reply(ix, &text, files);
+        let c = &mut self.convs[ix];
+        if let Some(t) = c.turn.as_mut() {
+            t.said = (!alone).then(|| id.clone());
+            t.left.push(id);
+        }
+        let left = c.turn.as_ref().map_or(&[][..], |t| &t.left);
+        let rows = c
+            .history
+            .iter()
+            .filter(|m| m.id.as_ref().is_some_and(|id| left.contains(id)));
+        rows.flat_map(|m| {
+            m.reply_files
+                .iter()
+                .map(|f| f.late.saturating_sub(m.since.elapsed()))
+        })
+        .max()
+        .unwrap_or_default()
+        .min(REPLY_FILE_WAIT)
+    }
+
     /// Ends the turn (if an interrupt has not already); `true` when more messages are queued
     /// (the driver goes on).
     fn end_turn(&mut self, conv_id: &str) -> bool {
@@ -846,16 +1035,7 @@ impl State {
             return false;
         };
         if let Some(t) = self.convs[ix].turn.take() {
-            let reason = t.reason.unwrap_or("done");
-            let mut ev = json!({
-                "type": "turn_end", "turn_id": t.id, "conversation": conv_id, "reason": reason,
-            });
-            if reason == "done" {
-                let id = self.add_history(ix, "assistant", &t.text);
-                if self.cfg.turn_end_message_id {
-                    ev["message_id"] = json!(id);
-                }
-            }
+            let ev = self.turn_end_json(ix, &t, t.reason.unwrap_or("done"));
             self.publish(&ev);
         }
         let more = !self.convs[ix].queue.is_empty();
@@ -885,6 +1065,15 @@ async fn drive(shared: Weak<Shared>, conv_id: String) {
             }
             let Some(s) = shared.upgrade() else { return };
             s.state.lock().unwrap().token(&conv_id, &tok);
+        }
+        let Some(s) = shared.upgrade() else { return };
+        let wait = s.state.lock().unwrap().finish_reply(&conv_id);
+        if !wait.is_zero() {
+            drop(s);
+            tokio::select! {
+                () = cancel.cancelled() => {}
+                () = sleep(wait) => {}
+            }
         }
         let Some(s) = shared.upgrade() else { return };
         // An idle conversation has no driver: a message sent now is `delivered`, not `pending`.
@@ -1088,13 +1277,15 @@ impl EventsHub {
         let mut st = self.st();
         let ix = st.conv_ix(conv).expect("known conversation");
         let turn_id = st.next_n("turn");
-        let turn = Turn {
+        let mut turn = Turn {
             id: turn_id.clone(),
             origin: "push",
             by: None,
             text: text.into(),
             cancel: CancellationToken::new(),
             reason: None,
+            left: Vec::new(),
+            said: None,
         };
         let ev = st.turn_json(&turn, conv);
         st.counter += 1; // `note_turn` at the start
@@ -1112,13 +1303,11 @@ impl EventsHub {
                 "type": "audio", "turn_id": turn_id, "conversation": conv, "data": "AAAA",
             }));
         }
-        let id = st.add_history(ix, "assistant", text);
-        let mut ev = json!({
-            "type": "turn_end", "turn_id": turn_id, "conversation": conv, "reason": "done",
-        });
-        if st.cfg.turn_end_message_id {
-            ev["message_id"] = json!(id);
-        }
+        let files = st.scripted_files().0;
+        let id = st.add_reply(ix, text, files);
+        turn.left.push(id.clone());
+        turn.said = Some(id);
+        let ev = st.turn_end_json(ix, &turn, "done");
         st.publish(&ev);
     }
 
@@ -1522,6 +1711,18 @@ fn body_error(body: &Value, allowed: &[&str]) -> Option<HookReply> {
 }
 
 impl State {
+    /// §1: what this gateway does, by name and in order.
+    fn features(&self) -> Vec<&'static str> {
+        let mut f = vec![
+            "attachments",
+            "conversation_archive",
+            "conversation_delete",
+            "own_password",
+        ];
+        f.extend(self.cfg.reply_attachments.then_some("reply_attachments"));
+        f
+    }
+
     /// `GET /auth/me` (`_me`): the device's effective scopes, so a scope taken away
     /// (`missing_scope`) shows here as well as in the 403s. The undocumented `device` is left out
     /// (clients ignore it).
@@ -1548,6 +1749,11 @@ impl State {
             "notify_client_id": self.notify,
             "levels": levels,
             "permissions": ["house.view", "chat"],
+            "features": self.features(),
+            "attachment_limits": {
+                "image_bytes": 250_000, "image_side": 1200, "pdf_bytes": 5 << 20,
+                "text_bytes": 256 << 10, "count": 4, "total_bytes": 6 << 20,
+            },
         })
     }
 
@@ -1990,9 +2196,8 @@ impl RouteHook for Hook {
                         spawn = sp.then(|| id.to_owned());
                         ok(202, &json!({ "message_id": mid }))
                     }
-                    None => detail(422, "invalid_body"),
-                    // `min_length=1`: `""` is FastAPI's list; only spaces is `empty_message`.
-                    Some("") => invalid("text"),
+                    None if !body["text"].is_null() => invalid("text"),
+                    None => detail(422, "empty_message"),
                     Some(t) if t.trim().is_empty() => detail(422, "empty_message"),
                     Some(t) => {
                         if interrupt {
@@ -2014,6 +2219,9 @@ impl RouteHook for Hook {
                 let live = c.queue.iter().filter(|m| m.id == mid).map(|m| &m.files);
                 let mine = |m: &&HistMsg| [&m.id, &m.run].contains(&&Some(mid.to_owned()));
                 let past = c.history.iter().filter(mine);
+                if let Some(m) = past.clone().find(|m| m.role == "assistant") {
+                    return Some(reply_file(m, i.parse().unwrap_or(usize::MAX)));
+                }
                 let mut files = live.chain(past.map(|m| &m.files));
                 let i: usize = i.parse().unwrap_or(usize::MAX);
                 match files.next().and_then(|f| f.get(i)) {
@@ -2097,14 +2305,13 @@ impl RouteHook for Hook {
                 let Some(ix) = st.conv_ix(id) else {
                     return Some(detail(404, "Conversation not found"));
                 };
-                let reply = st.convs[ix]
-                    .history
-                    .iter()
-                    .any(|m| m.id.as_deref() == Some(mid) && m.role == "assistant");
-                if !reply {
-                    return Some(detail(404, "message_not_found"));
+                let mut past = st.convs[ix].history.iter();
+                match past.find(|m| m.id.as_deref() == Some(mid) && m.role == "assistant") {
+                    None => detail(404, "message_not_found"),
+                    // Only files.
+                    Some(m) if m.text.trim().is_empty() => detail(422, "empty_message"),
+                    Some(_) => st.cfg.speech(),
                 }
-                st.cfg.speech()
             }
             Route::NoticeSpeech(id) if st.automations.has_notice(id) => st.cfg.speech(),
             Route::NoticeSpeech(_) => detail(404, "notice_not_found"),
@@ -2197,9 +2404,10 @@ fn history(c: &Conv, query: &str) -> HookReply {
             } else {
                 Value::Null
             };
-            let files = match &m.files[..] {
-                [] => Value::Null,
-                files => files_json(files),
+            let files = match (&m.files[..], reply_files_json(m)) {
+                ([], reply) if reply.is_empty() => Value::Null,
+                ([], reply) => json!(reply),
+                (files, _) => files_json(files),
             };
             json!({"id": m.id, "role": m.role, "text": m.text, "timestamp": null, "steps": steps, "attachments": files})
         })

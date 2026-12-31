@@ -33,17 +33,19 @@
 //! `dictation_id` of `transcription` / `send` / `POST …/messages` and `applied_replacements` of
 //! `transcription` (5.17), the login's `installation_id` (the same device again), the title the
 //! gateway gives a conversation on its own (#451), what an order does besides its notice (creating,
-//! changing and running it, 5.32) and the `notices` capability of the handshake (5.29).
+//! changing and running it, 5.32), the `notices` capability of the handshake (5.29), the caps of
+//! `attachment_limits`, `speaker_role` (a TV's remotes), the household's and the OpenClaw isolation
+//! codes, and the history of a reply that comes later than its `turn_end` (only its files do).
 //!
 //! The spec this mock follows is pinned below; `tests/spec_pin.rs` fails when a gateway checkout
 //! (`FOGAR_GATEWAY_DIR`) has a different `docs/client-protocol.md`: review the diff, update the
 //! mock, then bump both constants.
 
-/// fogar-gateway commit (tag `v5.34.0`) whose `docs/client-protocol.md` this mock
+/// fogar-gateway commit (`v5.44.0` and the contract of `reply_attachments`) whose `docs/client-protocol.md` this mock
 /// was last checked against.
-pub const SPEC_GATEWAY_COMMIT: &str = "8a1d6145fb62e6705389713e446aadecd16cf27a";
+pub const SPEC_GATEWAY_COMMIT: &str = "4c59df0fd52907d6a39e3d8291f88e410f6b63ae";
 /// `git hash-object docs/client-protocol.md` at [`SPEC_GATEWAY_COMMIT`].
-pub const SPEC_BLOB: &str = "4a035468a58b80a3fc9f3e30b969be85d14d134c";
+pub const SPEC_BLOB: &str = "9292cb4c1b0b5c1cd7d04dafa01f0aefdb20eb72";
 
 mod automations;
 mod dictation;
@@ -59,7 +61,10 @@ pub use driver::{
     Ctl, GatewayLog, MockConfig, REASON_BAD_JSON, REASON_BAD_KEY, REASON_NOT_TEXT, REASON_PROTOCOL,
     REASON_TIMEOUT, REASON_TOO_LARGE,
 };
-pub use events::{APPROVALS_MAX, EventsHub, HubConfig, Learn, QUEUE_MAX, RING_MAX, Scope};
+pub use events::{
+    APPROVALS_MAX, EventsHub, HubConfig, Learn, QUEUE_MAX, REPLY_FILE_LOST, REPLY_FILE_WAIT,
+    RING_MAX, ReplyFile, Scope,
+};
 pub use http::{
     FakeGatewayHttp, FakeStreamBody, HttpRoutes, MockHttpServer, SeenRequest, StreamStep,
 };

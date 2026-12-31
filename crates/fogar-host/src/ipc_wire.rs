@@ -25,9 +25,10 @@ use fogar_ports::{
         GroupNames, IncompleteReason, IpcError, IpcRequest, IpcResponse, LearnedView, LinkPhase,
         ListState, ListenState, ListenView, LoginFailure, LoginForm, MAX_FRAME_BYTES, MessageState,
         MessageView, Notice, OlderPage, OrderOutcome, Outage, Password, PeerCheck, ProgressKind,
-        RunningTurn, ServiceState, StatusReport, StepIo, StepState, StepView, SystemStateError,
-        SystemStateUpdate, TextRefusal, TurnOutcome, TurnSource, TurnView, UserActivity, UserText,
-        ViewEntry, VocabularyEntry, VocabularyFailure, VocabularyKind, VocabularyList, Weekday,
+        ReplyFileView, RunningTurn, ServiceState, StatusReport, StepIo, StepState, StepView,
+        SystemStateError, SystemStateUpdate, TextRefusal, TurnOutcome, TurnSource, TurnView,
+        UserActivity, UserText, ViewEntry, VocabularyEntry, VocabularyFailure, VocabularyKind,
+        VocabularyList, Weekday,
     },
 };
 use secrecy::zeroize::{Zeroize, Zeroizing};
@@ -1479,16 +1480,21 @@ pub struct WireTurn {
     pub history_id: Option<String>,
     /// Its steps (v13), in start order.
     pub steps: Vec<WireStep>,
+    /// The files of the reply (v28), at most 8; with some, `reply` may be empty.
+    pub files: Vec<WireReplyFile>,
+    /// How many more it has that are not in `files`: at least these (the agent keeps 200 at most).
+    pub files_left_out: u32,
 }
 
 impl std::fmt::Debug for WireTurn {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "WireTurn({}, reply {} B, {} steps)",
+            "WireTurn({}, reply {} B, {} steps, {} files)",
             self.turn_id,
             self.reply.len(),
-            self.steps.len()
+            self.steps.len(),
+            self.files.len()
         )
     }
 }
@@ -1521,6 +1527,37 @@ pub struct WireAttachment {
 impl std::fmt::Debug for WireAttachment {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "WireAttachment({}, {} B)", self.index, self.size)
+    }
+}
+
+/// A file of a reply (v28); its bytes, with `message_file` and the sub `message_id/index`.
+#[cfg_attr(typeshare, typeshare)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WireReplyFile {
+    /// The message it is in (a turn may leave files in several); null: not known.
+    pub message_id: Option<String>,
+    /// Null: there is nothing to ask for, and `error` says why.
+    pub index: Option<u32>,
+    /// It may say what the person asked for: never printed.
+    pub name: String,
+    pub mime: String,
+    /// Bytes; 0: not known.
+    pub size: u32,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    /// Why its bytes cannot be had: the gateway's code, an open list (one not known reads as
+    /// `attachment_not_delivered`). `attachment_pending`: it is on its way.
+    pub error: Option<String>,
+}
+
+impl std::fmt::Debug for WireReplyFile {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "WireReplyFile({:?}/{:?}, {} B, {:?})",
+            self.message_id, self.index, self.size, self.error
+        )
     }
 }
 
@@ -2610,6 +2647,21 @@ fn turn_to_wire(t: TurnView) -> WireTurn {
         error_code: t.error_code,
         history_id: t.history_id,
         steps: t.steps.into_iter().map(step_to_wire).collect(),
+        files: t
+            .files
+            .into_iter()
+            .map(|f| WireReplyFile {
+                message_id: f.message_id,
+                index: f.index,
+                name: f.name,
+                mime: f.mime,
+                size: f.size,
+                width: f.width,
+                height: f.height,
+                error: f.error,
+            })
+            .collect(),
+        files_left_out: t.files_left_out,
     }
 }
 
@@ -2637,6 +2689,21 @@ fn turn_from_wire(t: WireTurn) -> TurnView {
     v.error_code = t.error_code;
     v.history_id = t.history_id;
     v.steps = t.steps.into_iter().map(step_from_wire).collect();
+    v.files = t
+        .files
+        .into_iter()
+        .map(|f| ReplyFileView {
+            message_id: f.message_id,
+            index: f.index,
+            name: f.name,
+            mime: f.mime,
+            size: f.size,
+            width: f.width,
+            height: f.height,
+            error: f.error,
+        })
+        .collect();
+    v.files_left_out = t.files_left_out;
     v
 }
 
@@ -3135,6 +3202,21 @@ fn drop_older_steps(entries: &mut [WireEntry]) -> bool {
     true
 }
 
+/// Leaves out (counted) the files of the oldest turn that has some: the last thing before the
+/// entries themselves, once no text is left. `false`: no files left.
+fn drop_older_files(entries: &mut [WireEntry]) -> bool {
+    let Some(t) = entries.iter_mut().find_map(|e| match e {
+        WireEntry::Turn(t) if !t.files.is_empty() => Some(t),
+        _ => None,
+    }) else {
+        return false;
+    };
+    let n = u32::try_from(t.files.len()).unwrap_or(u32::MAX);
+    t.files_left_out = t.files_left_out.saturating_add(n);
+    t.files.clear();
+    true
+}
+
 /// Halves `s` at a char boundary (never empty -> never loops on an empty string).
 fn halve(s: &mut String) {
     let mut cut = s.len() / 2;
@@ -3202,6 +3284,9 @@ fn encode_conversation_cut(c: &mut WireConversation) -> Result<(Vec<u8>, bool), 
             .filter(|s| !s.is_empty())
         {
             halve(longest);
+            continue;
+        }
+        if drop_older_files(&mut c.entries) {
             continue;
         }
         // Only gateway-controlled ids, names and codes left: drop them rather than fail the push
@@ -3460,6 +3545,8 @@ fn grown<'b>(a: &WireEntry, b: &'b WireEntry) -> Option<&'b str> {
         error_code,
         history_id,
         steps,
+        files,
+        files_left_out,
     } = a;
     let more = b
         .reply
@@ -3474,7 +3561,9 @@ fn grown<'b>(a: &WireEntry, b: &'b WireEntry) -> Option<&'b str> {
         && *outcome == b.outcome
         && *error_code == b.error_code
         && *history_id == b.history_id
-        && *steps == b.steps)
+        && *steps == b.steps
+        && *files == b.files
+        && *files_left_out == b.files_left_out)
         .then_some(more)
 }
 
@@ -4677,6 +4766,24 @@ mod tests {
         st.at = 3;
         st.io = true;
         t.steps = vec![st, StepView::default()];
+        t.files = vec![
+            ReplyFileView {
+                message_id: Some("a-7".into()),
+                index: Some(0),
+                name: "informe.pdf".into(),
+                mime: "application/pdf".into(),
+                size: 193,
+                width: None,
+                height: None,
+                error: None,
+            },
+            ReplyFileView {
+                name: "plano.png".into(),
+                error: Some("attachment_pending".into()),
+                ..ReplyFileView::default()
+            },
+        ];
+        t.files_left_out = 2;
         let mut push = TurnView::default();
         push.turn_id = "t-4".into();
         push.source = TurnSource::Push;
@@ -5743,6 +5850,50 @@ mod tests {
         assert_eq!(back.next, None, "never past the id-less rows kept");
     }
 
+    /// Replies whose files alone do not fit the frame, all live after one of history (so no entry
+    /// may leave): the oldest files go, counted, and the newest stay.
+    #[test]
+    fn files_that_do_not_fit_are_left_out_and_counted() {
+        let mut c = conversation();
+        c.entries = (0..20)
+            .map(|i| {
+                let mut t = TurnView::default();
+                t.turn_id = format!("t-{i}");
+                t.history_id = (i == 0).then(|| "h0".to_owned());
+                if i == 0 {
+                    t.turn_id.clear();
+                }
+                t.outcome = Some(TurnOutcome::Done);
+                t.files = (0..8)
+                    .map(|n| ReplyFileView {
+                        name: "\"".repeat(200),
+                        mime: "\"".repeat(200),
+                        message_id: Some("a".into()),
+                        index: Some(n),
+                        ..ReplyFileView::default()
+                    })
+                    .collect();
+                ViewEntry::Turn(t)
+            })
+            .collect();
+        let body = encode_response(IpcResponse::Conversation(c)).unwrap();
+        assert!(body.len() <= MAX_FRAME_BYTES);
+        let IpcResponse::Conversation(back) = decode_response(&body).unwrap() else {
+            panic!()
+        };
+        assert_eq!(back.entries.len(), 20);
+        let kept: Vec<(usize, u32)> = back
+            .entries
+            .iter()
+            .map(|e| match e {
+                ViewEntry::Turn(t) => (t.files.len(), t.files_left_out),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert!(kept.iter().all(|&(n, out)| n as u32 + out == 8), "{kept:?}");
+        assert_eq!((kept[0], kept[19]), ((0, 8), (8, 0)));
+    }
+
     /// Review M1 (PR 4c): live entries that escape big never push the newest history entry out
     /// of the frame (texts are halved instead), so the app always has the cursor the core has.
     #[test]
@@ -6051,7 +6202,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             s,
-            r#"{"type":"conversation","data":{"id":"0b9d","activity":"recording","live":"pon la","draft":"borrador","entries":[{"type":"message","data":{"id":"r-1","text":"¿qué tiempo hace?","mine":false,"from_name":"Cocina","state":"pending","error_code":null,"history_id":null,"attachments":[{"index":1,"name":"foto.jpg","mime":"image/jpeg","size":1200,"width":4,"height":null}]}},{"type":"turn","data":{"turn_id":"t-3","source":"mine","by_name":"Cocina","by_self":false,"reply":"Soleado.","progress":"tool","tool":"ha_call_service","outcome":null,"error_code":null,"history_id":null,"steps":[{"step":1,"name":"exec","state":"failed","ms":2310,"detail":"ls -la","at":3,"io":true},{"step":0,"name":null,"state":"running","ms":null,"detail":null,"at":0,"io":false}]}},{"type":"turn","data":{"turn_id":"t-4","source":"push","by_name":null,"by_self":false,"reply":"Recuerda la cita.","progress":null,"tool":null,"outcome":"error","error_code":"TURN_ERROR","history_id":null,"steps":[]}},{"type":"message","data":{"id":"","text":"otra","mine":true,"from_name":null,"state":"failed","error_code":"missing_scope","history_id":null,"attachments":[]}}],"state":"loading","mic":"granted","transcriber":"degraded","notice":{"type":"silence_cut"},"read_only":true,"agents":["main","cocina"],"default_agent":"main","notify_device":true,"has_older":true,"older_from":"h-9","listen":{"conversation":"0b9d","turn_id":"t-3","history_id":null,"state":"playing"},"learned":{"seq":3,"entries":[{"kind":"term","id":7,"term":"main","from":null,"to":null,"learned":true},{"kind":"rule","id":9,"term":null,"from":"mina","to":"main","learned":true}]}}}"#
+            r#"{"type":"conversation","data":{"id":"0b9d","activity":"recording","live":"pon la","draft":"borrador","entries":[{"type":"message","data":{"id":"r-1","text":"¿qué tiempo hace?","mine":false,"from_name":"Cocina","state":"pending","error_code":null,"history_id":null,"attachments":[{"index":1,"name":"foto.jpg","mime":"image/jpeg","size":1200,"width":4,"height":null}]}},{"type":"turn","data":{"turn_id":"t-3","source":"mine","by_name":"Cocina","by_self":false,"reply":"Soleado.","progress":"tool","tool":"ha_call_service","outcome":null,"error_code":null,"history_id":null,"steps":[{"step":1,"name":"exec","state":"failed","ms":2310,"detail":"ls -la","at":3,"io":true},{"step":0,"name":null,"state":"running","ms":null,"detail":null,"at":0,"io":false}],"files":[{"message_id":"a-7","index":0,"name":"informe.pdf","mime":"application/pdf","size":193,"width":null,"height":null,"error":null},{"message_id":null,"index":null,"name":"plano.png","mime":"","size":0,"width":null,"height":null,"error":"attachment_pending"}],"files_left_out":2}},{"type":"turn","data":{"turn_id":"t-4","source":"push","by_name":null,"by_self":false,"reply":"Recuerda la cita.","progress":null,"tool":null,"outcome":"error","error_code":"TURN_ERROR","history_id":null,"steps":[],"files":[],"files_left_out":0}},{"type":"message","data":{"id":"","text":"otra","mine":true,"from_name":null,"state":"failed","error_code":"missing_scope","history_id":null,"attachments":[]}}],"state":"loading","mic":"granted","transcriber":"degraded","notice":{"type":"silence_cut"},"read_only":true,"agents":["main","cocina"],"default_agent":"main","notify_device":true,"has_older":true,"older_from":"h-9","listen":{"conversation":"0b9d","turn_id":"t-3","history_id":null,"state":"playing"},"learned":{"seq":3,"entries":[{"kind":"term","id":7,"term":"main","from":null,"to":null,"learned":true},{"kind":"rule","id":9,"term":null,"from":"mina","to":"main","learned":true}]}}}"#
         );
         for (resp, json) in [
             (
@@ -6459,7 +6610,7 @@ mod tests {
             ),
             (
                 IpcResponse::OlderPage(Box::new(older())),
-                r#"{"type":"older_page","data":{"conversation":"0b9d","entries":[{"type":"message","data":{"id":"","text":"¿y ayer?","mine":true,"from_name":null,"state":"past","error_code":null,"history_id":"h-7","attachments":[]}},{"type":"turn","data":{"turn_id":"","source":"mine","by_name":null,"by_self":false,"reply":"Llovió.","progress":null,"tool":null,"outcome":"done","error_code":null,"history_id":"h-8","steps":[]}}],"has_more":true,"next":"h-7"}}"#,
+                r#"{"type":"older_page","data":{"conversation":"0b9d","entries":[{"type":"message","data":{"id":"","text":"¿y ayer?","mine":true,"from_name":null,"state":"past","error_code":null,"history_id":"h-7","attachments":[]}},{"type":"turn","data":{"turn_id":"","source":"mine","by_name":null,"by_self":false,"reply":"Llovió.","progress":null,"tool":null,"outcome":"done","error_code":null,"history_id":"h-8","steps":[],"files":[],"files_left_out":0}}],"has_more":true,"next":"h-7"}}"#,
             ),
             (
                 IpcResponse::ActionRefused(ActionRefusal::AgentNotAllowed),
@@ -6802,6 +6953,19 @@ mod patch_tests {
         v.entries.push(ViewEntry::Turn(t));
     }
 
+    /// A reply's file; without an index it is still on its way.
+    fn file(message: &str, index: Option<u32>) -> ReplyFileView {
+        ReplyFileView {
+            message_id: Some(message.into()),
+            index,
+            name: "informe \"final\".pdf".into(),
+            mime: "application/pdf".into(),
+            size: 193,
+            error: index.is_none().then(|| "attachment_pending".into()),
+            ..ReplyFileView::default()
+        }
+    }
+
     /// One change of the kind the core makes; `huge` allows the ones that force a cut.
     fn mutate(v: &mut ConversationView, r: &mut Rng, n: usize, huge: bool) {
         match r.below(100) {
@@ -6840,6 +7004,8 @@ mod patch_tests {
                         TurnOutcome::Cancelled
                     });
                     t.progress = None;
+                    t.files = vec![file("a-1", None)];
+                    t.files_left_out = 1;
                 }
             }
             67..=72 => {
@@ -6863,8 +7029,15 @@ mod patch_tests {
                 v.entries.truncate(r.below(3));
             }
             83 => {
-                // Its history read again.
+                // Its history read again: the file on its way came.
                 v.state = ListState::Loading;
+                for e in &mut v.entries {
+                    if let ViewEntry::Turn(t) = e
+                        && let Some(f) = t.files.first_mut()
+                    {
+                        *f = file("a-1", Some(0));
+                    }
+                }
             }
             84..=85 => v.state = ListState::Ready,
             86 => {

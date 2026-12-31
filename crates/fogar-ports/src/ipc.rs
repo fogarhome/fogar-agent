@@ -1102,8 +1102,8 @@ pub enum IpcResponse {
 /// 27 = files in a conversation: sending them (`GatewayOp::MessageSend`, `GatewayBody` and
 /// `GatewayNext`, and
 /// `GatewayOp::ConversationCreate` for a new one), `MessageView::attachments`, and their bytes
-/// (`GatewayOp::MessageFile`).
-pub const IPC_VERSION: u32 = 27;
+/// (`GatewayOp::MessageFile`). 28 = the files of a reply (`TurnView::files` and `files_left_out`).
+pub const IPC_VERSION: u32 = 28;
 
 /// The most `CaptureLevel` pushes a second (v11): enough for a wave, cheap for the app.
 pub const CAPTURE_LEVEL_HZ: u32 = 15;
@@ -1724,6 +1724,10 @@ pub struct TurnView {
     pub history_id: Option<String>,
     /// Its steps (v13) in start order, at most `TURN_STEPS_MAX`.
     pub steps: Vec<StepView>,
+    /// The files of the reply (v28), at most `ATTACHMENTS_MAX`; with some, `reply` may be empty.
+    pub files: Vec<ReplyFileView>,
+    /// How many more it has that are not in `files`: at least these (the agent keeps 200 at most).
+    pub files_left_out: u32,
 }
 
 impl std::fmt::Debug for TurnView {
@@ -1737,6 +1741,8 @@ impl std::fmt::Debug for TurnView {
             .field("progress", &self.progress)
             .field("outcome", &self.outcome)
             .field("steps", &self.steps)
+            .field("files", &self.files)
+            .field("files_left_out", &self.files_left_out)
             .finish_non_exhaustive()
     }
 }
@@ -1870,7 +1876,8 @@ pub enum MessageState {
     Failed,
 }
 
-/// Attachments a message shows (the gateway takes 4), and the longest name or type (UTF-8 bytes).
+/// Attachments a message (the gateway takes 4) or a reply shows, and the longest name or type
+/// (UTF-8 bytes).
 pub const ATTACHMENTS_MAX: usize = 8;
 pub const ATTACHMENT_NAME_MAX_BYTES: usize = 200;
 
@@ -1890,6 +1897,36 @@ pub struct AttachmentView {
 impl std::fmt::Debug for AttachmentView {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "AttachmentView({}, {} B)", self.index, self.size)
+    }
+}
+
+/// A file of a reply (v28). `Debug` hides its name.
+#[derive(Clone, PartialEq, Eq, Default)]
+pub struct ReplyFileView {
+    /// The history message it is in: with `index`, what its bytes are asked with
+    /// (`GatewayOp::MessageFile`). A turn may leave files in several messages. `None`: not known.
+    pub message_id: Option<String>,
+    /// Its place in that message. `None`: there is nothing to ask for, and `error` says why.
+    pub index: Option<u32>,
+    pub name: String,
+    pub mime: String,
+    /// Bytes; 0: not known.
+    pub size: u32,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    /// Why its bytes cannot be had: the gateway's stable code, an open list (one not known reads
+    /// as `attachment_not_delivered`). `attachment_pending`: it is on its way.
+    pub error: Option<String>,
+}
+
+impl std::fmt::Debug for ReplyFileView {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ReplyFileView")
+            .field("message_id", &self.message_id)
+            .field("index", &self.index)
+            .field("size", &self.size)
+            .field("error", &self.error)
+            .finish_non_exhaustive()
     }
 }
 

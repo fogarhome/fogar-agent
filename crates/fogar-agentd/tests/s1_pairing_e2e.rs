@@ -21,14 +21,14 @@ use fogar_ports::{
     ipc::{
         AlertView, CaptureGesture, CaptureMode, CaptureRefusal, CaptureThen,
         GATEWAY_PART_MAX_BYTES, GatewayFailure, GatewayText, IpcRequest, IpcResponse, LinkPhase,
-        ListenState, MessageState, ServiceState, TurnOutcome, UserActivity, UserText, ViewEntry,
-        VocabularyEntry, VocabularyFailure, VocabularyKind,
+        ListenState, LoginFailure, MessageState, ServiceState, TurnOutcome, UserActivity, UserText,
+        ViewEntry, VocabularyEntry, VocabularyFailure, VocabularyKind,
     },
     secrets::{ExposeSecret as _, SecretKey, SecretStore as _},
 };
 use fogar_testkit::{
     EventsHub, FakeIpc, FakeIpcClient, FakeMic, FakeSpeaker, Learn, MockConfig, MockGateway,
-    StreamStep, gateway::Planted, tone_chunks,
+    ReplyFile, StreamStep, gateway::Planted, tone_chunks,
 };
 use std::{sync::atomic::Ordering, time::Duration};
 
@@ -541,6 +541,9 @@ async fn an_alert_against_the_mock_gateway() {
     gw.shutdown().await;
 }
 
+/// The one each person of the real gateway chooses instead of the one they were given.
+const CHOSEN_PASSWORD: &str = "inventada-2";
+
 /// The real gateway, driven over `launch.py`'s line protocol. Dropping it closes stdin, which
 /// stops the gateway and its fakes.
 struct RealGateway {
@@ -863,7 +866,8 @@ async fn alerts_for_real(app: &mut App, gw: &mut RealGateway) -> bool {
         app.ask(IpcRequest::WatchAlerts).await,
         IpcResponse::AlertsSubscribed
     );
-    if gw.cmd("other", "other", short).await == "no" {
+    let other = format!("other {CHOSEN_PASSWORD}");
+    if gw.cmd(&other, "other", short).await == "no" {
         app.settle(Duration::from_secs(1)).await;
         assert_eq!((&app.alerts, &app.automations), (&None, &None));
         return false;
@@ -957,8 +961,9 @@ async fn pairing_lifecycle_against_the_real_gateway() {
 
     // A member the admin created; sign in over plain HTTP to loopback, then the session comes up.
     let creds = gw.cmd("user", "user", Duration::from_secs(10)).await;
-    let (user, password) = creds.split_once(' ').unwrap();
-    let info = login(&mut app, &gw.addr, user, password).await;
+    let (user, given) = creds.split_once(' ').unwrap();
+    let password = CHOSEN_PASSWORD;
+    let info = first_login(&mut app, &gw.addr, user, given, password).await;
     assert_eq!(info.user, "Sito");
     assert!(!info.name.is_empty(), "the home's name: {info:?}");
     ready(&mut h, 1).await;
@@ -1127,9 +1132,9 @@ async fn pairing_lifecycle_against_the_real_gateway() {
 
     // An administrator, for what the app's own screens ask (IPC v24).
     let creds = gw.cmd("admin", "admin", Duration::from_secs(10)).await;
-    let (user, password) = creds.split_once(' ').unwrap();
+    let (user, given) = creds.split_once(' ').unwrap();
     let mut app = ipc.client().await;
-    login(&mut app, &gw.addr, user, password).await;
+    first_login(&mut app, &gw.addr, user, given, CHOSEN_PASSWORD).await;
     within(
         Duration::from_secs(10),
         h.wait_link(|v| matches!(v.state, LinkState::Ready { .. })),
@@ -1137,6 +1142,13 @@ async fn pairing_lifecycle_against_the_real_gateway() {
     .await;
     screens_for_real(&ipc).await;
     assert!(logout(&mut app).await, "the gateway answered the logout");
+    // Nor can the one who left sign in: with a right password it would ask for a new one.
+    let mut app = ipc.client().await;
+    let left = try_login(&mut app, &gw.addr, "berta", "inventada-1", None).await;
+    assert_eq!(
+        left,
+        Some(IpcResponse::LoginFailed(LoginFailure::InvalidCredentials))
+    );
 
     drop(app);
     assert!(agent.shutdown(Duration::from_secs(5)).await.clean);
@@ -1182,7 +1194,12 @@ async fn screens_for_real(ipc: &FakeIpc) {
     assert!(twice.contains("\"detail\""), "{twice}");
     let (status, gone) = relay(ipc, Op::UserDelete, Some(id), None).await.unwrap();
     assert_eq!((status, gone.as_str()), (204, ""));
-    assert!(!people().await.contains("berta"));
+    // She is out at once; the list keeps her for a while, in case the home takes it back.
+    let list: serde_json::Value = serde_json::from_str(&people().await).unwrap();
+    let list = list.as_array().unwrap();
+    let berta = list.iter().find(|p| p["id"] == id).unwrap();
+    assert_eq!(berta["is_active"], false, "{berta}");
+    assert!(berta["purge_at"].is_string(), "{berta}");
 
     // The voice's configuration carries the `etag` its write asks for.
     let (status, voice) = relay(ipc, Op::Voice, None, None).await.unwrap();
@@ -1332,6 +1349,7 @@ async fn screens_against_the_mock_gateway() {
 
     // A file: up in parts, each when asked for, and back the same.
     hub.seed_conversation("c-9", "Nueve");
+    hub.set_config(|c| c.reply_files = vec![vec![ReplyFile::pdf("a.pdf", b"%PDF-a")]]);
     let data = "QUJD".repeat(256 * 1024);
     let json = format!(
         r#"{{"text":"mira","attachments":[{{"name":"a.txt","mime":"text/plain","data":"{data}"}}]}}"#
@@ -1359,22 +1377,49 @@ async fn screens_against_the_mock_gateway() {
     let sent = routes.seen().into_iter().rfind(|r| r.method == "POST");
     assert!(sent.unwrap().body == json.as_bytes(), "not the same body");
     let id = text.as_str().split('"').nth(3).unwrap();
-    let mut get = gateway_call(Op::MessageFile, Some("c-9"), None);
-    if let IpcRequest::GatewayCall { sub, .. } = &mut get {
-        *sub = Some(format!("{id}/0"));
-    }
-    let mut down = ipc.client().await;
-    let mut next = within(wait, down.request(get)).await;
-    let mut back = String::new();
-    while let Some(IpcResponse::GatewayPart { status, text, last }) = next {
-        assert_eq!(status, 200, "{}", text.as_str());
-        back.push_str(text.as_str());
-        if last {
-            break;
+    let fetch = async |sub: String| {
+        let mut get = gateway_call(Op::MessageFile, Some("c-9"), None);
+        if let IpcRequest::GatewayCall { sub: to, .. } = &mut get {
+            *to = Some(sub);
         }
-        next = within(wait, down.next()).await;
-    }
-    assert!(back == data, "not the same file");
+        let mut down = ipc.client().await;
+        let mut next = within(wait, down.request(get)).await;
+        let mut back = String::new();
+        while let Some(IpcResponse::GatewayPart { status, text, last }) = next {
+            assert_eq!(status, 200, "{}", text.as_str());
+            back.push_str(text.as_str());
+            if last {
+                break;
+            }
+            next = within(wait, down.next()).await;
+        }
+        back
+    };
+    assert!(fetch(format!("{id}/0")).await == data, "not the same file");
+
+    // And the one the agent leaves in its reply: the conversation says how to ask for it.
+    let open = IpcRequest::OpenConversation { id: "c-9".into() };
+    assert_eq!(
+        within(wait, app.request(open)).await,
+        Some(IpcResponse::ConversationOpened)
+    );
+    let left = within(wait, async {
+        loop {
+            let entries = h.conversation().entries;
+            let found = entries.into_iter().find_map(|e| match e {
+                ViewEntry::Turn(t) => t.files.into_iter().next(),
+                _ => None,
+            });
+            match found {
+                Some(f) => break f,
+                None => tokio::time::sleep(Duration::from_millis(10)).await,
+            }
+        }
+    })
+    .await;
+    assert_eq!((left.name.as_str(), left.size), ("a.pdf", 6));
+    let sub = format!("{}/{}", left.message_id.unwrap(), left.index.unwrap());
+    assert_eq!(fetch(sub).await, "JVBERi1h");
 
     // The gateway ends it.
     let sse = |s: &str| StreamStep::Bytes(s.as_bytes().to_vec());
