@@ -97,7 +97,7 @@ nonisolated enum FalloVisor: Error, Equatable {
     }
 
     /// It is here, although it cannot be seen.
-    var guardable: Bool { [.imagenEnorme, .danado, .conContrasena, .codificacion].contains(self) }
+    var guardable: Bool { [.imagenEnorme, .vacio, .danado, .conContrasena, .codificacion].contains(self) }
 
     /// Something went wrong, not just said: it carries the mark.
     var malo: Bool {
@@ -116,7 +116,7 @@ nonisolated enum FalloVisor: Error, Equatable {
             case .noVale: ("Fogar no puede traer este archivo", "Pídele otra copia en el chat.")
             case .rechazado(429, _), .rechazado(503, "transfers_busy"), .ocupado: ("Fogar está ocupado con otros archivos", "Prueba dentro de un momento.")
             case .rechazado(503, _): ("Fogar no puede traer el archivo ahora", "Espera unos segundos y prueba otra vez.")
-            case .rechazado: ("No se ha podido abrir el archivo", "Prueba otra vez.")
+            case .rechazado: ("No se ha podido abrir el archivo", "Fogar ha tenido un problema al traerlo. Prueba otra vez y, si sigue igual, inténtalo más tarde.")
             case .sinAgente, .sinConexion, .sinRespuesta, .ilegible, .demasiado: ("No se ha podido abrir el archivo", f.texto + " Prueba otra vez.")
             }
         case .yaNoExiste: ("Este archivo ya no está disponible", "Si lo tienes en el Mac, vuelve a adjuntarlo.")
@@ -124,13 +124,13 @@ nonisolated enum FalloVisor: Error, Equatable {
         case .caducado: ("Este archivo ha caducado", "Pídele a Fogar que lo haga otra vez.")
         case .noPermitido: ("OpenClaw no permite este archivo", "Puedes probar a pedírselo a Fogar en otro formato.")
         case .noEntregado: ("El archivo no ha llegado", "Pídeselo otra vez a Fogar.")
-        case .llegando: ("El archivo está llegando…", "Espera unos segundos y prueba otra vez.")
-        case .demasiadoGrande: ("Pesa demasiado para verlo aquí", "Solo se abren y se guardan archivos de hasta \(Adjuntar.peso(ArchivoVisible.maxBytes)). Pídele a Fogar uno más pequeño.")
-        case .imagenEnorme: ("La imagen es demasiado grande para verla aquí", "Guárdala y ábrela con otra app.")
+        case .llegando: ("El archivo todavía no ha llegado", "Espera unos segundos y prueba otra vez.")
+        case .demasiadoGrande: ("Pesa demasiado para verlo aquí", "Solo se abren y se guardan archivos de hasta \(Adjuntar.peso(ArchivoVisible.maxBytes)). Si lo tienes en el Mac, ábrelo desde ahí; si lo hizo Fogar, pídele uno más pequeño.")
+        case .imagenEnorme: ("Esta imagen tiene demasiados píxeles para verla aquí", "Guárdala y ábrela con otra app.")
         case .vacio: ("Este archivo está vacío", "No tiene nada dentro. Pide otra copia si no debería ser así.")
         case .danado: ("No se puede leer este archivo", "Está dañado o no es lo que dice su nombre. Guárdalo y prueba con otra app, o pide otra copia.")
         case .conContrasena: ("Este PDF tiene contraseña", "Aquí no se puede abrir. Guárdalo y ábrelo con Vista Previa, que te la pedirá.")
-        case .codificacion: ("Este texto no se leería bien aquí", "No está guardado como UTF-8. Guárdalo y ábrelo con otra app.")
+        case .codificacion: ("Este texto no se leería bien aquí", "Usa una codificación de texto que Fogar no sabe leer. Guárdalo y ábrelo con otra app.")
         }
     }
 }
@@ -177,6 +177,8 @@ final class Visor {
             }
         }
         var seBusca: Bool { seVe && !esImagen }
+        /// Which of them, if there are more.
+        var cual: String { archivos.count > 1 ? " · archivo \(posicion + 1) de \(archivos.count)" : "" }
         var cortado: Bool { if case .listo(.texto(_, cortado: true)) = estado { true } else { false } }
     }
 
@@ -222,7 +224,8 @@ final class Visor {
     @ObservationIgnored private var reloj: Task<Void, Never>?
     @ObservationIgnored private var afina: Task<Void, Never>?
     /// The room for an image, in pixels, until the screen says (`ajustar`).
-    @ObservationIgnored private var hueco = CGSize(width: 2400, height: 1600)
+    @ObservationIgnored private var hueco = huecoInicial
+    private static let huecoInicial = CGSize(width: 2400, height: 1600)
     /// The longest side last asked for of the open image.
     @ObservationIgnored private var lado = 0
     @ObservationIgnored private let paciencia: Duration
@@ -332,6 +335,7 @@ final class Visor {
 
     private func cargar() {
         soltar()
+        hueco = Self.huecoInicial // the one before may have been enlarged
         guard let a = actual else { return }
         guard !a.noCabe else { abierto?.estado = .fallo(.demasiadoGrande); return }
         guard let clase = a.clase else { abierto?.estado = .listo(.sinVista); return }
@@ -349,8 +353,8 @@ final class Visor {
         do throws(FalloVisor) {
             let d = try await bytes(a, esta)
             guard vez == esta else { return }
-            guard !d.isEmpty else { throw .vacio }
             datos = d
+            guard !d.isEmpty else { throw .vacio }
             let h = hueco
             let c = try await ContenidoVisor.leer(d, clase, hueco: h)
             guard vez == esta else { return }
@@ -394,7 +398,7 @@ nonisolated extension ContenidoVisor {
         switch clase {
         case .imagen:
             let (f, entera) = try Adjuntar.ajena(d)
-            guard let i = Adjuntar.reducida(f, lado(entera, en: hueco)) else { throw .danado }
+            guard Adjuntar.acaba(d, f), let i = Adjuntar.reducida(f, lado(entera, en: hueco)) else { throw .danado }
             return .imagen(i, entera: entera)
         case .pdf: return .pdf(try pdf(d))
         case .texto: return try texto(d)

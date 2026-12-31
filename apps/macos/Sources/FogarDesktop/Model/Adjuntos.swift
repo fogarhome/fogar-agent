@@ -207,16 +207,22 @@ nonisolated enum Adjuntar {
     /// An image of the gateway's: only what it may be, whatever it says it is. With its size, upright.
     static func ajena(_ d: Data) throws(FalloVisor) -> (CGImageSource, entera: CGSize) {
         guard let f = CGImageSourceCreateWithData(d as CFData, nil), let tipo = CGImageSourceGetType(f) as String?,
-              [UTType.jpeg, .png, .webP].map(\.identifier).contains(tipo), let m = medidas(f), let n = pixeles(f), acaba(d, tipo) else { throw .danado }
+              [UTType.jpeg, .png, .webP].map(\.identifier).contains(tipo), let m = medidas(f), let n = pixeles(f) else { throw .danado }
         guard n <= 40_000_000 else { throw .imagenEnorme }
         return (f, m.tumbada ? CGSize(width: m.h, height: m.w) : CGSize(width: m.w, height: m.h))
     }
 
     /// ImageIO draws what there is of a cut image, and calls it complete: its end has to be here.
-    private static func acaba(_ d: Data, _ tipo: String) -> Bool {
-        switch tipo {
+    static func acaba(_ d: Data, _ f: CGImageSource) -> Bool {
+        switch CGImageSourceGetType(f) as String? {
         case UTType.png.identifier: return d.range(of: Data("IEND".utf8), options: .backwards) != nil
-        case UTType.jpeg.identifier: return d.range(of: Data([0xFF, 0xD9]), options: .backwards) != nil
+        case UTType.jpeg.identifier:
+            // Its headers may carry another whole one, its thumbnail: they are gone through up to the image.
+            var i = d.startIndex + 2
+            while i + 4 <= d.endIndex, d[i] == 0xFF, d[i + 1] != 0xDA {
+                i += d[i + 1] == 0xFF ? 1 : 2 + Int(d[i + 2]) << 8 + Int(d[i + 3])
+            }
+            return i < d.endIndex && d.range(of: Data([0xFF, 0xD9]), in: i..<d.endIndex) != nil
         default: // WebP says its length, after its first four bytes
             let largo = d.dropFirst(4).prefix(4).reversed().reduce(0) { $0 << 8 | Int($1) }
             return largo + 8 <= d.count
@@ -233,7 +239,11 @@ nonisolated enum Adjuntar {
     /// something else than what it says it is.
     static func nombreArchivo(_ s: String, mime: String) -> String {
         var limpio = String.UnicodeScalarView()
-        limpio.append(contentsOf: s.unicodeScalars.map { "/:".unicodeScalars.contains($0) ? "-" : $0 }.drop { $0 == "." })
+        // Nor one read as another: marks that turn the text round, line breaks, NUL.
+        let visibles = s.unicodeScalars.filter {
+            !$0.properties.isBidiControl && ![.control, .lineSeparator, .paragraphSeparator].contains($0.properties.generalCategory)
+        }
+        limpio.append(contentsOf: visibles.map { "/:".unicodeScalars.contains($0) ? "-" : $0 }.drop { $0 == "." })
         let t = limpio.isEmpty ? "Archivo" : String(limpio)
         let suyas = ["image/jpeg": ["jpg", "jpeg"], "image/png": ["png"], "image/webp": ["webp"], "application/pdf": ["pdf"],
                      "text/plain": ["txt"], "text/markdown": ["md"], "text/csv": ["csv"], "application/json": ["json"]][mime]

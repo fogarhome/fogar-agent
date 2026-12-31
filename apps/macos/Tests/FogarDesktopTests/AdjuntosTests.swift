@@ -93,6 +93,9 @@ private nonisolated func motivo(_ e: Adjunto.Estado) -> String? { if case .no(le
         #expect(Adjuntar.nombreArchivo("../.x/y", mime: "x/y") == "-.x-y" && Adjuntar.nombreArchivo("..", mime: "x/y") == "Archivo")
         #expect(Adjuntar.nombreArchivo("a/\u{338}b.PDF", mime: "application/pdf").unicodeScalars.contains("/") == false)
         #expect(Adjuntar.nombreArchivo("foto.command", mime: "image/jpeg") == "foto.command.jpg" && Adjuntar.nombreArchivo("a.JPEG", mime: "image/jpeg") == "a.JPEG")
+        // A mark that turns the text round makes an .exe read as a .pdf.
+        #expect(Adjuntar.nombreArchivo("\u{202E}.factura\u{202E}\u{2066}\u{200F}\n\r\u{2028}\0\t.exe", mime: "x/y") == "factura.exe")
+        #expect(Adjuntar.nombreArchivo("\u{202E}", mime: "x/y") == "Archivo" && Adjuntar.nombreArchivo("año 👨‍👩‍👧.txt", mime: "text/plain") == "año 👨‍👩‍👧.txt")
         #expect(Textos.medio("factura-de-la-luz-de-noviembre.pdf") == "factura-de-la-l…oviembre.pdf")
     }
 

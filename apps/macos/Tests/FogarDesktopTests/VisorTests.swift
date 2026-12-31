@@ -180,6 +180,7 @@ private nonisolated func papel(paginas: Int = 1, clave: String? = nil, enlace: B
         #expect(await con(.success(try lisa(6400, 6400)), "image/png") == .imagenEnorme)
         #expect(await con(.success(Data("%PDF-nada".utf8)), "application/pdf") == .danado)
         #expect(await con(.success(try papel(clave: "x")), "application/pdf") == .conContrasena)
+        #expect(await con(.success(Data())) == .vacio && v.puedeGuardar, "as from its row in the chat")
         // Known before asking.
         let antes = g.pedidos.count
         v.abrir([g.archivo("z", mime: "application/zip", bytes: ArchivoVisible.maxBytes + 1)], en: 0)
@@ -192,6 +193,7 @@ private nonisolated func papel(paginas: Int = 1, clave: String? = nil, enlace: B
         for f in todos {
             let (t, d) = f.texto
             #expect(!t.isEmpty && !t.hasSuffix(".") && d.hasSuffix(".") && !(t + d).contains("enviado:") && !(t + d).contains("cambio"), "\(f)")
+            #expect(!["UTF", "…"].contains { (t + d).contains($0) }, "\(f)")
             #expect(!f.reintentable || !f.guardable, "one way out at a time")
         }
         // What is gone or not allowed is not asked for again; what may come, is.
@@ -337,8 +339,9 @@ private nonisolated func papel(paginas: Int = 1, clave: String? = nil, enlace: B
 
     @Test func laImagenAlTamanoQueSeVe() async throws {
         let v = Visor(), g = Grifo()
-        v.ajustar(a: CGSize(width: 300, height: 200))
+        v.ajustar(a: CGSize(width: 9000, height: 9000)) // of one before, enlarged: it says nothing of this one
         v.abrir([g.archivo("a", mime: "image/jpeg")], en: 0)
+        v.ajustar(a: CGSize(width: 300, height: 200))
         // 6: taken with the phone upright, the pixels lying down.
         await g.dar("a", .success(try lisa(1200, 800, tipo: .jpeg, orientacion: 6)))
         #expect(await esperar { v.dibujo != nil })
@@ -365,6 +368,16 @@ private nonisolated func papel(paginas: Int = 1, clave: String? = nil, enlace: B
         for parte in [entera.count / 2, entera.count * 9 / 10] {
             await #expect(throws: FalloVisor.danado, "\(parte) of \(entera.count)") { try await ContenidoVisor.leer(entera.prefix(parte), .imagen, hueco: hueco) }
         }
+    }
+
+    /// The camera's thumbnail, whole inside its header, says nothing of the photo's own end.
+    @Test func laMiniaturaDeDentroNoEsElFinal() async throws {
+        let foto = try ruido(400, 400, tipo: .jpeg), dentro = try lisa(40, 40, tipo: .jpeg), largo = dentro.count + 2
+        let entera = foto.prefix(2) + Data([0xFF, 0xEF, UInt8(largo >> 8), UInt8(largo & 0xFF)]) + dentro + foto.dropFirst(2)
+        guard case .imagen = try await ContenidoVisor.leer(entera, .imagen, hueco: hueco) else { Issue.record("no"); return }
+        await #expect(throws: FalloVisor.danado) { try await ContenidoVisor.leer(entera.prefix(entera.count / 2), .imagen, hueco: hueco) }
+        // Only its last mark missing, the chat goes on showing it.
+        #expect(await Adjuntar.pequena(entera.dropLast(2)) != nil)
     }
 
     @Test func elWebPTambien() async throws {
@@ -460,6 +473,38 @@ private nonisolated func papel(paginas: Int = 1, clave: String? = nil, enlace: B
         #expect(await esperar { conv.visor.fallo == .demasiadoGrande }, "the agent's own limit")
         conv.visor.siguiente()
         #expect(await esperar { conv.visor.fallo == .yaNoExiste })
+        withExtendedLifetime(agente) {}
+    }
+
+    /// One question at a time, and why it was not saved is said of the file it happened to.
+    @Test func guardarVariasVeces() async throws {
+        let (agente, link, conv) = try await montar()
+        defer { link.stop() }
+        var preguntas: [String] = []
+        var responde: CheckedContinuation<URL?, Never>?
+        conv.donde = { n in preguntas.append(n); return await withCheckedContinuation { responde = $0 } }
+        conv.ver(Self.adjuntos[0], de: Self.mensaje)
+        #expect(await esperar { conv.visor.texto == "hola" })
+        let a = try #require(conv.visor.actual)
+        for _ in 0..<3 { conv.guardarAhora(a) }
+        #expect(await esperar { responde != nil })
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(preguntas == ["a.txt"])
+        // On to another file while it is asked: the failure is of the one before.
+        conv.visor.siguiente()
+        #expect(await esperar { conv.visor.fallo != nil })
+        responde?.resume(returning: URL(fileURLWithPath: "/no-existe/a.txt"))
+        responde = nil
+        #expect(await esperar { conv.aviso != nil || conv.visor.aviso != nil })
+        #expect(conv.visor.aviso == nil && conv.aviso?.contains("a.txt") == true)
+        // Its own, on it; and it can be asked again.
+        conv.visor.anterior()
+        #expect(await esperar { conv.visor.texto == "hola" })
+        conv.guardarAhora(a)
+        #expect(await esperar { responde != nil })
+        responde?.resume(returning: URL(fileURLWithPath: "/no-existe/a.txt"))
+        #expect(await esperar { conv.visor.aviso != nil })
+        #expect(preguntas.count == 2 && conv.visor.aviso?.contains("a.txt") == false)
         withExtendedLifetime(agente) {}
     }
 

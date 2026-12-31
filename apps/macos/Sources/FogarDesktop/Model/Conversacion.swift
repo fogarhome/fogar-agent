@@ -1136,22 +1136,36 @@ final class Conversacion {
         if let i = todos.firstIndex(where: { $0.id == a.id.uuidString }) { visor.abrir(todos, en: i) }
     }
 
+    /// Where the person wants a file, under this name; nil, nowhere.
+    @ObservationIgnored lazy var donde: (String) async -> URL? = { [weak self] nombre in
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = nombre
+        self?.panelGuardar = panel
+        return await panel.begin() == .OK ? panel.url : nil
+    }
+    @ObservationIgnored private weak var panelGuardar: NSSavePanel?
+    @ObservationIgnored private var preguntaDonde = false
+
     func guardarAdjuntoAhora(_ a: WireAttachment, de m: WireMessage) {
         if let a = archivo(a, de: m) { guardarAhora(a) }
     }
 
     /// Asks where, and then brings it.
     func guardarAhora(_ a: ArchivoVisible) {
+        guard !preguntaDonde else { panelGuardar?.makeKeyAndOrderFront(nil); return }
+        preguntaDonde = true
         lanzar { [weak self] in
             guard let self else { return }
-            let panel = NSSavePanel()
-            panel.nameFieldStringValue = Adjuntar.nombreArchivo(a.nombre, mime: a.mime)
             let quien = cuenta
-            guard await panel.begin() == .OK, let u = panel.url, cuenta == quien else { return }
+            let u = await donde(Adjuntar.nombreArchivo(a.nombre, mime: a.mime))
+            preguntaDonde = false
+            guard let u, cuenta == quien else { return }
             let fallo = await guardar(a, en: u)
             guard cuenta == quien else { return }
-            // Said where the person looks: the open viewer may cover the chat.
-            if visor.actual != nil { visor.aviso = fallo } else { aviso = fallo }
+            // Said on the file itself or, if another is open by now, with its name where the person looks.
+            if visor.actual?.id == a.id { visor.aviso = fallo; return }
+            let dicho = fallo.map { "\(Textos.medio(a.nombre)): \($0)" }
+            if visor.imagen == nil { aviso = dicho } else if let dicho { visor.aviso = dicho }
         }
     }
 
