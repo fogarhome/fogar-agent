@@ -370,6 +370,32 @@ import Testing
         #expect(m.pagina == 2)
     }
 
+    /// Held for a moment while the width changes, and not longer: whoever then goes up without a
+    /// wheel (VoiceOver, dragging a selection) is reading, and stays there.
+    @Test func loSujetoCaduca() async throws {
+        let b = try await montar(CGSize(width: 863, height: 620), tras: 0)
+        defer { b.cerrar() }
+        let id = b.conv.clave(Self.adjuntos[1], de: Self.conArchivos)
+        b.conv.visor.abrir([Self.texto(id)], en: 0)
+        await b.pintar(.milliseconds(900))
+        b.conv.visor.quitar()
+        await b.pintar(.milliseconds(900))
+        let scroll = try #require(Self.hijas(b.ventana.contentView, SitioHilo.Sonda.Vista.self).first?.enclosingScrollView)
+        #expect(abs(scroll.documentView!.frame.height - scroll.contentView.bounds.maxY) < 24, "at the end, what comes is followed")
+        // The event a drag is in, without a run loop to bring it: asking for the next one ends the test's process.
+        let app = NSApplication.shared
+        app.setValue(try #require(NSEvent.mouseEvent(with: .leftMouseDragged, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: b.ventana.windowNumber,
+                                                     context: nil, eventNumber: 0, clickCount: 1, pressure: 1)), forKey: "currentEvent")
+        defer { app.setValue(nil, forKey: "currentEvent") }
+        try #require(app.currentEvent?.type == .leftMouseDragged)
+        let clip = scroll.contentView
+        clip.scroll(to: NSPoint(x: 0, y: clip.bounds.minY - 300))
+        let y = clip.bounds.minY
+        b.link.recibir(.conversation(Self.charla(tras: 1)))
+        await b.pintar(.milliseconds(500))
+        #expect(abs(clip.bounds.minY - y) < 2, "\(y) → \(clip.bounds.minY)")
+    }
+
     /// The window is held only while the pointer is on the edge: the system would drag it from the top band.
     @Test func elBordeSueltaLaVentana() throws {
         let w = NSWindow(contentRect: CGRect(x: -10_000, y: -10_000, width: 300, height: 300), styleMask: [.titled], backing: .buffered, defer: false)

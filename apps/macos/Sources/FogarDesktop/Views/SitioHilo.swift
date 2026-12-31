@@ -20,6 +20,9 @@ final class SitioHilo {
     /// What is held, how far from the top it was, and until when.
     @ObservationIgnored private var sujeto: (vista: Ancla.Vista, y: CGFloat, hasta: ContinuousClock.Instant)?
 
+    /// Something is being held: what moves is not the person.
+    fileprivate var sujeta: Bool { sujeto.map { $0.hasta > .now } ?? false }
+
     /// Points of thread below what is on screen.
     private var falta: CGFloat {
         guard let scroll else { return 0 }
@@ -164,7 +167,7 @@ final class SitioHilo {
             @objc private func desplazado() {
                 sitio.mirarArriba()
                 // Nor the one that widens a document.
-                guard !inLiveResize, sitio.sujeto == nil else { return }
+                guard !inLiveResize, !sitio.sujeta else { return }
                 if NSWorkspace.shared.isVoiceOverEnabled || NSApp.currentEvent?.type == .leftMouseDragged { sitio.movido() }
             }
         }
