@@ -1019,7 +1019,7 @@ mod tests {
         let auth_obj = Some(br#"{"detail":{"code":"not_authenticated"}}"#.as_slice());
         let other = Some(br#"{"detail":"forbidden"}"#.as_slice());
         let auth = Some(br#"{"detail":"not_authenticated"}"#.as_slice());
-        // 5.1 §16: `""` text is FastAPI's validation list, whitespace is `empty_message`.
+        // §16: FastAPI's validation list, and a message without text nor files.
         let list = Some(br#"{"detail":[{"type":"string_too_short","loc":["body","text"]}]}"#);
         let empty = Some(br#"{"detail":"empty_message"}"#.as_slice());
         for (status, body, want) in [
