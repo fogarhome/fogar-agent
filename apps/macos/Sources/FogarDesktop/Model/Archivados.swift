@@ -56,7 +56,7 @@ nonisolated struct AvisoEliminar: Equatable {
                 adjuntos = yo.features?.contains("attachments") == true ? yo.attachment_limits : nil
                 return
             } catch {
-                if error == .ilegible || error == .noVale { return }
+                if [.ilegible, .demasiado, .noVale].contains(error) { return }
             }
             try? await Task.sleep(for: Pasarela.espera(fallos: fallos))
             fallos += 1

@@ -15,6 +15,7 @@ struct ConversacionView: View {
     @Environment(\.accessibilityReduceMotion) private var reduce
     @Environment(Navegacion.self) private var nav
     @Environment(Bandeja.self) private var bandeja
+    @Environment(Avisos.self) private var avisos
     @Environment(\.colorScheme) private var esquema
     @FocusState private var cajaEnfocada: Bool
     @State private var aparecida = false
@@ -23,22 +24,20 @@ struct ConversacionView: View {
 
     var body: some View {
         let _ = cuerpo("ConversacionView")
-        HStack(spacing: 0) {
-            if nav.columna {
-                HStack(spacing: 0) {
-                    ListaConversaciones()
-                        .id(conv.cuenta) // another account: no group name half typed
-                        .frame(width: 260)
-                    Rectangle().fill(Color.velo).frame(width: 1)
-                }
-                .background(Color.columna)
-                .transition(.move(edge: .leading))
-            }
-            centro
-        }
+        columnas
         .animation(reduce ? nil : .easeOut(duration: Medida.base), value: nav.columna)
+        .animation(reduce ? nil : .easeOut(duration: Medida.base), value: nav.listaEncima)
         .clipped()
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        // Closed, the keyboard goes back to the file; one that cannot take it leaves it to the box.
+        .onChange(of: conv.visor.vuelta) {
+            Task {
+                try? await Task.sleep(for: .milliseconds(80))
+                // Without keyboard navigation no button takes it, and it would go to the list of chats.
+                if let w = conv.ventana, w.firstResponder === w || !NSApp.isFullKeyboardAccessEnabled,
+                   !NSWorkspace.shared.isVoiceOverEnabled { cajaEnfocada = true }
+            }
+        }
         .navigationTitle("Chats")
         // Another account, or the gateway back (it may have been updated).
         .task(id: Sesion(cuenta: conv.cuenta, listo: link.state.status?.phase == .ready)) {
@@ -46,6 +45,11 @@ struct ConversacionView: View {
         }
         .onAppear {
             aparecida = true
+            conv.alEscape = { [bandeja, avisos, nav] in
+                if bandeja.mostrar { bandeja.mostrar = false } else if avisos.mostrar { avisos.mostrar = false }
+                else if nav.lista && nav.sinSitio { nav.listaEncima = false } else { return false }
+                return true
+            }
             conv.aLaVista = ventanaVisible
             // Back from Estado or Ajustes: the conversation is the same, no change says so.
             if ventanaVisible { conv.github.refrescar(conv.cabecera?.id) }
@@ -57,6 +61,8 @@ struct ConversacionView: View {
             conv.github.ocultar()
             // Never keep listening out of sight: an open take goes to the box for review.
             conv.vistaDesaparece()
+            // It was over a window that shows something else now.
+            if conv.visor.imagen != nil { conv.visor.quitar() }
         }
         .onChange(of: ventanaVisible) { _, v in
             conv.aLaVista = aparecida && v
@@ -90,13 +96,70 @@ struct ConversacionView: View {
 
     private struct Sesion: Equatable { let cuenta: Int, listo: Bool }
 
+    /// The list, the chat and the document beside it.
+    private var columnas: some View {
+        let doc = conv.visor.documento
+        return GeometryReader { g in
+            let r = RepartoVisor(ancho: g.size.width, columna: nav.columna, mitad: nav.mitad, leyendo: doc != nil)
+            HStack(spacing: 0) {
+                if nav.columna && !r.sinSitio { lista.transition(entra(.leading)) }
+                // Its new width at once, so the text wraps only once; what moves is where it is.
+                centro(estrecho: doc != nil && r.chat < 640)
+                    .frame(width: r.chat)
+                    .modifier(Desliza(leyendo: doc != nil, desde: nav.columna && !reduce && Self.quita(g.size.width) ? RepartoVisor.lista : 0))
+                if let doc {
+                    PanelVisor(doc: doc)
+                        .frame(width: r.panel)
+                        .overlay(alignment: .leading) { Rectangle().fill(Color.veta).frame(width: 1) }
+                        .overlay(alignment: .leading) { asa(r).frame(width: 9).offset(x: -4) }
+                        .transition(entra(.trailing))
+                }
+            }
+            .overlay(alignment: .leading) { if r.sinSitio && nav.listaEncima { listaEncima } }
+            .onChange(of: r.sinSitio, initial: true) { _, s in nav.sinSitio = s }
+        }
+    }
+
+    private var lista: some View {
+        HStack(spacing: 0) {
+            ListaConversaciones()
+                .id(conv.cuenta) // another account: no group name half typed
+                .frame(width: RepartoVisor.lista - 1)
+            Rectangle().fill(Color.velo).frame(width: 1)
+        }
+        .background(Color.columna)
+    }
+
+    /// Asked for while a document has its room: over the chat, until a click beside it.
+    private var listaEncima: some View {
+        HStack(spacing: 0) {
+            lista.compositingGroup().shadow(color: .black.opacity(0.35), radius: 20, x: 8)
+            Color.clear.contentShape(Rectangle()).onTapGesture { nav.listaEncima = false }.accessibilityHidden(true)
+        }
+        .transition(entra(.leading))
+    }
+
+    private func asa(_ r: RepartoVisor) -> some View {
+        Asa(ancho: r.panel, maximo: max(RepartoVisor.panelMin, r.libre - RepartoVisor.chatMin)) { w in
+            conv.visor.alMover?(nil)
+            nav.mitad = w.map { r.mitad(panel: $0) } ?? 0.5
+        }
+    }
+
+    /// A document in a window this wide leaves no room for the list.
+    private static func quita(_ ancho: CGFloat) -> Bool { RepartoVisor(ancho: ancho, columna: true, mitad: 0.5, leyendo: true).sinSitio }
+
+    private func entra(_ lado: Edge) -> AnyTransition {
+        reduce ? .opacity.animation(.easeOut(duration: Medida.rapido)) : .move(edge: lado).animation(.easeOut(duration: Medida.base))
+    }
+
     /// The open conversation and the box; in a new one, the box in the middle under the question.
-    private var centro: some View {
+    private func centro(estrecho: Bool) -> some View {
         let listo = link.state.status?.phase == .ready
         let nueva = conv.sinEmpezar
         let trabaja = conv.vivo && listo && conv.trabajando(permisos: bandeja.pendientes)
         return VStack(spacing: 0) {
-            CabeceraChat()
+            CabeceraChat(estrecho: estrecho)
             if nueva {
                 Spacer(minLength: 0)
                 Text("¿Qué hacemos?").titularFogar(32)
@@ -170,17 +233,32 @@ struct ConversacionView: View {
     }
 }
 
+/// The chat goes with its list as a document takes its room, or gives it back: at the same pace.
+private struct Desliza: ViewModifier {
+    let leyendo: Bool
+    let desde: CGFloat
+
+    func body(content: Content) -> some View {
+        content.keyframeAnimator(initialValue: CGFloat(0), trigger: leyendo) { c, x in c.offset(x: x) } keyframes: { _ in
+            MoveKeyframe(leyendo ? desde : -desde)
+            LinearKeyframe(0, duration: Medida.base, timingCurve: .easeOut)
+        }
+    }
+}
+
 /// The open chat's name, in the band at the top. With the list hidden, also how to bring
 /// it back and start another chat.
 private struct CabeceraChat: View {
+    let estrecho: Bool
     @Environment(Conversacion.self) private var conv
     @Environment(Navegacion.self) private var nav
 
     var body: some View {
         let _ = cuerpo("CabeceraChat")
         let id = conv.cabecera?.id
+        let conLista = nav.columna && !nav.sinSitio
         HStack(spacing: 6) {
-            if !nav.columna {
+            if !conLista {
                 BotonColumna()
                 BotonNueva()
             }
@@ -192,20 +270,21 @@ private struct CabeceraChat: View {
                 Text(titulo)
                     .font(Tipo.texto(15, peso: 650)).foregroundStyle(Color.hueso)
                     .lineLimit(1)
-                    .padding(.leading, nav.columna ? 0 : 8)
+                    .padding(.leading, conLista ? 0 : 8)
                     .layoutPriority(1)
                     .help(titulo)
                     .accessibilityAddTraits(.isHeader)
-                if let c, case let datos = Textos.datosChat(c, aparato: c.device, agente: c.agent), !datos.isEmpty {
+                if !estrecho, let c, case let datos = Textos.datosChat(c, aparato: c.device, agente: c.agent), !datos.isEmpty {
                     Text(datos).meta().lineLimit(1).padding(.leading, 4)
                         .layoutPriority(1) // a long title shares the room instead of eating it
                         .help(datos)
                 }
             }
             Spacer(minLength: 12)
-            PildorasVentana()
+            // An image over the window has its own: each opens one popover, not two.
+            if conv.visor.imagen == nil { PildorasVentana(compacta: estrecho) }
         }
-        .padding(.leading, nav.columna ? 28 : 14)
+        .padding(.leading, conLista ? 28 : 14)
         .padding(.trailing, 20)
         .frame(height: RootView.cabecera)
         .background(ArrastraVentana())
@@ -312,6 +391,7 @@ struct Hilo: View {
                     }
                 }
                 .background(SitioHilo.Sonda(sitio: sitio))
+                .environment(sitio)
                 .padding(.horizontal, 28)
                 .padding(.top, 28)
                 .padding(.bottom, 27)
@@ -347,6 +427,7 @@ struct Hilo: View {
                 if let ultimo = ahora.last, !antes.contains(ultimo) { sitio.irAlFinal() }
             }
             .onChange(of: pantalla, initial: true) { _, p in antes = p }
+            .onAppear { conv.visor.alMover = { [weak sitio] in sitio?.sujetar($0) } }
             // Another conversation opened: straight to its end.
             .onChange(of: vista?.id) { sitio.irAlFinal() }
             // A page landed on top while reading there: the row that was first stays in sight.
@@ -377,6 +458,7 @@ struct Hilo: View {
             fila()
             ForEach(recibos ?? [], id: \.id) { TarjetaPermiso(permiso: $0) }
         }
+        .background(SitioHilo.Ancla(sitio: sitio))
     }
 
     /// An entry of the agent's view, with what «Escuchar» needs as plain values (the rows never
@@ -487,13 +569,10 @@ private struct MensajeVista: View {
         .frame(maxWidth: Medida.burbuja, alignment: .trailing)
         .padding(.leading, 60)
         .frame(maxWidth: .infinity, alignment: .trailing)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Textos.leido(mensaje) + (fallo ? nota.map { ". \($0)" } ?? "" : ""))
-        .accessibilityActions {
-            ForEach(mensaje.attachments, id: \.index) { a in
-                Button("Guardar \(a.name)") { conv.guardarAdjuntoAhora(a, de: mensaje) }
-            }
-        }
+        // Read in one go; with files, its parts, so each of them can be opened.
+        .accessibilityElement(children: mensaje.attachments.isEmpty ? .ignore : .contain)
+        .accessibilityLabel(mensaje.attachments.isEmpty ? Textos.leido(mensaje) + (fallo ? nota.map { ". \($0)" } ?? "" : "")
+            : "Mensaje con archivos. \(Textos.autorMensaje(mensaje))")
     }
 }
 

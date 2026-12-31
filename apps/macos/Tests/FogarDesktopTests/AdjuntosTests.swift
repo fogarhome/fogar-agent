@@ -15,7 +15,7 @@ private nonisolated func carpeta() throws -> URL {
 }
 
 /// Noise (what compresses worst), half of it transparent.
-private nonisolated func ruido(_ w: Int, _ h: Int, tipo: UTType = .png, propiedades: [CFString: Any] = [:]) throws -> Data {
+nonisolated func ruido(_ w: Int, _ h: Int, tipo: UTType = .png, propiedades: [CFString: Any] = [:]) throws -> Data {
     var g = SystemRandomNumberGenerator()
     let c = try #require(CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4, space: CGColorSpaceCreateDeviceRGB(),
                                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
@@ -93,6 +93,9 @@ private nonisolated func motivo(_ e: Adjunto.Estado) -> String? { if case .no(le
         #expect(Adjuntar.nombreArchivo("../.x/y", mime: "x/y") == "-.x-y" && Adjuntar.nombreArchivo("..", mime: "x/y") == "Archivo")
         #expect(Adjuntar.nombreArchivo("a/\u{338}b.PDF", mime: "application/pdf").unicodeScalars.contains("/") == false)
         #expect(Adjuntar.nombreArchivo("foto.command", mime: "image/jpeg") == "foto.command.jpg" && Adjuntar.nombreArchivo("a.JPEG", mime: "image/jpeg") == "a.JPEG")
+        // A mark that turns the text round makes an .exe read as a .pdf.
+        #expect(Adjuntar.nombreArchivo("\u{202E}.factura\u{202E}\u{2066}\u{200F}\n\r\u{2028}\0\t.exe", mime: "x/y") == "factura.exe")
+        #expect(Adjuntar.nombreArchivo("\u{202E}", mime: "x/y") == "Archivo" && Adjuntar.nombreArchivo("año 👨‍👩‍👧.txt", mime: "text/plain") == "año 👨‍👩‍👧.txt")
         #expect(Textos.medio("factura-de-la-luz-de-noviembre.pdf") == "factura-de-la-l…oviembre.pdf")
     }
 
@@ -196,6 +199,31 @@ private nonisolated final class Correo: @unchecked Sendable {
         }
         conv.adjuntar(u.map(OrigenAdjunto.archivo))
         #expect(await esperar { conv.adjuntos.allSatisfy { $0.listo != nil } })
+    }
+
+    /// What waits in the box is looked at from what the app already has: nothing goes up or comes down for it.
+    @Test func losDeLaCajaSeVenAntesDeEnviar() async throws {
+        let correo = Correo()
+        let (agente, link, conv) = try await montar(correo, inicial: vista(id: nil))
+        defer { link.stop(); withExtendedLifetime(agente) {} }
+        try await poner(conv, ["uno", "dos", "tres"])
+        let v = conv.visor
+        conv.ver(conv.adjuntos[1])
+        #expect(await esperar { v.texto == "dos" })
+        #expect(v.archivos.count == 3 && v.actual?.local == true && correo.cuerpos.isEmpty && correo.creados == 0)
+        // Taken out, it closes; another one does not.
+        conv.quitarAdjunto(conv.adjuntos[0].id)
+        #expect(v.texto == "dos" && v.archivos.count == 2)
+        conv.quitarAdjunto(conv.adjuntos[0].id)
+        #expect(v.cerrado && conv.adjuntos.count == 1)
+        // Sent in a chat that begins with it, it is still being read.
+        conv.ver(conv.adjuntos[0])
+        #expect(await esperar { v.texto == "tres" })
+        await conv.enviar()
+        #expect(await esperar { conv.adjuntos.isEmpty && correo.cuerpos.count == 1 })
+        #expect(v.texto == "tres")
+        v.quitar()
+        #expect(v.cerrado && v.datos == nil)
     }
 
     @Test func vanEnterosYSinTexto() async throws {
@@ -396,9 +424,12 @@ private nonisolated final class Correo: @unchecked Sendable {
         defer { try? FileManager.default.removeItem(at: dir) }
         let a = WireAttachment(index: 0, name: "a.txt", mime: "text/plain", size: 4, width: nil, height: nil)
         let u = dir.appendingPathComponent("a.txt")
-        #expect(await conv.guardar(a, de: "h1", en: "c1", a: u) == nil)
+        func de(_ h: String) throws -> ArchivoVisible {
+            try #require(conv.archivo(a, de: WireMessage(id: "", text: "", mine: true, from_name: nil, state: .past, error_code: nil, history_id: h, attachments: [a])))
+        }
+        #expect(await conv.guardar(try de("h1"), en: u) == nil)
         #expect(try Data(contentsOf: u) == Data("hola".utf8))
-        #expect(await conv.guardar(a, de: "h2", en: "c1", a: u) == "No se ha guardado. Ya no existe.")
+        #expect(await conv.guardar(try de("h2"), en: u) == "No se ha guardado. Ya no existe.")
         // Withdrawn to be sent again, its files would be lost.
         let m = WireMessage(id: "m1", text: "", mine: true, from_name: nil, state: .pending, error_code: nil, history_id: nil, attachments: [a])
         #expect(!conv.puedeEnviarYa(pendiente: m) && m.enUnaLinea == "a.txt" && Textos.leido(m) == "Tú: Archivos: a.txt")

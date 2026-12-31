@@ -295,6 +295,22 @@ extension Textos {
     /// A file's name, cut in the middle: how it ends says what it is.
     static func medio(_ s: String) -> String { s.count <= 28 ? s : s.prefix(15) + "…" + s.suffix(12) }
 
+    /// What a file is and how much it takes: «PDF · 214 KB». A size nobody knows is not said.
+    static func datosArchivo(_ a: ArchivoVisible) -> String { datosArchivo(nombre: a.nombre, mime: a.mime, bytes: a.bytes) }
+
+    static func datosArchivo(nombre: String, mime: String, bytes: Int) -> String {
+        let tipo = switch mime {
+        case "application/pdf": "PDF"
+        case "text/plain": "Texto"
+        case "text/markdown": "Markdown"
+        case "text/csv": "CSV"
+        case "application/json": "JSON"
+        case _ where mime.hasPrefix("image/"): "Imagen"
+        default: (nombre as NSString).pathExtension.isEmpty ? "Archivo" : (nombre as NSString).pathExtension.prefix(5).uppercased()
+        }
+        return bytes > 0 ? "\(tipo) · \(Adjuntar.peso(bytes))" : tipo
+    }
+
     /// A message as VoiceOver reads it.
     static func leido(_ m: WireMessage) -> String {
         let archivos = m.attachments.map(\.name).joined(separator: ", ")

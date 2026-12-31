@@ -72,7 +72,9 @@ Rules:
 - **The queue and the permission** rise from the box in one panel (`Views/PanelCaja.swift`).
 - **Files** (`Views/AdjuntosView.swift`): a paperclip beside the microphone, dropping on the chat or
   ⌘V. Each is a card over the text, seen before it is sent, with its size or, in pink, why it cannot
-  go. In the message an image takes up to 220 × 140 pt; anything else is its name and a way to save it.
+  go. In the message an image takes up to 220 × 140 pt; anything else is a row (330 pt at most): its
+  name cut in the middle, what it is, its size and a way to save it. All of them open in the viewer,
+  those in the box too; the one open is marked with an outline.
   Only the chat whose files go up waits. A take with files in the box leaves its words there.
 - **The list** (`Model/SeccionesChats.swift`): «Te espera», «En marcha», then the groups. A chat is
   in one place only; an empty section is not there; offline there are only groups.
@@ -84,6 +86,41 @@ Rules:
 - **An open chat stands at its last message** (`Views/SitioHilo.swift`). Only the person's own
   scrolling takes it off the end; then neither older pages nor new messages move it. A page of older
   messages is asked for once a climb, not one after another.
+
+## The viewer (`Views/VisorView.swift`, `Views/LienzosVisor.swift`; Sito, 2026-12-31, from the approved prototype)
+
+- **A document goes on the right, beside the chat,** which goes on: reading, writing and sending.
+  Half and half; its edge is dragged as any sidebar's (a double click gives the half back, the arrows
+  move it with the keyboard) and the width is remembered. 420 pt at least for it and 400 for the chat.
+- **Short of room, the list of chats goes for now.** It is not the preference: closed, it is back.
+  ⌃⌘S brings it over the chat meanwhile.
+- **An image goes over the whole window,** on the dark in both themes, whole and never larger than
+  itself. The document that was open waits under it, on its page and at its size. The pills of
+  permissions, alerts and the voice stay on it; what they open has a 1 pt line there (`FondoPanel`),
+  or it could not be told from the dark behind it.
+- **Another section does not close a document:** back in Chats it is on its page (a long text, on its line), at its size
+  and with its search.
+- **The file that is open is outlined** in `archivoAbierto` in the chat and in the box: 3:1 over its
+  own row, also in the person's bubble and under the pointer.
+- **A result is shown a third of the way down,** with its lines around it, and moves sideways only if
+  it is out of sight. The same two colours in a PDF and in a text; the one on show, orange.
+- **What was pressed does not move** (`SitioHilo.sujetar`). The chat takes its last width at once, so
+  its text wraps once; only the list, the chat and the panel slide. Under Reduce Motion they fade.
+- **Never an empty screen.** What happens in a title, what can be done under it, and one way out:
+  «Reintentar» only for what may come, «Guardar…» for what is here and cannot be seen. The gateway's
+  `detail` decides it (`FalloVisor`), in words anyone knows (never «UTF-8»); an unknown one is said
+  as a general failure. Only a failure has the mark.
+- **Nothing in a file is followed or run:** no links, no addresses found in it, no actions. Text is
+  drawn letter by letter, never as HTML or Markdown.
+- **A CSV is seen in columns** (`TablaCSV`): a row in a line, moved sideways, the first one in bold.
+  It is still text, lined up with spaces: it is searched, enlarged and copied as any other, and saved
+  as it came. One that does not read as a CSV, or is too large in columns, is seen as it is.
+- **Keys:** ← → from file to file, unless it is enlarged or something is being written; ⌘F, ⌘G and
+  ⇧⌘G, ⌘S (one question at a time), ⌘+, ⌘− and ⌘0. Esc takes one thing at a time: the take, the
+  search, the list on top, the image, the document. Closed, the keyboard goes back to the file that was pressed, or to the box
+  when the Mac's keyboard navigation is off (a button cannot take it then).
+- **Closed for good** with another chat, another account or on signing out: nothing is left in
+  memory, and nothing was ever on disk.
 
 ## Casa (`Views/CasaView.swift`, `Views/Casa/`; Sito, 2026-12-27, from the approved prototype)
 

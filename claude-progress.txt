@@ -1,5 +1,17 @@
 fogar-agent — progress log (honest status; update at the end of every agent session)
 ================================================================================
+2026-12-31  The files of a chat open inside the app (branch feat/visor-adjuntos)
+------------------------------------------------------------------------------------------
+Only the app: neither the IPC nor the gateway change. `Visor` holds what is open and how it goes, with
+no screen; `MandoArchivo` is what the buttons and keys ask of the canvas; `LienzosVisor` are AppKit's own
+views (PDFView, NSTextView, NSScrollView). The rules of the screen are in apps/macos/DESIGN.md.
+Learned: PDFView asks itself for its delegate, so it cannot be its own (endless recursion); setting a
+document turns its data detectors on again; a scroll view hands the keyboard to what it shows, so that is
+what has to take it; the system drags the window by its top band over any view, so the panel's edge
+makes the window not movable while the pointer is on it.
+Failures the gateway will name for files Fogar makes (410, 422, 409, 429...) are already told apart.
+Verified / NOT verified: see features.json file-viewer.
+
 2026-12-27  The app's own screens ask the gateway through the agent (IPC v24, branch marco/rust)
 ------------------------------------------------------------------------------------------
 `gateway_call` names one of 66 operations (never a route) and gets the gateway's own status and body

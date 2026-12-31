@@ -43,6 +43,8 @@ public struct ConversacionSimulada: Sendable {
     private var hilos: [String: [WireEntry]] = [:]
     /// The files sent, in base64, by message.
     var archivos: [String: [String]] = [:]
+    /// How every file asked for goes wrong; `nil`, it comes. See `pedirArchivo`.
+    public var falloArchivos: String?
     public var mic: WireMic
     public var transcriber: WireService
     /// Shown in the status only (nothing plays over `/events`).
@@ -241,6 +243,45 @@ public struct ConversacionSimulada: Sendable {
         archivos[id] = datos
         let entregado = mensaje(texto, en: conv, mio: true, de: nil, adjuntos: vistos)
         return (RespuestaSimulada(202, ["message_id": id]), texto, entregado)
+    }
+
+    /// A chat with files of every kind (`ArchivoSimulado`), as the history gives them.
+    public mutating func ponerArchivos() {
+        let conv = "conv-archivos"
+        crear(conv, titulo: "Archivos de prueba", privada: true, cuando: "2026-11-27T11:00:00Z")
+        hilos[conv] = ArchivoSimulado.todos().enumerated().map { n, m in
+            let id = "archivos-\(n)q"
+            archivos[id] = m.archivos.map { $0.datos.base64EncodedString() }
+            let vistos = m.archivos.enumerated().map { i, a in
+                WireAttachment(index: UInt32(i), name: a.nombre, mime: a.mime, size: UInt32(a.datos.count),
+                               width: a.ancho.map(UInt32.init), height: a.alto.map(UInt32.init))
+            }
+            return .message(WireMessage(id: "", text: m.texto, mine: false, from_name: nil, state: .past, error_code: nil, history_id: id, attachments: vistos))
+        }
+    }
+
+    /// `message_file`. `falloArchivos`: `offline|timeout|busy|grande` the agent's; `roto`, half of it
+    /// comes; a status, or one with its `detail` (`410 attachment_deleted`), the gateway's (`lento` is
+    /// the driver's: it has the clock).
+    public func pedirArchivo(_ sub: String?) -> [WireResponse] {
+        func no(_ f: WireGatewayFailure) -> [WireResponse] { [.gatewayFailed(WireGatewayFailed(reason: f))] }
+        let bien = sub.flatMap(archivo)
+        switch falloArchivos {
+        case "offline": return no(.offline)
+        case "timeout": return no(.timeout)
+        case "busy": return no(.busy)
+        case "grande": return no(.tooLarge)
+        case "roto": return PasarelaSimulada.partes(RespuestaSimulada(crudo: String((bien ?? "").prefix(400))))
+        case let f?:
+            let p = f.split(separator: " ", maxSplits: 1)
+            if let n = p.first.flatMap({ UInt16($0) }) {
+                let suyo = [404: "attachment_not_found", 409: "attachment_pending", 413: "attachment_too_large", 422: "attachment_not_allowed",
+                            429: "too_many_transfers", 502: "orchestrator_error", 503: "orchestrator_unavailable"][n]
+                return PasarelaSimulada.partes(.error(n, p.count > 1 ? String(p[1]) : suyo ?? "simulated"))
+            }
+        case nil: break
+        }
+        return PasarelaSimulada.partes(bien.map(RespuestaSimulada.init(crudo:)) ?? .error(404, "attachment_not_found"))
     }
 
     /// A file sent, in base64: `sub` is `message/index`.

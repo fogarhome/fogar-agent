@@ -10,6 +10,8 @@
 //       [--cuenta admin|miembro] [--openclaw up|reconnecting|down] [--casa ok|grande|caida|prohibido]
 //       [--permisos muchos] [--lista ready|loading|failed]
 //       [--hilo lento|loading|failed]: the history of a conversation opened comes 1.5 s later, or never
+//       [--archivos]: a chat with files of every kind to open: images (one of 39 Mpx, one too large), PDFs (one
+//       broken, one with password), texts, and some that are not seen inside
 //
 // Never the real agent's socket: it refuses that path. The app trusts this unsigned stand-in only
 // in a debug build started with FOGAR_AGENT_UNSIGNED=1 (see the README).
@@ -37,6 +39,8 @@
 // More stdin words: `push` (Fogar writes on its own), `otro <texto>` (another device, «Cocina»,
 // writes in the open conversation), `pendientes` (a slow reply and, behind it, a text of mine and
 // one of «Cocina» waiting), `solo_lectura` / `escritura` (the account's write scope),
+// `archivos lento|offline|timeout|busy|grande|roto|404|409|410 attachment_deleted|502|ok` (how the files of the
+// chats come: 8 s late, or not; a status takes the gateway's `detail` after it),
 // `mic <state>`, `transcriber <state>`, `tts <state>`, `silencio`, `seguridad`,
 // `incompleto <motivo>` (`phrase_lost`, `speech_off`…: the open take, of the chat or of any app, loses words).
 //
@@ -96,6 +100,7 @@ struct Options {
     /// `loading` or `failed`: the conversation list never comes.
     var lista = WireListState.ready
     var hilo = ""
+    var archivos = false
 
     init(_ args: [String]) {
         var it = args.dropFirst().makeIterator()
@@ -121,6 +126,7 @@ struct Options {
             case "--casa": casa = it.next() ?? casa
             case "--hilo": hilo = it.next() ?? hilo
             case "--lista": lista = WireListState(rawValue: it.next() ?? "") ?? lista
+            case "--archivos": archivos = true
             case "--permisos": muchosPermisos = it.next() == "muchos"
             default: fail("unknown argument \(a)")
             }
@@ -182,6 +188,7 @@ actor StandIn {
         sim = ConversacionSimulada(mic: options.mic, transcriber: options.transcriber, tts: options.tts,
                                    listo: options.phase == "ready", ejemplos: true)
         sim.sinMicro = options.noMic
+        if options.archivos { sim.ponerArchivos() }
         sim.avisos = AvisosSimulados(ejemplosEn: Date())
     }
 
@@ -439,8 +446,9 @@ actor StandIn {
             await difundir()
             if let t = r.texto, r.entregado, let en = g.id { responder(a: t.isEmpty ? "tus archivos" : t, en: en) }
             return PasarelaSimulada.partes(r.0)
-        case .messageFile where pasarela.fallo == nil:
-            return PasarelaSimulada.partes(g.sub.flatMap(sim.archivo).map(RespuestaSimulada.init(crudo:)) ?? .error(404, "attachment_not_found"))
+        case .messageFile where pasarela.fallo == nil || pasarela.fallo == "lento":
+            if sim.falloArchivos == "lento" { try? await Task.sleep(for: .seconds(8)) }
+            return sim.pedirArchivo(g.sub)
         case .conversationDelete where pasarela.fallo == nil:
             let hay = sim.eliminar(g.id ?? "")
             await difundir()
@@ -1037,6 +1045,7 @@ actor StandIn {
             }
         // `gateway 403|409|offline|timeout|busy|lento`: every settings and house call; `gateway ok`, back.
         case ("gateway", let e?): pasarela.fallo = e == "ok" ? nil : String(e)
+        case ("archivos", let e?): sim.falloArchivos = e == "ok" ? nil : palabras.dropFirst().joined(separator: " ")
         case ("aprende", let primera?):
             // `aprende main` learns a word; `aprende mina main` a rule (heard → written).
             let resto = palabras.dropFirst(2).joined(separator: " ")

@@ -23,12 +23,42 @@ private struct FichaAdjunto: View {
     let problema: String?
     let sube: Bool
     let quitar: () -> Void
+    @Environment(Conversacion.self) private var conv
+    @State private var encima = false
 
     var body: some View {
         let _ = cuerpo("FichaAdjunto")
         let forma = RoundedRectangle(cornerRadius: 10)
-        let aviso = problema ?? adjunto.listo?.duda
+        let id = adjunto.id.uuidString
         HStack(spacing: 9) {
+            // What is ready can be looked at before it goes; the rest was never read.
+            if adjunto.listo != nil {
+                AbreArchivo(id: id, etiqueta: "Abrir \(adjunto.nombre)", valor: valor) { conv.ver(adjunto) } dibujo: { cara }
+            } else {
+                cara.accessibilityElement(children: .combine)
+            }
+            BotonQuitar(etiqueta: "Quitar \(adjunto.nombre)", accion: quitar).disabled(sube)
+        }
+        .padding(.leading, 8)
+        .padding([.trailing, .vertical], 5)
+        .background { forma.fill(encima && adjunto.listo != nil ? Color.veloAlto : .velo) }
+        .overlay {
+            if problema != nil { forma.strokeBorder(Color.error, lineWidth: 1.5) }
+            else if conv.visor.seMira(id) { forma.strokeBorder(Color.archivoAbierto, lineWidth: 1.5) }
+        }
+        .onHover { encima = $0 }
+        .help(adjunto.nombre)
+        .accessibilityElement(children: .contain)
+    }
+
+    /// What is written under its name, and its size too: the label would hide them from VoiceOver.
+    private var valor: String {
+        [problema ?? adjunto.listo?.duda, adjunto.listo.map { Adjuntar.peso($0.datos.count) }].compactMap { $0 }.joined(separator: ". ")
+    }
+
+    private var cara: some View {
+        let aviso = problema ?? adjunto.listo?.duda
+        return HStack(spacing: 9) {
             Group {
                 if let m = adjunto.listo?.miniatura {
                     Image(decorative: m, scale: 2).resizable().scaledToFill()
@@ -50,18 +80,42 @@ private struct FichaAdjunto: View {
                     .frame(width: aviso == nil ? nil : 190, alignment: .leading)
             }
             .fixedSize()
-            BotonQuitar(etiqueta: "Quitar \(adjunto.nombre)", accion: quitar).disabled(sube)
         }
-        .padding(.leading, 8)
-        .padding([.trailing, .vertical], 5)
-        .background { forma.fill(Color.velo) }
-        .overlay { if problema != nil { forma.strokeBorder(Color.error, lineWidth: 1.5) } }
-        .help(adjunto.nombre)
-        .accessibilityElement(children: .combine)
+        .contentShape(Rectangle())
     }
 }
 
-/// A file of a message in the chat: an image is seen, anything else is its name; both can be saved.
+/// What opens a file in the viewer, with a click, Return or Space. Closed, the keyboard and
+/// VoiceOver come back to it.
+struct AbreArchivo<Dibujo: View>: View {
+    let id: String
+    let etiqueta: String
+    var valor = ""
+    let abrir: () -> Void
+    @ViewBuilder let dibujo: Dibujo
+    @Environment(Conversacion.self) private var conv
+    @FocusState private var enfocado: Bool
+    @AccessibilityFocusState private var leido: Bool
+
+    var body: some View {
+        let _ = cuerpo("AbreArchivo")
+        Button(action: abrir) { dibujo }
+            .buttonStyle(.plain)
+            .focused($enfocado)
+            .onKeyPress(.return) { abrir(); return .handled }
+            .accessibilityLabel(etiqueta)
+            .accessibilityValue(valor)
+            .accessibilityAddTraits(conv.visor.seMira(id) ? .isSelected : [])
+            .accessibilityFocused($leido)
+            .onChange(of: conv.visor.vuelta) { _, v in
+                // Later: what covered it is still going.
+                if v?.id == id { Task { (enfocado, leido) = (true, true) } }
+            }
+    }
+}
+
+/// A file of a message in the chat: an image is seen small, anything else is a row with its name;
+/// both open in the viewer and can be saved. The one open is marked.
 struct AdjuntoVisto: View {
     let adjunto: WireAttachment
     let mensaje: WireMessage
@@ -69,11 +123,13 @@ struct AdjuntoVisto: View {
     @Environment(Conversacion.self) private var conv
     @State private var imagen: CGImage?
     @State private var fallo = false
+    @State private var encima = false
+    @Environment(SitioHilo.self) private var sitio: SitioHilo?
 
     var body: some View {
         let _ = cuerpo("AdjuntoVisto")
         let listo = conv.vivo && link.state.status?.phase == .ready
-        contenido.task(id: listo) {
+        contenido.onHover { encima = $0 }.background { if let sitio { SitioHilo.Ancla(sitio: sitio, id: conv.clave(adjunto, de: mensaje)) } }.task(id: listo) {
             guard adjunto.esImagen, imagen == nil, listo else { return }
             fallo = false
             // What will not come is a name to save; anything else is tried again, now and when
@@ -84,7 +140,7 @@ struct AdjuntoVisto: View {
                     return
                 } catch {
                     switch error {
-                    case .ilegible, .noVale, .rechazado(400..<429, _): break
+                    case .ilegible, .demasiado, .noVale, .rechazado(400..<429, _): break
                     default:
                         if (try? await Task.sleep(for: Pasarela.espera(fallos: n))) != nil { continue }
                     }
@@ -96,26 +152,53 @@ struct AdjuntoVisto: View {
     }
 
     @ViewBuilder private var contenido: some View {
+        let id = conv.clave(adjunto, de: mensaje)
+        let seMira = conv.visor.seMira(id)
+        let datos = Textos.datosArchivo(nombre: adjunto.name, mime: adjunto.mime, bytes: Int(adjunto.size))
+        let cabe = adjunto.size <= ArchivoVisible.maxBytes
         if adjunto.esImagen && !fallo {
             let t = Self.hueco(adjunto)
-            ZStack {
-                Color.velo
-                if let imagen { Image(decorative: imagen, scale: 2).resizable().scaledToFill() }
+            AbreArchivo(id: id, etiqueta: "Abrir \(adjunto.name). \(datos)") { conv.ver(adjunto, de: mensaje) } dibujo: {
+                ZStack {
+                    Color.velo
+                    if let imagen { Image(decorative: imagen, scale: 2).resizable().scaledToFill() }
+                    if encima { Color.velo }
+                }
+                .frame(width: t.width, height: t.height)
+                .clipShape(RoundedRectangle(cornerRadius: 9))
+                .contentShape(Rectangle())
             }
-            .frame(width: t.width, height: t.height)
-            .clipShape(RoundedRectangle(cornerRadius: 9))
-            .contentShape(Rectangle())
+            .overlay { if seMira { RoundedRectangle(cornerRadius: 12).strokeBorder(Color.archivoAbierto, lineWidth: 2).padding(-4) } }
             .help(adjunto.name)
             .contextMenu { Button("Guardar la imagen…") { conv.guardarAdjuntoAhora(adjunto, de: mensaje) } }
+            .accessibilityAction(named: "Guardar") { conv.guardarAdjuntoAhora(adjunto, de: mensaje) }
         } else {
-            HStack(spacing: 8) {
-                Image(systemName: adjunto.esImagen ? "photo" : "doc.text").foregroundStyle(Color.huesoSuave)
-                Text(Textos.medio(adjunto.name)).foregroundStyle(Color.hueso)
-                Button { conv.guardarAdjuntoAhora(adjunto, de: mensaje) } label: { Image(systemName: "arrow.down.to.line") }
-                    .buttonStyle(AccionTexto(fondoEnReposo: false))
-                    .help("Guardar…")
+            let forma = RoundedRectangle(cornerRadius: 10)
+            HStack(spacing: 0) {
+                AbreArchivo(id: id, etiqueta: "\(cabe ? "Abrir" : "Ver por qué no se abre") \(adjunto.name). \(datos)") { conv.ver(adjunto, de: mensaje) } dibujo: {
+                    HStack(spacing: 10) {
+                        Image(systemName: adjunto.esImagen ? "photo" : "doc.text").font(.system(size: 18)).foregroundStyle(Color.huesoSuave)
+                            .frame(width: 36, height: 36)
+                        VStack(alignment: .leading, spacing: 0) {
+                            Text(adjunto.name).font(Tipo.texto(14)).foregroundStyle(Color.hueso).truncationMode(.middle)
+                            Text(cabe ? datos : "\(datos) · no se puede abrir ni guardar").font(Tipo.texto(12.5)).foregroundStyle(Color.huesoSuave)
+                        }
+                        .lineLimit(1)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .padding(.leading, 8).padding(.vertical, 6)
+                    .contentShape(Rectangle())
+                }
+                if cabe {
+                    Button { conv.guardarAdjuntoAhora(adjunto, de: mensaje) } label: { Label("Guardar \(adjunto.name)", systemImage: "arrow.down.to.line") }
+                        .buttonStyle(BotonIcono())
+                        .help("Guardar…")
+                        .padding(.horizontal, 7)
+                }
             }
-            .font(Tipo.texto(13))
+            .frame(maxWidth: 330)
+            .background { forma.fill(encima || seMira ? Color.veloAlto : .velo) }
+            .overlay { if seMira { forma.strokeBorder(Color.archivoAbierto, lineWidth: 1.5) } }
             .help(adjunto.name)
         }
     }

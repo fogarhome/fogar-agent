@@ -85,7 +85,8 @@ nonisolated enum Pantalla: String, CaseIterable, Sendable {
         let ventana: NSWindow
         private(set) var tamano = CGSize(width: 1100, height: 740)
 
-        init(_ p: Pantalla, esquema: ColorScheme = .dark) async throws {
+        /// `entera`: the whole window, with its strip and what goes over it.
+        init(_ p: Pantalla, esquema: ColorScheme = .dark, tamano medida: CGSize? = nil, entera: Bool = false) async throws {
             // Always the same page, whatever another test left kept; put back in `cerrar`.
             UserDefaults.standard.set("conexion", forKey: "apartadoAjustes")
             nav = Navegacion()
@@ -108,7 +109,7 @@ nonisolated enum Pantalla: String, CaseIterable, Sendable {
             (link, conv) = try await conectar(agente)
             enlace = AgentLink(socketPath: agente.path, verificacion: .rutaYUsuario)
             enlace.start()
-            let vista = switch p {
+            let vista = if entera { AnyView(RootView()) } else { switch p {
             case .tira: AnyView(TiraPrincipal())
             case .chat: AnyView(ConversacionView())
             case .actividad: AnyView(ActividadView())
@@ -117,8 +118,10 @@ nonisolated enum Pantalla: String, CaseIterable, Sendable {
             case .casa: AnyView(InicioCasa(verTodos: {}).environment(casa))
             case .ajustes: AnyView(AjustesView())
             case .menu: AnyView(MenuBarView())
-            }
+            } }
+            if entera { nav.saltar(.init(seccion: .conversacion, apartado: nil, luego: {})) }
             if p == .menu { tamano = CGSize(width: 340, height: 600) }
+            if let medida { tamano = medida }
             ventana = NSWindow(contentRect: .init(origin: .init(x: -10_000, y: -10_000), size: tamano), styleMask: [.borderless],
                                backing: .buffered, defer: false)
             ventana.isReleasedWhenClosed = false
