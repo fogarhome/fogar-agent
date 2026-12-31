@@ -234,12 +234,7 @@ async fn the_wait_ends() {
         say(&rig, "el informe").await;
         ended(&rig).await;
         let id = files(&rig)[0].message_id.clone().unwrap();
-        let body = format!(
-            r#"{{"conversation_id":"c-1","has_more":false,"messages":[{{"id":"{id}","role":"assistant","text":"Hola mundo",
-            "attachments":[{{"index":null,"name":"a.pdf","mime":"x","size":0,"error":"attachment_pending"}}]}}]}}"#
-        );
-        let path = "/conversations/c-1/messages?limit=50";
-        rig.routes.set("GET", path, status, body);
+        rig.routes.set("GET", PAGE, status, always_pending(&id));
         let before = reads(&rig, "c-1");
         eventually(secs(120), || says(&rig, code)).await;
         let asked = reads(&rig, "c-1") - before;
@@ -248,6 +243,79 @@ async fn the_wait_ends() {
         assert_eq!(reads(&rig, "c-1") - before, asked);
         stop(rig).await;
     }
+}
+
+/// The history as a gateway where `files` of the message `id` are always on their way tells it.
+fn always_pending(id: &str) -> String {
+    format!(
+        r#"{{"conversation_id":"c-1","has_more":false,"messages":[{{"id":"{id}","role":"assistant","text":"Hola mundo",
+        "attachments":[{{"index":null,"name":"a.pdf","mime":"x","size":0,"error":"attachment_pending"}}]}}]}}"#
+    )
+}
+const PAGE: &str = "/conversations/c-1/messages?limit=50";
+
+/// Other turns ending do not make a file that never comes wait for ever.
+#[tokio::test(start_paused = true)]
+async fn other_turns_do_not_renew_the_wait() {
+    let rig = rig(|c| c.reply_files = vec![vec![pdf("a.pdf").late(REPLY_FILE_LOST)]]).await;
+    say(&rig, "el informe").await;
+    ended(&rig).await;
+    let id = files(&rig)[0].message_id.clone().unwrap();
+    rig.routes.set("GET", PAGE, 200, always_pending(&id));
+    rig.hub.set_config(|c| c.reply_files.clear());
+    for _ in 0..10 {
+        tokio::time::sleep(secs(15)).await;
+        say(&rig, "sigue").await;
+        ended(&rig).await;
+    }
+    assert!(says(&rig, LOST), "{:?}", errors(&rig));
+    stop(rig).await;
+}
+
+/// Nor does a gateway that says it of every turn get the history read for ever.
+#[tokio::test(start_paused = true)]
+async fn a_gateway_that_always_waits_is_read_a_bounded_number_of_times() {
+    let rig = rig(|c| c.reply_files = vec![vec![pdf("a.pdf").late(REPLY_FILE_LOST)]]).await;
+    say(&rig, "el informe").await;
+    ended(&rig).await;
+    let id = files(&rig)[0].message_id.clone().unwrap();
+    rig.routes.set("GET", PAGE, 200, always_pending(&id));
+    let before = reads(&rig, "c-1");
+    for _ in 0..120 {
+        tokio::time::sleep(secs(15)).await;
+        say(&rig, "otro").await;
+        ended(&rig).await;
+    }
+    tokio::time::sleep(secs(1)).await;
+    let asked = reads(&rig, "c-1") - before;
+    assert!(asked <= 50, "{asked}");
+    assert!(!errors(&rig).contains(&PENDING.map(str::to_owned)));
+    stop(rig).await;
+}
+
+/// The page did not fit and the shorter one does not have the message: nobody could look.
+#[tokio::test(start_paused = true)]
+async fn a_page_without_the_message_is_not_a_file_that_did_not_come() {
+    let rig = rig(|c| c.reply_files = vec![vec![pdf("a.pdf").late(REPLY_FILE_LOST)]]).await;
+    say(&rig, "el informe").await;
+    ended(&rig).await;
+    let huge = vec![b' '; fogar_ports::gateway_http::MAX_LIST_BODY_BYTES + 1];
+    rig.routes.set("GET", PAGE, 200, huge);
+    let ten = "/conversations/c-1/messages?limit=10";
+    rig.routes.set("GET", ten, 200, always_pending("otro"));
+    let before = reads(&rig, "c-1");
+    eventually(secs(120), || !says(&rig, PENDING)).await;
+    assert!(
+        says(&rig, Some("orchestrator_unavailable")),
+        "{:?}",
+        errors(&rig)
+    );
+    assert_eq!(
+        reads(&rig, "c-1") - before,
+        10,
+        "five times, two requests each"
+    );
+    stop(rig).await;
 }
 
 /// A pending file that does not say its message: only a whole read of the conversation brings it.
@@ -297,23 +365,26 @@ async fn the_wait_goes_with_the_conversation_and_the_account() {
     }
 }
 
-/// Left while the history is being read: its answer changes nothing in the next conversation.
+/// Left while the history is being read, and opened again: that answer is older than what the
+/// new opening read, and changes nothing.
 #[tokio::test(start_paused = true)]
 async fn an_answer_that_comes_after_leaving_is_dropped() {
     let rig = rig(|c| c.reply_files = vec![vec![pdf("a.pdf").late(secs(5))]]).await;
     rig.hub.seed_conversation("c-2", "Otra");
     say(&rig, "el informe").await;
     ended(&rig).await;
-    let path = "/conversations/c-1/messages?limit=50";
-    let body = r#"{"conversation_id":"c-1","has_more":false,"messages":[]}"#;
-    rig.routes.set_delayed("GET", path, 200, body, secs(8));
+    let id = files(&rig)[0].message_id.clone().unwrap();
+    let old = always_pending(&id).replace("attachment_pending", "attachment_too_large");
+    rig.routes.set_delayed("GET", PAGE, 200, old, secs(8));
     let before = reads(&rig, "c-1");
     eventually(secs(15), || reads(&rig, "c-1") > before).await;
     open(&rig, "c-2").await;
-    tokio::time::sleep(secs(60)).await;
-    assert_eq!(rig.health.conversation().id.as_deref(), Some("c-2"));
     assert!(turns(&rig).is_empty());
-    assert_eq!(reads(&rig, "c-1"), before + 1);
+    rig.routes.set("GET", PAGE, 200, always_pending(&id));
+    open(&rig, "c-1").await;
+    assert!(says(&rig, PENDING));
+    tokio::time::sleep(secs(10)).await;
+    assert!(says(&rig, PENDING), "{:?}", errors(&rig));
     stop(rig).await;
 }
 

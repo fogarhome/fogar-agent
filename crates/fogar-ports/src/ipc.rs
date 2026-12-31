@@ -1726,7 +1726,7 @@ pub struct TurnView {
     pub steps: Vec<StepView>,
     /// The files of the reply (v28), at most `ATTACHMENTS_MAX`; with some, `reply` may be empty.
     pub files: Vec<ReplyFileView>,
-    /// How many more it has that are not in `files`.
+    /// How many more it has that are not in `files`: at least these (the agent keeps 200 at most).
     pub files_left_out: u32,
 }
 

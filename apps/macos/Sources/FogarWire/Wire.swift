@@ -1488,7 +1488,7 @@ public struct WireTurn: Codable, Sendable, Equatable, Hashable {
 	public let steps: [WireStep]
 	/// The files of the reply (v28), at most 8; with some, `reply` may be empty.
 	public let files: [WireReplyFile]
-	/// How many more it has that are not in `files`.
+	/// How many more it has that are not in `files`: at least these (the agent keeps 200 at most).
 	public let files_left_out: UInt32
 
 	public init(turn_id: String, source: WireSource, by_name: String?, by_self: Bool, reply: String, progress: WireProgress?, tool: String?, outcome: WireOutcome?, error_code: String?, history_id: String?, steps: [WireStep], files: [WireReplyFile], files_left_out: UInt32) {

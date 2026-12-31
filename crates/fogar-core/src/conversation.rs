@@ -53,7 +53,10 @@ use fogar_ports::{
 };
 use fogar_proto::{
     conversations::{Agents, Conversation, ConversationState, History, HistoryMessage, Role},
-    events::{Attachment, ErrorEv, Event, MessageEv, MsgState, TurnEndEv, TurnStartEv, TurnStepEv},
+    events::{
+        Attachment, ErrorEv, Event, MessageEv, MsgState, STEPS_MAX, TurnEndEv, TurnStartEv,
+        TurnStepEv,
+    },
     server::{ProgressPhase, TurnEndReason, TurnOrigin},
 };
 use std::collections::VecDeque;
@@ -289,13 +292,21 @@ fn usable(id: &str) -> bool {
     bounded(id) == id && fogar_ports::gateway_http::PathId::new(id).is_some()
 }
 
+/// The shape of the gateway's codes: anything else is not shown, stored nor printed as one.
+fn is_code(e: &str) -> bool {
+    (1..=64).contains(&e.len())
+        && e.bytes()
+            .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'_'))
+}
+
 /// The files of a reply, bounded and with names that are safe to show: of the history message
 /// `message`, or of the ones they say. None is left out: one that cannot be asked for says so.
 fn reply_files(list: &[Attachment], message: Option<&str>) -> Vec<ReplyFileView> {
     list.iter()
         .map(|a| {
             let id = message.or(a.message_id.as_deref()).filter(|i| usable(i));
-            let error = a.error.as_deref().filter(|e| !e.is_empty());
+            let error = a.error.as_deref();
+            let error = error.map(|e| if is_code(e) { e } else { FILE_NOT_DELIVERED });
             let lost = a.index.is_none() || id.is_none();
             ReplyFileView {
                 message_id: id.map(str::to_owned),
@@ -305,12 +316,15 @@ fn reply_files(list: &[Attachment], message: Option<&str>) -> Vec<ReplyFileView>
                 size: a.size.unwrap_or(0),
                 width: a.width,
                 height: a.height,
-                error: error
-                    .map(|e| clean(e, ID_MAX_BYTES))
-                    .or_else(|| lost.then(|| FILE_NOT_FOUND.to_owned())),
+                error: error.or(lost.then_some(FILE_NOT_FOUND)).map(str::to_owned),
             }
         })
         .collect()
+}
+
+/// A file of an event that is on its way.
+pub fn on_its_way(a: &Attachment) -> bool {
+    a.error.as_deref() == Some(FILE_PENDING)
 }
 
 fn is_pending(f: &ReplyFileView) -> bool {
@@ -334,7 +348,7 @@ fn files_bytes(files: &[ReplyFileView]) -> usize {
 }
 
 /// `new` in `files`: all the files of each message it brings, in the place of those it had. Ones
-/// on their way never replace the ones that came. `true` = changed.
+/// on their way never replace the ones that came. At most [`STEPS_MAX`]. `true` = changed.
 fn put_files(files: &mut Vec<ReplyFileView>, mut new: Vec<ReplyFileView>) -> bool {
     let mut changed = false;
     while let Some(id) = new.first().map(|f| f.message_id.clone()) {
@@ -354,6 +368,7 @@ fn put_files(files: &mut Vec<ReplyFileView>, mut new: Vec<ReplyFileView>) -> boo
             .unwrap_or(files.len());
         files.retain(|f| f.message_id != id);
         files.splice(at..at, group);
+        files.truncate(STEPS_MAX);
         changed = true;
     }
     changed
@@ -697,7 +712,8 @@ fn hist_entry(m: HistoryMessage) -> Option<Entry> {
             tool: None,
             outcome: Some(TurnOutcome::Done),
             error_code: None,
-            files: reply_files(&m.attachments, hist_id.as_deref()),
+            // The whole id: cut, it would name another message.
+            files: reply_files(&m.attachments, m.id.as_deref()),
             hist_id,
         })),
         Role::Other => None,
@@ -1134,19 +1150,6 @@ fn history_row(entries: &[Entry], id: &str) -> Option<usize> {
     )
 }
 
-/// Whether what `te` ended is in a history whose replies are `has`. `None`: it names no message.
-fn in_history(te: &TurnEndEv, has: impl Fn(&str) -> bool) -> Option<bool> {
-    if let Some(m) = &te.message_id {
-        return Some(has(m));
-    }
-    let mut files = te
-        .attachments
-        .iter()
-        .filter_map(|a| a.message_id.as_deref());
-    let first = files.next()?;
-    Some(has(first) || files.any(has))
-}
-
 /// The files of `te` whose message is a history row go to it. The others come back, with the last
 /// row of the history that `te` names.
 fn files_to_history(
@@ -1362,8 +1365,19 @@ impl Chat {
         Some((true, named(first) && waiting.all(named)))
     }
 
+    /// Whether `h` has every message of the open conversation with files on their way: of one it
+    /// lacks, it does not say whether they came.
+    pub fn has_awaited(&self, h: &History) -> bool {
+        let entries = self.open.iter().flat_map(|o| &o.entries);
+        let mut files = entries.flat_map(|e| match e {
+            Entry::Turn(t) => t.files.as_slice(),
+            Entry::Msg(_) => &[],
+        });
+        files.all(|f| !is_pending(f) || h.messages.iter().any(|m| m.id == f.message_id))
+    }
+
     /// The history read again for the files on their way: each message that has some gets all of
-    /// its files again. `true` = changed.
+    /// its files again (none, if the turn was stopped before they came). `true` = changed.
     pub fn on_files(&mut self, id: &str, h: &History) -> bool {
         let Some(o) = self
             .open
@@ -1372,6 +1386,7 @@ impl Chat {
         else {
             return false;
         };
+        let before = history_count(&o.entries);
         let mut changed = false;
         for m in h
             .messages
@@ -1384,13 +1399,19 @@ impl Chat {
                         .iter()
                         .any(|f| is_pending(f) && f.message_id == m.id)
                 {
-                    changed |=
-                        put_files(&mut t.files, reply_files(&m.attachments, m.id.as_deref()));
+                    let new = reply_files(&m.attachments, m.id.as_deref());
+                    if new.is_empty() {
+                        t.files.retain(|f| !(is_pending(f) && f.message_id == m.id));
+                        changed = true;
+                    } else {
+                        changed |= put_files(&mut t.files, new);
+                    }
                 }
             }
         }
         if changed {
             trim(&mut o.entries);
+            o.has_older |= history_count(&o.entries) < before;
         }
         changed
     }
@@ -1769,13 +1790,16 @@ impl Chat {
             return false;
         };
         // Turns that ended before this reply: history has them (their reply included), unless
-        // their end names a message it lacks.
-        let has = |id: &str| h.messages.iter().any(|m| m.id.as_deref() == Some(id));
+        // their end names a message it lacks, or only files: `turn_end` compares the texts then.
+        let has = |t: &TurnEndEv| match &t.message_id {
+            Some(id) => h.messages.iter().any(|m| m.id.as_ref() == Some(id)),
+            None => t.attachments.is_empty(),
+        };
         let ended: Vec<&str> = buf
             .evs
             .iter()
             .filter_map(|(_, e)| match e {
-                Event::TurnEnd(t) if in_history(t, has) != Some(false) => Some(t.turn_id.as_str()),
+                Event::TurnEnd(t) if has(t) => Some(t.turn_id.as_str()),
                 _ => None,
             })
             .collect();
@@ -2565,6 +2589,110 @@ mod tests {
         assert!(c.files_waiting().is_some());
         c.open("c-1");
         assert_eq!(c.files_waiting(), None);
+    }
+
+    /// The same turn ending again and again, each time with files of other messages.
+    #[test]
+    fn a_turn_keeps_a_bounded_number_of_files() {
+        let mut c = answering("ya", replies(&[]));
+        for n in 0..50 {
+            let ids: Vec<String> = (0..10).map(|i| format!("a{n}-{i}")).collect();
+            let files: Vec<_> = ids.iter().map(|i| file(Some(i), Some(0), None)).collect();
+            c.on_event(Some(6 + n), end_with("t-1", None, &files));
+        }
+        assert_eq!(shown_turns(&c)[0].2.len(), STEPS_MAX);
+        assert_eq!(shown_turns(&c)[0].2[0].0.as_deref(), Some("a0-0"));
+    }
+
+    /// The history has the message and no file in it (the turn was stopped): nothing is coming.
+    #[test]
+    fn a_message_without_files_ends_the_wait() {
+        let mut c = answering("ya", replies(&[]));
+        let end = [
+            file(Some("a1"), None, Some(FILE_PENDING)),
+            file(Some("a2"), Some(0), None),
+        ];
+        c.on_event(Some(6), end_with("t-1", Some("a2"), &end));
+        assert!(c.on_files("c-1", &replies(&[("a1", "", vec![])])));
+        assert_eq!(shown_turns(&c), turn("t-1", "ya", &[(Some("a2"), None)]));
+        assert_eq!(c.files_waiting(), Some((false, false)));
+    }
+
+    /// Its end came while the conversation opened and names no message, or only its files': the
+    /// history does not say whether it has the rest, so nothing of the turn is lost.
+    #[test]
+    fn an_end_without_message_while_opening_loses_nothing() {
+        let opening = |text: &str, end: &[serde_json::Value], h: History| {
+            let mut c = Chat::default();
+            c.open("c-1");
+            c.on_state("c-1", state("c-1", 5, Some(("t-1", text)), &[]));
+            c.on_event(Some(6), end_with("t-1", None, end));
+            c.on_history("c-1", h);
+            shown_turns(&c)
+        };
+        let pending = [file(None, None, Some(FILE_PENDING))];
+        assert_eq!(
+            opening("", &pending, replies(&[])),
+            turn("t-1", "", &[(None, Some(FILE_PENDING))])
+        );
+        let here = [file(Some("a1"), Some(0), None)];
+        let row = || replies(&[("a1", "", here.to_vec())]);
+        let mut both = turn("", "", &[(Some("a1"), None)]);
+        assert_eq!(opening("", &here, row()), both);
+        both.extend(turn("t-1", "y el texto", &[]));
+        assert_eq!(opening("y el texto", &here, row()), both);
+    }
+
+    /// The files that came pushed old messages out of the view: there is older history now.
+    #[test]
+    fn files_that_push_history_out_say_there_is_more() {
+        let long = "x".repeat(CONVERSATION_MAX_TEXT_BYTES - 400);
+        let mut c = answering("ya", replies(&[("a0", &long, vec![])]));
+        c.on_event(
+            Some(6),
+            end_with(
+                "t-1",
+                Some("a1"),
+                &[file(Some("a1"), None, Some(FILE_PENDING))],
+            ),
+        );
+        assert!(!c.open.as_ref().unwrap().has_older);
+        let came = (0..8).map(|i| file(None, Some(i), None)).collect();
+        assert!(c.on_files("c-1", &replies(&[("a1", "ya", came)])));
+        assert_eq!(shown_turns(&c).len(), 1);
+        assert!(c.open.as_ref().unwrap().has_older);
+    }
+
+    /// An id too long to keep whole names another message once cut: it is never asked with.
+    #[test]
+    fn a_long_id_from_history_is_not_asked_for() {
+        let long = "a".repeat(ID_MAX_BYTES + 1);
+        let c = answering(
+            "ya",
+            replies(&[(&long, "", vec![file(None, Some(0), None)])]),
+        );
+        assert_eq!(shown_turns(&c)[0].2, [(None, Some(FILE_NOT_FOUND.into()))]);
+    }
+
+    /// What is not a code is not shown nor printed as one.
+    #[test]
+    fn an_odd_error_is_a_file_that_did_not_come() {
+        let (max, over) = ("e".repeat(64), "e".repeat(65));
+        for (said, want) in [
+            ("del_futuro_2", "del_futuro_2"),
+            (&max, &max),
+            (&over, FILE_NOT_DELIVERED),
+            ("", FILE_NOT_DELIVERED),
+            ("Attachment", FILE_NOT_DELIVERED),
+            ("/home/ana/i.pdf", FILE_NOT_DELIVERED),
+            ("un\nerror", FILE_NOT_DELIVERED),
+        ] {
+            let c = answering(
+                "ya",
+                replies(&[("a1", "", vec![file(None, Some(0), Some(said))])]),
+            );
+            assert_eq!(shown_turns(&c)[0].2[0].1.as_deref(), Some(want), "{said:?}");
+        }
     }
 
     /// The files count in the view's budget and in an older page's.

@@ -149,6 +149,9 @@ const REOPEN_TOO_LARGE_AFTER: Duration = Duration::from_secs(60);
 const FILES_AFTER: Duration = Duration::from_secs(12);
 /// ... and at most this many times, then they say that they did not come.
 const FILES_TRIES: u8 = 5;
+/// Reads for files while one conversation is on screen: new turns with files on their way renew
+/// the tries, never this.
+const FILES_READS: u8 = 50;
 /// A fresh link's failed `/auth/me` or agents list is asked once more after this.
 const FETCH_RETRY_AFTER: Duration = Duration::from_secs(5);
 /// How long a take's `dictation_id` is worth sending back: the gateway forgets a pending
@@ -669,7 +672,9 @@ struct FilesWait {
     /// The read in flight: the `open_seq` it was asked in (of an older one, it is ignored).
     reading: Option<u64>,
     tries: u8,
-    /// The last read failed: whether the files came is not known.
+    /// Reads since the conversation is on screen (≤ [`FILES_READS`]).
+    reads: u8,
+    /// The last read failed, or did not reach their messages: whether they came is not known.
     failed: bool,
 }
 
@@ -2174,11 +2179,11 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink, A: AppOpener> Engine<C, H, L, A> 
         if st.files.reading == Some(st.open_seq) {
             return;
         }
-        if st.files.tries >= FILES_TRIES {
+        if st.files.tries >= FILES_TRIES || st.files.reads >= FILES_READS {
             st.files.at = None;
             // The end of the turn that runs may still bring them.
             if !running {
-                let code = if st.files.failed {
+                let code = if st.files.failed || st.files.tries == 0 {
                     "orchestrator_unavailable"
                 } else {
                     conversation::FILE_NOT_DELIVERED
@@ -2198,6 +2203,7 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink, A: AppOpener> Engine<C, H, L, A> 
         if named {
             self.read_files(st, HISTORY_LIMIT);
         } else {
+            st.files.reads += 1;
             self.reopen(st);
         }
     }
@@ -2213,6 +2219,7 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink, A: AppOpener> Engine<C, H, L, A> 
             };
             self.call(st, Job::Files { id, seq, limit }, call, None)
         });
+        st.files.reads += 1;
         st.files.reading = started.then_some(seq);
         st.files.failed = !started;
     }
@@ -3352,8 +3359,10 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink, A: AppOpener> Engine<C, H, L, A> 
                     Event::TurnStart(_) => Stats::inc(&self.stats.turns_started),
                     Event::TurnEnd(t) => {
                         Stats::inc(&self.stats.turns_completed);
-                        // Files of this turn may be on their way: they get all their tries.
-                        if t.conversation == st.files.conv {
+                        // Files of this turn are on their way: they get all their tries.
+                        if t.conversation == st.files.conv
+                            && t.attachments.iter().any(conversation::on_its_way)
+                        {
                             st.files.tries = 0;
                         }
                     }
@@ -3732,13 +3741,17 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink, A: AppOpener> Engine<C, H, L, A> 
                 st.files.reading = None;
                 if reply.is_none()
                     && too_large
+                    && st.files.reads < FILES_READS
                     && let Some(fewer) = conversation::smaller_history_limit(limit)
                 {
                     self.read_files(st, fewer);
                     return;
                 }
                 match reply.as_ref().and_then(decode::<History>) {
-                    Some(h) => self.store(|c| ((), c.on_files(&id, &h))),
+                    Some(h) => {
+                        st.files.failed = !self.chat.borrow().has_awaited(&h);
+                        self.store(|c| ((), c.on_files(&id, &h)));
+                    }
                     None => st.files.failed = true,
                 }
             }

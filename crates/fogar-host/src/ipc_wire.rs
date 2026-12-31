@@ -1482,7 +1482,7 @@ pub struct WireTurn {
     pub steps: Vec<WireStep>,
     /// The files of the reply (v28), at most 8; with some, `reply` may be empty.
     pub files: Vec<WireReplyFile>,
-    /// How many more it has that are not in `files`.
+    /// How many more it has that are not in `files`: at least these (the agent keeps 200 at most).
     pub files_left_out: u32,
 }
 

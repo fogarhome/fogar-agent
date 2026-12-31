@@ -888,7 +888,8 @@ fn reply_files_decode() {
             (None, None, None),
         ]
     );
-    assert!(!format!("{e:?}").contains("informe"));
+    let printed = format!("{e:?}");
+    assert!(!printed.contains("informe") && !printed.contains("del_futuro"));
     // An older gateway, or no files.
     for more in ["", r#","attachments":null"#, r#","attachments":"no""#] {
         let json = format!(r#"{{"type":"turn_end","turn_id":"t"{more}}}"#);

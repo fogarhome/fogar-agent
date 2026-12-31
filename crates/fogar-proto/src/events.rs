@@ -194,7 +194,7 @@ impl fmt::Debug for Attachment {
             .field("index", &self.index)
             .field("name", &Redacted(self.name.len()))
             .field("size", &self.size)
-            .field("error", &self.error)
+            .field("error", &self.error.as_ref().map(|e| Redacted(e.len())))
             .finish_non_exhaustive()
     }
 }
