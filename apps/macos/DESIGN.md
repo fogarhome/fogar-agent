@@ -98,7 +98,7 @@ Rules:
   itself. The document that was open waits under it, on its page and at its size. The pills of
   permissions, alerts and the voice stay on it; what they open has a 1 pt line there (`FondoPanel`),
   or it could not be told from the dark behind it.
-- **Another section does not close a document:** back in Chats it is on its page (a long text, a line or two up), at its size
+- **Another section does not close a document:** back in Chats it is on its page (a long text, on its line), at its size
   and with its search.
 - **The file that is open is outlined** in `archivoAbierto` in the chat and in the box: 3:1 over its
   own row, also in the person's bubble and under the pointer.
@@ -112,6 +112,9 @@ Rules:
   as a general failure. Only a failure has the mark.
 - **Nothing in a file is followed or run:** no links, no addresses found in it, no actions. Text is
   drawn letter by letter, never as HTML or Markdown.
+- **A CSV is seen in columns** (`TablaCSV`): a row in a line, moved sideways, the first one in bold.
+  It is still text, lined up with spaces: it is searched, enlarged and copied as any other, and saved
+  as it came. One that does not read as a CSV, or is too large in columns, is seen as it is.
 - **Keys:** ← → from file to file, unless it is enlarged or something is being written; ⌘F, ⌘G and
   ⇧⌘G, ⌘S (one question at a time), ⌘+, ⌘− and ⌘0. Esc takes one thing at a time: the take, the
   search, the list on top, the image, the document. Closed, the keyboard goes back to the file that was pressed, or to the box

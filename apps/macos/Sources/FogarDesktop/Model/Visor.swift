@@ -47,6 +47,8 @@ enum ContenidoVisor {
     case pdf(PDFDocument)
     /// `cortado`: there is more, not shown.
     case texto(String, cortado: Bool)
+    /// A CSV, its columns lined up with spaces.
+    case tabla(String, cortado: Bool)
     /// Nothing this app draws (Word, zip…), and not brought: it can be saved.
     case sinVista
 }
@@ -179,7 +181,12 @@ final class Visor {
         var seBusca: Bool { seVe && !esImagen }
         /// Which of them, if there are more.
         var cual: String { archivos.count > 1 ? " · archivo \(posicion + 1) de \(archivos.count)" : "" }
-        var cortado: Bool { if case .listo(.texto(_, cortado: true)) = estado { true } else { false } }
+        var cortado: Bool {
+            switch estado {
+            case .listo(.texto(_, cortado: true)), .listo(.tabla(_, cortado: true)): true
+            default: false
+            }
+        }
     }
 
     private(set) var abierto: Abierto?
@@ -356,7 +363,7 @@ final class Visor {
             datos = d
             guard !d.isEmpty else { throw .vacio }
             let h = hueco
-            let c = try await ContenidoVisor.leer(d, clase, hueco: h)
+            let c = try await ContenidoVisor.leer(d, clase, hueco: h, csv: a.mime == "text/csv")
             guard vez == esta else { return }
             if case .imagen(_, let entera) = c { lado = ContenidoVisor.lado(entera, en: h) }
             fin = .listo(c)
@@ -394,14 +401,17 @@ nonisolated extension ContenidoVisor {
     /// What is drawn of a text at most.
     static let maxTexto = 512 << 10
 
-    @concurrent static func leer(_ d: Data, _ clase: ArchivoVisible.Clase, hueco: CGSize) async throws(FalloVisor) -> sending ContenidoVisor {
+    @concurrent static func leer(_ d: Data, _ clase: ArchivoVisible.Clase, hueco: CGSize, csv: Bool = false) async throws(FalloVisor) -> sending ContenidoVisor {
         switch clase {
         case .imagen:
             let (f, entera) = try Adjuntar.ajena(d)
             guard Adjuntar.acaba(d, f), let i = Adjuntar.reducida(f, lado(entera, en: hueco)) else { throw .danado }
             return .imagen(i, entera: entera)
         case .pdf: return .pdf(try pdf(d))
-        case .texto: return try texto(d)
+        case .texto:
+            let t = try texto(d)
+            guard csv, case .texto(let s, let cortado) = t, let c = TablaCSV.columnas(s, cortado: cortado) else { return t }
+            return .tabla(c, cortado: cortado)
         }
     }
 

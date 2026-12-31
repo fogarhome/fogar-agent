@@ -174,6 +174,7 @@ private struct CuerpoVisor: View {
             case .listo(.pdf(let d)): LienzoPDF(documento: d, nombre: a.nombre, visor: visor)
             case .listo(.texto(let t, _)):
                 LienzoTexto(texto: t, fija: ["text/csv", "application/json"].contains(a.mime), nombre: a.nombre, visor: visor)
+            case .listo(.tabla(let t, _)): LienzoTexto(texto: t, fija: true, tabla: true, nombre: a.nombre, visor: visor)
             case .listo(.imagen(let i, let entera)):
                 LienzoImagen(imagen: i, entera: entera, nombre: a.nombre, visor: visor) { visor.quitar() }
             case .listo(.sinVista):

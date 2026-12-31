@@ -230,11 +230,13 @@ struct LienzoTexto: NSViewRepresentable {
     let texto: String
     /// Columns that line up (CSV, JSON).
     let fija: Bool
+    /// A row in a line, however long, under its first one.
+    var tabla = false
     let nombre: String
     let visor: Visor
 
     func makeNSView(context: Context) -> Vista {
-        visor.mandoDocumento.lienzo as? Vista ?? Vista(texto, fija: fija, nombre: nombre, visor)
+        visor.mandoDocumento.lienzo as? Vista ?? Vista(texto, fija: fija, tabla: tabla, nombre: nombre, visor)
     }
     func updateNSView(_ v: Vista, context: Context) {}
 
@@ -242,18 +244,19 @@ struct LienzoTexto: NSViewRepresentable {
         private let visor: Visor
         private var mando: MandoArchivo { visor.mandoDocumento }
         private let fija: Bool
+        private let tabla: Bool
         let campo: NSTextView
         private var hallados: [NSRange] = []
         private var actual = 0
         private static let marcas = 2000
         private var busca: Task<Void, Never>?
-        private var visto = false
+        private var deja: Int?
 
         deinit { busca?.cancel() }
 
-        init(_ t: String, fija: Bool, nombre: String, _ v: Visor) {
+        init(_ t: String, fija: Bool, tabla: Bool, nombre: String, _ v: Visor) {
             visor = v
-            self.fija = fija
+            (self.fija, self.tabla) = (fija, tabla)
             // TextKit 1 lays out only what is on screen of a long text (`allowsNonContiguousLayout`).
             campo = NSTextView(usingTextLayoutManager: false)
             super.init(frame: .zero)
@@ -268,14 +271,20 @@ struct LienzoTexto: NSViewRepresentable {
             campo.textContainerInset = NSSize(width: 14, height: 16)
             campo.isVerticallyResizable = true
             campo.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: .greatestFiniteMagnitude)
-            campo.autoresizingMask = .width
-            campo.textContainer?.widthTracksTextView = true
+            campo.autoresizingMask = tabla ? [] : .width
+            campo.textContainer?.widthTracksTextView = !tabla
+            if tabla {
+                campo.isHorizontallyResizable = true
+                campo.textContainer?.size = campo.maxSize
+                hasHorizontalScroller = true
+            }
             campo.setAccessibilityLabel("Texto de \(nombre)")
             let p = NSMutableParagraphStyle()
             p.lineHeightMultiple = 1.3
             campo.defaultParagraphStyle = p
             campo.textStorage?.setAttributedString(NSAttributedString(string: t, attributes: [
-                .font: letra(1), .foregroundColor: NSColor(Color.hueso), .paragraphStyle: p]))
+                .foregroundColor: NSColor(Color.hueso), .paragraphStyle: p]))
+            vestir(1)
             drawsBackground = true
             backgroundColor = NSColor(Color.piedra)
             hasVerticalScroller = true
@@ -286,6 +295,13 @@ struct LienzoTexto: NSViewRepresentable {
 
         required init?(coder: NSCoder) { nil }
 
+        private func vestir(_ e: CGFloat) {
+            guard let todo = campo.textStorage else { return }
+            todo.addAttribute(.font, value: letra(e), range: NSRange(location: 0, length: todo.length))
+            guard tabla else { return }
+            todo.addAttribute(.font, value: NSFont.monospacedSystemFont(ofSize: 14 * e, weight: .bold), range: (todo.string as NSString).lineRange(for: NSRange(location: 0, length: 0)))
+        }
+
         private func letra(_ e: CGFloat) -> NSFont {
             if fija { return .monospacedSystemFont(ofSize: 14 * e, weight: .regular) }
             return Tipo.instancia("Figtree", 14 * e, peso: 400).map { $0 as NSFont } ?? .systemFont(ofSize: 14 * e)
@@ -294,12 +310,22 @@ struct LienzoTexto: NSViewRepresentable {
         /// Out of the window SwiftUI makes it nothing, which would lay the whole text out again somewhere else.
         override func setFrameSize(_ n: NSSize) { if n.width > 0 { super.setFrameSize(n) } }
 
+        override func viewWillMove(toWindow w: NSWindow?) {
+            super.viewWillMove(toWindow: w)
+            if w == nil, window != nil { deja = primera }
+        }
+
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             guard window != nil else { return }
             // Its first size leaves the margin over the first line out of sight.
-            if !visto { campo.scroll(.zero) }
-            visto = true
+            if let deja {
+                // What is over it, whole: laid out later, it would push it a line or two each time.
+                campo.layoutManager?.ensureLayout(forCharacterRange: NSRange(location: 0, length: deja))
+                subir(a: deja)
+            } else {
+                campo.scroll(.zero)
+            }
             campo.tomarFoco(visor)
         }
 
@@ -311,15 +337,19 @@ struct LienzoTexto: NSViewRepresentable {
             case .menos: max(mando.escala / 1.25, 0.8)
             case .ajustado, .ancho: 1
             }
-            guard abs(e - mando.escala) > 0.001, let todo = campo.textStorage else { return }
-            // What was at the top stays there.
-            let arriba = campo.characterIndexForInsertion(at: NSPoint(x: 20, y: contentView.bounds.minY + 20))
+            guard abs(e - mando.escala) > 0.001 else { return }
+            let arriba = primera
             mando.escala = e
-            todo.addAttribute(.font, value: letra(e), range: NSRange(location: 0, length: todo.length))
-            if arriba > 0, let l = campo.layoutManager, todo.length > 0 {
-                let r = l.lineFragmentRect(forGlyphAt: l.glyphIndexForCharacter(at: min(arriba, todo.length - 1)), effectiveRange: nil)
-                campo.scroll(NSPoint(x: 0, y: r.minY + campo.textContainerInset.height))
-            }
+            vestir(e)
+            subir(a: arriba) // what was at the top stays there
+        }
+
+        /// The first letter in sight, and back to it.
+        private var primera: Int { campo.characterIndexForInsertion(at: NSPoint(x: 20, y: contentView.bounds.minY + 20)) }
+        private func subir(a letra: Int) {
+            guard letra > 0, let l = campo.layoutManager, let n = campo.textStorage?.length, n > 0 else { return }
+            let r = l.lineFragmentRect(forGlyphAt: l.glyphIndexForCharacter(at: min(letra, n - 1)), effectiveRange: nil)
+            campo.scroll(NSPoint(x: contentView.bounds.minX, y: r.minY + campo.textContainerInset.height))
         }
 
         func buscar(_ q: String) {

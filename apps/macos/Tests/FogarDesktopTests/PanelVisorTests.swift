@@ -264,19 +264,22 @@ import Testing
         }
         let v = b.conv.visor, m = v.mandoDocumento
         func conUnTexto() async throws { // apart: what it holds goes with it
-            v.abrir([Self.texto("t", (0..<900).map { "Línea \($0) de un texto largo\n" }.joined())], en: 0)
+            v.abrir([Self.texto("t", (0..<9000).map { "Línea \($0) de un texto largo\n" }.joined())], en: 0)
             #expect(await esperar { v.puedeGuardar })
             await b.pintar(.milliseconds(500))
             m.lienzo?.tamano(.mas)
-            func primera(_ v: LienzoTexto.Vista) -> Int { v.campo.characterIndexForInsertion(at: NSPoint(x: 20, y: v.contentView.bounds.minY + 1)) }
+            func primera(_ v: LienzoTexto.Vista) -> Int { v.campo.characterIndexForInsertion(at: NSPoint(x: 20, y: v.contentView.bounds.minY + 20)) }
             let antes = try #require(Self.hijas(b.ventana.contentView, LienzoTexto.Vista.self).first)
-            antes.campo.scroll(NSPoint(x: 0, y: 3000))
+            antes.campo.scroll(NSPoint(x: 0, y: 90_000))
             await b.pintar(.milliseconds(300)) // laid out bit by bit, its heights change under the same line
             let letra = primera(antes)
             await irYVolver()
+            let vuelta = primera(antes)
+            #expect(abs(vuelta - letra) < 40 && letra > 1000, "a whole line at the top: \(letra) → \(vuelta)")
+            for _ in 0..<2 { await irYVolver() }
             let t = try #require(Self.hijas(b.ventana.contentView, LienzoTexto.Vista.self).first)
             #expect(m.escala == 1.25 && t.campo.font?.pointSize == 14 * 1.25)
-            #expect(abs(primera(t) - letra) < 90 && letra > 1000, "the same lines, one or two up as they are laid out: \(letra) → \(primera(t))")
+            #expect(primera(t) == vuelta, "and it does not add up: \(vuelta) → \(primera(t))")
         }
         v.abrir([Self.pdf("p", try Self.papel())], en: 0)
         #expect(await esperar { v.puedeGuardar })
@@ -361,6 +364,41 @@ import Testing
         m.dejarDeBuscar()
         try await Task.sleep(for: .milliseconds(200))
         #expect(m.busqueda == nil)
+    }
+
+    /// Each row in its line, however wide: it is moved sideways, searched, enlarged and copied.
+    @Test func elCSVSeVeEnColumnas() async throws {
+        let b = try await montar(CGSize(width: 863, height: 620), tras: 0)
+        defer { b.cerrar() }
+        let v = b.conv.visor, m = v.mandoDocumento
+        let d = Data(("fecha;aparato;consumo;notas\n" + (0..<4000).map { "2026-12-01;calefacción por suelo radiante;\($0);se dejó la ventana abierta toda la mañana\n" }.joined() + "x;y;z;tejado\n").utf8)
+        v.abrir([ArchivoVisible(id: "c", nombre: "c.csv", mime: "text/csv", bytes: d.count, local: true) { _ in d }, Self.texto("t")], en: 0)
+        #expect(await esperar { v.puedeGuardar })
+        await b.pintar(.milliseconds(500))
+        #expect(v.datos == d, "what is saved")
+        let t = try #require(Self.hijas(b.ventana.contentView, LienzoTexto.Vista.self).first), l = try #require(t.campo.layoutManager)
+        let s = t.campo.string as NSString
+        func alto(_ i: Int) -> CGFloat { l.lineFragmentRect(forGlyphAt: l.glyphIndexForCharacter(at: i), effectiveRange: nil).minY }
+        func negrita(_ i: Int) -> Bool { (t.campo.textStorage?.attribute(.font, at: i, effectiveRange: nil) as? NSFont)?.fontDescriptor.symbolicTraits.contains(.bold) == true }
+        let segunda = s.lineRange(for: NSRange(location: s.range(of: "\n").location + 1, length: 0))
+        #expect(alto(segunda.location) == alto(NSMaxRange(segunda) - 2) && t.campo.frame.width > t.contentView.bounds.width)
+        #expect(negrita(0) && !negrita(segunda.location))
+        m.lienzo?.tamano(.mas)
+        #expect(m.escala == 1.25 && negrita(0) && !negrita(segunda.location))
+        m.empezarBusqueda()
+        m.buscar("tejado")
+        #expect(await esperar { m.busqueda?.total == 1 })
+        await b.pintar(.milliseconds(200))
+        #expect(t.contentView.bounds.minX > 100, "to the result, sideways too")
+        t.campo.setSelectedRange(segunda)
+        let papeles = NSPasteboard.withUniqueName() // not the person's
+        defer { papeles.releaseGlobally() }
+        papeles.declareTypes(t.campo.writablePasteboardTypes, owner: nil)
+        #expect(t.campo.writeSelection(to: papeles, types: t.campo.writablePasteboardTypes) && papeles.string(forType: .string)?.hasPrefix("2026-12-01  calefacción por suelo radiante") == true)
+        m.dejarDeBuscar()
+        await b.pintar(.milliseconds(300))
+        b.conv.aLaVista = true
+        #expect(b.conv.tecla(.derecha) && v.actual?.id == "t")
     }
 
     /// A long text starts at its top, with the margin over its first line.
@@ -503,6 +541,18 @@ import Testing
             peor = max(peor, reloj.now - a)
         }
         print("LINEA_LARGA peor=\(peor)")
+        // The widest row a table draws, many times over.
+        let fila = String(repeating: "dato;", count: 2800) + "\n", ancho = Data(String(repeating: fila, count: 30).utf8)
+        peor = .zero
+        let otra = reloj.now
+        b.conv.visor.abrir([ArchivoVisible(id: "k", nombre: "k.csv", mime: "text/csv", bytes: ancho.count, local: true) { _ in ancho }], en: 0)
+        while reloj.now - otra < .seconds(4) {
+            let a = reloj.now
+            await b.pintar(.milliseconds(5))
+            peor = max(peor, reloj.now - a)
+        }
+        print("LINEA_LARGA csv peor=\(peor)")
+        guard case .listo(.tabla) = b.conv.visor.estado else { Issue.record("\(b.conv.visor.estado)"); return }
         #expect(b.conv.visor.puedeGuardar && peor < .seconds(1), "\(peor)")
     }
 }

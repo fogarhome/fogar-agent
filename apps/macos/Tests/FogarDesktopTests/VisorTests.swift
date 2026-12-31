@@ -424,6 +424,42 @@ private nonisolated func papel(paginas: Int = 1, clave: String? = nil, enlace: B
         await #expect(throws: FalloVisor.codificacion) { try await lee(Data(repeating: 0x61, count: ContenidoVisor.maxTexto) + [0xF1, 0x62]) }
     }
 
+    @Test func elCSVEnColumnas() {
+        func c(_ s: String, cortado: Bool = false) -> String? { TablaCSV.columnas(s, cortado: cortado) }
+        #expect(c("día;kWh;nota\r\nlunes;4,2;\r\nmartes;13,9;año 👨‍👩‍👧\r\n") == "día     kWh   nota\nlunes   4,2   \nmartes  13,9  año 👨‍👩‍👧\n")
+        #expect(c("a,b\n1,2") == "a  b\n1  2\n" && c("a\tb\n1\t2\n") == "a  b\n1  2\n")
+        #expect(c("día;4,2\nx;1,5\n") == "día  4,2\nx    1,5\n", "level with the decimals' comma")
+        // Quotes: the separator, more quotes and a break in them; a row longer or shorter than the first.
+        #expect(c("\"a;b\";c\n\"di \"\"ya\"\"\";\"uno\r\ndos\"\n1;2;3\n\nz") == "a;b      c\ndi \"ya\"  uno dos\n1        2        3\n\nz\n")
+        #expect(c("5\" tubo,\"x\ty\u{2028}z\"\n") == nil || c("a,b\n5\" tubo,\"x\ty\u{2028}z\"\n") == "a        b\n5\" tubo  x y z\n")
+        // A very long cell goes past its column alone.
+        let larga = String(repeating: "x", count: 500)
+        #expect(c("a;b\n\(larga);1\nc;2\n") == "a" + String(repeating: " ", count: 33) + "b\n\(larga)  1\nc" + String(repeating: " ", count: 33) + "2\n")
+        // Not one: as it is.
+        #expect(c("solo\nuna\n") == nil && c("") == nil && c("\n\na;b\n") == nil && c("a;b\n1;\"sin cerrar\n2;3\n") == nil)
+        #expect(c("a;b\n1;\"a med", cortado: true) == "a  b\n1  a med\n" && c("a;b\n1", cortado: true) == "a  b\n1\n")
+    }
+
+    /// Half a megabyte with bad intentions: at once, and never much more text than there was.
+    @Test func elCSVMalicioso() async throws {
+        func hasta(_ s: String) -> String { String(String(repeating: s, count: ContenidoVisor.maxTexto / s.utf8.count + 1).utf8.prefix(ContenidoVisor.maxTexto)) ?? "" }
+        let ancha = String(repeating: String(repeating: "x", count: 32) + ";", count: 500) + "\n"
+        let malos = [hasta(";"), hasta("\""), hasta("\"\";"), hasta("\"a\"\"b;"), hasta("a;b\n"), ancha + hasta(String(repeating: ";", count: 499) + "\n").prefix(400_000), hasta(";\n"),
+                     "a;b\n" + hasta("a\u{301}\u{301}"), "a;b\nz" + hasta("\u{301}")]
+        for (i, m) in malos.enumerated() {
+            let reloj = ContinuousClock(), empieza = reloj.now
+            let r = TablaCSV.columnas(m, cortado: true), tarda = reloj.now - empieza
+            print("CSV \(i) \(tarda) \(r?.utf16.count ?? -1)")
+            #expect(tarda < .seconds(3) && r?.utf16.count ?? 0 <= TablaCSV.total, "\(i): \(tarda)")
+        }
+        #expect(TablaCSV.columnas(malos[0], cortado: true) == nil && TablaCSV.columnas(malos[5], cortado: true) == nil, "too wide, and too large")
+        // Read as such only a CSV, and with its own bytes.
+        let d = Data("a;b\n1;2\n".utf8)
+        guard case .tabla("a  b\n1  2\n", cortado: false) = try await ContenidoVisor.leer(d, .texto, hueco: hueco, csv: true),
+              case .texto("a;b\n1;2\n", cortado: false) = try await ContenidoVisor.leer(d, .texto, hueco: hueco),
+              case .texto("solo\n", cortado: false) = try await ContenidoVisor.leer(Data("solo\n".utf8), .texto, hueco: hueco, csv: true) else { Issue.record("no"); return }
+    }
+
     @Test func queSeVePorDentro() {
         let g = Grifo()
         func clase(_ m: String) -> ArchivoVisible.Clase? { g.archivo("a", mime: m).clase }
