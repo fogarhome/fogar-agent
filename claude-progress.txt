@@ -846,3 +846,19 @@ ws:// LAN + wss:// rustls, macOS UDS IPC with peer check, SwiftUI menu-bar app i
 - The rest were the tests': `veinteKBEnQuinientosTrozos` held the main thread 4 s (6 to 9 on the CI
   Macs), so every other test's deadlines ran out; two others assumed an order between requests.
 - NOT verified: macOS CI, and the app in use on the M2.
+
+## 2026-12-31 · Files the agent leaves in its replies (IPC v28)
+- The gateway waits 2 s for a file and then ends the turn with `attachment_pending`: only reading the
+  history again brings it. The core keeps every file of a message (200 at most, the decoder's cap)
+  and cuts to 8 only in the view, so the count is exact and one past the eighth is still waited for.
+- A re-read replaces the files of a message whole, without pairing them; one on its way never
+  replaces one that came, whichever answer arrives last.
+- A turn that is only a file names no message: it is the last of its files' messages. Its history row
+  can arrive before its `turn_end`; without any message to match, the text decides.
+- `WireTurn(...)` in Swift without files compiles as before: the copies of a turn that the app makes
+  (`EnvioPorPartes`, `ConversacionSimulada`) lose them until they pass them on.
+- `e2e-gateway`: the gateway asks a person to choose their password at the first sign-in (5.40) and
+  keeps who leaves in the list for a while (5.44); the test does and expects that now.
+- GATEWAY_REF and SPEC_GATEWAY_COMMIT name a commit of the gateway's branch: they change to the one on
+  main once it is merged (the CI's provenance check fails until then).
+- Verified / NOT verified: see features.json reply-files.
