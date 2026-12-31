@@ -43,9 +43,9 @@
 
 /// fogar-gateway commit (`v5.44.0` and the contract of `reply_attachments`) whose `docs/client-protocol.md` this mock
 /// was last checked against.
-pub const SPEC_GATEWAY_COMMIT: &str = "4c59df0fd52907d6a39e3d8291f88e410f6b63ae";
+pub const SPEC_GATEWAY_COMMIT: &str = "6e692e8b398acab8027de7455499b08b77e1fe96";
 /// `git hash-object docs/client-protocol.md` at [`SPEC_GATEWAY_COMMIT`].
-pub const SPEC_BLOB: &str = "9292cb4c1b0b5c1cd7d04dafa01f0aefdb20eb72";
+pub const SPEC_BLOB: &str = "f61c1e8a76356d25e0720af27ba2c1ecd68de646";
 
 mod automations;
 mod dictation;
