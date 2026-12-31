@@ -360,6 +360,16 @@ private nonisolated func papel(paginas: Int = 1, clave: String? = nil, enlace: B
         #expect(v.cerrado)
     }
 
+    /// Nor does the size of a small one before: nobody has said how large this one is seen.
+    @Test func elTamanoDeAntesNoCuenta() async throws {
+        let v = Visor(), g = Grifo()
+        v.ajustar(a: CGSize(width: 10, height: 10))
+        v.abrir([g.archivo("a", mime: "image/jpeg")], en: 0)
+        await g.dar("a", .success(try lisa(800, 1200, tipo: .jpeg)))
+        #expect(await esperar { v.dibujo != nil })
+        #expect(v.dibujo?.height == 1200)
+    }
+
     /// Half of an image still says its type and its size: it is broken, not half a picture.
     @Test(arguments: [UTType.png, .jpeg]) func laImagenAMediasEstaDanada(tipo: UTType) async throws {
         let entera = try ruido(400, 400, tipo: tipo)

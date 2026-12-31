@@ -201,6 +201,33 @@ private nonisolated final class Correo: @unchecked Sendable {
         #expect(await esperar { conv.adjuntos.allSatisfy { $0.listo != nil } })
     }
 
+    /// Its label is what it does: what is written under its name, VoiceOver reads as its value.
+    @Test func laCajaDiceTambienLoQuePasa() async throws {
+        let correo = Correo()
+        let (agente, link, conv) = try await montar(correo, inicial: vista(id: nil))
+        defer { link.stop(); withExtendedLifetime(agente) {} }
+        try await poner(conv, ["1", "2", "3", "4", "5"])
+        let w = NSWindow(contentRect: CGRect(x: -10_000, y: -10_000, width: 700, height: 300), styleMask: [.borderless], backing: .buffered, defer: false)
+        w.isReleasedWhenClosed = false
+        defer { w.close() }
+        w.contentView = NSHostingView(rootView: FichasAdjuntos().environment(conv))
+        w.orderFrontRegardless()
+        // SwiftUI says nothing until somebody reads the screen, and its nodes only answer by name.
+        func leen(_ si: Bool) { NSApplication.shared.perform(NSSelectorFromString("accessibilitySetValue:forAttribute:"), with: si, with: "AXEnhancedUserInterface") }
+        leen(true)
+        defer { leen(false) }
+        func pide(_ e: NSObject, _ q: String) -> Any? { e.responds(to: Selector(q)) ? e.perform(Selector(q))?.takeUnretainedValue() : nil }
+        func valores(_ e: Any?) -> [String: String] {
+            guard let e = e as? NSObject else { return [:] }
+            var r = (pide(e, "accessibilityChildren") as? [Any] ?? []).map(valores).reduce(into: [String: String]()) { $0.merge($1) { a, _ in a } }
+            if let l = pide(e, "accessibilityLabel") as? String, l.hasPrefix("Abrir") { r[l] = pide(e, "accessibilityValue") as? String ?? "-" }
+            return r
+        }
+        #expect(await esperar { valores(w.contentView).count == 5 })
+        let v = valores(w.contentView)
+        #expect(v["Abrir n0.txt"] == "1 KB" && v["Abrir n4.txt"] == "Como mucho, 4 por mensaje. Quítalo para enviar. 1 KB", "\(v)")
+    }
+
     /// What waits in the box is looked at from what the app already has: nothing goes up or comes down for it.
     @Test func losDeLaCajaSeVenAntesDeEnviar() async throws {
         let correo = Correo()
