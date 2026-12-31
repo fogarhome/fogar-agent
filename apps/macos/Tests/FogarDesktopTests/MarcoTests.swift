@@ -42,7 +42,8 @@ import Testing
         }
     }
 
-    /// The outline of the file that is open, on its own row, pointed at too.
+    /// The outline of the file that is open, on its own row, pointed at too. (With Increase Contrast,
+    /// 3.8:1 at least, worked out by hand: macOS does not give that appearance to a test.)
     @Test func elArchivoAbiertoSeDistingue() {
         for tema in [NSAppearance.Name.darkAqua, .aqua] {
             for fondo in [Color.burbuja, .salaAlta, .salaMedia, .columna] {

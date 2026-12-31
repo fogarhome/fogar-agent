@@ -98,7 +98,7 @@ Rules:
   itself. The document that was open waits under it, on its page and at its size. The pills of
   permissions, alerts and the voice stay on it; what they open has a 1 pt line there (`FondoPanel`),
   or it could not be told from the dark behind it.
-- **Another section does not close a document:** back in Chats it is on its page or line, at its size
+- **Another section does not close a document:** back in Chats it is on its page (a long text, a line or two up), at its size
   and with its search.
 - **The file that is open is outlined** in `archivoAbierto` in the chat and in the box: 3:1 over its
   own row, also in the person's bubble and under the pointer.

@@ -276,7 +276,7 @@ import Testing
             await irYVolver()
             let t = try #require(Self.hijas(b.ventana.contentView, LienzoTexto.Vista.self).first)
             #expect(m.escala == 1.25 && t.campo.font?.pointSize == 14 * 1.25)
-            #expect(abs(primera(t) - letra) < 90 && letra > 1000, "the same lines, one or two up or down as they are laid out: \(letra) → \(primera(t))")
+            #expect(abs(primera(t) - letra) < 90 && letra > 1000, "the same lines, one or two up as they are laid out: \(letra) → \(primera(t))")
         }
         v.abrir([Self.pdf("p", try Self.papel())], en: 0)
         #expect(await esperar { v.puedeGuardar })
@@ -305,6 +305,39 @@ import Testing
         v.cerrar()
         #expect(m.lienzo == nil)
         #expect(await esperar { lienzo == nil })
+    }
+
+    /// Fitted, as most are: back on its page. And closed from another section, signing out in
+    /// Ajustes for one, its document goes too, although it is searching.
+    @Test func elPDFCerradoDesdeOtraSeccion() async throws {
+        let b = try await CuerposPorPantalla.Banco(.chat, tamano: CGSize(width: 1300, height: 760), entera: true)
+        defer { b.cerrar() }
+        let v = b.conv.visor, m = v.mandoDocumento
+        weak var doc: PDFDocument?
+        weak var lienzo: LienzoPDF.Vista?
+        func conUnPDF() async throws { // apart: what it holds goes with it
+            v.abrir([Self.pdf("p", try Self.papel())], en: 0)
+            #expect(await esperar { v.puedeGuardar })
+            await b.pintar(.milliseconds(500))
+            let p = try #require(Self.hijas(b.ventana.contentView, LienzoPDF.Vista.self).first), d = try #require(p.document)
+            (lienzo, doc) = (p, d)
+            p.go(to: try #require(d.page(at: 1)))
+            #expect(await esperar { m.pagina == 2 })
+            let e = m.escala
+            for s in [Seccion.actividad, .conversacion] {
+                b.nav.saltar(.init(seccion: s, apartado: nil, luego: {}))
+                await b.pintar(.milliseconds(700))
+            }
+            #expect(p.window != nil && m.pagina == 2 && p.currentPage === d.page(at: 1) && abs(p.scaleFactor - e) < 0.001 && !m.ampliado)
+            m.empezarBusqueda()
+            m.buscar("pagina")
+        }
+        try await conUnPDF()
+        b.nav.saltar(.init(seccion: .actividad, apartado: nil, luego: {}))
+        await b.pintar(.milliseconds(500))
+        #expect(doc != nil)
+        v.cerrar()
+        #expect(await esperar { doc == nil && lienzo == nil })
     }
 
     /// Accents by the thousand on one letter take the system's search minutes: the app goes on.
