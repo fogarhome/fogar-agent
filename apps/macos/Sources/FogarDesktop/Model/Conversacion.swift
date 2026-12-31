@@ -1177,8 +1177,9 @@ final class Conversacion {
                 aviso = "\(Textos.medio(a.nombre)): \(f.enFila)"
             } else if let era = ya.first(where: { archivos(de: $0).contains { $0.id == a.id } }),
                       let mensaje = archivos(de: era).first(where: { $0.id == a.id })?.sitio?.mensaje,
-                      // A reply that left the view (it holds so many) took nothing away.
-                      van.contains(where: { mismo($0, era) || $0.history_id == mensaje }) {
+                      // A reply that left the view (it holds so many) took nothing away, nor did one
+                      // whose files do not all fit.
+                      let sigue = van.last(where: { mismo($0, era) || $0.history_id == mensaje }), sigue.files_left_out == 0 {
                 visor.olvidar(a.id)
                 aviso = "\(Textos.medio(a.nombre)) ya no está en la respuesta. Si lo necesitas, pídeselo otra vez a Fogar."
             }

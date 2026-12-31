@@ -169,7 +169,7 @@ struct AdjuntoVisto: View {
     var body: some View {
         let _ = cuerpo("AdjuntoVisto")
         let listo = conv.vivo && link.state.status?.phase == .ready
-        contenido.onHover { encima = $0 }.background { if let sitio { SitioHilo.Ancla(sitio: sitio, id: archivo.id) } }.task(id: listo) {
+        contenido.onHover { encima = $0 }.background { if let sitio { SitioHilo.Ancla(sitio: sitio, id: archivo.id) } }.task(id: listo && archivo.fallo == nil) {
             guard archivo.esImagen, archivo.fallo == nil, imagen == nil, listo else { return }
             fallo = false
             // What will not come is a name to save; anything else is tried again, now and when

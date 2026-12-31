@@ -1,6 +1,7 @@
 import AppKit
 import FogarStandinKit
 import FogarWire
+import PDFKit
 import SwiftUI
 import Testing
 @testable import FogarDesktop
@@ -71,6 +72,21 @@ import Testing
         #expect(fuera["ArchivosRespuesta", default: 0] > 0 && fuera["AdjuntoVisto"] == nil)
     }
 
+    /// One that nobody could look for, and then it is there with the same index: its picture comes.
+    @Test func laImagenQueVuelveSePide() async throws {
+        let pedidos = Registro()
+        let b = try await Banco(.chat) { sub in pedidos.anotar(.withdraw(WireWithdraw(message_id: sub ?? ""))); return PasarelaSimulada.partes(.error(404, "attachment_not_found")) }
+        defer { b.cerrar() }
+        func llega(_ error: String?) async {
+            b.link.recibir(.conversation(vista([entrega([deFogar("a7", 0, "g.png", error: error)])])))
+            await b.pintar(.milliseconds(400))
+        }
+        await llega("orchestrator_unavailable")
+        #expect(pedidos.pedidos.isEmpty, "what is not there is not asked for")
+        await llega(nil)
+        #expect(await esperar { pedidos.pedidos == [.withdraw(WireWithdraw(message_id: "a7/0"))] })
+    }
+
     // MARK: Pictures
 
     @Test(.enabled(if: ProcessInfo.processInfo.environment["FOGAR_FOTOS"] != nil), arguments: [true, false], [CGSize(width: 1440, height: 900), CGSize(width: 940, height: 620)])
@@ -107,10 +123,16 @@ import Testing
             let todos = b.conv.archivos(de: t)
             b.conv.ver(todos[0], entre: todos)
             #expect(await esperar { b.conv.visor.puedeGuardar })
+            // PDFKit's pages are not in a picture taken off the screen: what they are is looked at.
+            guard case .listo(.pdf(let doc)) = b.conv.visor.estado else { Issue.record("not a PDF"); continue }
+            #expect(doc.pageCount == 3 && doc.string?.contains("página 3 de 3") == true)
             try await foto("-visor-pdf")
             b.conv.visor.siguiente()
             #expect(await esperar { b.conv.visor.puedeGuardar })
             try await foto("-visor-imagen")
+            b.conv.visor.siguiente()
+            #expect(await esperar { b.conv.visor.puedeGuardar })
+            try await foto("-visor-csv")
             b.conv.visor.cerrar()
             b.conv.carpeta = { _ in URL(fileURLWithPath: "/no-existe") }
             b.conv.guardarTodosAhora(todos)

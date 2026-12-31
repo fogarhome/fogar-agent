@@ -162,6 +162,13 @@ nonisolated private final class Reparto: @unchecked Sendable {
         #expect(await esperar { conv.visor.texto == "a7/1" })
         llega(entrega(turno: "", historia: "a7", [deFogar("a7", 1, "b.txt", error: "attachment_deleted")]))
         #expect(conv.visor.cerrado && conv.aviso?.contains("se ha borrado") == true)
+        // Listed no longer because it does not fit: it is there.
+        llega(entrega([a]))
+        conv.ver(uno[0], entre: [uno[0]])
+        #expect(await esperar { conv.visor.texto == "a7/0" })
+        let dicho = conv.aviso
+        llega(entrega([], fuera: 1))
+        #expect(conv.visor.texto == "a7/0" && conv.aviso == dicho)
         // A reply that leaves the view (it is long) takes nothing with it.
         llega(entrega([a]))
         conv.ver(uno[0], entre: [uno[0]])
@@ -171,6 +178,31 @@ nonisolated private final class Reparto: @unchecked Sendable {
         // Nor a turn that a message folded into it splits in two.
         llega(entrega([], reply: "Voy."), entrega([a]))
         #expect(conv.visor.texto == "a7/0")
+        withExtendedLifetime(agente) {}
+    }
+
+    /// An older page brings replies with files, opened as any other.
+    @Test func enUnaPaginaAntigua() async throws {
+        let r = Reparto()
+        let base = agenteConversacion(Registro(), inicial: vista([entrega([deFogar("a7", 0)])], masAntiguos: true, desde: "a7"))
+        let agente = try FakeAgent { req in
+            switch req {
+            case .gatewayCall(let g) where g.op == .messageFile: [r.dar(g.sub ?? "")]
+            case .loadOlder: [.olderPage(WireOlderPage(conversation: "c1", entries: [.turn(entrega(turno: "", historia: "a1", [deFogar("a1", 0), deFogar("a1", 1, "b.txt")]))], has_more: false, next: nil))]
+            default: base(req)
+            }
+        }
+        let (link, conv) = try await conectar(agente)
+        defer { link.stop() }
+        #expect(await esperar { conv.hayMasAntiguos })
+        await conv.verMasAntiguos()
+        guard case .turn(let t)? = conv.anteriores.first else { Issue.record("no page"); return }
+        let todos = conv.archivos(de: t)
+        conv.ver(todos[1], entre: todos)
+        #expect(await esperar { conv.visor.texto == "a1/1" } && conv.visor.archivos.count == 2)
+        // Its reply is not in the agent's view: what changes there does not close it.
+        link.recibir(.conversation(vista([entrega([deFogar("a7", 0), deFogar("a7", 1, "c.txt")])], masAntiguos: true, desde: "a7")))
+        #expect(conv.visor.texto == "a1/1" && conv.aviso == nil)
         withExtendedLifetime(agente) {}
     }
 
