@@ -13,6 +13,8 @@ struct ArchivoVisible: Identifiable {
     let mime: String
     /// As the gateway says; 0, not known.
     let bytes: Int
+    /// Already in the app (a file in the box): nothing brings it, so the agent's limit is not its own.
+    var local = false
     /// The closure it is given: still wanted, once its turn comes.
     let pedir: (@escaping @MainActor () -> Bool) async throws(FalloPasarela) -> Data
 
@@ -24,6 +26,11 @@ struct ArchivoVisible: Identifiable {
         if mime == "application/pdf" { return .pdf }
         return Adjuntar.textos.values.contains(mime) ? .texto : nil
     }
+}
+
+extension ArchivoVisible {
+    /// The agent does not bring it: neither seen nor saved.
+    var noCabe: Bool { !local && bytes > Self.maxBytes }
 }
 
 /// A file's name is a person's words: never in a log.
@@ -49,6 +56,15 @@ nonisolated enum FalloVisor: Error, Equatable {
     /// It did not come, and it may if asked again.
     case noLlega(FalloPasarela)
     case yaNoExiste
+    /// A reply's: OpenClaw no longer has it.
+    case borrado
+    case caducado
+    /// OpenClaw does not let it out.
+    case noPermitido
+    /// Fogar meant to send it and could not.
+    case noEntregado
+    /// OpenClaw is still keeping it.
+    case llegando
     case demasiadoGrande
     /// Few bytes that would take all the memory once decoded.
     case imagenEnorme
@@ -58,10 +74,16 @@ nonisolated enum FalloVisor: Error, Equatable {
     /// Not UTF-8.
     case codificacion
 
+    /// The gateway says why in `detail` (its client-protocol.md, «Si un archivo no se puede ver»).
     init(_ f: FalloPasarela) {
         self = switch f {
-        case .demasiado: .demasiadoGrande
+        case .demasiado, .rechazado(413, "attachment_too_large"): .demasiadoGrande
         case .rechazado(404, "attachment_not_found"), .rechazado(404, "Conversation not found"): .yaNoExiste
+        case .rechazado(404, "attachment_not_delivered"): .noEntregado
+        case .rechazado(410, "attachment_deleted"): .borrado
+        case .rechazado(410, "attachment_expired"): .caducado
+        case .rechazado(422, "attachment_not_allowed"): .noPermitido
+        case .rechazado(409, "attachment_pending"): .llegando
         default: .noLlega(f)
         }
     }
@@ -69,7 +91,7 @@ nonisolated enum FalloVisor: Error, Equatable {
     var reintentable: Bool {
         switch self {
         case .noLlega(.rechazado(401, _)), .noLlega(.rechazado(403, _)), .noLlega(.noVale): false
-        case .noLlega: true
+        case .noLlega, .llegando: true
         default: false
         }
     }
@@ -77,32 +99,45 @@ nonisolated enum FalloVisor: Error, Equatable {
     /// It is here, although it cannot be seen.
     var guardable: Bool { [.imagenEnorme, .danado, .conContrasena, .codificacion].contains(self) }
 
-    var texto: String {
+    /// Something went wrong, not just said: it carries the mark.
+    var malo: Bool {
+        switch self {
+        case .noLlega, .danado, .noEntregado: true
+        default: false
+        }
+    }
+
+    var texto: (titulo: String, detalle: String) {
         switch self {
         case .noLlega(let f):
             switch f {
-            case .rechazado(401, _), .rechazado(403, _): "Tu cuenta no tiene permiso para ver este archivo. Pídeselo a quien administra Fogar."
-            case .sinProteger: "No se ha podido traer: Tailscale no reconoce el equipo de Fogar. Comprueba que está encendido en este Mac y prueba otra vez."
-            case .noVale: "Fogar no puede traer este archivo."
-            case .rechazado(429, _), .rechazado(503, "transfers_busy"), .ocupado: "Fogar está ocupado con otros archivos. Prueba dentro de un momento."
-            // The gateway says the same of a file over its limit and of any other failure of OpenClaw's.
-            case .rechazado(502, "orchestrator_error"): "Fogar no ha podido traerlo. Puede que sea demasiado grande. Prueba otra vez."
-            case .rechazado: "Fogar no ha podido traerlo. Prueba otra vez."
-            case .sinAgente, .sinConexion, .sinRespuesta, .ilegible, .demasiado: f.texto + " Prueba otra vez."
+            case .rechazado(401, _), .rechazado(403, _): ("No puedes ver este archivo", "Tu cuenta no tiene permiso. Pídeselo a quien administra Fogar.")
+            case .sinProteger: ("No se ha podido traer", "Tailscale no reconoce el equipo de Fogar. Comprueba que está encendido en este Mac y prueba otra vez.")
+            case .noVale: ("Fogar no puede traer este archivo", "Pídele otra copia en el chat.")
+            case .rechazado(429, _), .rechazado(503, "transfers_busy"), .ocupado: ("Fogar está ocupado con otros archivos", "Prueba dentro de un momento.")
+            case .rechazado(503, _): ("Fogar no puede traer el archivo ahora", "Espera unos segundos y prueba otra vez.")
+            case .rechazado: ("No se ha podido abrir el archivo", "Prueba otra vez.")
+            case .sinAgente, .sinConexion, .sinRespuesta, .ilegible, .demasiado: ("No se ha podido abrir el archivo", f.texto + " Prueba otra vez.")
             }
-        case .yaNoExiste: "Este archivo ya no existe. Si lo necesitas, pide que te lo envíen otra vez."
-        case .demasiadoGrande: "Es demasiado grande: Fogar trae archivos de hasta \(Adjuntar.peso(ArchivoVisible.maxBytes))."
-        case .imagenEnorme: "Es una imagen demasiado grande para verla aquí. Guárdala y ábrela con otra app."
-        case .vacio: "El archivo está vacío."
-        case .danado: "Está dañado o no es lo que dice su nombre. Puedes guardarlo y probar con otra app."
-        case .conContrasena: "Este PDF tiene contraseña. Guárdalo y ábrelo con otra app para escribirla."
-        case .codificacion: "Este texto no está guardado como UTF-8 y aquí no se leería bien. Guárdalo y ábrelo con otra app."
+        case .yaNoExiste: ("Este archivo ya no está disponible", "Si lo tienes en el Mac, vuelve a adjuntarlo.")
+        case .borrado: ("Este archivo se ha borrado", "Pídele a Fogar que lo haga otra vez.")
+        case .caducado: ("Este archivo ha caducado", "Pídele a Fogar que lo haga otra vez.")
+        case .noPermitido: ("OpenClaw no permite este archivo", "Puedes probar a pedírselo a Fogar en otro formato.")
+        case .noEntregado: ("El archivo no ha llegado", "Pídeselo otra vez a Fogar.")
+        case .llegando: ("El archivo está llegando…", "Espera unos segundos y prueba otra vez.")
+        case .demasiadoGrande: ("Pesa demasiado para verlo aquí", "Solo se abren y se guardan archivos de hasta \(Adjuntar.peso(ArchivoVisible.maxBytes)). Pídele a Fogar uno más pequeño.")
+        case .imagenEnorme: ("La imagen es demasiado grande para verla aquí", "Guárdala y ábrela con otra app.")
+        case .vacio: ("Este archivo está vacío", "No tiene nada dentro. Pide otra copia si no debería ser así.")
+        case .danado: ("No se puede leer este archivo", "Está dañado o no es lo que dice su nombre. Guárdalo y prueba con otra app, o pide otra copia.")
+        case .conContrasena: ("Este PDF tiene contraseña", "Aquí no se puede abrir. Guárdalo y ábrelo con Vista Previa, que te la pedirá.")
+        case .codificacion: ("Este texto no se leería bien aquí", "No está guardado como UTF-8. Guárdalo y ábrelo con otra app.")
         }
     }
 }
 
-/// The viewer: some files, one of them open, and the only one in memory. Apart from
-/// `Conversacion`, so a reply being written does not draw it again. Never on disk.
+/// The viewer: some files and one of them open. A document goes beside the chat and an image over
+/// the window; the document that was open waits under it (`debajo`), and nothing else is kept in
+/// memory. Apart from `Conversacion`, so a reply being written does not draw it again. Never on disk.
 @Observable
 final class Visor {
     enum Estado {
@@ -113,13 +148,71 @@ final class Visor {
         case fallo(FalloVisor)
     }
 
-    private(set) var archivos: [ArchivoVisible] = []
-    private(set) var posicion = 0
-    private(set) var estado = Estado.cerrado
+    /// Some files, the one seen and how it goes: all a screen needs.
+    struct Abierto {
+        var archivos: [ArchivoVisible]
+        var posicion: Int
+        var estado = Estado.cerrado
+        /// The one the person pressed: the focus goes back to it.
+        let partida: String
+
+        var actual: ArchivoVisible { archivos[posicion] }
+        var esImagen: Bool { actual.clase == .imagen }
+        var haySiguiente: Bool { posicion + 1 < archivos.count }
+        var hayAnterior: Bool { posicion > 0 }
+
+        var puedeGuardar: Bool {
+            switch estado {
+            case .listo: true
+            case .fallo(let f): f.guardable
+            case .cerrado, .cargando: false
+            }
+        }
+
+        /// It is drawn: it has a size.
+        var seVe: Bool {
+            switch estado {
+            case .listo(.sinVista), .cerrado, .cargando, .fallo: false
+            case .listo: true
+            }
+        }
+        var seBusca: Bool { seVe && !esImagen }
+        var cortado: Bool { if case .listo(.texto(_, cortado: true)) = estado { true } else { false } }
+    }
+
+    private(set) var abierto: Abierto?
+    /// The document under the image, as it was, with its bytes.
+    private(set) var debajo: Abierto?
+    @ObservationIgnored private var datosDebajo: Data?
+    /// Closed by the person: who takes the focus now. A new value each time.
+    private(set) var vuelta: Vuelta?
+    struct Vuelta: Equatable { let id: String; let vez: Int }
+
+    /// What the panel beside the chat shows, also under an image.
+    var documento: Abierto? { debajo ?? (abierto?.esImagen == false ? abierto : nil) }
+    var imagen: Abierto? { abierto?.esImagen == true ? abierto : nil }
+
+    /// This file is on screen, under an image too.
+    func seMira(_ id: String) -> Bool { abierto?.actual.id == id || debajo?.actual.id == id }
+
+    var archivos: [ArchivoVisible] { abierto?.archivos ?? [] }
+    var posicion: Int { abierto?.posicion ?? 0 }
+    var estado: Estado { abierto?.estado ?? .cerrado }
     /// Why the last «Guardar» did not work.
     var aviso: String?
     /// The file on its way to where the person said.
     var guardando: String?
+
+    /// The page, the size and the search of each one.
+    @ObservationIgnored let mandoDocumento = MandoArchivo()
+    @ObservationIgnored let mandoImagen = MandoArchivo()
+    var mando: MandoArchivo { imagen == nil ? mandoDocumento : mandoImagen }
+    /// The keyboard is in it.
+    var conFoco = false
+    /// The file just opened wants the keyboard, wherever it was.
+    @ObservationIgnored var tomaFoco = false
+    /// About to take or give back the chat's room, for the file of this id: the thread holds its place.
+    @ObservationIgnored var alMover: ((String?) -> Void)?
 
     /// The bytes of the open one, as they came.
     @ObservationIgnored private(set) var datos: Data?
@@ -136,32 +229,80 @@ final class Visor {
 
     init(paciencia: Duration = .seconds(4)) { self.paciencia = paciencia }
 
-    var actual: ArchivoVisible? { archivos.indices.contains(posicion) ? archivos[posicion] : nil }
-    var haySiguiente: Bool { posicion + 1 < archivos.count }
-    var hayAnterior: Bool { posicion > 0 }
-
-    var puedeGuardar: Bool {
-        switch estado {
-        case .listo: true
-        case .fallo(let f): f.guardable
-        case .cerrado, .cargando: false
-        }
-    }
+    var actual: ArchivoVisible? { abierto?.actual }
+    var haySiguiente: Bool { abierto?.haySiguiente ?? false }
+    var hayAnterior: Bool { abierto?.hayAnterior ?? false }
+    var puedeGuardar: Bool { abierto?.puedeGuardar ?? false }
 
     func abrir(_ a: [ArchivoVisible], en i: Int) {
         guard a.indices.contains(i) else { return }
-        (archivos, posicion) = (a, i)
+        ir(Abierto(archivos: a, posicion: i, partida: a[i].id))
+    }
+
+    func siguiente() { pasar(1) }
+    func anterior() { pasar(-1) }
+    func reintentar() { if case .fallo = estado { cargar() } }
+
+    private func pasar(_ n: Int) {
+        guard var a = abierto, a.archivos.indices.contains(a.posicion + n) else { return }
+        a.posicion += n
+        ir(a)
+    }
+
+    private func ir(_ a: Abierto) {
+        if documento == nil, !a.esImagen { alMover?(a.actual.id) }
+        if a.esImagen, let doc = abierto, !doc.esImagen {
+            (debajo, datosDebajo) = (doc, datos)
+        } else if !a.esImagen {
+            (debajo, datosDebajo) = (nil, nil)
+        }
+        (a.esImagen ? mandoImagen : mandoDocumento).vaciar()
+        abierto = a
+        tomaFoco = true
         cargar()
     }
 
-    func siguiente() { if haySiguiente { posicion += 1; cargar() } }
-    func anterior() { if hayAnterior { posicion -= 1; cargar() } }
-    func reintentar() { if case .fallo = estado { cargar() } }
-
+    /// Everything goes: another chat, another account.
     func cerrar() {
-        guard actual != nil else { return } // closed already: nothing is drawn again
+        guard abierto != nil else { return } // closed already: nothing is drawn again
         soltar()
-        (archivos, posicion, estado) = ([], 0, .cerrado)
+        for m in [mandoDocumento, mandoImagen] { m.vaciar() }
+        (abierto, debajo, datosDebajo) = (nil, nil, nil)
+        if conFoco { conFoco = false }
+    }
+
+    /// The person closes what they look at: an image gives way to the document under it.
+    func quitar() {
+        guard let a = abierto else { return }
+        if let doc = debajo, a.esImagen {
+            soltar()
+            mandoImagen.vaciar()
+            (abierto, datos, debajo, datosDebajo) = (doc, datosDebajo, nil, nil)
+            if case .cargando = doc.estado { cargar() } // it was dropped for the image
+            mandoDocumento.lienzo?.enfocar()
+            return
+        }
+        if !a.esImagen { alMover?(a.partida) }
+        cerrar()
+        vuelta = Vuelta(id: a.partida, vez: (vuelta?.vez ?? 0) + 1)
+    }
+
+    /// One of the files is no longer there to be seen (taken out of the box).
+    func olvidar(_ id: String) {
+        func sin(_ a: Abierto?) -> Abierto? {
+            guard var a, let i = a.archivos.firstIndex(where: { $0.id == id }), i != a.posicion else { return a }
+            a.archivos.remove(at: i)
+            if i < a.posicion { a.posicion -= 1 }
+            return a
+        }
+        guard archivos.contains(where: { $0.id == id }) || debajo?.archivos.contains(where: { $0.id == id }) == true else { return }
+        if debajo?.actual.id == id {
+            alMover?(nil)
+            (debajo, datosDebajo) = (nil, nil)
+            mandoDocumento.vaciar()
+        }
+        if actual?.id == id { quitar() }
+        (abierto, debajo) = (sin(abierto), sin(debajo))
     }
 
     /// The pixels an image has on screen, its zoom included: what was decoded for less is decoded
@@ -177,7 +318,7 @@ final class Visor {
             let i = await ContenidoVisor.imagen(datos, lado: nuevo)
             guard let self, vez == esta else { return }
             afina = nil
-            if let i { estado = .listo(.imagen(i, entera: entera)) }
+            if let i { abierto?.estado = .listo(.imagen(i, entera: entera)) }
             ajustar(a: hueco) // zoomed further meanwhile
         }
     }
@@ -192,14 +333,14 @@ final class Visor {
     private func cargar() {
         soltar()
         guard let a = actual else { return }
-        guard a.bytes <= ArchivoVisible.maxBytes else { estado = .fallo(.demasiadoGrande); return }
-        guard let clase = a.clase else { estado = .listo(.sinVista); return }
-        estado = .cargando(tarda: false)
+        guard !a.noCabe else { abierto?.estado = .fallo(.demasiadoGrande); return }
+        guard let clase = a.clase else { abierto?.estado = .listo(.sinVista); return }
+        abierto?.estado = .cargando(tarda: false)
         let esta = vez
         carga = Task { [weak self] in await self?.traer(a, clase, esta) }
         reloj = Task { [weak self, paciencia] in
             guard (try? await Task.sleep(for: paciencia)) != nil, let self, vez == esta, case .cargando = estado else { return }
-            estado = .cargando(tarda: true)
+            abierto?.estado = .cargando(tarda: true)
         }
     }
 
@@ -219,18 +360,25 @@ final class Visor {
             guard vez == esta else { return }
             fin = .fallo(error)
         }
-        estado = fin
+        abierto?.estado = fin
         ajustar(a: hueco) // the screen may have grown meanwhile
     }
 
-    /// The agent brings one at a time, and may not know yet that the one before was dropped.
+    /// The agent brings one at a time, and may not know yet that the one before was dropped; the
+    /// gateway, a few. A turn that is not here yet is no failure: it goes on loading.
     private func bytes(_ a: ArchivoVisible, _ esta: Int) async throws(FalloVisor) -> Data {
         var n = 0
         while true {
             do throws(FalloPasarela) {
                 return try await a.pedir { [weak self] in self?.vez == esta }
             } catch {
-                guard error == .ocupado, n < 3, vez == esta, (try? await Task.sleep(for: .milliseconds(400 << n))) != nil else { throw FalloVisor(error) }
+                let pausa: Duration? = switch error {
+                case .ocupado: .milliseconds(400 << n)
+                // Its `Retry-After` does not come through the agent.
+                case .rechazado(429, "too_many_transfers"), .rechazado(503, "transfers_busy"): .seconds(1 << n)
+                default: nil
+                }
+                guard let pausa, n < 3, vez == esta, (try? await Task.sleep(for: pausa)) != nil else { throw FalloVisor(error) }
                 n += 1
             }
         }

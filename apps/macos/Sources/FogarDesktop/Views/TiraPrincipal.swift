@@ -181,9 +181,9 @@ struct BotonColumna: View {
 
     var body: some View {
         let _ = cuerpo("BotonColumna")
-        Button { nav.columna.toggle() } label: { Label(Self.titulo(nav.columna), systemImage: "sidebar.left") }
+        Button { nav.alternarLista() } label: { Label(Self.titulo(nav.lista), systemImage: "sidebar.left") }
             .buttonStyle(BotonIcono())
-            .help("\(Self.titulo(nav.columna)) (⌃⌘S)")
+            .help("\(Self.titulo(nav.lista)) (⌃⌘S)")
     }
 
     static func titulo(_ visible: Bool) -> String { visible ? "Esconder la lista" : "Mostrar la lista" }
@@ -191,19 +191,21 @@ struct BotonColumna: View {
 
 /// What waits in the whole window (a voice sounding, permissions, alerts): top right of any section.
 struct PildorasVentana: View {
+    /// Short of room: each with its icon and how many.
+    var compacta = false
     @Environment(Conversacion.self) private var conv
     @Environment(Bandeja.self) private var bandeja
     @Environment(Avisos.self) private var avisos
 
     var body: some View {
         let _ = cuerpo("PildorasVentana")
-        HStack(spacing: 8) {
+        HStack(spacing: compacta ? 6 : 8) {
             // A reply the person asked to hear plays to the end wherever they go in the app:
             // the way to stop it is always in the window while it sounds.
-            if conv.sonando { PararVoz() }
+            if conv.sonando { PararVoz(compacta: compacta) }
             // OpenClaw waits on an answer: in sight from any section, until the tray is empty.
-            if !bandeja.pendientes.isEmpty || bandeja.mostrar { PildoraPermisos() }
-            if avisos.disponible, !avisos.vacio || avisos.mostrar { PildoraAvisos() }
+            if !bandeja.pendientes.isEmpty || bandeja.mostrar { PildoraPermisos(compacta: compacta) }
+            if avisos.disponible, !avisos.vacio || avisos.mostrar { PildoraAvisos(compacta: compacta) }
         }
         .fixedSize()
     }
@@ -211,12 +213,13 @@ struct PildorasVentana: View {
 
 /// «Parar la voz»: stops the reply's voice (any conversation, any section).
 private struct PararVoz: View {
+    let compacta: Bool
     @Environment(Conversacion.self) private var conv
 
     var body: some View {
         let _ = cuerpo("PararVoz")
         Button { conv.pararEscuchaAhora() } label: {
-            Label("Parar la voz", systemImage: "stop.fill").labelStyle(.titleAndIcon)
+            if compacta { Image(systemName: "stop.fill") } else { Label("Parar la voz", systemImage: "stop.fill").labelStyle(.titleAndIcon) }
         }
         .buttonStyle(Pildora(pequena: true))
         .help("Parar la voz de la respuesta")

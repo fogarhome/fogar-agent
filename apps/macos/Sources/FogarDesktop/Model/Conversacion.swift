@@ -53,10 +53,17 @@ nonisolated enum Tecla: Equatable, Sendable {
     case intro
     /// ⌘V — files, or an image alone, go to the message.
     case pegar
+    /// ← → — the file before or after, in the viewer.
+    case izquierda, derecha
 
-    /// The plain ⌘., ⌘V, Esc or Return of a key-down event (no other modifier, no repeat).
+    /// The plain ⌘., ⌘V, Esc, Return or arrow of a key-down event (no other modifier; only an arrow repeats).
     static func de(_ e: NSEvent) -> Tecla? {
-        guard e.type == .keyDown, !e.isARepeat else { return nil }
+        guard e.type == .keyDown else { return nil }
+        if e.modifierFlags.isDisjoint(with: [.command, .option, .control, .shift]) {
+            if e.keyCode == 123 { return .izquierda } // kVK_LeftArrow
+            if e.keyCode == 124 { return .derecha } // kVK_RightArrow
+        }
+        guard !e.isARepeat else { return nil }
         let mods = e.modifierFlags.intersection([.command, .option, .control, .shift])
         switch mods {
         case [.command] where e.charactersIgnoringModifiers == ".": return .cancelar
@@ -357,7 +364,8 @@ final class Conversacion {
 
     /// Called before `link.vista` moves on to `v` (so `vista` is still the previous view).
     private func actualizar(_ v: WireConversation) {
-        if vista?.id != v.id { visor.cerrar() }
+        // A new chat that gets its name on being written in is the same one.
+        if vista?.id != v.id, !(vista?.id == nil && creando) { visor.cerrar() }
         cambiarCaja(a: v.id)
         guardarRecibos(recibos, en: v)
         if v.id != nil, agenteNuevo != nil { agenteNuevo = nil }
@@ -1019,7 +1027,10 @@ final class Conversacion {
     }
 
     /// One on its way stays: it may be there already.
-    func quitarAdjunto(_ id: UUID) { adjuntos.removeAll { $0.id == id && !subiendo.contains(id) } }
+    func quitarAdjunto(_ id: UUID) {
+        adjuntos.removeAll { $0.id == id && !subiendo.contains(id) }
+        if !adjuntos.contains(where: { $0.id == id }) { visor.olvidar(id.uuidString) }
+    }
 
     /// Its box may be another by now.
     private func cambiarAdjunto(_ id: UUID, _ f: (inout Adjunto) -> Void) {
@@ -1113,6 +1124,16 @@ final class Conversacion {
         let todos = m.attachments.compactMap { archivo($0, de: m) }
         guard let i = todos.firstIndex(where: { $0.id == clave(a, de: m) }) else { aviso = "Este archivo todavía no se puede abrir. Prueba dentro de un momento."; return }
         visor.abrir(todos, en: i)
+    }
+
+    /// One in the box, before it is sent: as it will go, from memory. What cannot go was never read.
+    func ver(_ a: Adjunto) {
+        let todos = adjuntos.compactMap { x in
+            x.listo.map { l in
+                ArchivoVisible(id: x.id.uuidString, nombre: l.nombre, mime: l.mime, bytes: l.datos.count, local: true) { _ in l.datos }
+            }
+        }
+        if let i = todos.firstIndex(where: { $0.id == a.id.uuidString }) { visor.abrir(todos, en: i) }
     }
 
     func guardarAdjuntoAhora(_ a: WireAttachment, de m: WireMessage) {
@@ -1294,12 +1315,31 @@ final class Conversacion {
         case .escape where tomaViva:
             descartar()
             return true
+        // One thing each time: the search, the list over the document, the image, the document.
+        case .escape where aLaVista && enLaConversacion && visor.abierto != nil:
+            if visor.mando.busqueda != nil { visor.mando.dejarDeBuscar() } else if alEscape?() != true { visor.quitar() }
+            return true
+        case .izquierda where aLaVista && enLaConversacion && pasaArchivos:
+            visor.anterior()
+            return true
+        case .derecha where aLaVista && enLaConversacion && pasaArchivos:
+            visor.siguiente()
+            return true
         case .intro where tomaViva:
             enviarToma()
             return true
         default:
             return false
         }
+    }
+
+    /// The arrows go from file to file: not over a larger view, which they move, nor in a text
+    /// being written, nor in the chat beside a document.
+    private var pasaArchivos: Bool {
+        guard visor.archivos.count > 1, !visor.mando.ampliado else { return false }
+        let foco = ventana?.firstResponder
+        if let t = foco as? NSTextView, t.isEditable { return false }
+        return visor.imagen != nil || (foco as? NSView)?.enElVisor == true
     }
 
     private func enviarFin(_ then: WireThen) {
@@ -1376,6 +1416,8 @@ final class Conversacion {
     @ObservationIgnored nonisolated(unsafe) private(set) var monitor: Any?
     /// The conversation's window, set by the view (Esc and Return only count there).
     @ObservationIgnored weak var ventana: NSWindow?
+    /// Something of the screen's own that Esc takes away before the viewer (true: it did).
+    @ObservationIgnored var alEscape: (() -> Bool)?
 
     func escucharTeclado() {
         guard monitor == nil else { return }

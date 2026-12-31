@@ -328,16 +328,19 @@ private struct CuentaAtrasTemporizador: View {
 
 /// The top band's «N avisos»: opens the list in a popover (also ⌘⇧A).
 struct PildoraAvisos: View {
+    var compacta = false
     @Environment(Avisos.self) private var avisos
 
     var body: some View {
         let _ = cuerpo("PildoraAvisos")
         @Bindable var avisos = avisos
         let n = avisos.alertas.count
+        let cuantos = n == 0 ? "Avisos" : n == 1 ? "1 aviso" : "\(n) avisos"
         Button { avisos.mostrar.toggle() } label: {
-            Label(n == 0 ? "Avisos" : n == 1 ? "1 aviso" : "\(n) avisos", systemImage: "bell.fill")
+            Label(compacta ? "\(n)" : cuantos, systemImage: "bell.fill")
                 .labelStyle(.titleAndIcon)
         }
+        .accessibilityLabel(cuantos)
         .buttonStyle(Pildora(pequena: true))
         .help("Avisos y temporizadores (⌘⇧A)")
         .popover(isPresented: $avisos.mostrar, arrowEdge: .bottom) {

@@ -37,7 +37,7 @@ private extension Visor {
     var texto: String? { if case .listo(.texto(let t, _)) = estado { t } else { nil } }
     var fallo: FalloVisor? { if case .fallo(let f) = estado { f } else { nil } }
     var tarda: Bool? { if case .cargando(let t) = estado { t } else { nil } }
-    var imagen: CGImage? { if case .listo(.imagen(let i, _)) = estado { i } else { nil } }
+    var dibujo: CGImage? { if case .listo(.imagen(let i, _)) = estado { i } else { nil } }
     var cerrado: Bool { if case .cerrado = estado { true } else { false } }
 }
 
@@ -164,6 +164,13 @@ private nonisolated func papel(paginas: Int = 1, clave: String? = nil, enlace: B
         #expect(await con(.failure(.rechazado(404, codigo: "attachment_not_found"))) == .yaNoExiste)
         #expect(await con(.failure(.rechazado(404, codigo: "Conversation not found"))) == .yaNoExiste)
         #expect(await con(.failure(.rechazado(404, codigo: "Not Found"))) == .noLlega(.rechazado(404, codigo: "Not Found")), "a gateway without the route")
+        #expect(await con(.failure(.rechazado(410, codigo: "attachment_deleted"))) == .borrado)
+        #expect(await con(.failure(.rechazado(410, codigo: "attachment_expired"))) == .caducado)
+        #expect(await con(.failure(.rechazado(410, codigo: "otra_cosa"))) == .noLlega(.rechazado(410, codigo: "otra_cosa")), "nothing is made up")
+        #expect(await con(.failure(.rechazado(413, codigo: "attachment_too_large"))) == .demasiadoGrande)
+        #expect(await con(.failure(.rechazado(422, codigo: "attachment_not_allowed"))) == .noPermitido)
+        #expect(await con(.failure(.rechazado(404, codigo: "attachment_not_delivered"))) == .noEntregado)
+        #expect(await con(.failure(.rechazado(409, codigo: "attachment_pending"))) == .llegando)
         #expect(await con(.failure(.demasiado)) == .demasiadoGrande)
         #expect(await con(.success(Data())) == .vacio)
         #expect(await con(.success(Data([0x61, 0xF1, 0x62]))) == .codificacion)
@@ -181,8 +188,104 @@ private nonisolated func papel(paginas: Int = 1, clave: String? = nil, enlace: B
         let todos: [FalloVisor] = [.yaNoExiste, .demasiadoGrande, .imagenEnorme, .vacio, .danado, .conContrasena, .codificacion]
             + [.sinAgente, .sinConexion, .sinRespuesta, .ocupado, .sinProteger, .ilegible, .noVale, .rechazado(403, codigo: nil),
                .rechazado(404, codigo: nil), .rechazado(502, codigo: "orchestrator_error"), .rechazado(503, codigo: "orchestrator_unavailable")].map(FalloVisor.noLlega)
-        for f in todos { #expect(f.texto.hasSuffix(".") && !f.texto.contains("enviado:") && !f.texto.contains("cambio"), "\(f)") }
-        #expect(FalloVisor.noLlega(.rechazado(403, codigo: nil)).reintentable == false)
+            + [.borrado, .caducado, .noPermitido, .noEntregado, .llegando]
+        for f in todos {
+            let (t, d) = f.texto
+            #expect(!t.isEmpty && !t.hasSuffix(".") && d.hasSuffix(".") && !(t + d).contains("enviado:") && !(t + d).contains("cambio"), "\(f)")
+            #expect(!f.reintentable || !f.guardable, "one way out at a time")
+        }
+        // What is gone or not allowed is not asked for again; what may come, is.
+        for f in [FalloVisor.yaNoExiste, .borrado, .caducado, .noPermitido, .noEntregado, .demasiadoGrande, .noLlega(.rechazado(403, codigo: nil))] {
+            #expect(!f.reintentable, "\(f)")
+        }
+        for (n, c) in [(429, "too_many_transfers"), (502, "orchestrator_error"), (503, "orchestrator_unavailable"), (503, "transfers_busy"), (500, "nuevo")] {
+            #expect(FalloVisor(.rechazado(n, codigo: c)).reintentable)
+        }
+        #expect(FalloVisor.llegando.reintentable)
+        // An unknown one says what the gateway asks to say of it: as `orchestrator_error`.
+        #expect(FalloVisor(.rechazado(418, codigo: "nuevo")).texto == FalloVisor(.rechazado(502, codigo: "orchestrator_error")).texto)
+    }
+
+    /// Too many at once is no failure: it goes on loading and asks again.
+    @Test func laPasarelaOcupadaEspera() async throws {
+        let g = Grifo(), v = Visor(paciencia: .seconds(60))
+        v.abrir([g.archivo("a")], en: 0)
+        await g.dar("a", .failure(.rechazado(429, codigo: "too_many_transfers")))
+        #expect(v.tarda == false)
+        await g.dar("a", "ya")
+        #expect(await esperar { v.texto == "ya" })
+        #expect(g.pedidos.count == 2)
+    }
+
+    /// The document waits under an image, as it was; only the person's own close goes one at a time.
+    @Test func laImagenVaEncimaDelDocumento() async throws {
+        let g = Grifo(), v = Visor()
+        let foto = try lisa(40, 40)
+        var mueve: [String?] = []
+        v.alMover = { mueve.append($0) }
+        v.abrir([g.archivo("a"), g.archivo("f", mime: "image/png")], en: 0)
+        #expect(mueve == ["a"] && v.documento?.actual.id == "a" && v.imagen == nil)
+        await g.dar("a", "uno")
+        #expect(await esperar { v.texto == "uno" })
+        v.mandoDocumento.pagina = 7
+        v.siguiente()
+        #expect(v.documento?.actual.id == "a" && v.imagen?.actual.id == "f" && v.mando === v.mandoImagen)
+        #expect(v.seMira("a") && v.seMira("f") && mueve.count == 1, "the panel stays")
+        await g.dar("f", .success(foto))
+        #expect(await esperar { v.imagen?.puedeGuardar == true })
+        v.quitar()
+        #expect(v.texto == "uno" && v.datos == Data("uno".utf8) && v.imagen == nil && v.mandoDocumento.pagina == 7 && v.vuelta == nil)
+        #expect(g.pedidos == ["a", "f"], "it is not brought again")
+        // Covered while it loads: it loads when it is seen again.
+        v.abrir([g.archivo("b")], en: 0)
+        #expect(await esperar { g.pedidos.last == "b" })
+        v.abrir([g.archivo("f", mime: "image/png")], en: 0)
+        await g.dar("f", .success(foto))
+        v.quitar()
+        #expect(v.tarda == false && v.actual?.id == "b")
+        await g.dar("b", .failure(.sinRespuesta)) // the one that was dropped
+        await g.dar("b", "dos")
+        #expect(await esperar { v.texto == "dos" })
+        v.quitar()
+        #expect(v.cerrado && v.vuelta?.id == "b" && mueve == ["a", "b"])
+        // Another chat or account: both go at once.
+        v.abrir([g.archivo("a"), g.archivo("f", mime: "image/png")], en: 0)
+        await g.dar("a", "uno")
+        #expect(await esperar { v.texto == "uno" })
+        v.siguiente()
+        v.cerrar()
+        #expect(v.cerrado && v.debajo == nil && v.documento == nil && v.vuelta?.id == "b")
+        // From an image alone to a document: it takes the room of the chat, with nothing under.
+        v.abrir([g.archivo("f", mime: "image/png"), g.archivo("a")], en: 0)
+        #expect(v.documento == nil)
+        v.siguiente()
+        #expect(v.imagen == nil && v.debajo == nil && v.documento?.actual.id == "a" && mueve.last == "a")
+        v.quitar()
+        #expect(v.vuelta?.id == "f", "back to the one that was pressed")
+    }
+
+    @Test func elQueSeQuitaDeLaCajaSeOlvida() async throws {
+        let v = Visor()
+        func caja(_ id: String, _ mime: String = "text/plain", _ d: Data = Data("hola".utf8)) -> ArchivoVisible {
+            ArchivoVisible(id: id, nombre: id, mime: mime, bytes: d.count, local: true) { _ in d }
+        }
+        let tres = [caja("a"), caja("b"), caja("c")]
+        v.abrir(tres, en: 1)
+        #expect(await esperar { v.texto == "hola" })
+        v.olvidar("a")
+        #expect(v.archivos.map(\.id) == ["b", "c"] && v.actual?.id == "b" && v.texto == "hola")
+        v.olvidar("z")
+        v.olvidar("b")
+        #expect(v.cerrado && v.vuelta?.id == "b")
+        // Under an image.
+        v.abrir([caja("a"), caja("f", "image/png", try lisa(20, 20))], en: 0)
+        #expect(await esperar { v.texto == "hola" })
+        v.siguiente()
+        v.olvidar("a")
+        #expect(v.actual?.id == "f" && v.debajo == nil && v.archivos.map(\.id) == ["f"])
+        // Larger than what the agent brings, but already here.
+        v.abrir([caja("g", "text/plain", Data(repeating: 0x61, count: ArchivoVisible.maxBytes + 1))], en: 0)
+        #expect(await esperar { v.puedeGuardar })
     }
 
     /// Open or closed, no file with it is written.
@@ -238,16 +341,16 @@ private nonisolated func papel(paginas: Int = 1, clave: String? = nil, enlace: B
         v.abrir([g.archivo("a", mime: "image/jpeg")], en: 0)
         // 6: taken with the phone upright, the pixels lying down.
         await g.dar("a", .success(try lisa(1200, 800, tipo: .jpeg, orientacion: 6)))
-        #expect(await esperar { v.imagen != nil })
+        #expect(await esperar { v.dibujo != nil })
         guard case .listo(.imagen(let i, let entera)) = v.estado else { return }
         #expect(entera == CGSize(width: 800, height: 1200) && i.height == 200 && i.width < i.height, "\(entera) \(i.width)×\(i.height)")
         // Zoomed, it is decoded for it; smaller again, it stays; never past its own size.
         v.ajustar(a: CGSize(width: 600, height: 600))
         v.ajustar(a: CGSize(width: 900, height: 900))
-        #expect(await esperar { v.imagen?.height == 900 })
+        #expect(await esperar { v.dibujo?.height == 900 })
         v.ajustar(a: CGSize(width: 100, height: 100))
         v.ajustar(a: CGSize(width: 9000, height: 9000))
-        #expect(await esperar { v.imagen?.height == 1200 })
+        #expect(await esperar { v.dibujo?.height == 1200 })
         v.ajustar(a: CGSize(width: 1, height: 1))
         v.cerrar()
         v.ajustar(a: CGSize(width: 9000, height: 9000))
@@ -377,6 +480,40 @@ private nonisolated func papel(paginas: Int = 1, clave: String? = nil, enlace: B
         conv.olvidarCuenta()
         #expect(conv.visor.cerrado && conv.visor.datos == nil && conv.visor.archivos.isEmpty)
         await #expect(throws: FalloPasarela.sinConexion) { try await guardado.pedir { true } }
+        withExtendedLifetime(agente) {}
+    }
+
+    /// Esc: the take, then the search, what the screen has over it, the image and the document.
+    @Test func escapeVaDeUnaEnUna() async throws {
+        let (agente, link, conv) = try await montar()
+        defer { link.stop() }
+        let v = conv.visor
+        let foto = try lisa(30, 30)
+        func uno(_ id: String, _ mime: String, _ d: Data) -> ArchivoVisible { ArchivoVisible(id: id, nombre: id, mime: mime, bytes: d.count, local: true) { _ in d } }
+        let dos = [uno("t", "text/plain", Data("hola".utf8)), uno("f", "image/png", foto)]
+        v.abrir(dos, en: 0)
+        #expect(await esperar { v.texto == "hola" })
+        #expect(!conv.tecla(.escape), "not on screen")
+        conv.aLaVista = true
+        #expect(!conv.tecla(.escape, enLaConversacion: false) && v.abierto != nil)
+        #expect(!conv.tecla(.derecha), "the keyboard is not in it")
+        v.siguiente()
+        conv.grabar()
+        #expect(await esperar { conv.toma == .abierta })
+        #expect(conv.tecla(.escape) && v.imagen != nil, "first, the take")
+        #expect(await esperar { conv.toma == .ninguna })
+        #expect(conv.tecla(.izquierda) && v.imagen == nil && v.actual?.id == "t")
+        v.siguiente()
+        v.mandoImagen.ampliado = true
+        #expect(!conv.tecla(.izquierda), "larger, the arrows move over it")
+        #expect(conv.tecla(.escape) && v.imagen == nil && v.documento != nil)
+        v.mando.empezarBusqueda()
+        var veces = 0
+        conv.alEscape = { veces += 1; return veces == 1 }
+        #expect(conv.tecla(.escape) && v.mando.busqueda == nil && veces == 0)
+        #expect(conv.tecla(.escape) && v.documento != nil && veces == 1)
+        #expect(conv.tecla(.escape) && v.cerrado)
+        #expect(!conv.tecla(.escape), "nothing left: the key goes on")
         withExtendedLifetime(agente) {}
     }
 

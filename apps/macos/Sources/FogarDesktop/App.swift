@@ -102,7 +102,7 @@ struct FogarDesktopApp: App {
         .sinAbrirAlLanzar(DelegadoApp.soloAviso(CommandLine.arguments))
         .defaultSize(width: 1100, height: 740)
         .windowStyle(.hiddenTitleBar)
-        .commands { FogarCommands(link: link, nav: nav, bandeja: bandeja, avisos: avisos) }
+        .commands { FogarCommands(link: link, nav: nav, bandeja: bandeja, avisos: avisos, conv: conversacion) }
 
         MenuBarExtra {
             MenuBarView()
@@ -202,6 +202,23 @@ final class Navegacion {
         didSet { UserDefaults.standard.set(columna, forKey: "columnaChats") }
     }
 
+    /// An open document takes the room of the chats' list: it goes for now, the preference stays.
+    var sinSitio = false { didSet { if !sinSitio { listaEncima = false } } }
+    /// The list asked for meanwhile, over the chat.
+    var listaEncima = false
+    /// The document's part of what it shares with the chat. Kept, also at the next launch.
+    var mitad: Double {
+        didSet { UserDefaults.standard.set(mitad, forKey: "anchoVisor") }
+    }
+
+    /// Whether the section's list is on screen: only Chats has documents beside it.
+    var lista: Bool { seccion == .conversacion && sinSitio ? listaEncima : columna }
+
+    /// The button, the menu and ⌃⌘S.
+    func alternarLista() {
+        if seccion == .conversacion && sinSitio { listaEncima.toggle() } else { columna.toggle() }
+    }
+
     /// «Cerrar sesión…» from the strip's account menu: Ajustes opens its own confirmation (and keeps
     /// its notice of how it went), then clears this. Not restored at launch.
     var pedirCierre = false
@@ -262,6 +279,7 @@ final class Navegacion {
         seccion = UserDefaults.standard.string(forKey: "seccion").flatMap(Seccion.init(rawValue:)) ?? .conversacion
         apartado = UserDefaults.standard.string(forKey: "apartadoAjustes").flatMap(ApartadoAjustes.init(rawValue:)) ?? .general
         columna = UserDefaults.standard.object(forKey: "columnaChats") as? Bool ?? true
+        mitad = UserDefaults.standard.object(forKey: "anchoVisor") as? Double ?? 0.5
     }
 
     /// The account just went away: go where the person can sign in again. A revocation jumps
@@ -305,6 +323,7 @@ struct FogarCommands: Commands {
     let nav: Navegacion
     let bandeja: Bandeja
     let avisos: Avisos
+    let conv: Conversacion
     @Environment(\.openWindow) private var openWindow
 
     var body: some Commands {
@@ -319,7 +338,11 @@ struct FogarCommands: Commands {
             }
             .keyboardShortcut(",", modifiers: .command)
         }
+        CommandGroup(replacing: .saveItem) { GuardarArchivo(conv: conv, nav: nav) }
+        CommandGroup(after: .textEditing) { BuscarEnArchivo(visor: conv.visor, nav: nav) }
         CommandGroup(before: .sidebar) {
+            TamanoArchivo(visor: conv.visor, nav: nav)
+            Divider()
             ForEach(Seccion.atajos) { a in
                 Button(a.seccion.titulo) {
                     nav.ir(a.seccion)
@@ -329,7 +352,7 @@ struct FogarCommands: Commands {
                 .disabled(!TiraPrincipal.visible(a.seccion, link))
             }
             Divider()
-            Button(BotonColumna.titulo(nav.columna)) { nav.columna.toggle() }
+            Button(BotonColumna.titulo(nav.lista)) { nav.alternarLista() }
                 .keyboardShortcut("s", modifiers: [.command, .control])
                 .disabled(nav.seccion == .iniciarSesion)
             Button("Volver a llamar al agente") { link.retryNow() }
@@ -356,5 +379,54 @@ struct FogarCommands: Commands {
             }
             Divider()
         }
+    }
+}
+
+// The open file's commands, each a view of its own: what one reads does not build the others again.
+
+private struct GuardarArchivo: View {
+    let conv: Conversacion
+    let nav: Navegacion
+
+    var body: some View {
+        Button("Guardar archivo…") { if let a = conv.visor.actual { conv.guardarAhora(a) } }
+            .keyboardShortcut("s", modifiers: .command)
+            .disabled(nav.seccion != .conversacion || !conv.visor.puedeGuardar)
+    }
+}
+
+private struct BuscarEnArchivo: View {
+    let visor: Visor
+    let nav: Navegacion
+
+    var body: some View {
+        let nada = nav.seccion != .conversacion || visor.abierto?.seBusca != true
+        Button("Buscar en el archivo…") { visor.mando.empezarBusqueda() }
+            .keyboardShortcut("f", modifiers: .command)
+            .disabled(nada)
+        Button("Resultado siguiente") { visor.mando.resultado(1) }
+            .keyboardShortcut("g", modifiers: .command)
+            .disabled(nada || visor.mando.busqueda == nil)
+        Button("Resultado anterior") { visor.mando.resultado(-1) }
+            .keyboardShortcut("g", modifiers: [.command, .shift])
+            .disabled(nada || visor.mando.busqueda == nil)
+    }
+}
+
+private struct TamanoArchivo: View {
+    let visor: Visor
+    let nav: Navegacion
+
+    var body: some View {
+        let nada = nav.seccion != .conversacion || visor.abierto?.seVe != true
+        Button("Ampliar el archivo") { visor.mando.lienzo?.tamano(.mas) }
+            .keyboardShortcut("+", modifiers: .command)
+            .disabled(nada)
+        Button("Reducir el archivo") { visor.mando.lienzo?.tamano(.menos) }
+            .keyboardShortcut("-", modifiers: .command)
+            .disabled(nada)
+        Button("Ajustar el archivo") { visor.mando.lienzo?.tamano(.ajustado) }
+            .keyboardShortcut("0", modifiers: .command)
+            .disabled(nada)
     }
 }
