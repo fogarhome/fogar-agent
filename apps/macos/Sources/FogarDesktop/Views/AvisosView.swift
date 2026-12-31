@@ -337,8 +337,12 @@ struct PildoraAvisos: View {
         let n = avisos.alertas.count
         let cuantos = n == 0 ? "Avisos" : n == 1 ? "1 aviso" : "\(n) avisos"
         Button { avisos.mostrar.toggle() } label: {
-            Label(compacta ? "\(n)" : cuantos, systemImage: "bell.fill")
-                .labelStyle(.titleAndIcon)
+            if compacta && n == 0 {
+                Image(systemName: "bell.fill")
+            } else {
+                Label(compacta ? "\(n)" : cuantos, systemImage: "bell.fill")
+                    .labelStyle(.titleAndIcon)
+            }
         }
         .accessibilityLabel(cuantos)
         .buttonStyle(Pildora(pequena: true))

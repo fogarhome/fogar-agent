@@ -33,7 +33,9 @@ struct ConversacionView: View {
         .onChange(of: conv.visor.vuelta) {
             Task {
                 try? await Task.sleep(for: .milliseconds(80))
-                if let w = conv.ventana, w.firstResponder === w, !NSWorkspace.shared.isVoiceOverEnabled { cajaEnfocada = true }
+                // Without keyboard navigation no button takes it, and it would go to the list of chats.
+                if let w = conv.ventana, w.firstResponder === w || !NSApp.isFullKeyboardAccessEnabled,
+                   !NSWorkspace.shared.isVoiceOverEnabled { cajaEnfocada = true }
             }
         }
         .navigationTitle("Chats")
@@ -102,7 +104,7 @@ struct ConversacionView: View {
             HStack(spacing: 0) {
                 if nav.columna && !r.sinSitio { lista.transition(entra(.leading)) }
                 // Its new width at once, so the text wraps only once; what moves is where it is.
-                centro(estrecho: r.chat < 640)
+                centro(estrecho: doc != nil && r.chat < 640)
                     .frame(width: r.chat)
                     .modifier(Desliza(leyendo: doc != nil, desde: nav.columna && !reduce && Self.quita(g.size.width) ? RepartoVisor.lista : 0))
                 if let doc {
@@ -272,9 +274,9 @@ private struct CabeceraChat: View {
                     .layoutPriority(1)
                     .help(titulo)
                     .accessibilityAddTraits(.isHeader)
-                if let c, case let datos = Textos.datosChat(c, aparato: c.device, agente: c.agent), !datos.isEmpty {
+                if !estrecho, let c, case let datos = Textos.datosChat(c, aparato: c.device, agente: c.agent), !datos.isEmpty {
                     Text(datos).meta().lineLimit(1).padding(.leading, 4)
-                        .layoutPriority(estrecho ? 0 : 1) // a long title shares the room instead of eating it
+                        .layoutPriority(1) // a long title shares the room instead of eating it
                         .help(datos)
                 }
             }

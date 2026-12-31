@@ -185,7 +185,8 @@ struct LienzoPDF: NSViewRepresentable {
         private func ver() { go(to: hallados[actual - 1]) }
 
         private func marcar() {
-            for (i, s) in hallados.enumerated() { s.color = i == actual - 1 ? .findHighlightColor : NSColor(srgbRed: 1, green: 0.93, blue: 0.6, alpha: 1) }
+            for (i, s) in hallados.enumerated() { s.color = i == actual - 1 ? NSColor(srgbRed: 1, green: 0.68, blue: 0.25, alpha: 1) : NSColor(srgbRed: 1, green: 0.93, blue: 0.6, alpha: 1) }
+            highlightedSelections = nil // the same ones with another color are not drawn again
             highlightedSelections = hallados
         }
     }
@@ -330,6 +331,8 @@ struct LienzoImagen: NSViewRepresentable {
         private let visor: Visor
         private var mando: MandoArchivo { visor.mandoImagen }
         private let entera: CGSize
+        /// Whole, whatever the room, until the person sets a size. Only they do: the clip view moves
+        /// on its own while it is laid out.
         private var ajustada = true
         let lamina: Lamina
 
@@ -354,8 +357,7 @@ struct LienzoImagen: NSViewRepresentable {
 
         required init?(coder: NSCoder) { nil }
 
-        override var acceptsFirstResponder: Bool { true }
-        override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); tomarFoco(visor); mirar() }
+        override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); lamina.tomarFoco(visor); mirar() }
 
         /// Whole: its size when it fits.
         private var ajuste: CGFloat {
@@ -376,7 +378,6 @@ struct LienzoImagen: NSViewRepresentable {
 
         @objc private func mirar() {
             let e = magnification, grande = e > ajuste * 1.01
-            ajustada = !grande
             if mando.escala != e { mando.escala = e }
             if mando.ampliado != grande { mando.ampliado = grande }
             let estrecha = !grande && entera.width * e < 220 && ancho > e * 1.2
@@ -401,8 +402,11 @@ struct LienzoImagen: NSViewRepresentable {
 
         private func poner(_ e: CGFloat, en c: NSPoint) {
             setMagnification(min(max(e, minMagnification), maxMagnification), centeredAt: c)
+            ajustada = magnification <= ajuste * 1.01
             mirar()
         }
+
+        override func magnify(with e: NSEvent) { super.magnify(with: e); ajustada = magnification <= ajuste * 1.01 }
 
         /// A double click, and its way back.
         func alternar(en p: NSPoint) { poner(mando.ampliado ? ajuste : max(ajuste * 2, ancho), en: p) }
@@ -427,7 +431,7 @@ struct LienzoImagen: NSViewRepresentable {
             reflectScrolledClipView(contentView)
         }
 
-        func enfocar() { ponerFoco() }
+        func enfocar() { lamina.ponerFoco() }
         // Images are not searched.
         func buscar(_ q: String) {}
         func resultado(_ paso: Int) {}
@@ -467,12 +471,14 @@ struct LienzoImagen: NSViewRepresentable {
         required init?(coder: NSCoder) { nil }
 
         override var isFlipped: Bool { true }
+        /// A scroll view hands the keyboard to what it shows; the keys come back up to it.
+        override var acceptsFirstResponder: Bool { true }
         override var mouseDownCanMoveWindow: Bool { false }
         override func resetCursorRects() { if mano { addCursorRect(visibleRect, cursor: .openHand) } }
 
         override func mouseDown(with e: NSEvent) {
             let v = enclosingScrollView as? Vista
-            window?.makeFirstResponder(v)
+            window?.makeFirstResponder(self)
             if e.clickCount == 2 { v?.alternar(en: convert(e.locationInWindow, from: nil)) } else if mano { NSCursor.closedHand.push() }
         }
 
@@ -512,8 +518,10 @@ struct Asa: NSViewRepresentable {
         var maximo: CGFloat = 0
         var poner: (CGFloat?) -> Void = { _ in }
         private var agarre: (x: CGFloat, ancho: CGFloat)?
-        private var encima = false { didSet { needsDisplay = true } }
+        /// The system itself drags the window by its top band, over whatever is there: not by this.
+        private var encima = false { didSet { needsDisplay = true; window?.isMovable = !encima } }
 
+        override func viewWillMove(toWindow w: NSWindow?) { if w == nil { encima = false }; super.viewWillMove(toWindow: w) }
         override var mouseDownCanMoveWindow: Bool { false }
         // As any control: only when the person goes through them with the keyboard.
         override var acceptsFirstResponder: Bool { NSApp.isFullKeyboardAccessEnabled }

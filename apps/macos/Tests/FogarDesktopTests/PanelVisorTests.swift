@@ -209,6 +209,33 @@ import Testing
         #expect(await esperar { doc == nil })
     }
 
+    /// Larger than the window: whole when it opens, whatever the window does, until it is enlarged.
+    @Test func laImagenSeVeEntera() async throws {
+        let b = try await CuerposPorPantalla.Banco(.chat, tamano: CGSize(width: 940, height: 620), entera: true)
+        defer { b.cerrar() }
+        let foto = try #require(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 1600, pixelsHigh: 900, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true,
+                                                 isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)?.representation(using: .png, properties: [:]))
+        b.conv.visor.abrir([ArchivoVisible(id: "f", nombre: "f.png", mime: "image/png", bytes: foto.count, local: true) { _ in foto }], en: 0)
+        #expect(await esperar { b.conv.visor.puedeGuardar })
+        await b.pintar(.milliseconds(500))
+        let v = try #require(Self.hijas(b.ventana.contentView, LienzoImagen.Vista.self).first)
+        let m = b.conv.visor.mandoImagen
+        func cabe() -> Bool { abs(m.escala - min(v.bounds.width / 1600, v.bounds.height / 900)) < 0.005 && !m.ampliado }
+        #expect(cabe(), "\(m.escala)")
+        #expect(b.ventana.firstResponder === v.lamina && b.conv.visor.conFoco, "\(String(describing: b.ventana.firstResponder))")
+        b.ventana.setContentSize(CGSize(width: 1300, height: 800))
+        await b.pintar(.milliseconds(300))
+        #expect(cabe(), "\(m.escala)")
+        m.lienzo?.tamano(.mas)
+        #expect(m.ampliado)
+        let e = m.escala
+        b.ventana.setContentSize(CGSize(width: 1100, height: 740))
+        await b.pintar(.milliseconds(300))
+        #expect(abs(m.escala - e) < 0.001 && m.ampliado, "the person's size is kept")
+        m.lienzo?.tamano(.ajustado)
+        #expect(cabe())
+    }
+
     /// Half a megabyte in one line, as a JSON a program writes: it does not stop the app.
     @Test func unaLineaMuyLargaNoLaPara() async throws {
         let b = try await montar(CGSize(width: 1523, height: 900), tras: 0)
