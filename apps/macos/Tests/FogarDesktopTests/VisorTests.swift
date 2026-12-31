@@ -461,6 +461,8 @@ private nonisolated func papel(paginas: Int = 1, clave: String? = nil, enlace: B
         #expect(c("día;4,2") == "día  4,2\n" && c("a;b\n1,5;2,5\n3,5;4,5\n") == "a    b\n1,5  2,5\n3,5  4,5\n" && c("1,5;2,5\n3,5;4,5\n") == "1,5  2,5\n3,5  4,5\n")
         #expect(c("a\tb\r\n1,5\t2\r\n") == "a    b\n1,5  2\n" && c("a,b\r\n1,2\r\n") == "a  b\n1  2\n" && c("nota,n\nuno; dos,2\n") == "nota      n\nuno; dos  2\n")
         #expect(c("kWh\n4,2\n3,9\n") == nil && c("solo\r\nuna\r\n") == nil, "a single column, its decimals whole")
+        #expect(c("nota\nlimpiar\ncomprar pan, leche\nllamar\n") == nil, "nor does one sentence make another")
+        #expect(c("a,b\n1,2\n3,4\n5,6\n") == "a  b\n1  2\n3  4\n5  6\n")
         // Only the first ten that say something.
         #expect(c(String(repeating: "\n", count: 20) + "a;b\n") == String(repeating: "\n", count: 20) + "a  b\n")
         #expect(c(String(repeating: "a;b\n", count: 10) + String(repeating: "x,y\n", count: 50))?.hasPrefix("a  b\n") == true)

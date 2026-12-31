@@ -39,13 +39,16 @@ nonisolated enum TablaCSV {
     /// The one that cuts more of the first rows into the same number of cells: a title over them has
     /// its own commas, and so have decimals. Nil: there is only one column.
     private static func separador(_ s: String) -> Unicode.Scalar? {
-        // Ten rows are there in any file that is seen in columns; it is read three times.
+        // It is read three times: with very wide rows, by fewer than ten.
         let s = String(s.unicodeScalars.prefix(1 << 16))
         var gana: Unicode.Scalar?, mas = 0
         // The comma last: level, it is a decimal's.
         for sep: Unicode.Scalar in [";", "\t", ","] {
             // Cut, for this: a quote never closed is told once it is chosen.
-            let partidas = (filas(s, sep, cortado: true, tope: 10) ?? []).filter {
+            let leidas = (filas(s, sep, cortado: true, tope: 10) ?? []).filter { $0 != [""] }
+            // Any sentence may have a comma: a few in a single column are not two.
+            if sep == ",", leidas.count(where: { $0.count > 1 }) * 2 < leidas.count { continue }
+            let partidas = leidas.filter {
                 // «4,2»: a decimal, and maybe the only column.
                 $0.count > 1 && !(sep == "," && $0.count == 2 && $0[0].last?.isNumber == true && $0[1].first?.isNumber == true)
             }
