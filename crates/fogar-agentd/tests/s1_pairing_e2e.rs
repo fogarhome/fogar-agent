@@ -541,6 +541,9 @@ async fn an_alert_against_the_mock_gateway() {
     gw.shutdown().await;
 }
 
+/// The one each person of the real gateway chooses instead of the one they were given.
+const CHOSEN_PASSWORD: &str = "inventada-2";
+
 /// The real gateway, driven over `launch.py`'s line protocol. Dropping it closes stdin, which
 /// stops the gateway and its fakes.
 struct RealGateway {
@@ -863,7 +866,8 @@ async fn alerts_for_real(app: &mut App, gw: &mut RealGateway) -> bool {
         app.ask(IpcRequest::WatchAlerts).await,
         IpcResponse::AlertsSubscribed
     );
-    if gw.cmd("other", "other", short).await == "no" {
+    let other = format!("other {CHOSEN_PASSWORD}");
+    if gw.cmd(&other, "other", short).await == "no" {
         app.settle(Duration::from_secs(1)).await;
         assert_eq!((&app.alerts, &app.automations), (&None, &None));
         return false;
@@ -957,8 +961,9 @@ async fn pairing_lifecycle_against_the_real_gateway() {
 
     // A member the admin created; sign in over plain HTTP to loopback, then the session comes up.
     let creds = gw.cmd("user", "user", Duration::from_secs(10)).await;
-    let (user, password) = creds.split_once(' ').unwrap();
-    let info = login(&mut app, &gw.addr, user, password).await;
+    let (user, given) = creds.split_once(' ').unwrap();
+    let password = CHOSEN_PASSWORD;
+    let info = first_login(&mut app, &gw.addr, user, given, password).await;
     assert_eq!(info.user, "Sito");
     assert!(!info.name.is_empty(), "the home's name: {info:?}");
     ready(&mut h, 1).await;
@@ -1127,9 +1132,9 @@ async fn pairing_lifecycle_against_the_real_gateway() {
 
     // An administrator, for what the app's own screens ask (IPC v24).
     let creds = gw.cmd("admin", "admin", Duration::from_secs(10)).await;
-    let (user, password) = creds.split_once(' ').unwrap();
+    let (user, given) = creds.split_once(' ').unwrap();
     let mut app = ipc.client().await;
-    login(&mut app, &gw.addr, user, password).await;
+    first_login(&mut app, &gw.addr, user, given, CHOSEN_PASSWORD).await;
     within(
         Duration::from_secs(10),
         h.wait_link(|v| matches!(v.state, LinkState::Ready { .. })),
@@ -1182,7 +1187,12 @@ async fn screens_for_real(ipc: &FakeIpc) {
     assert!(twice.contains("\"detail\""), "{twice}");
     let (status, gone) = relay(ipc, Op::UserDelete, Some(id), None).await.unwrap();
     assert_eq!((status, gone.as_str()), (204, ""));
-    assert!(!people().await.contains("berta"));
+    // She is out at once; the list keeps her for a while, in case the home takes it back.
+    let list: serde_json::Value = serde_json::from_str(&people().await).unwrap();
+    let list = list.as_array().unwrap();
+    let berta = list.iter().find(|p| p["id"] == id).unwrap();
+    assert_eq!(berta["is_active"], false, "{berta}");
+    assert!(berta["purge_at"].is_string(), "{berta}");
 
     // The voice's configuration carries the `etag` its write asks for.
     let (status, voice) = relay(ipc, Op::Voice, None, None).await.unwrap();
