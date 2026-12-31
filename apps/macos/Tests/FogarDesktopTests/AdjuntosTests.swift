@@ -15,7 +15,7 @@ private nonisolated func carpeta() throws -> URL {
 }
 
 /// Noise (what compresses worst), half of it transparent.
-private nonisolated func ruido(_ w: Int, _ h: Int, tipo: UTType = .png, propiedades: [CFString: Any] = [:]) throws -> Data {
+nonisolated func ruido(_ w: Int, _ h: Int, tipo: UTType = .png, propiedades: [CFString: Any] = [:]) throws -> Data {
     var g = SystemRandomNumberGenerator()
     let c = try #require(CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4, space: CGColorSpaceCreateDeviceRGB(),
                                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))

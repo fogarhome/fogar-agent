@@ -230,8 +230,7 @@ final class Visor {
             do throws(FalloPasarela) {
                 return try await a.pedir { [weak self] in self?.vez == esta }
             } catch {
-                let ocupado = [.ocupado, .rechazado(429, codigo: "transfers_busy"), .rechazado(503, codigo: "transfers_busy")].contains(error)
-                guard ocupado, n < 3, vez == esta, (try? await Task.sleep(for: .milliseconds(400 << n))) != nil else { throw FalloVisor(error) }
+                guard error == .ocupado, n < 3, vez == esta, (try? await Task.sleep(for: .milliseconds(400 << n))) != nil else { throw FalloVisor(error) }
                 n += 1
             }
         }

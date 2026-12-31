@@ -207,9 +207,20 @@ nonisolated enum Adjuntar {
     /// An image of the gateway's: only what it may be, whatever it says it is. With its size, upright.
     static func ajena(_ d: Data) throws(FalloVisor) -> (CGImageSource, entera: CGSize) {
         guard let f = CGImageSourceCreateWithData(d as CFData, nil), let tipo = CGImageSourceGetType(f) as String?,
-              [UTType.jpeg, .png, .webP].map(\.identifier).contains(tipo), let m = medidas(f), let n = pixeles(f) else { throw .danado }
+              [UTType.jpeg, .png, .webP].map(\.identifier).contains(tipo), let m = medidas(f), let n = pixeles(f), acaba(d, tipo) else { throw .danado }
         guard n <= 40_000_000 else { throw .imagenEnorme }
         return (f, m.tumbada ? CGSize(width: m.h, height: m.w) : CGSize(width: m.w, height: m.h))
+    }
+
+    /// ImageIO draws what there is of a cut image, and calls it complete: its end has to be here.
+    private static func acaba(_ d: Data, _ tipo: String) -> Bool {
+        switch tipo {
+        case UTType.png.identifier: return d.range(of: Data("IEND".utf8), options: .backwards) != nil
+        case UTType.jpeg.identifier: return d.range(of: Data([0xFF, 0xD9]), options: .backwards) != nil
+        default: // WebP says its length, after its first four bytes
+            let largo = d.dropFirst(4).prefix(4).reversed().reduce(0) { $0 << 8 | Int($1) }
+            return largo + 8 <= d.count
+        }
     }
 
     /// Never decoded larger than it is shown.

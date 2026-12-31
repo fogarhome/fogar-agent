@@ -146,7 +146,7 @@ private nonisolated func papel(paginas: Int = 1, clave: String? = nil, enlace: B
         let g = Grifo(), v = Visor()
         v.abrir([g.archivo("a")], en: 0)
         await g.dar("a", .failure(.ocupado))
-        await g.dar("a", .failure(.rechazado(503, codigo: "transfers_busy")))
+        await g.dar("a", .failure(.ocupado))
         #expect(v.tarda != nil)
         await g.dar("a", "ya")
         #expect(await esperar { v.texto == "ya" })
@@ -183,6 +183,31 @@ private nonisolated func papel(paginas: Int = 1, clave: String? = nil, enlace: B
                .rechazado(404, codigo: nil), .rechazado(502, codigo: "orchestrator_error"), .rechazado(503, codigo: "orchestrator_unavailable")].map(FalloVisor.noLlega)
         for f in todos { #expect(f.texto.hasSuffix(".") && !f.texto.contains("enviado:") && !f.texto.contains("cambio"), "\(f)") }
         #expect(FalloVisor.noLlega(.rechazado(403, codigo: nil)).reintentable == false)
+    }
+
+    /// Open or closed, no file with it is written.
+    @Test func nadaEnElDisco() async throws {
+        let g = Grifo(), v = Visor(), marca = UUID().uuidString, empieza = Date()
+        v.abrir([g.archivo("a", mime: "application/pdf"), g.archivo("b")], en: 0)
+        await g.dar("a", .success(try papel() + Data("\n%\(marca)\n".utf8)))
+        #expect(await esperar { v.puedeGuardar })
+        v.siguiente()
+        await g.dar("b", marca)
+        #expect(await esperar { v.texto == marca })
+        @concurrent func escritos() async -> [URL] {
+            // Two levels, where a framework leaves its own; a folder changes when something is put in it.
+            func nuevos(_ u: URL) -> [URL] {
+                let todos = try? FileManager.default.contentsOfDirectory(at: u, includingPropertiesForKeys: [.contentModificationDateKey])
+                return (todos ?? []).filter { (try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate).map { $0 >= empieza } ?? false }
+            }
+            let arriba = nuevos(FileManager.default.temporaryDirectory)
+            return (arriba + arriba.flatMap(nuevos)).filter { (try? Data(contentsOf: $0, options: .mappedIfSafe))?.range(of: Data(marca.utf8)) != nil }
+        }
+        #expect(await escritos().isEmpty)
+        let testigo = FileManager.default.temporaryDirectory.appendingPathComponent("fogar-\(marca)")
+        defer { try? FileManager.default.removeItem(at: testigo) }
+        try Data(marca.utf8).write(to: testigo)
+        #expect(await escritos().count == 1, "one that is there is found")
     }
 
     /// Closed, nothing of the file is left, and its name is in no description.
@@ -227,6 +252,24 @@ private nonisolated func papel(paginas: Int = 1, clave: String? = nil, enlace: B
         v.cerrar()
         v.ajustar(a: CGSize(width: 9000, height: 9000))
         #expect(v.cerrado)
+    }
+
+    /// Half of an image still says its type and its size: it is broken, not half a picture.
+    @Test(arguments: [UTType.png, .jpeg]) func laImagenAMediasEstaDanada(tipo: UTType) async throws {
+        let entera = try ruido(400, 400, tipo: tipo)
+        guard case .imagen(let i, _) = try await ContenidoVisor.leer(entera, .imagen, hueco: hueco) else { Issue.record("no"); return }
+        #expect(i.width == 300)
+        for parte in [entera.count / 2, entera.count * 9 / 10] {
+            await #expect(throws: FalloVisor.danado, "\(parte) of \(entera.count)") { try await ContenidoVisor.leer(entera.prefix(parte), .imagen, hueco: hueco) }
+        }
+    }
+
+    @Test func elWebPTambien() async throws {
+        // 24×16, made with cwebp: ImageIO does not write them.
+        let d = try #require(Data(base64Encoded: "UklGRnoAAABXRUJQVlA4IG4AAAAQBACdASoYABAAPzmOvlOvKqcisAgB4CcJaQAD4QlaUWCurKLnzJlkdgD+3NTvSeVD8V3+Kxlo+50kpJu2TKU8N+H0/vjra1aU8OZ/e32tVzeYptuPXNrkwTw/7qZ/YvcUSWDJPVVb4L1alUAAAA=="))
+        guard case .imagen(let i, _) = try await ContenidoVisor.leer(d, .imagen, hueco: hueco) else { Issue.record("no"); return }
+        #expect(i.width == 24 && i.height == 16)
+        await #expect(throws: FalloVisor.danado) { try await ContenidoVisor.leer(d.prefix(d.count - 4), .imagen, hueco: hueco) }
     }
 
     /// Links go; a form keeps what it was filled in with, and is only read.
