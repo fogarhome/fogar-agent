@@ -95,6 +95,24 @@ import Testing
         ArchivoVisible(id: id, nombre: "a.txt", mime: "text/plain", bytes: t.utf8.count, local: true) { _ in Data(t.utf8) }
     }
 
+    /// Three pages with a line each, at `alto` points from the foot of an A4-like page.
+    static func papel(alto: CGFloat = 650) throws -> Data {
+        let datos = NSMutableData()
+        let c = try #require(CGContext(consumer: CGDataConsumer(data: datos)!, mediaBox: nil, nil))
+        for n in 1...3 {
+            c.beginPDFPage(nil)
+            c.textPosition = CGPoint(x: 72, y: alto)
+            CTLineDraw(CTLineCreateWithAttributedString(NSAttributedString(string: "Página \(n) de https://fogar.example", attributes: [.font: NSFont.systemFont(ofSize: 24)])), c)
+            c.endPDFPage()
+        }
+        c.closePDF()
+        return datos as Data
+    }
+
+    static func pdf(_ id: String, _ d: Data) -> ArchivoVisible {
+        ArchivoVisible(id: id, nombre: "\(id).pdf", mime: "application/pdf", bytes: d.count, local: true) { _ in d }
+    }
+
     static func hijas<V: NSView>(_ v: NSView?, _ t: V.Type) -> [V] {
         guard let v else { return [] }
         return (v as? V).map { [$0] } ?? v.subviews.flatMap { hijas($0, t) }
@@ -149,40 +167,33 @@ import Testing
         let m = b.conv.visor.mando
         m.empezarBusqueda()
         m.buscar("lampara")
-        #expect(m.busqueda?.total == 3 && m.busqueda?.actual == 1)
+        #expect(await esperar { m.busqueda?.total == 3 })
+        #expect(m.busqueda?.actual == 1)
         m.resultado(-1)
         #expect(m.busqueda?.actual == 3)
         m.buscar("x")
         #expect(m.busqueda?.total == 0)
         m.dejarDeBuscar()
-        weak let lienzo = campo.enclosingScrollView
+        weak var lienzo = campo.enclosingScrollView as? LienzoTexto.Vista
+        #expect(lienzo != nil)
         b.conv.visor.quitar()
         await b.pintar(.milliseconds(800))
         #expect(Self.hijas(b.ventana.contentView, LienzoTexto.Vista.self).isEmpty)
-        #expect(!b.conv.visor.conFoco)
-        _ = lienzo
+        #expect(!b.conv.visor.conFoco && b.conv.visor.mandoDocumento.lienzo == nil)
+        #expect(await esperar { lienzo == nil })
     }
 
     /// Nothing in a PDF is followed, and it is searched without accents.
     @Test func elPdfSeBuscaYNoLlevaAningunSitio() async throws {
         let b = try await montar(CGSize(width: 863, height: 620), tras: 0)
         defer { b.cerrar() }
-        let datos = NSMutableData()
-        let c = try #require(CGContext(consumer: CGDataConsumer(data: datos)!, mediaBox: nil, nil))
-        for n in 1...3 {
-            c.beginPDFPage(nil)
-            c.textPosition = CGPoint(x: 72, y: 650)
-            CTLineDraw(CTLineCreateWithAttributedString(NSAttributedString(string: "Página \(n) de https://fogar.example", attributes: [.font: NSFont.systemFont(ofSize: 24)])), c)
-            c.endPDFPage()
-        }
-        c.closePDF()
-        let d = datos as Data
-        b.conv.visor.abrir([ArchivoVisible(id: "p", nombre: "p.pdf", mime: "application/pdf", bytes: d.count, local: true) { _ in d }], en: 0)
+        b.conv.visor.abrir([Self.pdf("p", try Self.papel())], en: 0)
         #expect(await esperar { b.conv.visor.puedeGuardar })
         await b.pintar(.milliseconds(500))
         let v = try #require(Self.hijas(b.ventana.contentView, LienzoPDF.Vista.self).first)
         #expect(!v.enableDataDetectors && v.delegate != nil)
-        v.delegate?.pdfViewWillClick?(onLink: v, with: URL(string: "https://fogar.example")!) // answered here: nothing opens
+        // Without an answer of ours, PDFKit opens the address itself.
+        #expect((v.delegate as? NSObject)?.responds(to: #selector(PDFViewDelegate.pdfViewWillClick(onLink:with:))) == true)
         let m = b.conv.visor.mandoDocumento
         #expect(m.paginas == 3 && m.pagina == 1 && m.escala > 0.3 && m.escala < 1)
         let e = m.escala
@@ -208,6 +219,155 @@ import Testing
         await b.pintar(.milliseconds(800))
         #expect(v.document == nil)
         #expect(await esperar { doc == nil })
+    }
+
+    /// Fitted to the panel, the arrows go to the next file; larger than it, they move over it.
+    @Test(arguments: [863.0, 1523]) func lasFlechasConUnPDF(ancho: Double) async throws {
+        let b = try await montar(CGSize(width: ancho, height: 900), tras: 0)
+        defer { b.nav.mitad = 0.5; b.cerrar() }
+        let v = b.conv.visor, d = try Self.papel()
+        v.abrir([Self.pdf("p", d), Self.texto("t"), Self.pdf("q", d)], en: 0)
+        #expect(await esperar { v.puedeGuardar })
+        await b.pintar(.milliseconds(500))
+        #expect(!v.mando.ampliado, "\(v.mando.escala)")
+        b.conv.aLaVista = true
+        #expect(b.conv.tecla(.derecha) && v.actual?.id == "t")
+        await b.pintar(.milliseconds(300))
+        #expect(b.conv.tecla(.derecha) && v.actual?.id == "q")
+        #expect(await esperar { v.puedeGuardar })
+        await b.pintar(.milliseconds(300))
+        for _ in 0..<5 { v.mando.lienzo?.tamano(.mas) }
+        await b.pintar(.milliseconds(100))
+        #expect(v.mando.ampliado && !b.conv.tecla(.izquierda), "\(v.mando.escala)")
+        v.mando.lienzo?.tamano(.ajustado)
+        #expect(!v.mando.ampliado)
+        if ancho > 1500 { // the panel made wider, the same size fits
+            v.mando.lienzo?.tamano(.mas)
+            #expect(v.mando.ampliado)
+            b.nav.mitad = 0.9
+            await b.pintar(.milliseconds(500))
+            #expect(!v.mando.ampliado && v.mando.escala > 1.2, "\(v.mando.escala)")
+        }
+        #expect(b.conv.tecla(.izquierda) && v.actual?.id == "t")
+    }
+
+    /// Another section and back: the file is where it was, as its buttons say.
+    @Test func otraSeccionYVolver() async throws {
+        let b = try await CuerposPorPantalla.Banco(.chat, tamano: CGSize(width: 1300, height: 760), entera: true)
+        defer { b.cerrar() }
+        func irYVolver() async {
+            b.nav.saltar(.init(seccion: .actividad, apartado: nil, luego: {}))
+            await b.pintar(.milliseconds(500))
+            #expect(Self.hijas(b.ventana.contentView, LienzoPDF.Vista.self).isEmpty && Self.hijas(b.ventana.contentView, LienzoTexto.Vista.self).isEmpty)
+            b.nav.saltar(.init(seccion: .conversacion, apartado: nil, luego: {}))
+            await b.pintar(.milliseconds(700))
+        }
+        let v = b.conv.visor, m = v.mandoDocumento
+        func conUnTexto() async throws { // apart: what it holds goes with it
+            v.abrir([Self.texto("t", (0..<900).map { "Línea \($0) de un texto largo\n" }.joined())], en: 0)
+            #expect(await esperar { v.puedeGuardar })
+            await b.pintar(.milliseconds(500))
+            m.lienzo?.tamano(.mas)
+            func primera(_ v: LienzoTexto.Vista) -> Int { v.campo.characterIndexForInsertion(at: NSPoint(x: 20, y: v.contentView.bounds.minY + 1)) }
+            let antes = try #require(Self.hijas(b.ventana.contentView, LienzoTexto.Vista.self).first)
+            antes.campo.scroll(NSPoint(x: 0, y: 3000))
+            await b.pintar(.milliseconds(300)) // laid out bit by bit, its heights change under the same line
+            let letra = primera(antes)
+            await irYVolver()
+            let t = try #require(Self.hijas(b.ventana.contentView, LienzoTexto.Vista.self).first)
+            #expect(m.escala == 1.25 && t.campo.font?.pointSize == 14 * 1.25)
+            #expect(abs(primera(t) - letra) < 90 && letra > 1000, "the same lines, one or two up or down as they are laid out: \(letra) → \(primera(t))")
+        }
+        v.abrir([Self.pdf("p", try Self.papel())], en: 0)
+        #expect(await esperar { v.puedeGuardar })
+        await b.pintar(.milliseconds(500))
+        for _ in 0..<3 { m.lienzo?.tamano(.mas) }
+        m.empezarBusqueda()
+        m.buscar("pagina")
+        #expect(await esperar { m.busqueda?.sigue == false && m.busqueda?.total == 3 })
+        m.resultado(1)
+        #expect(await esperar { m.pagina == 2 })
+        let e = m.escala
+        await irYVolver()
+        let p = try #require(Self.hijas(b.ventana.contentView, LienzoPDF.Vista.self).first)
+        #expect(m.pagina == 2 && p.currentPage === p.document?.page(at: 1) && p.document != nil)
+        #expect(abs(p.scaleFactor - e) < 0.001 && m.escala == p.scaleFactor)
+        #expect(p.highlightedSelections?.count == 3 && m.busqueda?.actual == 2)
+        m.resultado(1)
+        #expect(await esperar { m.pagina == 3 } && m.busqueda?.actual == 3)
+
+        try await conUnTexto()
+        // Closed from another section, nothing is left of it.
+        weak var lienzo = m.lienzo
+        #expect(lienzo != nil)
+        b.nav.saltar(.init(seccion: .actividad, apartado: nil, luego: {}))
+        await b.pintar(.milliseconds(500))
+        v.cerrar()
+        #expect(m.lienzo == nil)
+        #expect(await esperar { lienzo == nil })
+    }
+
+    /// Accents by the thousand on one letter take the system's search minutes: the app goes on.
+    @Test func buscarNoParaLaApp() async throws {
+        let b = try await montar(CGSize(width: 863, height: 620), tras: 0)
+        defer { b.cerrar() }
+        let v = b.conv.visor, m = v.mandoDocumento
+        let malo = "aviso a" + String(repeating: "\u{301}", count: 16_000) + " final"
+        v.abrir([Self.texto("m", malo)], en: 0)
+        #expect(await esperar { v.puedeGuardar })
+        await b.pintar(.milliseconds(500))
+        m.empezarBusqueda()
+        let reloj = ContinuousClock(), empieza = reloj.now
+        m.buscar("nada")
+        m.buscar("final")
+        let parada = reloj.now - empieza
+        #expect(parada < .milliseconds(100), "\(parada)")
+        #expect(await esperar { m.busqueda?.sigue == false })
+        #expect(m.busqueda == .init(texto: "final", total: 1, actual: 1), "the one before says nothing")
+        m.buscar("nada")
+        m.dejarDeBuscar()
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(m.busqueda == nil)
+    }
+
+    /// A long text starts at its top, with the margin over its first line.
+    @Test func elTextoLargoEmpiezaArriba() async throws {
+        let b = try await montar(CGSize(width: 863, height: 620), tras: 0)
+        defer { b.cerrar() }
+        b.conv.visor.abrir([Self.texto("t", (0..<4000).map { "Línea \($0) de un texto largo que llega a partirse en el panel\n" }.joined())], en: 0)
+        #expect(await esperar { b.conv.visor.puedeGuardar })
+        await b.pintar(.milliseconds(700))
+        let t = try #require(Self.hijas(b.ventana.contentView, LienzoTexto.Vista.self).first)
+        #expect(t.contentView.bounds.minY <= 0.5, "\(t.contentView.bounds.minY)")
+    }
+
+    /// The result a third of the way down, and nothing moves sideways if it is seen already.
+    @Test func elResultadoSeVeEnSuSitio() async throws {
+        let b = try await montar(CGSize(width: 863, height: 620), tras: 0)
+        defer { b.cerrar() }
+        let v = b.conv.visor, m = v.mandoDocumento
+        v.abrir([Self.pdf("p", try Self.papel(alto: 400))], en: 0)
+        #expect(await esperar { v.puedeGuardar })
+        await b.pintar(.milliseconds(500))
+        let p = try #require(Self.hijas(b.ventana.contentView, LienzoPDF.Vista.self).first)
+        for _ in 0..<4 { m.lienzo?.tamano(.mas) }
+        await b.pintar(.milliseconds(100))
+        let clip = try #require(p.documentView?.enclosingScrollView?.contentView)
+        clip.scroll(to: NSPoint(x: 30, y: clip.bounds.minY))
+        let x = clip.bounds.minX
+        m.empezarBusqueda()
+        m.buscar("pagina")
+        #expect(await esperar { m.busqueda?.sigue == false })
+        for paso in [0, 1] {
+            if paso > 0 { m.resultado(paso) }
+            await b.pintar(.milliseconds(100))
+            let s = try #require(p.highlightedSelections?[(m.busqueda?.actual ?? 1) - 1]), pag = try #require(s.pages.first)
+            let r = p.convert(s.bounds(for: pag), from: pag)
+            let desde = (p.isFlipped ? r.midY : p.bounds.height - r.midY) / p.bounds.height
+            #expect((0.25...0.45).contains(desde), "\(desde)")
+            #expect(abs(clip.bounds.minX - x) < 1 && r.minX >= 0 && r.maxX <= p.bounds.width, "\(x) → \(clip.bounds.minX)")
+        }
+        #expect(m.pagina == 2)
     }
 
     /// The window is held only while the pointer is on the edge: the system would drag it from the top band.

@@ -42,6 +42,12 @@ struct FocoVisor: NSViewRepresentable {
     }
 }
 
+/// What is searched for, on a page and in a text alike; the one on show stands out.
+private extension NSColor {
+    static let hallazgo = NSColor(srgbRed: 1, green: 0.93, blue: 0.6, alpha: 1)
+    static let hallazgoActual = NSColor(srgbRed: 1, green: 0.68, blue: 0.25, alpha: 1)
+}
+
 // MARK: PDF
 
 struct LienzoPDF: NSViewRepresentable {
@@ -50,6 +56,7 @@ struct LienzoPDF: NSViewRepresentable {
     let visor: Visor
 
     func makeNSView(context: Context) -> Vista {
+        if let v = visor.mandoDocumento.lienzo as? Vista { return v } // back from another section
         let v = Vista(visor)
         v.setAccessibilityLabel("Páginas de \(nombre)")
         v.document = documento
@@ -58,11 +65,12 @@ struct LienzoPDF: NSViewRepresentable {
     }
 
     func updateNSView(_ v: Vista, context: Context) {}
-    static func dismantleNSView(_ v: Vista, coordinator: ()) { v.soltar() }
+    /// Off the screen with its file still open, it is kept as it is.
+    static func dismantleNSView(_ v: Vista, coordinator: ()) { if v.mando.lienzo !== v { v.soltar() } }
 
     final class Vista: PDFView, DelVisor, Lienzo, @preconcurrency PDFDocumentDelegate {
         private let visor: Visor
-        private var mando: MandoArchivo { visor.mandoDocumento }
+        fileprivate var mando: MandoArchivo { visor.mandoDocumento }
         /// It follows the panel's width, until the person sets a size.
         private var ajustado = true
         private var hallados: [PDFSelection] = []
@@ -109,10 +117,11 @@ struct LienzoPDF: NSViewRepresentable {
         override func layout() {
             super.layout()
             if ajustado { ajustar() }
+            escala()
         }
 
         private func ajustar() {
-            guard let p = document?.page(at: 0) else { return }
+            guard bounds.width > 1, let p = document?.page(at: 0) else { return }
             let e = min(scaleFactorForSizeToFit, Self.anchoMax / max(1, p.bounds(for: displayBox).width))
             if e > 0, abs(e - scaleFactor) > 0.001 { scaleFactor = e }
         }
@@ -124,7 +133,8 @@ struct LienzoPDF: NSViewRepresentable {
 
         @objc private func escala() {
             if mando.escala != scaleFactor { mando.escala = scaleFactor }
-            let grande = (documentView?.frame.width ?? 0) > bounds.width + 2
+            guard bounds.width > 1, let d = documentView else { return }
+            let grande = d.convert(d.bounds, to: self).width > bounds.width + 2
             if mando.ampliado != grande { mando.ampliado = grande }
         }
 
@@ -141,6 +151,14 @@ struct LienzoPDF: NSViewRepresentable {
         }
 
         func enfocar() { ponerFoco() }
+
+        /// PDFKit's own changes the size and the pages behind the buttons' back, and looks things up outside.
+        override func menu(for e: NSEvent) -> NSMenu? {
+            guard currentSelection?.string?.isEmpty == false else { return nil }
+            let m = NSMenu()
+            m.addItem(withTitle: "Copiar", action: #selector(copy(_:)), keyEquivalent: "")
+            return m
+        }
 
         /// Nothing leads out of the file, whatever it brings. (The view cannot be its own delegate: it asks itself.)
         private final class Guarda: NSObject, @preconcurrency PDFViewDelegate {
@@ -182,10 +200,23 @@ struct LienzoPDF: NSViewRepresentable {
             marcar()
         }
 
-        private func ver() { go(to: hallados[actual - 1]) }
+        /// A third of the way down, with its lines around it; sideways, only if it is out of sight.
+        private func ver() {
+            let s = hallados[actual - 1]
+            guard let p = s.pages.first, let rollo = documentView?.enclosingScrollView else { return go(to: s) }
+            let clip = rollo.contentView, x = clip.bounds.minX
+            go(to: s) // to its page, which the view would not notice below
+            let r = clip.convert(convert(s.bounds(for: p), from: p), from: self)
+            var v = clip.bounds
+            v.origin.x = x
+            v.origin.y = clip.isFlipped ? r.midY - v.height * 0.35 : r.midY - v.height * 0.65
+            if r.minX < v.minX || r.maxX > v.maxX { v.origin.x = r.midX - v.width / 2 }
+            clip.scroll(to: clip.constrainBoundsRect(v).origin)
+            rollo.reflectScrolledClipView(clip)
+        }
 
         private func marcar() {
-            for (i, s) in hallados.enumerated() { s.color = i == actual - 1 ? NSColor(srgbRed: 1, green: 0.68, blue: 0.25, alpha: 1) : NSColor(srgbRed: 1, green: 0.93, blue: 0.6, alpha: 1) }
+            for (i, s) in hallados.enumerated() { s.color = i == actual - 1 ? .hallazgoActual : .hallazgo }
             highlightedSelections = nil // the same ones with another color are not drawn again
             highlightedSelections = hallados
         }
@@ -202,7 +233,9 @@ struct LienzoTexto: NSViewRepresentable {
     let nombre: String
     let visor: Visor
 
-    func makeNSView(context: Context) -> Vista { Vista(texto, fija: fija, nombre: nombre, visor) }
+    func makeNSView(context: Context) -> Vista {
+        visor.mandoDocumento.lienzo as? Vista ?? Vista(texto, fija: fija, nombre: nombre, visor)
+    }
     func updateNSView(_ v: Vista, context: Context) {}
 
     final class Vista: NSScrollView, DelVisor, Lienzo {
@@ -213,6 +246,10 @@ struct LienzoTexto: NSViewRepresentable {
         private var hallados: [NSRange] = []
         private var actual = 0
         private static let marcas = 2000
+        private var busca: Task<Void, Never>?
+        private var visto = false
+
+        deinit { busca?.cancel() }
 
         init(_ t: String, fija: Bool, nombre: String, _ v: Visor) {
             visor = v
@@ -254,7 +291,18 @@ struct LienzoTexto: NSViewRepresentable {
             return Tipo.instancia("Figtree", 14 * e, peso: 400).map { $0 as NSFont } ?? .systemFont(ofSize: 14 * e)
         }
 
-        override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); campo.tomarFoco(visor) }
+        /// Out of the window SwiftUI makes it nothing, which would lay the whole text out again somewhere else.
+        override func setFrameSize(_ n: NSSize) { if n.width > 0 { super.setFrameSize(n) } }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            guard window != nil else { return }
+            // Its first size leaves the margin over the first line out of sight.
+            if !visto { campo.scroll(.zero) }
+            visto = true
+            campo.tomarFoco(visor)
+        }
+
         func enfocar() { campo.ponerFoco() }
 
         func tamano(_ t: MandoArchivo.Tamano) {
@@ -275,20 +323,40 @@ struct LienzoTexto: NSViewRepresentable {
         }
 
         func buscar(_ q: String) {
-            let s = campo.string as NSString
-            campo.layoutManager?.removeTemporaryAttribute(.backgroundColor, forCharacterRange: NSRange(location: 0, length: s.length))
-            campo.layoutManager?.removeTemporaryAttribute(.foregroundColor, forCharacterRange: NSRange(location: 0, length: s.length))
+            busca?.cancel()
+            let todo = NSRange(location: 0, length: campo.textStorage?.length ?? 0)
+            campo.layoutManager?.removeTemporaryAttribute(.backgroundColor, forCharacterRange: todo)
+            campo.layoutManager?.removeTemporaryAttribute(.foregroundColor, forCharacterRange: todo)
             (hallados, actual) = ([], 0)
-            var desde = 0
-            while !q.isEmpty, desde < s.length {
-                let r = s.range(of: q, options: [.caseInsensitive, .diacriticInsensitive], range: NSRange(location: desde, length: s.length - desde))
-                guard r.location != NSNotFound, r.length > 0 else { break }
-                hallados.append(r)
-                desde = r.location + r.length
+            guard !q.isEmpty else { return mando.hallado(total: 0, actual: 0) }
+            mando.hallado(total: 0, actual: 0, sigue: true)
+            busca = Task { [weak self, t = campo.string] in
+                let r = await Self.hallar(q, en: t)
+                guard let self, !Task.isCancelled else { return }
+                hallados = r
+                for r in hallados.prefix(Self.marcas) { marcar(r, false) }
+                if !hallados.isEmpty { actual = 1; ver() }
+                mando.hallado(total: hallados.count, actual: actual)
             }
-            for r in hallados.prefix(Self.marcas) { marcar(r, false) }
-            if !hallados.isEmpty { actual = 1; ver() }
-            mando.hallado(total: hallados.count, actual: actual)
+        }
+
+        /// By pieces: thousands of accents on one letter take the system the square of their number,
+        /// in one go that cannot be stopped.
+        /// shortcut: a result with more accents than a piece's overlap is missed; nobody writes one.
+        @concurrent private nonisolated static func hallar(_ q: String, en t: String) async -> [NSRange] {
+            let s = t as NSString, solape = q.utf16.count * 3 + 16, pieza = max(4096, solape * 4)
+            var r: [NSRange] = [], desde = 0
+            while desde < s.length, !Task.isCancelled {
+                let largo = min(pieza, s.length - desde)
+                let h = s.range(of: q, options: [.caseInsensitive, .diacriticInsensitive], range: NSRange(location: desde, length: largo))
+                if h.location != NSNotFound, h.length > 0 {
+                    r.append(h)
+                    desde = h.location + h.length
+                } else {
+                    desde += desde + largo < s.length ? largo - solape : largo
+                }
+            }
+            return r
         }
 
         func resultado(_ paso: Int) {
@@ -306,8 +374,8 @@ struct LienzoTexto: NSViewRepresentable {
 
         private func marcar(_ r: NSRange, _ aqui: Bool) {
             campo.layoutManager?.addTemporaryAttributes(aqui
-                ? [.backgroundColor: NSColor.findHighlightColor, .foregroundColor: NSColor.black]
-                : [.backgroundColor: NSColor(Color.veloPulsado), .foregroundColor: NSColor(Color.hueso)], forCharacterRange: r)
+                ? [.backgroundColor: NSColor.hallazgoActual, .foregroundColor: NSColor.black]
+                : [.backgroundColor: NSColor.hallazgo, .foregroundColor: NSColor.black], forCharacterRange: r)
         }
     }
 }
@@ -542,6 +610,10 @@ struct Asa: NSViewRepresentable {
             super.updateTrackingAreas()
             trackingAreas.forEach(removeTrackingArea)
             addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeInKeyWindow], owner: self))
+            // The edge moved from under the pointer, or to it: nobody says so.
+            guard agarre == nil, let window else { return }
+            let e = window.isKeyWindow && bounds.contains(convert(window.mouseLocationOutsideOfEventStream, from: nil))
+            if e != encima { encima = e }
         }
 
         override func mouseEntered(with e: NSEvent) { encima = true }

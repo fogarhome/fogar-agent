@@ -38,7 +38,8 @@ final class MandoArchivo {
     private(set) var busqueda: Busqueda?
     /// Bumped to put the cursor in the search field, open already or not.
     private(set) var pideBuscar = 0
-    @ObservationIgnored weak var lienzo: (any Lienzo)?
+    /// Held while its file is open: another section takes it off the screen, and it comes back as it was.
+    @ObservationIgnored var lienzo: (any Lienzo)?
 
     /// A short word finds everything: with one letter nothing is looked for.
     static let minimo = 2
