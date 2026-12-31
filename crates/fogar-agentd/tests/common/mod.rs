@@ -114,7 +114,7 @@ pub(crate) async fn first_login(
     }
 }
 
-async fn try_login(
+pub(crate) async fn try_login(
     c: &mut FakeIpcClient,
     address: &str,
     user: &str,

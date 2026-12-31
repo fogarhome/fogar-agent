@@ -21,8 +21,8 @@ use fogar_ports::{
     ipc::{
         AlertView, CaptureGesture, CaptureMode, CaptureRefusal, CaptureThen,
         GATEWAY_PART_MAX_BYTES, GatewayFailure, GatewayText, IpcRequest, IpcResponse, LinkPhase,
-        ListenState, MessageState, ServiceState, TurnOutcome, UserActivity, UserText, ViewEntry,
-        VocabularyEntry, VocabularyFailure, VocabularyKind,
+        ListenState, LoginFailure, MessageState, ServiceState, TurnOutcome, UserActivity, UserText,
+        ViewEntry, VocabularyEntry, VocabularyFailure, VocabularyKind,
     },
     secrets::{ExposeSecret as _, SecretKey, SecretStore as _},
 };
@@ -1142,6 +1142,13 @@ async fn pairing_lifecycle_against_the_real_gateway() {
     .await;
     screens_for_real(&ipc).await;
     assert!(logout(&mut app).await, "the gateway answered the logout");
+    // Nor can the one who left sign in: with a right password it would ask for a new one.
+    let mut app = ipc.client().await;
+    let left = try_login(&mut app, &gw.addr, "berta", "inventada-1", None).await;
+    assert_eq!(
+        left,
+        Some(IpcResponse::LoginFailed(LoginFailure::InvalidCredentials))
+    );
 
     drop(app);
     assert!(agent.shutdown(Duration::from_secs(5)).await.clean);
