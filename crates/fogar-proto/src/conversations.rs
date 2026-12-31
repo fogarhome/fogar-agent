@@ -164,7 +164,7 @@ pub struct HistoryMessage {
     /// [`crate::events::STEPS_MAX`].
     #[serde(default, deserialize_with = "crate::events::lenient_steps")]
     pub steps: Vec<HistoryStep>,
-    /// What a person's message carries (5.42); `null` without any.
+    /// What a person's message (5.42) or a reply (`reply_attachments`) carries; `null` without any.
     #[serde(default, deserialize_with = "crate::events::lenient_steps")]
     pub attachments: Vec<crate::events::Attachment>,
 }

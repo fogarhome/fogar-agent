@@ -161,10 +161,15 @@ pub struct MessageEv {
     pub attachments: Vec<Attachment>,
 }
 
-/// A file or a picture of a message (5.42, §16). Its bytes are asked apart, by `index`.
+/// A file or a picture of a message (5.42, §16) or of a reply (`reply_attachments`). Its bytes
+/// are asked apart, by `index`.
 #[derive(Clone, PartialEq, Eq, Deserialize)]
 pub struct Attachment {
-    /// `None`: not a number, so its bytes cannot be asked for.
+    /// Only of a reply: the history message its bytes are asked with (a turn may leave files in
+    /// several). In `turn_end` it is missing when the gateway did not get to know it.
+    #[serde(default, deserialize_with = "lenient_opt_string")]
+    pub message_id: Option<String>,
+    /// `None`: not a number (in a reply, the file is pending), so its bytes cannot be asked for.
     #[serde(default, deserialize_with = "lenient_u32")]
     pub index: Option<u32>,
     #[serde(default, deserialize_with = "lenient_string")]
@@ -178,6 +183,9 @@ pub struct Attachment {
     pub width: Option<u32>,
     #[serde(default, deserialize_with = "lenient_u32")]
     pub height: Option<u32>,
+    /// Only of a reply: why its bytes cannot be had (`attachment_pending`: not yet). An open list.
+    #[serde(default, deserialize_with = "lenient_opt_string")]
+    pub error: Option<String>,
 }
 
 impl fmt::Debug for Attachment {
@@ -186,6 +194,7 @@ impl fmt::Debug for Attachment {
             .field("index", &self.index)
             .field("name", &Redacted(self.name.len()))
             .field("size", &self.size)
+            .field("error", &self.error)
             .finish_non_exhaustive()
     }
 }
@@ -544,6 +553,10 @@ pub struct TurnEndEv {
     /// when the reply reached the history after the run's final; never invented.
     #[serde(default, deserialize_with = "lenient_opt_string")]
     pub message_id: Option<String>,
+    /// The files the agent delivered in this turn (`reply_attachments`); an older gateway sends
+    /// none.
+    #[serde(default, deserialize_with = "lenient_steps")]
+    pub attachments: Vec<Attachment>,
 }
 
 // --- approvals (§20) ---------------------------------------------------------------------------

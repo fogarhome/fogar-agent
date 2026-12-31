@@ -860,6 +860,55 @@ fn snapshot_steps_are_lenient_and_capped() {
     assert_eq!(s.turn.unwrap().steps.len(), STEPS_MAX);
 }
 
+/// `reply_attachments`: a reply's files, in `turn_end` and in the history; a pending one has no
+/// index, an unknown `error` stays as sent, and an odd one never loses the event.
+#[test]
+fn reply_files_decode() {
+    let Event::TurnEnd(e) = decode_event(
+        r#"{"type":"turn_end","turn_id":"t","reason":"done","attachments":[
+            {"message_id":"a7","index":0,"name":"informe.pdf","mime":"application/pdf","size":193},
+            {"message_id":"a8","index":null,"name":"g.png","mime":"application/octet-stream","size":0,"error":"attachment_pending"},
+            {"index":null,"name":"x","error":"del_futuro","nuevo":{"a":1}},
+            {"message_id":7,"index":"0","name":null,"error":[]},
+            5]}"#,
+    ) else {
+        panic!("not a turn_end")
+    };
+    let files: Vec<_> = e
+        .attachments
+        .iter()
+        .map(|a| (a.message_id.as_deref(), a.index, a.error.as_deref()))
+        .collect();
+    assert_eq!(
+        files,
+        [
+            (Some("a7"), Some(0), None),
+            (Some("a8"), None, Some("attachment_pending")),
+            (None, None, Some("del_futuro")),
+            (None, None, None),
+        ]
+    );
+    assert!(!format!("{e:?}").contains("informe"));
+    // An older gateway, or no files.
+    for more in ["", r#","attachments":null"#, r#","attachments":"no""#] {
+        let json = format!(r#"{{"type":"turn_end","turn_id":"t"{more}}}"#);
+        assert!(
+            matches!(decode_event(&json), Event::TurnEnd(e) if e.attachments.is_empty()),
+            "{json}"
+        );
+    }
+    let h: HistoryMessage = serde_json::from_str(
+        r#"{"id":"a7","role":"assistant","text":"","attachments":[
+            {"index":1,"name":"g.png","mime":"image/png","size":837,"width":320,"height":200,"error":"attachment_too_large"}]}"#,
+    )
+    .unwrap();
+    assert_eq!(h.attachments[0].index, Some(1));
+    assert_eq!(
+        h.attachments[0].error.as_deref(),
+        Some("attachment_too_large")
+    );
+}
+
 /// 5.42: a message's attachments, live and in the history; an odd one never loses the message.
 #[test]
 fn attachments_decode() {
