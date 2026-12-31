@@ -897,16 +897,22 @@ fn reply_files_decode() {
             "{json}"
         );
     }
+    // The contract's own example (§16).
     let h: HistoryMessage = serde_json::from_str(
-        r#"{"id":"a7","role":"assistant","text":"","attachments":[
-            {"index":1,"name":"g.png","mime":"image/png","size":837,"width":320,"height":200,"error":"attachment_too_large"}]}"#,
+        r#"{"id": "a7", "role": "assistant", "text": "Aquí lo tienes.", "steps": null, "attachments": [
+  {"index": 0, "name": "gastos.png", "mime": "image/png", "size": 83211, "width": 1280, "height": 720},
+  {"index": 1, "name": "plano.svg", "mime": "application/octet-stream", "size": 0, "error": "attachment_not_allowed"}]}"#,
     )
     .unwrap();
-    assert_eq!(h.attachments[0].index, Some(1));
+    let [png, svg] = &h.attachments[..] else {
+        panic!("{h:?}")
+    };
     assert_eq!(
-        h.attachments[0].error.as_deref(),
-        Some("attachment_too_large")
+        (png.index, png.width, &png.error),
+        (Some(0), Some(1280), &None)
     );
+    assert_eq!(svg.index, Some(1));
+    assert_eq!(svg.error.as_deref(), Some("attachment_not_allowed"));
 }
 
 /// 5.42: a message's attachments, live and in the history; an odd one never loses the message.

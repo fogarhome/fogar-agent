@@ -297,6 +297,26 @@ async fn the_wait_goes_with_the_conversation_and_the_account() {
     }
 }
 
+/// Left while the history is being read: its answer changes nothing in the next conversation.
+#[tokio::test(start_paused = true)]
+async fn an_answer_that_comes_after_leaving_is_dropped() {
+    let rig = rig(|c| c.reply_files = vec![vec![pdf("a.pdf").late(secs(5))]]).await;
+    rig.hub.seed_conversation("c-2", "Otra");
+    say(&rig, "el informe").await;
+    ended(&rig).await;
+    let path = "/conversations/c-1/messages?limit=50";
+    let body = r#"{"conversation_id":"c-1","has_more":false,"messages":[]}"#;
+    rig.routes.set_delayed("GET", path, 200, body, secs(8));
+    let before = reads(&rig, "c-1");
+    eventually(secs(15), || reads(&rig, "c-1") > before).await;
+    open(&rig, "c-2").await;
+    tokio::time::sleep(secs(60)).await;
+    assert_eq!(rig.health.conversation().id.as_deref(), Some("c-2"));
+    assert!(turns(&rig).is_empty());
+    assert_eq!(reads(&rig, "c-1"), before + 1);
+    stop(rig).await;
+}
+
 /// More files than the view shows: the first ones, and how many more there are; also in an older
 /// page.
 #[tokio::test(start_paused = true)]
