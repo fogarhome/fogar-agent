@@ -85,8 +85,10 @@ nonisolated enum Pantalla: String, CaseIterable, Sendable {
         let ventana: NSWindow
         private(set) var tamano = CGSize(width: 1100, height: 740)
 
-        /// `entera`: the whole window, with its strip and what goes over it.
-        init(_ p: Pantalla, esquema: ColorScheme = .dark, tamano medida: CGSize? = nil, entera: Bool = false) async throws {
+        /// `entera`: the whole window, with its strip and what goes over it. `archivos`: what the
+        /// gateway says of the file `message/index`.
+        init(_ p: Pantalla, esquema: ColorScheme = .dark, tamano medida: CGSize? = nil, entera: Bool = false,
+             archivos: (@Sendable (String?) -> [WireResponse])? = nil) async throws {
             // Always the same page, whatever another test left kept; put back in `cerrar`.
             UserDefaults.standard.set("conexion", forKey: "apartadoAjustes")
             nav = Navegacion()
@@ -103,6 +105,7 @@ nonisolated enum Pantalla: String, CaseIterable, Sendable {
                 case .watchApprovals: [.approvalsSubscribed, .approvals(WireApprovals(items: [], can_approve_high: true))]
                 case .watchAlerts: [.alertsSubscribed, .alerts(WireAlerts(alerts: [])), .automations(WireAutomations(automations: []))]
                 case .gatewayCall(let g) where g.op == .sessions: [.gatewayPart(WireGatewayPart(status: 200, text: CuerposPorPantalla.sesiones, last: true))]
+                case .gatewayCall(let g) where g.op == .messageFile: archivos?(g.sub) ?? responde(req)
                 default: responde(req)
                 }
             }

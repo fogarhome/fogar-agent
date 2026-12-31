@@ -155,10 +155,12 @@ nonisolated enum FalloVisor: Error, Equatable {
         }
     }
 
-    /// Said in the file's row, where there is nothing to press: what comes, comes alone.
+    /// Said in the row of a file of Fogar's, where there is nothing to press: what comes, comes alone.
     var enFila: String {
         switch self {
         case .llegando: "Todavía no ha llegado. Aparecerá aquí solo."
+        case .yaNoExiste: "Este archivo ya no está disponible. Pídele a Fogar que lo haga otra vez."
+        case .demasiadoGrande: "Pesa demasiado: aquí solo se abren y se guardan archivos de hasta \(Adjuntar.peso(ArchivoVisible.maxBytes)). Pídele a Fogar uno más pequeño."
         case .noLlega(.rechazado(503, _)): "Fogar no puede traerlo ahora. Abre otro chat y vuelve a este para que lo mire de nuevo."
         default: "\(texto.titulo). \(texto.detalle)"
         }

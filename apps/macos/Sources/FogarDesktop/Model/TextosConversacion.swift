@@ -342,7 +342,7 @@ extension Textos {
 
     /// Why a file was not saved, and what can be done.
     static func noGuardado(_ e: any Error) -> String {
-        guard let f = e as? FalloPasarela else { return "No se puede escribir ahí." }
+        guard let f = e as? FalloPasarela else { return "No se puede escribir ahí. Prueba en otro sitio." }
         let v = FalloVisor(f)
         if case .noLlega = v { return f.texto }
         return "\(v.texto.titulo). \(v.texto.detalle)"

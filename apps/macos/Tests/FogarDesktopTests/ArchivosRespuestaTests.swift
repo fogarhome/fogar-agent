@@ -210,7 +210,7 @@ nonisolated private final class Reparto: @unchecked Sendable {
         #expect(await esperar { responde != nil })
         responde?.resume(returning: URL(fileURLWithPath: "/no-existe"))
         #expect(await esperar { conv.aviso?.hasPrefix("No se ha guardado ninguno. a.txt, ido.txt, A.txt y ") == true })
-        #expect(conv.guardandoTodos == nil && conv.aviso?.hasSuffix("No se puede escribir ahí.") == true)
+        #expect(conv.guardandoTodos == nil && conv.aviso?.hasSuffix("No se puede escribir ahí. Prueba en otro sitio.") == true)
         // Said no: nothing.
         responde = nil
         conv.guardarTodosAhora(todos)
