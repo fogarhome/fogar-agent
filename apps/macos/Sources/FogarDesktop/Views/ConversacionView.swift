@@ -89,8 +89,11 @@ struct ConversacionView: View {
         .onChange(of: conv.aviso) { _, a in
             if let a { AccessibilityNotification.Announcement(a).post() }
         }
-        .onChange(of: ultimaRespuesta) { _, r in
-            if let r, !r.isEmpty { AccessibilityNotification.Announcement("Fogar: \(RespuestaMarkdown.plano(r))").post() }
+        .onChange(of: ultimaRespuesta) { antes, r in
+            // A file that comes later is said alone.
+            let texto = r.texto == antes.texto ? nil : r.texto.map(RespuestaMarkdown.plano)
+            let dicho = [texto, r.archivos == antes.archivos ? nil : r.archivos].compactMap { $0 }.filter { !$0.isEmpty }
+            if !dicho.isEmpty { AccessibilityNotification.Announcement("Fogar: \(dicho.joined(separator: ". "))").post() }
         }
     }
 
@@ -226,11 +229,13 @@ struct ConversacionView: View {
 
     private static let anchoNueva: CGFloat = 680
 
-    /// The last finished reply (VoiceOver reads it once, when it is complete).
-    private var ultimaRespuesta: String? {
+    /// The last finished reply (VoiceOver reads it once, when it is complete) and its files.
+    private var ultimaRespuesta: Dicha {
         // While it loads, what is on screen is from before: not news.
-        conv.cabecera?.state == .ready ? conv.resumen.ultimaHecha : nil
+        conv.cabecera?.state == .ready ? Dicha(texto: conv.resumen.ultimaHecha, archivos: conv.resumen.ultimosArchivos) : Dicha()
     }
+
+    private struct Dicha: Equatable { var texto, archivos: String? }
 }
 
 /// The chat goes with its list as a document takes its room, or gives it back: at the same pace.
@@ -548,7 +553,10 @@ private struct MensajeVista: View {
                     .lineSpacing(5)
                     .textSelection(.enabled)
             }
-            ForEach(mensaje.attachments, id: \.index) { AdjuntoVisto(adjunto: $0, mensaje: mensaje).id(conv.clave($0, de: mensaje)).padding(.vertical, 4) }
+            if !mensaje.attachments.isEmpty {
+                let archivos = conv.archivos(de: mensaje)
+                ForEach(archivos) { AdjuntoVisto(archivo: $0, entre: archivos).padding(.vertical, 4) }
+            }
             if fallo, let nota {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     if !duda { EstadoIcono(tono: .bad, tam: 12) }
@@ -615,7 +623,9 @@ private struct TurnoVista: View {
                         .accessibilityLabel("Fogar")
                     }
                 }
-                if turno.outcome != nil, !turno.reply.isEmpty {
+                // Only a reply with files reads the conversation.
+                if !turno.files.isEmpty || turno.files_left_out > 0 { ArchivosRespuesta(turno: turno) }
+                if turno.outcome != nil, turno.conTexto {
                     HStack(alignment: .top, spacing: 2) {
                         // As it was written: a list or a table stays one where it is pasted.
                         BotonCopiar(texto: turno.reply, que: "la respuesta")

@@ -70,6 +70,8 @@ struct ResumenEntradas: Equatable {
     var pendientes: [WireMessage] = []
     /// The reply of the last entry once its turn is done (VoiceOver reads it out); `nil` while it grows.
     var ultimaHecha: String?
+    /// The files of that same reply, said: apart, so that its text is not read again when one comes.
+    var ultimosArchivos: String?
 
     init() {}
 
@@ -88,7 +90,10 @@ struct ResumenEntradas: Equatable {
             }
             if !conHistoria && Conversacion.esHistoria(e) { conHistoria = true }
         }
-        if case .turn(let t)? = entradas.last, t.outcome == .done, !t.turn_id.isEmpty { ultimaHecha = t.reply }
+        if case .turn(let t)? = entradas.last, t.outcome == .done, !t.turn_id.isEmpty {
+            ultimaHecha = t.reply
+            ultimosArchivos = Textos.archivosDeRespuesta(t)
+        }
     }
 }
 

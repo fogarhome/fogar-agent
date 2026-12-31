@@ -114,11 +114,51 @@ struct AbreArchivo<Dibujo: View>: View {
     }
 }
 
-/// A file of a message in the chat: an image is seen small, anything else is a row with its name;
-/// both open in the viewer and can be saved. The one open is marked.
+/// What Fogar left in a reply, under its text and in its order.
+struct ArchivosRespuesta: View {
+    let turno: WireTurn
+    @Environment(Conversacion.self) private var conv
+
+    var body: some View {
+        let _ = cuerpo("ArchivosRespuesta")
+        let archivos = conv.archivos(de: turno)
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach(archivos) { AdjuntoVisto(archivo: $0, entre: archivos) }
+            if turno.files_left_out > 0 {
+                Text(Textos.archivosFuera(turno.files_left_out)).font(Tipo.sub).suave()
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if conv.guardables(archivos).count > 1 { GuardarTodos(archivos: archivos) }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.vertical, 4)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Archivos de Fogar")
+    }
+}
+
+/// Every file of a reply to a folder, and how it goes: there, where it was pressed.
+private struct GuardarTodos: View {
+    let archivos: [ArchivoHilo]
+    @Environment(Conversacion.self) private var conv
+
+    var body: some View {
+        let _ = cuerpo("GuardarTodos")
+        let t = conv.guardandoTodos
+        let mia = t.map { t in archivos.contains { $0.id == t.de } } ?? false
+        Button(mia ? "Guardando \(t?.va ?? 1) de \(t?.total ?? 1)…" : "Guardar todos…") { conv.guardarTodosAhora(archivos) }
+            .buttonStyle(Pildora(pequena: true, ocupado: mia))
+            .disabled(t != nil)
+            .monospacedDigit()
+    }
+}
+
+/// A file in the chat: an image is seen small, anything else is a row with its name; both open in
+/// the viewer, with those `entre` which it is, and can be saved. The one open is marked. One of a
+/// reply's that cannot be had is a row that says why, with nothing to press.
 struct AdjuntoVisto: View {
-    let adjunto: WireAttachment
-    let mensaje: WireMessage
+    let archivo: ArchivoHilo
+    let entre: [ArchivoHilo]
     @Environment(AgentLink.self) private var link
     @Environment(Conversacion.self) private var conv
     @State private var imagen: CGImage?
@@ -129,14 +169,14 @@ struct AdjuntoVisto: View {
     var body: some View {
         let _ = cuerpo("AdjuntoVisto")
         let listo = conv.vivo && link.state.status?.phase == .ready
-        contenido.onHover { encima = $0 }.background { if let sitio { SitioHilo.Ancla(sitio: sitio, id: conv.clave(adjunto, de: mensaje)) } }.task(id: listo) {
-            guard adjunto.esImagen, imagen == nil, listo else { return }
+        contenido.onHover { encima = $0 }.background { if let sitio { SitioHilo.Ancla(sitio: sitio, id: archivo.id) } }.task(id: listo) {
+            guard archivo.esImagen, archivo.fallo == nil, imagen == nil, listo else { return }
             fallo = false
             // What will not come is a name to save; anything else is tried again, now and when
             // Fogar is back.
             for n in 0..<4 {
                 do throws(FalloPasarela) {
-                    imagen = try await conv.miniatura(adjunto, de: mensaje)
+                    imagen = try await conv.miniatura(archivo)
                     return
                 } catch {
                     switch error {
@@ -152,13 +192,28 @@ struct AdjuntoVisto: View {
     }
 
     @ViewBuilder private var contenido: some View {
-        let id = conv.clave(adjunto, de: mensaje)
-        let seMira = conv.visor.seMira(id)
-        let datos = Textos.datosArchivo(nombre: adjunto.name, mime: adjunto.mime, bytes: Int(adjunto.size))
-        let cabe = adjunto.size <= ArchivoVisible.maxBytes
-        if adjunto.esImagen && !fallo {
-            let t = Self.hueco(adjunto)
-            AbreArchivo(id: id, etiqueta: "Abrir \(adjunto.name). \(datos)") { conv.ver(adjunto, de: mensaje) } dibujo: {
+        let datos = Textos.datosArchivo(nombre: archivo.nombre, mime: archivo.mime, bytes: archivo.bytes)
+        if let f = archivo.fallo {
+            HStack(alignment: .top, spacing: 10) {
+                icono
+                VStack(alignment: .leading, spacing: 0) {
+                    nombre.lineLimit(1)
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        if f.malo { EstadoIcono(tono: .bad, tam: 11) }
+                        Text(f.enFila).font(Tipo.texto(12.5)).foregroundStyle(Color.huesoSuave)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(.leading, 8).padding(.trailing, 12).padding(.vertical, 6)
+            .frame(maxWidth: ancho)
+            .background { RoundedRectangle(cornerRadius: 10).strokeBorder(Color.veta, lineWidth: 1) }
+            .help(archivo.nombre)
+            .accessibilityElement(children: .combine)
+        } else if archivo.esImagen && !fallo {
+            let t = Self.hueco(archivo), seMira = conv.visor.seMira(archivo.id)
+            AbreArchivo(id: archivo.id, etiqueta: "Abrir \(archivo.nombre). \(datos)") { conv.ver(archivo, entre: entre) } dibujo: {
                 ZStack {
                     Color.velo
                     if let imagen { Image(decorative: imagen, scale: 2).resizable().scaledToFill() }
@@ -169,19 +224,18 @@ struct AdjuntoVisto: View {
                 .contentShape(Rectangle())
             }
             .overlay { if seMira { RoundedRectangle(cornerRadius: 12).strokeBorder(Color.archivoAbierto, lineWidth: 2).padding(-4) } }
-            .help(adjunto.name)
-            .contextMenu { Button("Guardar la imagen…") { conv.guardarAdjuntoAhora(adjunto, de: mensaje) } }
-            .accessibilityAction(named: "Guardar") { conv.guardarAdjuntoAhora(adjunto, de: mensaje) }
+            .help(archivo.nombre)
+            .contextMenu { Button("Guardar la imagen…") { conv.guardarAhora(archivo) } }
+            .accessibilityAction(named: "Guardar") { conv.guardarAhora(archivo) }
         } else {
-            let forma = RoundedRectangle(cornerRadius: 10)
+            let forma = RoundedRectangle(cornerRadius: 10), seMira = conv.visor.seMira(archivo.id)
             HStack(spacing: 0) {
-                AbreArchivo(id: id, etiqueta: "\(cabe ? "Abrir" : "Ver por qué no se abre") \(adjunto.name). \(datos)") { conv.ver(adjunto, de: mensaje) } dibujo: {
+                AbreArchivo(id: archivo.id, etiqueta: "\(archivo.cabe ? "Abrir" : "Ver por qué no se abre") \(archivo.nombre). \(datos)") { conv.ver(archivo, entre: entre) } dibujo: {
                     HStack(spacing: 10) {
-                        Image(systemName: adjunto.esImagen ? "photo" : "doc.text").font(.system(size: 18)).foregroundStyle(Color.huesoSuave)
-                            .frame(width: 36, height: 36)
+                        icono
                         VStack(alignment: .leading, spacing: 0) {
-                            Text(adjunto.name).font(Tipo.texto(14)).foregroundStyle(Color.hueso).truncationMode(.middle)
-                            Text(cabe ? datos : "\(datos) · no se puede abrir ni guardar").font(Tipo.texto(12.5)).foregroundStyle(Color.huesoSuave)
+                            nombre
+                            Text(archivo.cabe ? datos : "\(datos) · no se puede abrir ni guardar").font(Tipo.texto(12.5)).foregroundStyle(Color.huesoSuave)
                         }
                         .lineLimit(1)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -189,24 +243,38 @@ struct AdjuntoVisto: View {
                     .padding(.leading, 8).padding(.vertical, 6)
                     .contentShape(Rectangle())
                 }
-                if cabe {
-                    Button { conv.guardarAdjuntoAhora(adjunto, de: mensaje) } label: { Label("Guardar \(adjunto.name)", systemImage: "arrow.down.to.line") }
+                if archivo.cabe {
+                    Button { conv.guardarAhora(archivo) } label: { Label("Guardar \(archivo.nombre)", systemImage: "arrow.down.to.line") }
                         .buttonStyle(BotonIcono())
                         .help("Guardar…")
                         .padding(.horizontal, 7)
                 }
             }
-            .frame(maxWidth: 330)
+            .frame(maxWidth: ancho)
             .background { forma.fill(encima || seMira ? Color.veloAlto : .velo) }
             .overlay { if seMira { forma.strokeBorder(Color.archivoAbierto, lineWidth: 1.5) } }
-            .help(adjunto.name)
+            .help(archivo.nombre)
         }
     }
 
-    /// Its place before it comes, so the thread does not jump: whole, up to 220×140.
-    static func hueco(_ a: WireAttachment) -> CGSize {
-        guard let w = a.width, let h = a.height, w > 0, h > 0 else { return CGSize(width: 220, height: 140) }
-        let e = min(220 / CGFloat(w), 140 / CGFloat(h), 1)
+    private var icono: some View {
+        Image(systemName: archivo.esImagen ? "photo" : "doc.text").font(.system(size: 18)).foregroundStyle(Color.huesoSuave)
+            .frame(width: 36, height: 36)
+    }
+
+    private var nombre: some View {
+        Text(archivo.nombre).font(Tipo.texto(14)).foregroundStyle(Color.hueso).truncationMode(.middle)
+    }
+
+    /// A reply is as wide as the page; a bubble, less.
+    private var ancho: CGFloat { archivo.deFogar ? 420 : 330 }
+
+    /// Its place before it comes, so the thread does not jump: whole, up to 220×140; in a reply,
+    /// 320×220.
+    static func hueco(_ a: ArchivoHilo) -> CGSize {
+        let (x, y): (CGFloat, CGFloat) = a.deFogar ? (320, 220) : (220, 140)
+        guard let w = a.ancho, let h = a.alto, w > 0, h > 0 else { return CGSize(width: x, height: y) }
+        let e = min(x / CGFloat(w), y / CGFloat(h), 1)
         return CGSize(width: max(24, CGFloat(w) * e), height: max(24, CGFloat(h) * e))
     }
 }
