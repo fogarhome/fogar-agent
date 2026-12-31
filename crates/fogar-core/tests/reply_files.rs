@@ -473,6 +473,37 @@ async fn a_cancelled_turn_keeps_what_it_delivered() {
     stop(rig).await;
 }
 
+/// Stopped after the tries were used up: it is looked for once more, and the history does not
+/// announce the file any longer.
+#[tokio::test(start_paused = true)]
+async fn a_turn_stopped_late_is_looked_at_once_more() {
+    let rig = rig(|c| {
+        c.reply_files = vec![vec![pdf("a.pdf").late(REPLY_FILE_LOST)], vec![]];
+        c.token_gap = secs(400);
+    })
+    .await;
+    say(&rig, "el informe").await;
+    tokio::time::sleep(secs(1)).await;
+    open(&rig, "c-1").await;
+    assert!(says(&rig, PENDING), "{:?}", turns(&rig));
+    let id = files(&rig)[0].message_id.clone().unwrap();
+    rig.routes.set("GET", PAGE, 200, always_pending(&id));
+    tokio::time::sleep(secs(100)).await;
+    assert!(says(&rig, PENDING), "it still runs");
+    let none = format!(
+        r#"{{"conversation_id":"c-1","has_more":false,"messages":[{{"id":"{id}","role":"assistant","text":"Hola","attachments":null}}]}}"#
+    );
+    rig.routes.set("GET", PAGE, 200, none);
+    let before = reads(&rig, "c-1");
+    let mut c = rig.ipc.as_ref().unwrap().client().await;
+    c.request(IpcRequest::CancelTurn).await;
+    ended(&rig).await;
+    tokio::time::sleep(secs(60)).await;
+    assert_eq!(errors(&rig), []);
+    assert_eq!(reads(&rig, "c-1"), before + 1);
+    stop(rig).await;
+}
+
 /// A gateway without `reply_attachments`: everything as before.
 #[tokio::test(start_paused = true)]
 async fn an_older_gateway() {

@@ -1197,7 +1197,13 @@ fn turn_end(entries: &mut Vec<Entry>, te: &TurnEndEv) -> bool {
             matches!(&entries[i], Entry::Turn(t) if t.outcome.is_none())
                 && match &te.message_id {
                     Some(m) => history_row(entries, m).is_some(),
-                    None => reply(i).is_empty() || reply(i) == reply(p),
+                    // Its text may be in another message than its file: any after the person's.
+                    None => {
+                        let said = |e: &Entry| e.is_history() && matches!(e, Entry::Msg(_));
+                        let from = entries[..p].iter().rposition(said).map_or(0, |u| u + 1);
+                        reply(i).is_empty()
+                            || (from..i).any(|r| entries[r].is_history() && reply(r) == reply(i))
+                    }
                 }
         }
     };
@@ -2641,6 +2647,28 @@ mod tests {
         assert_eq!(opening("", &here, row()), both);
         both.extend(turn("t-1", "y el texto", &[]));
         assert_eq!(opening("y el texto", &here, row()), both);
+        // The text is in another message of the same reply, not in the one with the file.
+        let user = |id: &str| -> HistoryMessage {
+            serde_json::from_value(json!({"id":id,"role":"user","text":"hazlo"})).unwrap()
+        };
+        let mut h = replies(&[
+            ("z1", "Hecho", vec![]),
+            ("a0", "", here.to_vec()),
+            ("a1", "Hecho", vec![]),
+        ]);
+        h.messages[1].id = Some("a0".into());
+        h.messages.insert(1, user("u1"));
+        let texts = |shown: Shown| shown.into_iter().map(|t| t.1).collect::<Vec<_>>();
+        let end = [file(Some("a0"), Some(0), None)];
+        assert_eq!(
+            texts(opening("Hecho", &end, h.clone())),
+            ["Hecho", "", "Hecho"]
+        );
+        // The same text of an earlier reply is not this one's.
+        h.messages.pop();
+        let shown = opening("Hecho", &end, h);
+        assert_eq!(shown.last().unwrap().0, "t-1");
+        assert_eq!(texts(shown), ["Hecho", "", "Hecho"]);
     }
 
     /// The files that came pushed old messages out of the view: there is older history now.

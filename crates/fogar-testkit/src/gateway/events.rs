@@ -872,7 +872,8 @@ impl State {
             for mut f in reply_files_json(m) {
                 let pending = f["error"] == "attachment_pending";
                 // A stopped turn names only what it delivered.
-                if pending && reason != "done" {
+                let came = !pending && f["error"] != "attachment_not_delivered";
+                if !came && reason != "done" {
                     continue;
                 }
                 if !(pending && self.cfg.pending_without_message) {

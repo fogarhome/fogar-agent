@@ -3363,11 +3363,12 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink, A: AppOpener> Engine<C, H, L, A> 
                     Event::TurnStart(_) => Stats::inc(&self.stats.turns_started),
                     Event::TurnEnd(t) => {
                         Stats::inc(&self.stats.turns_completed);
-                        // Files of this turn are on their way: they get all their tries.
-                        if t.conversation == st.files.conv
-                            && t.attachments.iter().any(conversation::on_its_way)
-                        {
-                            st.files.tries = 0;
+                        // Its files on their way get all their tries. Without them, one more: what
+                        // the history said while it ran may not hold.
+                        if t.conversation == st.files.conv {
+                            let more = t.attachments.iter().any(conversation::on_its_way);
+                            let most = if more { 0 } else { FILES_TRIES - 1 };
+                            st.files.tries = st.files.tries.min(most);
                         }
                     }
                     _ => {}

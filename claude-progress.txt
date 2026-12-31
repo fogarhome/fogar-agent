@@ -861,6 +861,10 @@ ws:// LAN + wss:// rustls, macOS UDS IPC with peer check, SwiftUI menu-bar app i
   giving up does not renew them. A page without the message says that nobody could look.
 - Known limit: a reply that is only a file, after a message absorbed by its turn (steer), can show
   above the message it answers; opening the conversation again puts it right.
+- Known limit: a live text that the history splits in several messages can show twice, after a
+  `turn_end` that names only files, until the conversation is opened again.
+- Known limit: a stopped turn that left only the file is in no history: after about a minute the file
+  says that nobody could look.
 - `WireTurn(...)` in Swift without files compiles as before: the copies of a turn that the app makes
   (`EnvioPorPartes`, `ConversacionSimulada`) lose them until they pass them on.
 - `e2e-gateway`: the gateway asks a person to choose their password at the first sign-in (5.40) and
