@@ -149,8 +149,8 @@ const REOPEN_TOO_LARGE_AFTER: Duration = Duration::from_secs(60);
 const FILES_AFTER: Duration = Duration::from_secs(12);
 /// ... and at most this many times, then they say that they did not come.
 const FILES_TRIES: u8 = 5;
-/// Reads for files while one conversation is on screen: new turns with files on their way renew
-/// the tries, never this.
+/// Reads for files without one that settled them all: new turns with files on their way renew the
+/// tries, never this. The person opening the conversation does.
 const FILES_READS: u8 = 50;
 /// A fresh link's failed `/auth/me` or agents list is asked once more after this.
 const FETCH_RETRY_AFTER: Duration = Duration::from_secs(5);
@@ -672,7 +672,7 @@ struct FilesWait {
     /// The read in flight: the `open_seq` it was asked in (of an older one, it is ignored).
     reading: Option<u64>,
     tries: u8,
-    /// Reads since the conversation is on screen (≤ [`FILES_READS`]).
+    /// Reads since the person opened it or one settled every file (≤ [`FILES_READS`]).
     reads: u8,
     /// The last read failed, or did not reach their messages: whether they came is not known.
     failed: bool,
@@ -2170,8 +2170,10 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink, A: AppOpener> Engine<C, H, L, A> 
             // Nothing to wait for, or a whole read is on its way (also on the next link).
             _ => {
                 st.files.at = None;
-                if waiting == Some((false, false)) {
+                // Some tries and nothing on its way: they were settled, not given up.
+                if waiting == Some((false, false)) && st.files.tries > 0 {
                     st.files.tries = 0;
+                    st.files.reads = 0;
                 }
                 return;
             }
@@ -2188,6 +2190,7 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink, A: AppOpener> Engine<C, H, L, A> 
                 } else {
                     conversation::FILE_NOT_DELIVERED
                 };
+                st.files.tries = 0;
                 self.store(|c| ((), c.files_given_up(code)));
             }
             return;
@@ -2554,6 +2557,7 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink, A: AppOpener> Engine<C, H, L, A> 
                 // The draft of a take belongs to the conversation it was dictated in.
                 st.dictation_id = None;
                 self.drop_empty_notice(|_| true);
+                st.files = FilesWait::default();
                 self.open(st, &id);
                 let _ = reply.send(());
             }

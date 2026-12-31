@@ -286,10 +286,34 @@ async fn a_gateway_that_always_waits_is_read_a_bounded_number_of_times() {
         say(&rig, "otro").await;
         ended(&rig).await;
     }
-    tokio::time::sleep(secs(1)).await;
+    tokio::time::sleep(secs(3)).await;
     let asked = reads(&rig, "c-1") - before;
     assert!(asked <= 50, "{asked}");
     assert!(!errors(&rig).contains(&PENDING.map(str::to_owned)));
+
+    // The person opens it again: it is looked for again.
+    open(&rig, "c-1").await;
+    let before = reads(&rig, "c-1");
+    tokio::time::sleep(secs(14)).await;
+    assert!(says(&rig, PENDING), "{:?}", errors(&rig));
+    assert_eq!(reads(&rig, "c-1"), before + 1);
+    stop(rig).await;
+}
+
+/// A conversation left open for days: files that come late are always waited for.
+#[tokio::test(start_paused = true)]
+async fn files_that_come_never_use_up_the_reads() {
+    let rig = rig(|c| c.reply_files = vec![vec![pdf("a.pdf").late(secs(5))]]).await;
+    for n in 1..=60 {
+        let last = |rig: &Rig| turns(rig).pop().map(|t| t.turn_id);
+        let before = last(&rig);
+        say(&rig, "otro").await;
+        eventually(SOON, || last(&rig) != before).await;
+        ended(&rig).await;
+        assert_eq!(errors(&rig).pop().unwrap().as_deref(), PENDING, "turn {n}");
+        tokio::time::sleep(secs(13)).await;
+        assert!(errors(&rig).iter().all(Option::is_none), "turn {n}");
+    }
     stop(rig).await;
 }
 

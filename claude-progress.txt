@@ -856,8 +856,9 @@ ws:// LAN + wss:// rustls, macOS UDS IPC with peer check, SwiftUI menu-bar app i
   replaces one that came, whichever answer arrives last.
 - A turn that is only a file names no message: it is the last of its files' messages. Its history row
   can arrive before its `turn_end`; without a message with its text to match, the text decides.
-- Re-reads: only a `turn_end` with a file on its way renews the 5 tries, and never past 50 reads while
-  the conversation is on screen. A page without the message says that nobody could look.
+- Re-reads: only a `turn_end` with a file on its way renews the 5 tries, and never past 50 reads. Those
+  start again when the person opens the conversation and when a read leaves no file on its way;
+  giving up does not renew them. A page without the message says that nobody could look.
 - Known limit: a reply that is only a file, after a message absorbed by its turn (steer), can show
   above the message it answers; opening the conversation again puts it right.
 - `WireTurn(...)` in Swift without files compiles as before: the copies of a turn that the app makes
