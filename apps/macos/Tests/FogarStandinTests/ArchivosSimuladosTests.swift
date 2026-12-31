@@ -47,10 +47,11 @@ import Testing
             c.falloArchivos = modo
             #expect(c.pedirArchivo("archivos-0q/0") == [.gatewayFailed(WireGatewayFailed(reason: motivo))])
         }
-        for (modo, codigo) in [("404", "attachment_not_found"), ("502", "orchestrator_error"), ("500", "simulated")] {
+        for (modo, codigo) in [("404", "attachment_not_found"), ("502", "orchestrator_error"), ("409", "attachment_pending"),
+                               ("410 attachment_expired", "attachment_expired"), ("500", "simulated")] {
             c.falloArchivos = modo
             let r = try #require(Self.respuesta(c.pedirArchivo("archivos-0q/0")))
-            #expect(r.estado == UInt16(modo) && r.texto.contains(codigo))
+            #expect(r.estado == UInt16(modo.prefix(3)) && r.texto.contains(codigo))
         }
         c.falloArchivos = "roto"
         #expect(Data(base64Encoded: try #require(Self.respuesta(c.pedirArchivo("archivos-0q/0"))).texto)?.count == 300)

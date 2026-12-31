@@ -261,7 +261,8 @@ public struct ConversacionSimulada: Sendable {
     }
 
     /// `message_file`. `falloArchivos`: `offline|timeout|busy|grande` the agent's; `roto`, half of it
-    /// comes; `404` gone; `502`, or any other status, the gateway's (`lento` is the driver's: it has the clock).
+    /// comes; a status, or one with its `detail` (`410 attachment_deleted`), the gateway's (`lento` is
+    /// the driver's: it has the clock).
     public func pedirArchivo(_ sub: String?) -> [WireResponse] {
         func no(_ f: WireGatewayFailure) -> [WireResponse] { [.gatewayFailed(WireGatewayFailed(reason: f))] }
         let bien = sub.flatMap(archivo)
@@ -271,9 +272,13 @@ public struct ConversacionSimulada: Sendable {
         case "busy": return no(.busy)
         case "grande": return no(.tooLarge)
         case "roto": return PasarelaSimulada.partes(RespuestaSimulada(crudo: String((bien ?? "").prefix(400))))
-        case "404": return PasarelaSimulada.partes(.error(404, "attachment_not_found"))
-        case "502": return PasarelaSimulada.partes(.error(502, "orchestrator_error"))
-        case let f?: if let n = UInt16(f) { return PasarelaSimulada.partes(.error(n, "simulated")) }
+        case let f?:
+            let p = f.split(separator: " ", maxSplits: 1)
+            if let n = p.first.flatMap({ UInt16($0) }) {
+                let suyo = [404: "attachment_not_found", 409: "attachment_pending", 413: "attachment_too_large", 422: "attachment_not_allowed",
+                            429: "too_many_transfers", 502: "orchestrator_error", 503: "orchestrator_unavailable"][n]
+                return PasarelaSimulada.partes(.error(n, p.count > 1 ? String(p[1]) : suyo ?? "simulated"))
+            }
         case nil: break
         }
         return PasarelaSimulada.partes(bien.map(RespuestaSimulada.init(crudo:)) ?? .error(404, "attachment_not_found"))

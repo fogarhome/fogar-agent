@@ -39,7 +39,8 @@
 // More stdin words: `push` (Fogar writes on its own), `otro <texto>` (another device, «Cocina»,
 // writes in the open conversation), `pendientes` (a slow reply and, behind it, a text of mine and
 // one of «Cocina» waiting), `solo_lectura` / `escritura` (the account's write scope),
-// `archivos lento|offline|timeout|busy|grande|roto|404|502|ok` (how the files of the chats come: 8 s late, or not),
+// `archivos lento|offline|timeout|busy|grande|roto|404|409|410 attachment_deleted|502|ok` (how the files of the
+// chats come: 8 s late, or not; a status takes the gateway's `detail` after it),
 // `mic <state>`, `transcriber <state>`, `tts <state>`, `silencio`, `seguridad`,
 // `incompleto <motivo>` (`phrase_lost`, `speech_off`…: the open take, of the chat or of any app, loses words).
 //
@@ -1044,7 +1045,7 @@ actor StandIn {
             }
         // `gateway 403|409|offline|timeout|busy|lento`: every settings and house call; `gateway ok`, back.
         case ("gateway", let e?): pasarela.fallo = e == "ok" ? nil : String(e)
-        case ("archivos", let e?): sim.falloArchivos = e == "ok" ? nil : String(e)
+        case ("archivos", let e?): sim.falloArchivos = e == "ok" ? nil : palabras.dropFirst().joined(separator: " ")
         case ("aprende", let primera?):
             // `aprende main` learns a word; `aprende mina main` a rule (heard → written).
             let resto = palabras.dropFirst(2).joined(separator: " ")
