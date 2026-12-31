@@ -263,12 +263,13 @@ import Testing
             await b.pintar(.milliseconds(700))
         }
         let v = b.conv.visor, m = v.mandoDocumento
-        func conUnTexto() async throws { // apart: what it holds goes with it
-            v.abrir([Self.texto("t", (0..<9000).map { "Línea \($0) de un texto largo\n" }.joined())], en: 0)
+        func conUnTexto(_ t: MandoArchivo.Tamano, _ e: CGFloat, csv: Bool) async throws { // apart: what it holds goes with it
+            let d = Data((0..<9000).map { "Línea \($0);de un texto largo\n" }.joined().utf8)
+            v.abrir([ArchivoVisible(id: "t\(csv)\(e)", nombre: "t", mime: csv ? "text/csv" : "text/plain", bytes: d.count, local: true) { _ in d }], en: 0)
             #expect(await esperar { v.puedeGuardar })
             await b.pintar(.milliseconds(500))
-            m.lienzo?.tamano(.mas)
-            func primera(_ v: LienzoTexto.Vista) -> Int { v.campo.characterIndexForInsertion(at: NSPoint(x: 20, y: v.contentView.bounds.minY + 20)) }
+            m.lienzo?.tamano(t)
+            func primera(_ v: LienzoTexto.Vista) -> Int { v.campo.characterIndexForInsertion(at: NSPoint(x: 20, y: v.contentView.bounds.minY + 4)) }
             let antes = try #require(Self.hijas(b.ventana.contentView, LienzoTexto.Vista.self).first)
             antes.campo.scroll(NSPoint(x: 0, y: 90_000))
             await b.pintar(.milliseconds(300)) // laid out bit by bit, its heights change under the same line
@@ -278,7 +279,7 @@ import Testing
             #expect(abs(vuelta - letra) < 40 && letra > 1000, "a whole line at the top: \(letra) → \(vuelta)")
             for _ in 0..<2 { await irYVolver() }
             let t = try #require(Self.hijas(b.ventana.contentView, LienzoTexto.Vista.self).first)
-            #expect(m.escala == 1.25 && t.campo.font?.pointSize == 14 * 1.25)
+            #expect(abs(m.escala - e) < 0.001 && abs((t.campo.font?.pointSize ?? 0) - 14 * e) < 0.01)
             #expect(primera(t) == vuelta, "and it does not add up: \(vuelta) → \(primera(t))")
         }
         v.abrir([Self.pdf("p", try Self.papel())], en: 0)
@@ -299,7 +300,9 @@ import Testing
         m.resultado(1)
         #expect(await esperar { m.pagina == 3 } && m.busqueda?.actual == 3)
 
-        try await conUnTexto()
+        try await conUnTexto(.mas, 1.25, csv: false)
+        try await conUnTexto(.menos, 0.8, csv: false) // its lines are lower than 20 points
+        try await conUnTexto(.menos, 0.8, csv: true)
         // Closed from another section, nothing is left of it.
         weak var lienzo = m.lienzo
         #expect(lienzo != nil)

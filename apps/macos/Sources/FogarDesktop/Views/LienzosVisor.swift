@@ -344,8 +344,8 @@ struct LienzoTexto: NSViewRepresentable {
             subir(a: arriba) // what was at the top stays there
         }
 
-        /// The first letter in sight, and back to it.
-        private var primera: Int { campo.characterIndexForInsertion(at: NSPoint(x: 20, y: contentView.bounds.minY + 20)) }
+        /// The first letter in sight, and back to it. (Just under the edge: a small line is lower than 20 points.)
+        private var primera: Int { campo.characterIndexForInsertion(at: NSPoint(x: 20, y: contentView.bounds.minY + 4)) }
         private func subir(a letra: Int) {
             guard letra > 0, let l = campo.layoutManager, let n = campo.textStorage?.length, n > 0 else { return }
             let r = l.lineFragmentRect(forGlyphAt: l.glyphIndexForCharacter(at: min(letra, n - 1)), effectiveRange: nil)

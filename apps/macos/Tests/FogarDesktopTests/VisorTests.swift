@@ -431,7 +431,7 @@ private nonisolated func papel(paginas: Int = 1, clave: String? = nil, enlace: B
         #expect(c("día;4,2\nx;1,5\n") == "día  4,2\nx    1,5\n", "level with the decimals' comma")
         // Quotes: the separator, more quotes and a break in them; a row longer or shorter than the first.
         #expect(c("\"a;b\";c\n\"di \"\"ya\"\"\";\"uno\r\ndos\"\n1;2;3\n\nz") == "a;b      c\ndi \"ya\"  uno dos\n1        2        3\n\nz\n")
-        #expect(c("5\" tubo,\"x\ty\u{2028}z\"\n") == nil || c("a,b\n5\" tubo,\"x\ty\u{2028}z\"\n") == "a        b\n5\" tubo  x y z\n")
+        #expect(c("a,b\n5\" tubo,\"x\ty\u{2028}z\"\n") == "a        b\n5\" tubo  x y z\n")
         // A very long cell goes past its column alone.
         let larga = String(repeating: "x", count: 500)
         #expect(c("a;b\n\(larga);1\nc;2\n") == "a" + String(repeating: " ", count: 33) + "b\n\(larga)  1\nc" + String(repeating: " ", count: 33) + "2\n")
