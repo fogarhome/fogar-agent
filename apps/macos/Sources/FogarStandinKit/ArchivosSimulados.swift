@@ -4,6 +4,47 @@ import Foundation
 import ImageIO
 import UniformTypeIdentifiers
 
+/// What Fogar may leave in a reply, one of each kind; «archivo <caso>» asks for it.
+public enum CasoArchivos: String, CaseIterable, Sendable {
+    case imagen, pdf, varios, errores, ruta, muchos, solo, falla, pendiente
+
+    /// The case a text asks for.
+    public init?(pedido: String) {
+        let p = pedido.lowercased().split { !$0.isLetter }
+        guard p.count > 1, p[0] == "archivo", let c = Self(rawValue: String(p[1])) else { return nil }
+        self = c
+    }
+
+    var pregunta: String { "archivo \(rawValue)" }
+
+    public var respuesta: (texto: String, archivos: [ArchivoSimulado], fuera: UInt32) {
+        func con(_ a: ArchivoSimulado, _ error: String) -> ArchivoSimulado { var a = a; a.error = error; return a }
+        let grafico = ArchivoSimulado.imagen("consumo.png", 1200, 700)
+        let informe = ArchivoSimulado.pdf("informe.pdf", paginas: 3)
+        let gastos = ArchivoSimulado.texto("gastos.csv", "text/csv", "día;euros\nlunes;4,20\nmartes;13,90\n")
+        switch self {
+        case .imagen: return ("Esta es la gráfica del consumo de la semana.", [grafico], 0)
+        case .pdf: return ("Te dejo el informe de la casa.", [informe], 0)
+        case .varios: return ("Aquí tienes el informe, la gráfica y los gastos.", [informe, grafico, gastos, .imagen("pasillo.png", 700, 1200)], 0)
+        case .solo: return ("", [informe], 0)
+        case .pendiente: return ("Va la gráfica y, en un momento, su informe y otra imagen.",
+                                 [grafico, con(informe, "attachment_pending"), con(.imagen("detalle.png", 900, 900), "attachment_pending")], 0)
+        case .falla: return ("Va la gráfica y, en un momento, su informe.", [grafico, con(informe, "attachment_pending")], 0)
+        case .errores: return ("De estos no puedo darte ninguno.", [
+            con(.texto("no-llego.txt", "text/plain", ""), "attachment_not_delivered"), con(grafico, "orchestrator_unavailable"),
+            con(.texto("no-esta.md", "text/markdown", ""), "attachment_not_found"), con(gastos, "attachment_deleted"),
+            con(informe, "attachment_expired"), con(.init(nombre: "video.zip", mime: "application/zip", datos: Data(count: 7 << 20)), "attachment_too_large"),
+            con(.init(nombre: "dibujo.svg", mime: "image/svg+xml", datos: Data()), "attachment_not_allowed"),
+        ], 0)
+        case .ruta: return ("Dos nombres raros.", [
+            .texto("../../casa/claves.txt", "text/plain", "Dentro no hay ninguna ruta.\n"),
+            .texto(String(repeating: "acta de la reunión de vecinos ", count: 8) + ".txt", "text/plain", "Acta.\n"),
+        ], 0)
+        case .muchos: return ("Estas son las notas de cada mes.", (1...8).map { .texto("mes-\($0).txt", "text/plain", "Notas del mes \($0).\n") }, 3)
+        }
+    }
+}
+
 /// The files of the chat «Archivos de prueba», drawn or written here: one of each kind the app
 /// shows, and those it cannot.
 public struct ArchivoSimulado: Sendable {
@@ -12,6 +53,8 @@ public struct ArchivoSimulado: Sendable {
     public let datos: Data
     var ancho: Int?
     var alto: Int?
+    /// In a reply: why it is not there (`WireReplyFile.error`).
+    var error: String?
 
     /// By message: what it says and what it carries.
     public static func todos() -> [(texto: String, archivos: [ArchivoSimulado])] {
@@ -30,10 +73,10 @@ public struct ArchivoSimulado: Sendable {
         ]
     }
 
-    private static func texto(_ nombre: String, _ mime: String, _ t: String) -> Self { .init(nombre: nombre, mime: mime, datos: Data(t.utf8)) }
+    static func texto(_ nombre: String, _ mime: String, _ t: String) -> Self { .init(nombre: nombre, mime: mime, datos: Data(t.utf8)) }
 
     /// Grey, with a grid and its corners marked: what is cut or stretched is seen.
-    private static func imagen(_ nombre: String, _ w: Int, _ h: Int) -> Self {
+    static func imagen(_ nombre: String, _ w: Int, _ h: Int) -> Self {
         let d = NSMutableData()
         if let c = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0) {
             c.setFillColor(gray: 0.85, alpha: 1)
@@ -52,7 +95,7 @@ public struct ArchivoSimulado: Sendable {
     }
 
     /// Each page with its number and a link, which the app must not follow.
-    private static func pdf(_ nombre: String, paginas: Int, clave: String? = nil) -> Self {
+    static func pdf(_ nombre: String, paginas: Int, clave: String? = nil) -> Self {
         let d = NSMutableData()
         let info = clave.map { [kCGPDFContextUserPassword: $0, kCGPDFContextOwnerPassword: $0] as CFDictionary }
         if let salida = CGDataConsumer(data: d), let c = CGContext(consumer: salida, mediaBox: nil, info) {
