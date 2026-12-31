@@ -313,6 +313,29 @@ import Testing
         #expect(await esperar { lienzo == nil })
     }
 
+    /// The one before, on its way out, says nothing of the next one's page or size.
+    @Test func elPDFQueSeVaNoEscribe() throws {
+        let v = Visor(), m = v.mandoDocumento
+        func uno() throws -> LienzoPDF.Vista {
+            let p = LienzoPDF.Vista(v)
+            p.frame = CGRect(x: 0, y: 0, width: 500, height: 500)
+            p.document = PDFDocument(data: try Self.papel())
+            p.empezar()
+            return p
+        }
+        let antes = try uno(), ahora = try uno()
+        defer { antes.soltar(); ahora.soltar() }
+        try #require(m.lienzo === ahora && antes.currentPage != nil)
+        func avisan(_ p: LienzoPDF.Vista) {
+            (m.escala, m.pagina, m.ampliado) = (7, 7, true)
+            for n in [Notification.Name.PDFViewScaleChanged, .PDFViewPageChanged] { NotificationCenter.default.post(name: n, object: p) }
+        }
+        avisan(antes)
+        #expect(m.escala == 7 && m.pagina == 7 && m.ampliado)
+        avisan(ahora)
+        #expect(m.escala == ahora.scaleFactor && m.pagina == 1)
+    }
+
     /// Fitted, as most are: back on its page. And closed from another section, signing out in
     /// Ajustes for one, its document goes too, although it is searching.
     @Test func elPDFCerradoDesdeOtraSeccion() async throws {
@@ -499,6 +522,31 @@ import Testing
         try asa.keyDown(with: tecla(123))
         try asa.keyDown(with: tecla(124))
         #expect(pedido == [524, 476])
+    }
+
+    private final class Delante: NSWindow {
+        var delante = true
+        var raton = CGPoint(x: 104, y: 100)
+        override var isKeyWindow: Bool { delante }
+        override var mouseLocationOutsideOfEventStream: NSPoint { raton }
+    }
+
+    /// The edge moves and the pointer does not: nobody says that it came or left.
+    @Test func elBordeSeMueveSolo() {
+        let w = Delante(contentRect: CGRect(x: -10_000, y: -10_000, width: 300, height: 300), styleMask: [.titled], backing: .buffered, defer: false)
+        w.isReleasedWhenClosed = false
+        defer { w.close() }
+        let asa = Asa.Vista(frame: CGRect(x: 100, y: 0, width: 9, height: 300))
+        w.contentView?.addSubview(asa)
+        asa.updateTrackingAreas()
+        #expect(!w.isMovable, "it opened under the pointer")
+        asa.setFrameOrigin(CGPoint(x: 200, y: 0))
+        asa.updateTrackingAreas()
+        #expect(w.isMovable, "it went from under it")
+        w.delante = false
+        asa.setFrameOrigin(CGPoint(x: 100, y: 0))
+        asa.updateTrackingAreas()
+        #expect(w.isMovable, "another window is in front")
     }
 
     /// Larger than the window: whole when it opens, whatever the window does, until it is enlarged.

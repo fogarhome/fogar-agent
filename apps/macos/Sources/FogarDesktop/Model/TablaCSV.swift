@@ -13,7 +13,8 @@ nonisolated enum TablaCSV {
         guard let sep = separador(s), let filas = filas(s, sep, cortado: cortado) else { return nil }
         let largos = filas.map { $0.map(\.count) }
         var anchos: [Int] = []
-        for f in largos {
+        // A row of one cell, as a title, has nothing to line up.
+        for f in largos where f.count > 1 {
             for (i, n) in f.enumerated() {
                 if i == anchos.count { anchos.append(0) }
                 anchos[i] = max(anchos[i], min(n, anchoMax))
@@ -35,20 +36,33 @@ nonisolated enum TablaCSV {
         return r
     }
 
-    /// The most frequent of the first row, out of quotes. Nil: there is only one column.
+    /// The one that cuts more of the first rows into the same number of cells: a title over them has
+    /// its own commas, and so have decimals. Nil: there is only one column.
     private static func separador(_ s: String) -> Unicode.Scalar? {
-        var veces: [Unicode.Scalar: Int] = [:], entre = false
-        for x in s.unicodeScalars {
-            if x == "\"" { entre.toggle() } else if entre { continue } else if x == "\n" || x == "\r" { break }
-            else if [";", "\t", ","].contains(x) { veces[x, default: 0] += 1 }
+        // It is read three times: with very wide rows, by fewer than ten.
+        let s = String(s.unicodeScalars.prefix(1 << 16))
+        var gana: Unicode.Scalar?, mas = 0
+        // The comma last: level, it is a decimal's.
+        for sep: Unicode.Scalar in [";", "\t", ","] {
+            // Cut, for this: a quote never closed is told once it is chosen.
+            let leidas = (filas(s, sep, cortado: true, tope: 10) ?? []).filter { $0 != [""] }
+            // Any sentence may have a comma: a few in a single column are not two.
+            if sep == ",", leidas.count(where: { $0.count > 1 }) * 2 < leidas.count { continue }
+            let partidas = leidas.filter {
+                // «4,2»: a decimal, and maybe the only column.
+                $0.count > 1 && !(sep == "," && $0.count == 2 && $0[0].last?.isNumber == true && $0[1].first?.isNumber == true)
+            }
+            let veces = Dictionary(partidas.map { ($0.count, 1) }, uniquingKeysWith: +).values.max() ?? 0
+            if veces > mas { (gana, mas) = (sep, veces) }
         }
-        // Level, as in «día;4,2»: the comma is a decimal's.
-        return [";", "\t", ","].filter { veces[$0] != nil }.max { veces[$0]! < veces[$1]! || (veces[$0]! == veces[$1]! && $0 == ",") }
+        return gana
     }
 
-    /// Nil: some quotes are never closed. In a file that is cut, the cut closes them.
-    private static func filas(_ s: String, _ sep: Unicode.Scalar, cortado: Bool) -> [[String]]? {
+    /// Nil: some quotes are never closed. In a file that is cut, the cut closes them. No more than
+    /// `tope` that are not empty.
+    private static func filas(_ s: String, _ sep: Unicode.Scalar, cortado: Bool, tope: Int = .max) -> [[String]]? {
         var filas: [[String]] = [], fila: [String] = [], celda = String.UnicodeScalarView(), entre = false
+        var blanca = true, llenas = 0 // only spaces in the cell so far
         var it = s.unicodeScalars.makeIterator(), sigue = it.next()
         while let x = sigue {
             sigue = it.next()
@@ -56,15 +70,20 @@ nonisolated enum TablaCSV {
             if x == "\"", entre, sigue == "\"" {
                 celda.append(x)
                 sigue = it.next()
-            } else if x == "\"", entre || celda.isEmpty {
+            } else if x == "\"", entre || blanca {
+                if !entre, !celda.isEmpty { celda = .init() }
                 entre.toggle()
+                blanca = celda.isEmpty
             } else if x == sep, !entre {
                 fila.append(String(celda))
-                celda = .init()
+                (celda, blanca) = (.init(), true)
             } else if x == "\n" || x == "\r", !entre {
+                if !fila.isEmpty || !celda.isEmpty { llenas += 1 }
                 filas.append(fila + [String(celda)])
-                (fila, celda) = ([], .init())
+                (fila, celda, blanca) = ([], .init(), true)
+                if llenas == tope { return filas }
             } else {
+                if x != " " { blanca = false }
                 // Nothing in a cell breaks its row.
                 celda.append([.control, .lineSeparator, .paragraphSeparator].contains(x.properties.generalCategory) ? " " : x)
             }

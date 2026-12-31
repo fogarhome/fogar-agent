@@ -360,6 +360,16 @@ private nonisolated func papel(paginas: Int = 1, clave: String? = nil, enlace: B
         #expect(v.cerrado)
     }
 
+    /// Nor does the size of a small one before: nobody has said how large this one is seen.
+    @Test func elTamanoDeAntesNoCuenta() async throws {
+        let v = Visor(), g = Grifo()
+        v.ajustar(a: CGSize(width: 10, height: 10))
+        v.abrir([g.archivo("a", mime: "image/jpeg")], en: 0)
+        await g.dar("a", .success(try lisa(800, 1200, tipo: .jpeg)))
+        #expect(await esperar { v.dibujo != nil })
+        #expect(v.dibujo?.height == 1200)
+    }
+
     /// Half of an image still says its type and its size: it is broken, not half a picture.
     @Test(arguments: [UTType.png, .jpeg]) func laImagenAMediasEstaDanada(tipo: UTType) async throws {
         let entera = try ruido(400, 400, tipo: tipo)
@@ -436,15 +446,35 @@ private nonisolated func papel(paginas: Int = 1, clave: String? = nil, enlace: B
         let larga = String(repeating: "x", count: 500)
         #expect(c("a;b\n\(larga);1\nc;2\n") == "a" + String(repeating: " ", count: 33) + "b\n\(larga)  1\nc" + String(repeating: " ", count: 33) + "2\n")
         // Not one: as it is.
-        #expect(c("solo\nuna\n") == nil && c("") == nil && c("\n\na;b\n") == nil && c("a;b\n1;\"sin cerrar\n2;3\n") == nil)
+        #expect(c("solo\nuna\n") == nil && c("") == nil && c("a;b\n1;\"sin cerrar\n2;3\n") == nil)
         #expect(c("a;b\n1;\"a med", cortado: true) == "a  b\n1  a med\n" && c("a;b\n1", cortado: true) == "a  b\n1\n")
+    }
+
+    /// By its first rows, not only the first: a title over them, or decimals, have commas of their own.
+    @Test func elSeparadorDelCSV() {
+        func c(_ s: String) -> String? { TablaCSV.columnas(s, cortado: false) }
+        #expect(c("Movimientos de enero, febrero y marzo\nfecha;concepto;importe\n02/01;luz;4,20\n03/01;agua;13,9\n")
+            == "Movimientos de enero, febrero y marzo\nfecha  concepto  importe\n02/01  luz       4,20\n03/01  agua      13,9\n")
+        #expect(c("Ana, Luis\nenero, febrero\nfecha;importe\n02/01;4,20\n") == "Ana, Luis\nenero, febrero\nfecha  importe\n02/01  4,20\n", "nor two of them")
+        #expect(c("Movimientos\r\n\r\nfecha;importe\r\n02/01;4,20\r\n") == "Movimientos\n\nfecha  importe\n02/01  4,20\n", "a title without any")
+        #expect(c("Fecha, hora, y lugar;Importe\n1 de enero;4,2\n") == "Fecha, hora, y lugar  Importe\n1 de enero            4,2\n" && c("Fecha, hora, y lugar;Importe\n") == "Fecha, hora, y lugar  Importe\n")
+        #expect(c("día;4,2") == "día  4,2\n" && c("a;b\n1,5;2,5\n3,5;4,5\n") == "a    b\n1,5  2,5\n3,5  4,5\n" && c("1,5;2,5\n3,5;4,5\n") == "1,5  2,5\n3,5  4,5\n")
+        #expect(c("a\tb\r\n1,5\t2\r\n") == "a    b\n1,5  2\n" && c("a,b\r\n1,2\r\n") == "a  b\n1  2\n" && c("nota,n\nuno; dos,2\n") == "nota      n\nuno; dos  2\n")
+        #expect(c("kWh\n4,2\n3,9\n") == nil && c("solo\r\nuna\r\n") == nil, "a single column, its decimals whole")
+        #expect(c("nota\nlimpiar\ncomprar pan, leche\nllamar\n") == nil, "nor does one sentence make another")
+        #expect(c("a,b\n1,2\n3,4\n5,6\n") == "a  b\n1  2\n3  4\n5  6\n")
+        // Only the first ten that say something.
+        #expect(c(String(repeating: "\n", count: 20) + "a;b\n") == String(repeating: "\n", count: 20) + "a  b\n")
+        #expect(c(String(repeating: "a;b\n", count: 10) + String(repeating: "x,y\n", count: 50))?.hasPrefix("a  b\n") == true)
+        // Spaces before the quotes are not the cell's; inside, they are.
+        #expect(c("a, \"b, c\", d\n1,  \" 2\",3\n") == "a  b, c   d\n1   2    3\n")
     }
 
     /// Half a megabyte with bad intentions: at once, and never much more text than there was.
     @Test func elCSVMalicioso() async throws {
         func hasta(_ s: String) -> String { String(String(repeating: s, count: ContenidoVisor.maxTexto / s.utf8.count + 1).utf8.prefix(ContenidoVisor.maxTexto)) ?? "" }
         let ancha = String(repeating: String(repeating: "x", count: 32) + ";", count: 500) + "\n"
-        let malos = [hasta(";"), hasta("\""), hasta("\"\";"), hasta("\"a\"\"b;"), hasta("a;b\n"), ancha + hasta(String(repeating: ";", count: 499) + "\n").prefix(400_000), hasta(";\n"),
+        let malos = [hasta(";"), hasta("\""), hasta("\"\";"), hasta("\"a\"\"b;"), hasta("a;b\n"), ancha + hasta(String(repeating: ";", count: 499) + "\n").prefix(400_000), hasta(";\n"), "a;b\n" + String(repeating: " ", count: 200_000) + "x" + hasta("\"").prefix(300_000), "a;b\n" + hasta(" \""),
                      "a;b\n" + hasta("a\u{301}\u{301}"), "a;b\nz" + hasta("\u{301}")]
         for (i, m) in malos.enumerated() {
             let reloj = ContinuousClock(), empieza = reloj.now
