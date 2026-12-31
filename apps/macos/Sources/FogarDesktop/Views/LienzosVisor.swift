@@ -127,11 +127,13 @@ struct LienzoPDF: NSViewRepresentable {
         }
 
         @objc private func pagina() {
-            guard let p = currentPage, let n = document?.index(for: p) else { return }
+            guard mando.lienzo === self, let p = currentPage, let n = document?.index(for: p) else { return }
             if mando.pagina != n + 1 { mando.pagina = n + 1 }
         }
 
+        /// One that is leaving says nothing of the next one's.
         @objc private func escala() {
+            guard mando.lienzo === self else { return }
             if mando.escala != scaleFactor { mando.escala = scaleFactor }
             guard bounds.width > 1, let d = documentView else { return }
             let grande = d.convert(d.bounds, to: self).width > bounds.width + 2

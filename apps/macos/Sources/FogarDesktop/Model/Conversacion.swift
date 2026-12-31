@@ -474,6 +474,7 @@ final class Conversacion {
     /// a late view still carrying their draft must not copy it again.
     func olvidarCuenta() {
         cuenta += 1
+        panelGuardar?.cancel(nil)
         visor.cerrar()
         archivados.cerrar()
         archivados = Archivados()
