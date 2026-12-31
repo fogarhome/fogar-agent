@@ -521,7 +521,16 @@ struct Asa: NSViewRepresentable {
         /// The system itself drags the window by its top band, over whatever is there: not by this.
         private var encima = false { didSet { needsDisplay = true; window?.isMovable = !encima } }
 
-        override func viewWillMove(toWindow w: NSWindow?) { if w == nil { encima = false }; super.viewWillMove(toWindow: w) }
+        /// Out of the window, or with another in front, nobody says that the pointer has left.
+        override func viewWillMove(toWindow w: NSWindow?) {
+            suelta()
+            NotificationCenter.default.removeObserver(self)
+            if let w { NotificationCenter.default.addObserver(self, selector: #selector(suelta), name: NSWindow.didResignKeyNotification, object: w) }
+            super.viewWillMove(toWindow: w)
+        }
+
+        @objc private func suelta() { (agarre, encima) = (nil, false) }
+
         override var mouseDownCanMoveWindow: Bool { false }
         // As any control: only when the person goes through them with the keyboard.
         override var acceptsFirstResponder: Bool { NSApp.isFullKeyboardAccessEnabled }

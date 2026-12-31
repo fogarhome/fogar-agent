@@ -201,12 +201,44 @@ import Testing
         await b.pintar(.milliseconds(300))
         b.conv.visor.quitar()
         await b.pintar(.milliseconds(300))
+        #expect((b.ventana.firstResponder as? NSView)?.isDescendant(of: v) == true, "the keyboard is in the document again")
         #expect(Self.hijas(b.ventana.contentView, LienzoPDF.Vista.self).first === v && m.pagina == 3 && abs(m.escala - e * 1.25) < 0.01)
         weak var doc = v.document
         b.conv.visor.quitar()
         await b.pintar(.milliseconds(800))
         #expect(v.document == nil)
         #expect(await esperar { doc == nil })
+    }
+
+    /// The window is held only while the pointer is on the edge: the system would drag it from the top band.
+    @Test func elBordeSueltaLaVentana() throws {
+        let w = NSWindow(contentRect: CGRect(x: -10_000, y: -10_000, width: 300, height: 300), styleMask: [.titled], backing: .buffered, defer: false)
+        w.isReleasedWhenClosed = false
+        defer { w.close() }
+        let asa = Asa.Vista(frame: CGRect(x: 100, y: 0, width: 9, height: 300))
+        var pedido: [CGFloat?] = []
+        (asa.ancho, asa.maximo, asa.poner) = (500, 700, { pedido.append($0) })
+        w.contentView?.addSubview(asa)
+        let e = try #require(NSEvent.enterExitEvent(with: .mouseEntered, location: CGPoint(x: 104, y: 100), modifierFlags: [], timestamp: 0, windowNumber: w.windowNumber,
+                                                    context: nil, eventNumber: 0, trackingNumber: 0, userData: nil))
+        func tecla(_ c: UInt16) throws -> NSEvent {
+            try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: w.windowNumber, context: nil,
+                                          characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: c))
+        }
+        #expect(w.isMovable)
+        asa.mouseEntered(with: e)
+        #expect(!w.isMovable)
+        asa.mouseExited(with: e)
+        #expect(w.isMovable)
+        asa.mouseEntered(with: e)
+        NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: w)
+        #expect(w.isMovable, "another window came in front")
+        asa.mouseEntered(with: e)
+        asa.removeFromSuperview()
+        #expect(w.isMovable, "closed with the pointer on it")
+        try asa.keyDown(with: tecla(123))
+        try asa.keyDown(with: tecla(124))
+        #expect(pedido == [524, 476])
     }
 
     /// Larger than the window: whole when it opens, whatever the window does, until it is enlarged.
