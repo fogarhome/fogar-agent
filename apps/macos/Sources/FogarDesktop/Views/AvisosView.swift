@@ -355,7 +355,7 @@ struct PildoraAvisos: View {
             }
             .padding(16)
             .frame(width: 420, alignment: .leading)
-            .background(Color.noche)
+            .modifier(FondoPanel())
         }
     }
 }

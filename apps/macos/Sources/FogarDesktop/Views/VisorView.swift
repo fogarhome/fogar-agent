@@ -21,7 +21,7 @@ struct PanelVisor: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .help(doc.actual.nombre)
-                if visor.mandoDocumento.busqueda == nil { PasaArchivos(abierto: doc, visor: visor) }
+                PasaArchivos(abierto: doc, visor: visor)
                 GuardarVisor(abierto: doc)
                 Button { visor.quitar() } label: { Label("Cerrar el archivo", systemImage: "xmark") }
                     .buttonStyle(BotonIcono())
@@ -32,7 +32,7 @@ struct PanelVisor: View {
             .background(ArrastraVentana())
             raya
             if doc.seVe {
-                UtilesDocumento(mando: visor.mandoDocumento, nombre: doc.actual.nombre)
+                UtilesDocumento(mando: visor.mandoDocumento, nombre: doc.actual.nombre, cortado: doc.cortado)
                     .padding(.leading, 16).padding(.trailing, 12)
                     .frame(height: 40)
                 raya
@@ -57,7 +57,7 @@ struct PanelVisor: View {
     }
 
     private var raya: some View { Rectangle().fill(Color.velo).frame(height: 1) }
-    private var detalle: String { Textos.datosArchivo(doc.actual) + (doc.cortado ? " · se ve solo el principio" : "") }
+    private var detalle: String { Textos.datosArchivo(doc.actual) + doc.cual + (doc.cortado ? " · se ve solo el principio" : "") }
 }
 
 /// An image over the whole window, on the dark whatever the theme: what is around it does not
@@ -106,7 +106,7 @@ struct ImagenEncima: View {
                 VStack(spacing: 6) {
                     HStack(spacing: 6) {
                         Spacer()
-                        PildorasVentana(compacta: true)
+                        PildorasVentana(compacta: true).environment(\.sobreImagen, true)
                         GuardarVisor(abierto: abierto)
                         Button { visor.quitar() } label: { Label("Cerrar la imagen", systemImage: "xmark") }
                             .buttonStyle(BotonIcono())
@@ -119,7 +119,7 @@ struct ImagenEncima: View {
                         Text(abierto.actual.nombre).font(Tipo.texto(14, peso: 600)).foregroundStyle(Color.hueso)
                             .lineLimit(1).truncationMode(.middle)
                             .help(abierto.actual.nombre)
-                        Text(Textos.datosArchivo(abierto.actual) + (abierto.archivos.count > 1 ? " · \(abierto.posicion + 1) de \(abierto.archivos.count)" : ""))
+                        Text(Textos.datosArchivo(abierto.actual) + abierto.cual)
                             .font(Tipo.texto(12.5)).foregroundStyle(Color.huesoTenue).fixedSize()
                     }
                     .padding(.horizontal, 50)
@@ -226,7 +226,7 @@ private struct EstadoArchivo: View {
     }
 }
 
-/// «1 de 3»: the files of the same message.
+/// To the other files of the same message.
 private struct PasaArchivos: View {
     let abierto: Visor.Abierto
     let visor: Visor
@@ -237,8 +237,6 @@ private struct PasaArchivos: View {
             HStack(spacing: 0) {
                 Button { visor.anterior() } label: { Label("Archivo anterior", systemImage: "chevron.left") }
                     .buttonStyle(BotonIcono()).disabled(!abierto.hayAnterior).help("Archivo anterior (←)")
-                Text("\(abierto.posicion + 1) de \(abierto.archivos.count)").font(Tipo.texto(13)).monospacedDigit().suave()
-                    .accessibilityLabel("Archivo \(abierto.posicion + 1) de \(abierto.archivos.count)")
                 Button { visor.siguiente() } label: { Label("Archivo siguiente", systemImage: "chevron.right") }
                     .buttonStyle(BotonIcono()).disabled(!abierto.haySiguiente).help("Archivo siguiente (→)")
             }
@@ -286,6 +284,7 @@ private struct AvisoVisor: View {
 private struct UtilesDocumento: View {
     let mando: MandoArchivo
     let nombre: String
+    let cortado: Bool
     @FocusState private var escribe: Bool
 
     var body: some View {
@@ -301,12 +300,16 @@ private struct UtilesDocumento: View {
                     .focused($escribe)
                     .onKeyPress(.return, phases: .down) { t in mando.resultado(t.modifiers.contains(.shift) ? -1 : 1); return .handled }
                     .accessibilityLabel("Buscar en \(nombre)")
-                Text(Self.cuenta(b)).font(Tipo.texto(13)).monospacedDigit().suave().fixedSize().padding(.horizontal, 6)
+                Text(cuenta(b)).font(Tipo.texto(13)).monospacedDigit().suave().fixedSize().padding(.horizontal, 6)
                     .accessibilityAddTraits(.updatesFrequently)
                 Button { mando.resultado(-1) } label: { Label("Resultado anterior", systemImage: "chevron.left") }
                     .buttonStyle(BotonIcono()).disabled(b.total == 0).help("Resultado anterior (⇧⌘G)")
                 Button { mando.resultado(1) } label: { Label("Resultado siguiente", systemImage: "chevron.right") }
                     .buttonStyle(BotonIcono()).disabled(b.total == 0).help("Resultado siguiente (⌘G)")
+                if mando.paginas > 0 {
+                    Text("Pág. \(mando.pagina)").font(Tipo.texto(13)).monospacedDigit().suave().fixedSize().padding(.leading, 6)
+                        .accessibilityLabel("Página \(mando.pagina) de \(mando.paginas)")
+                }
                 Button("Hecho") { mando.dejarDeBuscar(); mando.lienzo?.enfocar() }
                     .buttonStyle(Pildora(pequena: true)).help("Dejar de buscar (Esc)").padding(.leading, 4)
             } else {
@@ -321,15 +324,15 @@ private struct UtilesDocumento: View {
         }
         .onChange(of: mando.pideBuscar) { Task { escribe = true } }
         .onChange(of: mando.busqueda == nil) { _, fin in if fin { mando.lienzo?.enfocar() } }
-        .onChange(of: mando.busqueda.map(Self.cuenta)) { _, c in
+        .onChange(of: mando.busqueda.map(cuenta)) { _, c in
             if let c, !c.isEmpty { AccessibilityNotification.Announcement(c).post() }
         }
     }
 
-    static func cuenta(_ b: MandoArchivo.Busqueda) -> String {
+    private func cuenta(_ b: MandoArchivo.Busqueda) -> String {
         if b.total > 0 { return "\(b.actual) de \(b.total)" }
         if b.sigue { return "Buscando…" }
-        return b.texto.trimmingCharacters(in: .whitespacesAndNewlines).count < MandoArchivo.minimo ? "" : "No aparece"
+        return b.texto.trimmingCharacters(in: .whitespacesAndNewlines).count < MandoArchivo.minimo ? "" : cortado ? "No aparece en esta parte" : "No aparece"
     }
 }
 

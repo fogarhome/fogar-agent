@@ -270,7 +270,7 @@ struct PildoraPermisos: View {
             }
             .padding(16)
             .frame(width: 420)
-            .background(Color.noche)
+            .modifier(FondoPanel())
         }
     }
 }

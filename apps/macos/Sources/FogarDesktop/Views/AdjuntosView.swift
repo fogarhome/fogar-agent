@@ -33,7 +33,7 @@ private struct FichaAdjunto: View {
         HStack(spacing: 9) {
             // What is ready can be looked at before it goes; the rest was never read.
             if adjunto.listo != nil {
-                AbreArchivo(id: id, etiqueta: "Abrir \(adjunto.nombre)") { conv.ver(adjunto) } dibujo: { cara }
+                AbreArchivo(id: id, etiqueta: "Abrir \(adjunto.nombre)", valor: valor) { conv.ver(adjunto) } dibujo: { cara }
             } else {
                 cara.accessibilityElement(children: .combine)
             }
@@ -44,11 +44,16 @@ private struct FichaAdjunto: View {
         .background { forma.fill(encima && adjunto.listo != nil ? Color.veloAlto : .velo) }
         .overlay {
             if problema != nil { forma.strokeBorder(Color.error, lineWidth: 1.5) }
-            else if conv.visor.seMira(id) { forma.strokeBorder(Color.bordeControl, lineWidth: 1.5) }
+            else if conv.visor.seMira(id) { forma.strokeBorder(Color.archivoAbierto, lineWidth: 1.5) }
         }
         .onHover { encima = $0 }
         .help(adjunto.nombre)
         .accessibilityElement(children: .contain)
+    }
+
+    /// What is written under its name, and its size too: the label would hide them from VoiceOver.
+    private var valor: String {
+        [problema ?? adjunto.listo?.duda, adjunto.listo.map { Adjuntar.peso($0.datos.count) }].compactMap { $0 }.joined(separator: ". ")
     }
 
     private var cara: some View {
@@ -85,6 +90,7 @@ private struct FichaAdjunto: View {
 struct AbreArchivo<Dibujo: View>: View {
     let id: String
     let etiqueta: String
+    var valor = ""
     let abrir: () -> Void
     @ViewBuilder let dibujo: Dibujo
     @Environment(Conversacion.self) private var conv
@@ -98,6 +104,7 @@ struct AbreArchivo<Dibujo: View>: View {
             .focused($enfocado)
             .onKeyPress(.return) { abrir(); return .handled }
             .accessibilityLabel(etiqueta)
+            .accessibilityValue(valor)
             .accessibilityAddTraits(conv.visor.seMira(id) ? .isSelected : [])
             .accessibilityFocused($leido)
             .onChange(of: conv.visor.vuelta) { _, v in
@@ -161,7 +168,7 @@ struct AdjuntoVisto: View {
                 .clipShape(RoundedRectangle(cornerRadius: 9))
                 .contentShape(Rectangle())
             }
-            .overlay { if seMira { RoundedRectangle(cornerRadius: 12).strokeBorder(Color.bordeControl, lineWidth: 2).padding(-4) } }
+            .overlay { if seMira { RoundedRectangle(cornerRadius: 12).strokeBorder(Color.archivoAbierto, lineWidth: 2).padding(-4) } }
             .help(adjunto.name)
             .contextMenu { Button("Guardar la imagen…") { conv.guardarAdjuntoAhora(adjunto, de: mensaje) } }
             .accessibilityAction(named: "Guardar") { conv.guardarAdjuntoAhora(adjunto, de: mensaje) }
@@ -191,7 +198,7 @@ struct AdjuntoVisto: View {
             }
             .frame(maxWidth: 330)
             .background { forma.fill(encima || seMira ? Color.veloAlto : .velo) }
-            .overlay { if seMira { forma.strokeBorder(Color.bordeControl, lineWidth: 1.5) } }
+            .overlay { if seMira { forma.strokeBorder(Color.archivoAbierto, lineWidth: 1.5) } }
             .help(adjunto.name)
         }
     }

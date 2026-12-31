@@ -211,6 +211,22 @@ struct PildorasVentana: View {
     }
 }
 
+extension EnvironmentValues {
+    /// Over an image that fills the window.
+    @Entry var sobreImagen = false
+}
+
+/// What the permissions and the notices open. Over an image, as dark as it is, a line says where it ends.
+struct FondoPanel: ViewModifier {
+    @Environment(\.sobreImagen) private var sobreImagen
+
+    func body(content: Content) -> some View {
+        content
+            .overlay { if sobreImagen { RoundedRectangle(cornerRadius: Medida.radioNodo).strokeBorder(Color.bordeControl, lineWidth: 1).padding(4).allowsHitTesting(false) } }
+            .background(Color.noche)
+    }
+}
+
 /// «Parar la voz»: stops the reply's voice (any conversation, any section).
 private struct PararVoz: View {
     let compacta: Bool
