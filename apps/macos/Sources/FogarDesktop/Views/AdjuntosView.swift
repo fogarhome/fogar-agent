@@ -171,7 +171,8 @@ struct AdjuntoVisto: View {
         let listo = conv.vivo && link.state.status?.phase == .ready
         contenido.onHover { encima = $0 }.background { if let sitio { SitioHilo.Ancla(sitio: sitio, id: archivo.id) } }.task(id: listo && archivo.fallo == nil) {
             guard archivo.esImagen, archivo.fallo == nil, imagen == nil, listo else { return }
-            fallo = false
+            // A row and an image are not as tall: what is being read stays.
+            if fallo { sitio?.sujetar(nil); fallo = false }
             // What will not come is a name to save; anything else is tried again, now and when
             // Fogar is back.
             for n in 0..<4 {
@@ -187,7 +188,7 @@ struct AdjuntoVisto: View {
                 }
                 break
             }
-            if !Task.isCancelled { fallo = true }
+            if !Task.isCancelled { sitio?.sujetar(nil); fallo = true }
         }
     }
 

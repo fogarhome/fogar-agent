@@ -286,16 +286,33 @@ public struct ConversacionSimulada: Sendable {
         cambiar(id) { ($0.files, $0.files_left_out) = f }
     }
 
-    /// What was on its way in `id` comes, or it is known that it will not (`CasoArchivos.falla`).
+    /// What was on its way in `id` comes, or it is known that it will not (`CasoArchivos.falla`). It
+    /// did not say its message, so the agent reads the whole chat again: what had ended is history now.
     public mutating func llegan(_ id: String) {
         let mensaje = "\(id)a"
         let hay = archivos[mensaje]?.count ?? 0
+        defer { releer(id) }
         cambiar(id) { t in
             t.files = t.files.enumerated().map { i, f in
                 guard f.error == "attachment_pending" else { return f }
                 let bien = i < hay
                 return WireReplyFile(message_id: bien ? mensaje : nil, index: bien ? UInt32(i) : nil, name: f.name, mime: f.mime,
                                      size: f.size, width: f.width, height: f.height, error: bien ? nil : "attachment_not_delivered")
+            }
+        }
+    }
+
+    private mutating func releer(_ id: String) {
+        guard let conv = conversacion(de: id) else { return }
+        hilos[conv] = hilos[conv]?.map { e in
+            switch e {
+            case .turn(let t) where t.outcome == .done && !t.turn_id.isEmpty:
+                .turn(WireTurn(turn_id: "", source: .mine, by_name: nil, by_self: false, reply: t.reply, progress: nil, tool: nil, outcome: .done,
+                               error_code: nil, history_id: t.history_id ?? "\(t.turn_id)a", steps: [], files: t.files, files_left_out: t.files_left_out))
+            case .message(let m) where m.state == .delivered:
+                .message(WireMessage(id: "", text: m.text, mine: false, from_name: nil, state: .past, error_code: nil,
+                                     history_id: m.history_id ?? m.id, attachments: m.attachments))
+            default: e
             }
         }
     }

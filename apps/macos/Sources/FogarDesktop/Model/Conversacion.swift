@@ -1168,7 +1168,10 @@ final class Conversacion {
         func mismo(_ a: WireTurn, _ b: WireTurn) -> Bool {
             !a.turn_id.isEmpty && a.turn_id == b.turn_id || a.history_id?.isEmpty == false && a.history_id == b.history_id
         }
-        if van.contains(where: { t in ya.contains { mismo($0, t) && $0.files != t.files } }) { visor.alMover?(nil) }
+        // One on its way that did not say its message comes with the whole chat read again: its reply
+        // is history then, with another id and none to go by.
+        if ya.contains(where: { t in !t.files.isEmpty && !van.contains { mismo($0, t) } })
+            || van.contains(where: { t in ya.contains { mismo($0, t) && $0.files != t.files } }) { visor.alMover?(nil) }
 
         for a in [visor.debajo, visor.abierto].compactMap({ $0?.actual }) {
             if let suyos = van.lazy.map({ self.archivos(de: $0) }).first(where: { $0.contains { $0.id == a.id } }) {
@@ -1220,16 +1223,22 @@ final class Conversacion {
             let u = await donde(Adjuntar.nombreArchivo(a.nombre, mime: a.mime))
             preguntaDonde = false
             guard let u, cuenta == quien else { return }
-            let fallo = await guardar(a, en: u)
-            guard cuenta == quien else { return }
+            callarAviso()
+            guard let fallo = await guardar(a, en: u), cuenta == quien else { return }
             // Said on the file itself or, if another is open by now, with its name where the person looks.
             if visor.actual?.id == a.id { visor.aviso = fallo; return }
-            decirGuardado(fallo.map { "\(Textos.medio(a.nombre)): \($0)" })
+            decirGuardado("\(Textos.medio(a.nombre)): \(fallo)")
         }
     }
 
-    private func decirGuardado(_ dicho: String?) {
-        if visor.imagen == nil { aviso = dicho } else if let dicho { visor.aviso = dicho }
+    private func decirGuardado(_ dicho: String) {
+        if visor.imagen == nil { aviso = dicho } else { visor.aviso = dicho }
+    }
+
+    /// Before saving, not after: what is said meanwhile is of something else.
+    private func callarAviso() {
+        visor.aviso = nil
+        if visor.imagen == nil { aviso = nil }
     }
 
     func guardar(_ a: ArchivoVisible, en u: URL) async -> String? {
@@ -1291,6 +1300,7 @@ final class Conversacion {
             let dir = await carpeta(van.count)
             preguntaDonde = false
             guard let dir, cuenta == quien else { return }
+            callarAviso()
             tanda = Tanda(cuenta: quien, de: primero.id, total: van.count)
             var fallos: [(por: String, quienes: [String])] = []
             for (n, a) in van.enumerated() {
@@ -1308,9 +1318,9 @@ final class Conversacion {
                 if let i = fallos.firstIndex(where: { $0.por == por }) { fallos[i].quienes.append(a.nombre) } else { fallos.append((por, [a.nombre])) }
             }
             tanda = nil
-            decirGuardado(Textos.noGuardados(fallos, de: van.count))
+            if let dicho = Textos.noGuardados(fallos, de: van.count) { decirGuardado(dicho); return }
             // Seen, it is the pill back to what it was.
-            if fallos.isEmpty { AccessibilityNotification.Announcement("Guardados los \(van.count) archivos").post() }
+            AccessibilityNotification.Announcement("Guardados los \(van.count) archivos").post()
         }
     }
 

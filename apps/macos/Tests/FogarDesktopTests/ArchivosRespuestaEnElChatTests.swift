@@ -18,13 +18,13 @@ import Testing
     /// 900×900: 220 points where there was a row of 48.
     static let llegado = [deFogar("a7", 0, "a.txt"), deFogar("a7", 1, "grafico.png", bytes: 9000, 900, 900)]
 
-    /// A long chat whose reply with files has `n` rows after it.
-    static func charla(_ f: [WireReplyFile], tras n: Int) -> WireConversation {
+    /// A long chat whose reply with files has `n` rows after it. `historia`: read again, as history.
+    static func charla(_ f: [WireReplyFile], tras n: Int, historia: Bool = false) -> WireConversation {
         let largo = (0..<12).flatMap { i -> [WireEntry] in
             [.message(mensaje("Pregunta \(i), con algo más de texto")),
              .turn(Escena.turnoDe("t\(i)", reply: String(repeating: "Una respuesta que ocupa lo suyo y se parte. ", count: 9), acabado: true, pasos: []))]
         }
-        return vista(entradas: largo + [.turn(entrega(turno: "tf", f))] + largo.prefix(n))
+        return vista(entradas: largo + [.turn(historia ? entrega(turno: "", historia: "a7", f) : entrega(turno: "tf", f))] + largo.prefix(n))
     }
 
     private func hilo(_ b: Banco) throws -> NSScrollView {
@@ -32,8 +32,10 @@ import Testing
     }
 
     /// What is read does not move when a turn ends with files, nor when one on its way comes: at the
-    /// end, the end is followed; further up or down, the first line in sight stays.
-    @Test(arguments: [(0, 0.0), (0, 700), (4, 60), (6, 400)]) func loQueSeLeeNoSeMueve(tras n: Int, sube: Double) async throws {
+    /// end, the end is followed; further up or down, the first line in sight stays. Also when it comes
+    /// with the whole chat read again (`historia`), as the agent does for one that did not say its message.
+    @Test(arguments: [(0, 0.0), (0, 700), (4, 60), (6, 400)], [false, true]) func loQueSeLeeNoSeMueve(_ donde: (tras: Int, sube: Double), historia: Bool) async throws {
+        let (n, sube) = donde
         let b = try await Banco(.chat, tamano: CGSize(width: 1000, height: 620))
         defer { b.cerrar() }
         b.link.recibir(.conversation(Self.charla([], tras: n)))
@@ -49,11 +51,36 @@ import Testing
         for f in [Self.camino, Self.llegado] {
             let leida = try #require(filas().filter { alto($0) >= 0 }.min { alto($0) < alto($1) })
             let antes = alto(leida)
-            b.link.recibir(.conversation(Self.charla(f, tras: n)))
+            b.link.recibir(.conversation(Self.charla(f, tras: n, historia: historia && f == Self.llegado)))
             await b.pintar(.milliseconds(900))
             let falta = (scroll.documentView?.frame.height ?? 0) - clip.bounds.maxY
             if sube == 0 { #expect(falta < 24, "the end is followed") } else { #expect(abs(alto(leida) - antes) < 1.5, "\(antes) → \(alto(leida))") }
         }
+    }
+
+    /// An image that cannot be brought becomes a row, and is an image again with Fogar back: what is read stays.
+    @Test func laImagenQueNoVieneNoMueve() async throws {
+        let puerta = DispatchSemaphore(value: 0)
+        let b = try await Banco(.chat, tamano: CGSize(width: 1000, height: 620)) { _ in
+            puerta.wait()
+            puerta.signal()
+            return PasarelaSimulada.partes(.error(404, "attachment_not_found"))
+        }
+        defer { puerta.signal(); b.cerrar() }
+        b.link.recibir(.conversation(Self.charla([deFogar("a7", 0, "g.png", 900, 300)], tras: 4)))
+        await b.pintar(.milliseconds(600))
+        let scroll = try hilo(b), clip = scroll.contentView
+        clip.scroll(to: NSPoint(x: 0, y: clip.bounds.minY - 60))
+        NotificationCenter.default.post(name: NSScrollView.didLiveScrollNotification, object: scroll) // the person's
+        await b.pintar(.milliseconds(300))
+        func filas() -> [SitioHilo.Ancla.Vista] { PanelEnElChat.hijas(b.ventana.contentView, SitioHilo.Ancla.Vista.self).filter { $0.id == nil && !$0.visibleRect.isEmpty } }
+        func alto(_ v: NSView) -> CGFloat { v.convert(v.bounds, to: clip).minY - clip.bounds.minY }
+        let leida = try #require(filas().filter { alto($0) >= 0 }.min { alto($0) < alto($1) })
+        let antes = alto(leida), total = scroll.documentView?.frame.height ?? 0
+        puerta.signal()
+        await b.pintar(.milliseconds(1200))
+        #expect((scroll.documentView?.frame.height ?? 0) < total - 30, "it is a row now")
+        #expect(abs(alto(leida) - antes) < 1.5, "\(antes) → \(alto(leida))")
     }
 
     /// Nothing is drawn of what is not there: a gateway without files, a reply without text.

@@ -342,6 +342,7 @@ extension Textos {
 
     /// Why a file was not saved, and what can be done.
     static func noGuardado(_ e: any Error) -> String {
+        if (e as? CocoaError)?.code == .fileWriteOutOfSpace { return "No queda sitio en ese disco. Libera espacio o guárdalo en otro." }
         guard let f = e as? FalloPasarela else { return "No se puede escribir ahí. Prueba en otro sitio." }
         let (titulo, detalle) = FalloVisor(f).texto
         // That it could not be brought or opened is said already.

@@ -90,13 +90,11 @@ struct ConversacionView: View {
             if let a { AccessibilityNotification.Announcement(a).post() }
         }
         .onChange(of: ultimaRespuesta) { antes, r in
-            // A file that comes later is said alone.
-            let texto = r.texto == antes.texto ? nil : r.texto.map(RespuestaMarkdown.plano)
-            let dicho = [texto, r.archivos == antes.archivos ? nil : r.archivos].compactMap { $0 }.filter { !$0.isEmpty }
-            if !dicho.isEmpty { AccessibilityNotification.Announcement("Fogar: \(dicho.joined(separator: ". "))").post() }
+            if let dicho = voz.oir(r, antes: antes) { AccessibilityNotification.Announcement(dicho).post() }
         }
     }
 
+    @State private var voz = VozRespuesta()
     private struct Sesion: Equatable { let cuenta: Int, listo: Bool }
 
     /// The list, the chat and the document beside it.
@@ -230,12 +228,10 @@ struct ConversacionView: View {
     private static let anchoNueva: CGFloat = 680
 
     /// The last finished reply (VoiceOver reads it once, when it is complete) and its files.
-    private var ultimaRespuesta: Dicha {
+    private var ultimaRespuesta: VozRespuesta.Dicha {
         // While it loads, what is on screen is from before: not news.
-        conv.cabecera?.state == .ready ? Dicha(texto: conv.resumen.ultimaHecha, archivos: conv.resumen.ultimosArchivos) : Dicha()
+        conv.cabecera?.state == .ready ? .init(chat: conv.cabecera?.id, conv.resumen) : .init(chat: conv.cabecera?.id)
     }
-
-    private struct Dicha: Equatable { var texto, archivos: String? }
 }
 
 /// The chat goes with its list as a document takes its room, or gives it back: at the same pace.

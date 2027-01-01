@@ -131,6 +131,31 @@ nonisolated private final class Reparto: @unchecked Sendable {
         #expect(ResumenEntradas([.turn(entrega([deFogar("a7", 0)]))]).ultimaHecha == "Aquí lo tienes.", "its text is not read again when one comes")
     }
 
+    /// VoiceOver hears that a file is on its way and, once, that it came: also when the chat was read
+    /// again for it and the reply is history. Of a chat that is only opened, nothing.
+    @Test func laVozDiceQueLlego() {
+        var voz = VozRespuesta(), antes = VozRespuesta.Dicha(chat: "c1")
+        func oye(_ t: WireTurn?, chat: String = "c1") -> String? {
+            let r = VozRespuesta.Dicha(chat: chat, t.map { ResumenEntradas([.turn($0)]) } ?? .init())
+            defer { antes = r }
+            return antes == r ? nil : voz.oir(r, antes: antes)
+        }
+        let camino = [deFogar(nil, nil, "b.pdf", error: "attachment_pending")], llegado = [deFogar("a7", 0, "b.pdf")]
+        #expect(oye(entrega(camino)) == "Fogar: Aquí lo tienes.. Todavía no ha llegado: b.pdf.")
+        #expect(oye(nil) == nil) // while it is read
+        #expect(oye(entrega(turno: "", historia: "a7", camino)) == nil, "said already")
+        #expect(oye(nil) == nil)
+        #expect(oye(entrega(turno: "", historia: "a7", llegado)) == "Fogar: Archivo: b.pdf.")
+        #expect(oye(nil) == nil && oye(entrega(turno: "", historia: "a7", llegado)) == nil)
+        // In place, alone.
+        _ = oye(entrega(turno: "t2", camino, reply: "Otro."))
+        #expect(oye(entrega(turno: "t2", llegado, reply: "Otro.")) == "Fogar: Archivo: b.pdf.")
+        // Another chat's history is not news, nor this one's on coming back to it.
+        _ = oye(entrega(turno: "t3", camino, reply: "Y otro."))
+        #expect(oye(nil, chat: "c2") == nil && oye(entrega(turno: "", historia: "b1", llegado), chat: "c2") == nil)
+        #expect(oye(nil) == nil && oye(entrega(turno: "", historia: "a7", llegado)) == nil)
+    }
+
     /// One on its way comes, and another goes, with the viewer open.
     @Test func elVisorSigueALaRespuesta() async throws {
         let (agente, link, conv) = try await montar()
@@ -243,6 +268,24 @@ nonisolated private final class Reparto: @unchecked Sendable {
         responde?.resume(returning: URL(fileURLWithPath: "/no-existe"))
         #expect(await esperar { conv.aviso?.hasPrefix("No se ha guardado ninguno. a.txt, ido.txt, A.txt y ") == true })
         #expect(conv.guardandoTodos == nil && conv.aviso?.hasSuffix("No se puede escribir ahí. Prueba en otro sitio.") == true)
+        // What is said meanwhile of something else stays; what was said before, goes.
+        responde = nil
+        let ocupado = WireResponse.gatewayFailed(WireGatewayFailed(reason: .busy)), bien = [todos[0], todos[2]]
+        r.fallar("a7/0", ocupado, ocupado)
+        conv.guardarTodosAhora(bien)
+        #expect(await esperar { responde != nil })
+        responde?.resume(returning: dir)
+        #expect(await esperar { conv.guardandoTodos != nil } && conv.aviso == nil)
+        conv.ver(todos[0], entre: [])
+        let ajeno = conv.aviso
+        #expect(ajeno != nil && conv.guardandoTodos != nil)
+        #expect(await esperar { conv.guardandoTodos == nil } && conv.aviso == ajeno)
+        r.fallar("a7/0", ocupado, ocupado)
+        conv.donde = { _ in dir.appendingPathComponent("suelto.txt") }
+        conv.guardarAhora(todos[0])
+        #expect(await esperar { conv.visor.guardando != nil } && conv.aviso == nil)
+        conv.ver(todos[0], entre: [])
+        #expect(await esperar { conv.visor.guardando == nil } && conv.aviso == ajeno)
         // Said no: nothing.
         responde = nil
         conv.guardarTodosAhora(todos)
@@ -274,6 +317,11 @@ nonisolated private final class Reparto: @unchecked Sendable {
 }
 
 @Suite struct NombresEnElDisco {
+    @Test func sinSitioSeDice() {
+        #expect(Textos.noGuardado(CocoaError(.fileWriteOutOfSpace)) == "No queda sitio en ese disco. Libera espacio o guárdalo en otro.")
+        #expect(Textos.noGuardado(CocoaError(.fileWriteNoPermission)) == "No se puede escribir ahí. Prueba en otro sitio.")
+    }
+
     @Test func unNombreLarguisimoCabe() async throws {
         let largo = Adjuntar.nombreArchivo(String(repeating: "informe-📊-", count: 60) + ".pdf", mime: "application/pdf")
         #expect(largo.utf8.count <= 240 && largo.hasSuffix(".pdf") && largo.hasPrefix("informe-📊-"))

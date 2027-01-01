@@ -118,7 +118,10 @@ import Testing
             #expect(antes.contains { $0.error == "attachment_pending" && $0.index == nil })
             c.llegan(id)
             mandar()
-            let luego = try #require(c.turno(id)?.files)
+            // Read again, it is history: another id, and no turn.
+            guard case .turn(let t)? = c.entries.last else { Issue.record("no reply"); return }
+            #expect(c.turno(id) == nil && t.turn_id.isEmpty && t.history_id == "\(id)a" && t.reply == "Aquí lo tienes")
+            let luego = t.files
             #expect(luego.map(\.name) == antes.map(\.name) && luego.compactMap(\.error) == [error].compactMap { $0 })
             for f in luego where f.error == nil { #expect(Self.datos(c, f) != nil) }
         }
