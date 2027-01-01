@@ -881,8 +881,7 @@ ws:// LAN + wss:// rustls, macOS UDS IPC with peer check, SwiftUI menu-bar app i
   copies pass them on).
 - `e2e-gateway`: the gateway asks a person to choose their password at the first sign-in (5.40) and
   keeps who leaves in the list for a while (5.44); the test does and expects that now.
-- This branch tracks the gateway's next/chat (GATEWAY_LATEST): back to main before next/chat is merged.
-  GATEWAY_REF and SPEC_GATEWAY_COMMIT are its commit there, 6e692e8 (merged with a merge commit, it stays on main).
+- GATEWAY_REF and SPEC_GATEWAY_COMMIT are 7c9b65e, on the gateway's main: 6e692e8, squashed there, with the same spec.
 - Verified / NOT verified: see features.json reply-files.
 
 ## 2027-01-01 · Fogar Desktop: the files of a reply, seen

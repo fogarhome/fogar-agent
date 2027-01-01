@@ -1,4 +1,3 @@
-# This branch tracks the gateway's next/chat (GATEWAY_LATEST): back to main before next/chat is merged.
 # E2E of fogar-agent against the REAL fogar-gateway (Python, its fake OpenClaw, no STT/TTS), and
 # the drift check of the Rust mock against the gateway spec (crates/fogar-testkit/tests/spec_pin.rs).
 # - push / pull_request (called from ci.yml, part of its required `test` check): at the gateway commit pinned in
@@ -24,7 +23,7 @@ env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: "1.97.0"
   # The newest gateway development line ("latest").
-  GATEWAY_LATEST: next/chat
+  GATEWAY_LATEST: main
   UV_PYTHON: "3.12"
 
 jobs:
