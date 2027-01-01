@@ -58,6 +58,24 @@ import Testing
         }
     }
 
+    /// What the person writes is shown from further up, also when it pushes a reply with files out of a full view.
+    @Test func loQueEscriboSeVe() async throws {
+        let b = try await Banco(.chat, tamano: CGSize(width: 1000, height: 620))
+        defer { b.cerrar() }
+        let lleno = [.turn(entrega(turno: "tf", Self.llegado))] + Self.charla([], tras: 0).entries
+        b.link.recibir(.conversation(vista(entradas: lleno)))
+        await b.pintar(.milliseconds(600))
+        let scroll = try hilo(b), clip = scroll.contentView
+        clip.scroll(to: NSPoint(x: 0, y: clip.bounds.minY - 700))
+        NotificationCenter.default.post(name: NSScrollView.didLiveScrollNotification, object: scroll) // the person's
+        await b.pintar(.milliseconds(300))
+        let mio = WireMessage(id: "mio", text: "Esto lo escribo ahora", mine: true, from_name: nil, state: .delivered, error_code: nil, history_id: nil, attachments: [])
+        b.link.recibir(.conversation(vista(entradas: lleno.dropFirst() + [.message(mio)])))
+        await b.pintar(.milliseconds(900))
+        let falta = (scroll.documentView?.frame.height ?? 0) - clip.bounds.maxY
+        #expect(falta < 24, "\(falta) points under what is seen")
+    }
+
     /// An image that cannot be brought becomes a row: what is read stays.
     @Test func laImagenQueNoVieneNoMueve() async throws {
         let puerta = DispatchSemaphore(value: 0)

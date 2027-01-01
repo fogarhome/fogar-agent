@@ -1220,10 +1220,10 @@ final class Conversacion {
         lanzar { [weak self] in
             guard let self else { return }
             let quien = cuenta
+            callarAviso()
             let u = await donde(Adjuntar.nombreArchivo(a.nombre, mime: a.mime))
             preguntaDonde = false
             guard let u, cuenta == quien else { return }
-            callarAviso()
             guard let fallo = await guardar(a, en: u), cuenta == quien else { return }
             // Said on the file itself or, if another is open by now, with its name where the person looks.
             if visor.actual?.id == a.id { visor.aviso = fallo; return }
@@ -1235,7 +1235,7 @@ final class Conversacion {
         if visor.imagen == nil { aviso = dicho } else { visor.aviso = dicho }
     }
 
-    /// Before saving, not after: what is said meanwhile is of something else.
+    /// Before asking where, not after: what is said meanwhile is of something else.
     private func callarAviso() {
         visor.aviso = nil
         if visor.imagen == nil { aviso = nil }
@@ -1297,10 +1297,10 @@ final class Conversacion {
         lanzar { [weak self] in
             guard let self else { return }
             let quien = cuenta
+            callarAviso()
             let dir = await carpeta(van.count)
             preguntaDonde = false
             guard let dir, cuenta == quien else { return }
-            callarAviso()
             tanda = Tanda(cuenta: quien, de: primero.id, total: van.count)
             var fallos: [(por: String, quienes: [String])] = []
             for (n, a) in van.enumerated() {

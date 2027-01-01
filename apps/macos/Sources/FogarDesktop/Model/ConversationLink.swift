@@ -75,6 +75,9 @@ struct ResumenEntradas: Equatable {
     var ultimosArchivos: String?
     /// Some of them are on their way.
     var archivosEnCamino = false
+    /// Which reply that is, history or not: its text and the names of its files.
+    var cual: Cual?
+    struct Cual: Equatable { let texto: String, nombres: Set<String> }
 
     init() {}
 
@@ -96,6 +99,7 @@ struct ResumenEntradas: Equatable {
         if case .turn(let t)? = entradas.last, t.outcome == .done {
             if !t.turn_id.isEmpty { ultimaHecha = t.reply }
             ultimosArchivos = Textos.archivosDeRespuesta(t)
+            cual = Cual(texto: t.reply.trimmingCharacters(in: .whitespacesAndNewlines), nombres: Set(t.files.map(\.name)))
             archivosEnCamino = t.files.contains { $0.error == "attachment_pending" }
         }
     }
@@ -107,9 +111,10 @@ struct VozRespuesta {
     struct Dicha: Equatable {
         var chat, texto, archivos: String?
         var enCamino = false
+        var cual: ResumenEntradas.Cual?
 
         init(chat: String?, _ r: ResumenEntradas = .init()) {
-            (self.chat, texto, archivos, enCamino) = (chat, r.ultimaHecha, r.ultimosArchivos, r.archivosEnCamino)
+            (self.chat, texto, archivos, enCamino, cual) = (chat, r.ultimaHecha, r.ultimosArchivos, r.archivosEnCamino, r.cual)
         }
     }
     /// What was said with files on their way. The agent may read the whole chat again for them, and the
@@ -118,6 +123,9 @@ struct VozRespuesta {
 
     mutating func oir(_ r: Dicha, antes: Dicha) -> String? {
         if r.chat != espera?.chat { espera = nil }
+        // Another reply may be the last by now. They share no id: history may have only the last message of
+        // a live turn, so the end of its text and some of its files. In doubt, nothing is said.
+        if let era = espera?.cual, let es = r.cual, !era.texto.hasSuffix(es.texto) || !es.nombres.isSubset(of: era.nombres) { espera = nil }
         let viva = r.texto != nil
         guard viva || espera != nil else { return nil }
         let texto = r.texto == antes.texto ? nil : r.texto.map(RespuestaMarkdown.plano)

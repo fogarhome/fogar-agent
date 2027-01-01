@@ -904,6 +904,8 @@ ws:// LAN + wss:// rustls, macOS UDS IPC with peer check, SwiftUI menu-bar app i
   history then, without a turn id. `seguirArchivos` holds what is read also when a reply with files has
   no match, and `VozRespuesta` remembers what it said was missing, so the arrival is heard; history that
   is only opened is not. The stand-in reads the chat again too.
-- What was said is cleared when a saving starts, not when it ends well.
+- What was said is cleared before asking where to save, not when it ends well.
+- `VozRespuesta` takes a reply of the history for the awaited one only if its text ends the live one's
+  and its files were among those: they share no id, and in doubt nothing is said.
 - Not done: folding a long list («Ver los N archivos» of the prototype): 8 are the most that come.
 - Verified / NOT verified: see features.json reply-files.
