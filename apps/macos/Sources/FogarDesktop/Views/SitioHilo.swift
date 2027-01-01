@@ -31,6 +31,7 @@ final class SitioHilo {
 
     /// To the last message, and to stay there.
     func irAlFinal(animado: Bool = false) {
+        sujeto = nil
         if !alFinal { alFinal = true }
         bajar(animado: animado)
     }

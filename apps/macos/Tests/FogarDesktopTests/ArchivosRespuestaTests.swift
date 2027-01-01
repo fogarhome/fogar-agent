@@ -154,6 +154,16 @@ nonisolated private final class Reparto: @unchecked Sendable {
         _ = oye(entrega(turno: "t3", camino, reply: "Y otro."))
         #expect(oye(nil, chat: "c2") == nil && oye(entrega(turno: "", historia: "b1", llegado), chat: "c2") == nil)
         #expect(oye(nil) == nil && oye(entrega(turno: "", historia: "a7", llegado)) == nil)
+        // The chat went on elsewhere: another reply's file did not just come.
+        for otra in [entrega(turno: "", historia: "a9", [deFogar("a9", 0, "b.pdf")], reply: "De otra cosa."),
+                     entrega(turno: "", historia: "a9", [deFogar("a9", 0, "z.pdf")], reply: ""), entrega(turno: "", historia: "a9", [], reply: "Nada.")] {
+            _ = oye(entrega(turno: "t4", camino, reply: "El cuarto."))
+            #expect(oye(nil) == nil && oye(otra) == nil)
+            #expect(oye(nil) == nil && oye(entrega(turno: "", historia: "a7", llegado, reply: "El cuarto.")) == nil, "nor later")
+        }
+        // A turn of several messages is several replies in the history: the last one has it.
+        _ = oye(entrega(turno: "t5", [deFogar("a5", 0)] + camino, reply: "Miro. Aquí está."))
+        #expect(oye(nil) == nil && oye(entrega(turno: "", historia: "a7", llegado, reply: "Aquí está.")) == "Fogar: Archivo: b.pdf.")
     }
 
     /// One on its way comes, and another goes, with the viewer open.
@@ -286,6 +296,23 @@ nonisolated private final class Reparto: @unchecked Sendable {
         #expect(await esperar { conv.visor.guardando != nil } && conv.aviso == nil)
         conv.ver(todos[0], entre: [])
         #expect(await esperar { conv.visor.guardando == nil } && conv.aviso == ajeno)
+        // Said with the panel open, also stays.
+        responde = nil
+        r.fallar("a7/0", ocupado, ocupado)
+        conv.guardarTodosAhora(bien)
+        #expect(await esperar { responde != nil } && conv.aviso == nil)
+        conv.ver(todos[0], entre: [])
+        responde?.resume(returning: dir)
+        #expect(await esperar { conv.guardandoTodos != nil })
+        #expect(await esperar { conv.guardandoTodos == nil } && conv.aviso == ajeno)
+        let otro = dir.appendingPathComponent("otro.txt")
+        conv.donde = { _ in
+            #expect(conv.aviso == nil)
+            conv.ver(todos[0], entre: [])
+            return otro
+        }
+        conv.guardarAhora(todos[0])
+        #expect(await esperar { FileManager.default.fileExists(atPath: otro.path) && conv.visor.guardando == nil } && conv.aviso == ajeno)
         // Said no: nothing.
         responde = nil
         conv.guardarTodosAhora(todos)
