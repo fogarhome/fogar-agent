@@ -73,13 +73,13 @@ jobs:
       # tested against real signed processes (accept com.fogar.agent, refuse the rest).
       - name: Signed test agents (temporary certificate)
         run: apps/macos/scripts/ci-signed-agents.sh "$RUNNER_TEMP/signed-agents"
-      # The suites that mount real screens and count their bodies run on their own, after the rest:
+      # The suites that mount real screens (most count their bodies) run on their own, after the rest:
       # their waits are real time, and hundreds of tests starting at once on this runner use it up.
       # One pattern skips and selects them, so every test runs exactly once.
       - name: Fogar Desktop tests and Wire.swift check
         run: |
           cd apps/macos
-          montadas='FogarDesktopTests\.(CuerposPorPantalla|Repintado|HiloEnSuSitio)'
+          montadas='FogarDesktopTests\.(CuerposPorPantalla|Repintado|HiloEnSuSitio|PanelEnElChat|ArchivosRespuestaEnElChat)'
           swift test --skip "$montadas"
           swift test --skip-build --filter "$montadas"
           scripts/gen-wire.sh --check
