@@ -900,5 +900,10 @@ ws:// LAN + wss:// rustls, macOS UDS IPC with peer check, SwiftUI menu-bar app i
 - «Guardar todos» keeps its account with it instead of being cleared on signing out: a download may take
   minutes to notice, and the next person must not see it nor be blocked by it.
 - Over nothing: `renamex_np(RENAME_EXCL)`, and `moveItem` where the volume does not know it.
+- A file on its way that did not say its message comes with the whole chat read again: its reply is
+  history then, without a turn id. `seguirArchivos` holds what is read also when a reply with files has
+  no match, and `VozRespuesta` remembers what it said was missing, so the arrival is heard; history that
+  is only opened is not. The stand-in reads the chat again too.
+- What was said is cleared when a saving starts, not when it ends well.
 - Not done: folding a long list («Ver los N archivos» of the prototype): 8 are the most that come.
 - Verified / NOT verified: see features.json reply-files.

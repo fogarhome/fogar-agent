@@ -58,7 +58,7 @@ import Testing
         }
     }
 
-    /// An image that cannot be brought becomes a row, and is an image again with Fogar back: what is read stays.
+    /// An image that cannot be brought becomes a row: what is read stays.
     @Test func laImagenQueNoVieneNoMueve() async throws {
         let puerta = DispatchSemaphore(value: 0)
         let b = try await Banco(.chat, tamano: CGSize(width: 1000, height: 620)) { _ in
