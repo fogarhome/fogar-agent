@@ -31,6 +31,56 @@ struct ArchivoVisible: Identifiable {
 extension ArchivoVisible {
     /// The agent does not bring it: neither seen nor saved.
     var noCabe: Bool { !local && bytes > Self.maxBytes }
+
+    /// Its bytes. The agent brings one at a time, and may not know yet that the one before was
+    /// dropped; the gateway, a few. A turn that is not here yet is no failure: it is asked for again.
+    func traer(_ sigue: @escaping @MainActor () -> Bool) async throws(FalloPasarela) -> Data {
+        var n = 0
+        while true {
+            do throws(FalloPasarela) {
+                return try await pedir(sigue)
+            } catch {
+                let pausa: Duration? = switch error {
+                case .ocupado: .milliseconds(400 << n)
+                // Its `Retry-After` does not come through the agent.
+                case .rechazado(429, "too_many_transfers"), .rechazado(503, "transfers_busy"): .seconds(1 << n)
+                default: nil
+                }
+                guard let pausa, n < 3, sigue(), (try? await Task.sleep(for: pausa)) != nil else { throw error }
+                n += 1
+            }
+        }
+    }
+}
+
+/// A file as the chat shows it, a person's or one Fogar left in a reply: which one it is, what is
+/// said of it and how it is asked for.
+nonisolated struct ArchivoHilo: Identifiable, Equatable {
+    struct Sitio: Equatable { let chat, mensaje: String; let indice: UInt32 }
+
+    /// The account's, the chat's and the message's: the same index in two messages is two files.
+    let id: String
+    /// nil: it cannot be asked for (yet).
+    let sitio: Sitio?
+    let nombre: String
+    let mime: String
+    /// 0, not known.
+    let bytes: Int
+    var ancho: UInt32?
+    var alto: UInt32?
+    /// Fogar left it, and why it cannot be had.
+    var deFogar = false
+    var fallo: FalloVisor?
+
+    /// One that this app draws (not an SVG, which is a document).
+    var esImagen: Bool { Adjuntar.imagenes.contains(mime) }
+    var cabe: Bool { bytes <= ArchivoVisible.maxBytes }
+}
+
+/// Like `ArchivoVisible`, never in a log.
+nonisolated extension ArchivoHilo: CustomStringConvertible, CustomDebugStringConvertible {
+    var description: String { "ArchivoHilo(\(bytes) B)" }
+    var debugDescription: String { description }
 }
 
 /// A file's name is a person's words: never in a log.
@@ -90,6 +140,32 @@ nonisolated enum FalloVisor: Error, Equatable {
         }
     }
 
+    /// Why a reply's file is not there (`error` of its `WireReplyFile`). One this app does not know
+    /// did not come either.
+    init(codigo: String) {
+        self = switch codigo {
+        case "attachment_pending": .llegando
+        case "attachment_not_found": .yaNoExiste
+        case "attachment_deleted": .borrado
+        case "attachment_expired": .caducado
+        case "attachment_too_large": .demasiadoGrande
+        case "attachment_not_allowed": .noPermitido
+        case "orchestrator_unavailable": .noLlega(.rechazado(503, codigo: codigo))
+        default: .noEntregado
+        }
+    }
+
+    /// Said in the row of a file of Fogar's, where there is nothing to press: what comes, comes alone.
+    var enFila: String {
+        switch self {
+        case .llegando: "Todavía no ha llegado. Aparecerá aquí solo."
+        case .yaNoExiste: "Este archivo ya no está disponible. Pídele a Fogar que lo haga otra vez."
+        case .demasiadoGrande: "Pesa demasiado: aquí solo se abren y se guardan archivos de hasta \(Adjuntar.peso(ArchivoVisible.maxBytes)). Pídele a Fogar uno más pequeño."
+        case .noLlega(.rechazado(503, _)): "Fogar no puede traerlo ahora. Abre otro chat y vuelve a este para que lo mire de nuevo."
+        default: "\(texto.titulo). \(texto.detalle)"
+        }
+    }
+
     var reintentable: Bool {
         switch self {
         case .noLlega(.rechazado(401, _)), .noLlega(.rechazado(403, _)), .noLlega(.noVale): false
@@ -121,7 +197,7 @@ nonisolated enum FalloVisor: Error, Equatable {
             case .rechazado: ("No se ha podido abrir el archivo", "Fogar ha tenido un problema al traerlo. Prueba otra vez y, si sigue igual, inténtalo más tarde.")
             case .sinAgente, .sinConexion, .sinRespuesta, .ilegible, .demasiado: ("No se ha podido abrir el archivo", f.texto + " Prueba otra vez.")
             }
-        case .yaNoExiste: ("Este archivo ya no está disponible", "Si lo tienes en el Mac, vuelve a adjuntarlo.")
+        case .yaNoExiste: ("Este archivo ya no está disponible", "Si lo tienes en el Mac, vuelve a adjuntarlo; si lo hizo Fogar, pídeselo otra vez.")
         case .borrado: ("Este archivo se ha borrado", "Pídele a Fogar que lo haga otra vez.")
         case .caducado: ("Este archivo ha caducado", "Pídele a Fogar que lo haga otra vez.")
         case .noPermitido: ("OpenClaw no permite este archivo", "Puedes probar a pedírselo a Fogar en otro formato.")
@@ -315,6 +391,17 @@ final class Visor {
         (abierto, debajo) = (sin(abierto), sin(debajo))
     }
 
+    /// The reply of the open file has other files now (one on its way came): it stays, with them.
+    func renovar(_ a: [ArchivoVisible]) {
+        func con(_ x: Abierto?) -> Abierto? {
+            guard var x, x.archivos.map(\.id) != a.map(\.id), let i = a.firstIndex(where: { $0.id == x.actual.id }) else { return nil }
+            (x.archivos, x.posicion) = (a, i)
+            return x
+        }
+        if let x = con(abierto) { abierto = x }
+        if let x = con(debajo) { debajo = x }
+    }
+
     /// The pixels an image has on screen, its zoom included: what was decoded for less is decoded
     /// again. Never smaller.
     func ajustar(a h: CGSize) {
@@ -358,7 +445,8 @@ final class Visor {
     private func traer(_ a: ArchivoVisible, _ clase: ArchivoVisible.Clase, _ esta: Int) async {
         let fin: Estado
         do throws(FalloVisor) {
-            let d = try await bytes(a, esta)
+            let d: Data
+            do throws(FalloPasarela) { d = try await a.traer { [weak self] in self?.vez == esta } } catch { throw FalloVisor(error) }
             guard vez == esta else { return }
             datos = d
             guard !d.isEmpty else { throw .vacio }
@@ -373,26 +461,6 @@ final class Visor {
         }
         abierto?.estado = fin
         ajustar(a: hueco) // the screen may have grown meanwhile
-    }
-
-    /// The agent brings one at a time, and may not know yet that the one before was dropped; the
-    /// gateway, a few. A turn that is not here yet is no failure: it goes on loading.
-    private func bytes(_ a: ArchivoVisible, _ esta: Int) async throws(FalloVisor) -> Data {
-        var n = 0
-        while true {
-            do throws(FalloPasarela) {
-                return try await a.pedir { [weak self] in self?.vez == esta }
-            } catch {
-                let pausa: Duration? = switch error {
-                case .ocupado: .milliseconds(400 << n)
-                // Its `Retry-After` does not come through the agent.
-                case .rechazado(429, "too_many_transfers"), .rechazado(503, "transfers_busy"): .seconds(1 << n)
-                default: nil
-                }
-                guard let pausa, n < 3, vez == esta, (try? await Task.sleep(for: pausa)) != nil else { throw FalloVisor(error) }
-                n += 1
-            }
-        }
     }
 }
 

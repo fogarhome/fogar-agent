@@ -317,6 +317,50 @@ extension Textos {
         return "\(autorMensaje(m)): \(m.text)" + (archivos.isEmpty ? "" : "\(m.text.isEmpty ? "" : ". ")Archivos: \(archivos)")
     }
 
+    /// The files of a reply, for VoiceOver when it ends or one comes; nil without any.
+    static func archivosDeRespuesta(_ t: WireTurn) -> String? {
+        var frases: [String] = []
+        func decir(_ a: [WireReplyFile], _ uno: String, _ varios: String) {
+            guard !a.isEmpty else { return }
+            let nombres = a.map { Adjuntar.nombreArchivo($0.name, mime: $0.mime) }
+            frases.append("\(a.count == 1 ? uno : varios): \(lista(nombres)).")
+        }
+        decir(t.files.filter { $0.error == nil }, "Archivo", "Archivos")
+        decir(t.files.filter { $0.error == "attachment_pending" }, "Todavía no ha llegado", "Todavía no han llegado")
+        decir(t.files.filter { $0.error != nil && $0.error != "attachment_pending" }, "No se puede ver", "No se pueden ver")
+        if t.files_left_out > 0 { frases.append(archivosFuera(t.files_left_out)) }
+        return frases.isEmpty ? nil : frases.joined(separator: " ")
+    }
+
+    /// A reply with more files than the chat shows: «at least», the agent stops counting.
+    static func archivosFuera(_ n: UInt32) -> String {
+        n == 1 ? "Hay al menos 1 archivo más que aquí no cabe. Pídeselo a Fogar en otro mensaje."
+            : "Hay al menos \(n) archivos más que aquí no caben. Pídeselos a Fogar en otro mensaje."
+    }
+
+    private static func lista(_ n: [String]) -> String { n.formatted(.list(type: .and).locale(Locale(identifier: "es_ES"))) }
+
+    /// Why a file was not saved, and what can be done.
+    static func noGuardado(_ e: any Error) -> String {
+        if (e as? CocoaError)?.code == .fileWriteOutOfSpace { return "No queda sitio en ese disco. Libera espacio o guárdalo en otro." }
+        guard let f = e as? FalloPasarela else { return "No se puede escribir ahí. Prueba en otro sitio." }
+        let (titulo, detalle) = FalloVisor(f).texto
+        // That it could not be brought or opened is said already.
+        return titulo.hasPrefix("No se ha podido") ? detalle : "\(titulo). \(detalle)"
+    }
+
+    /// What was not saved of «Guardar todos», together by reason; nil, everything was.
+    static func noGuardados(_ fallos: [(por: String, quienes: [String])], de total: Int) -> String? {
+        guard !fallos.isEmpty else { return nil }
+        let si = total - fallos.reduce(0) { $0 + $1.quienes.count }
+        let cabeza = switch si {
+        case 0: "No se ha guardado ninguno."
+        case 1: "Se ha guardado 1 de \(total)."
+        default: "Se han guardado \(si) de \(total)."
+        }
+        return ([cabeza] + fallos.map { "\(lista($0.quienes.map(medio))): \($0.por)" }).joined(separator: " ")
+    }
+
     /// Who wrote a message, for VoiceOver.
     static func autorMensaje(_ m: WireMessage) -> String {
         if m.mine { return "Tú" }

@@ -877,10 +877,33 @@ ws:// LAN + wss:// rustls, macOS UDS IPC with peer check, SwiftUI menu-bar app i
   `turn_end` that names only files, until the conversation is opened again.
 - Known limit: a stopped turn that left only the file is in no history: after about a minute the file
   says that nobody could look.
-- `WireTurn(...)` in Swift without files compiles as before: the copies of a turn that the app makes
-  (`EnvioPorPartes`, `ConversacionSimulada`) lose them until they pass them on.
+- `WireTurn(...)` in Swift without files compiles as before: never to copy a turn (the stand-in's two
+  copies pass them on).
 - `e2e-gateway`: the gateway asks a person to choose their password at the first sign-in (5.40) and
   keeps who leaves in the list for a while (5.44); the test does and expects that now.
 - This branch tracks the gateway's next/chat (GATEWAY_LATEST): back to main before next/chat is merged.
   GATEWAY_REF and SPEC_GATEWAY_COMMIT are its commit there, 6e692e8 (merged with a merge commit, it stays on main).
+- Verified / NOT verified: see features.json reply-files.
+
+## 2027-01-01 · Fogar Desktop: the files of a reply, seen
+- `ArchivoHilo` is a file in the chat, a person's or Fogar's: `AdjuntoVisto` and the viewer no longer
+  know about messages. Its id is account, chat, message and index, so it is the same live, from the
+  history and in an older page; one on its way has no index and goes by its place in the turn, so when
+  it comes it is another and its picture is asked for.
+- `Conversacion.seguirArchivos` runs before the view moves on: it holds what is read, renews the arrows
+  of the viewer and closes a file that its reply no longer has. A reply that left the view (40 entries)
+  takes nothing with it: not found is not gone.
+- The errors come with the reply and use the words of `FalloVisor`; `enFila` changes those that said
+  «try again» where there is nothing to press.
+- The retries for a busy agent or gateway moved from the viewer to `ArchivoVisible.traer`: saving gives
+  up no sooner than opening. What the gateway says when saving is said as the viewer says it.
+- «Guardar todos» keeps its account with it instead of being cleared on signing out: a download may take
+  minutes to notice, and the next person must not see it nor be blocked by it.
+- Over nothing: `renamex_np(RENAME_EXCL)`, and `moveItem` where the volume does not know it.
+- A file on its way that did not say its message comes with the whole chat read again: its reply is
+  history then, without a turn id. `seguirArchivos` holds what is read also when a reply with files has
+  no match, and `VozRespuesta` remembers what it said was missing, so the arrival is heard; history that
+  is only opened is not. The stand-in reads the chat again too.
+- What was said is cleared when a saving starts, not when it ends well.
+- Not done: folding a long list («Ver los N archivos» of the prototype): 8 are the most that come.
 - Verified / NOT verified: see features.json reply-files.

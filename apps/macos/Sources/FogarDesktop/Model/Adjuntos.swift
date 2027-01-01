@@ -232,8 +232,8 @@ nonisolated enum Adjuntar {
     /// Never decoded larger than it is shown.
     static func miniatura(_ d: Data, lado: Int) -> CGImage? { (try? ajena(d)).flatMap { reducida($0.0, lado) } }
 
-    /// For the chat, at twice the 220 points it may take.
-    @concurrent static func pequena(_ d: Data) async -> CGImage? { miniatura(d, lado: 440) }
+    /// For the chat, at twice the points it may take: 220, and 320 in a reply.
+    @concurrent static func pequena(_ d: Data, lado: Int = 440) async -> CGImage? { miniatura(d, lado: lado) }
 
     /// A name from the gateway, as a file's: never a path, nor hidden, nor one that opens as
     /// something else than what it says it is.
@@ -247,8 +247,19 @@ nonisolated enum Adjuntar {
         let t = limpio.isEmpty ? "Archivo" : String(limpio)
         let suyas = ["image/jpeg": ["jpg", "jpeg"], "image/png": ["png"], "image/webp": ["webp"], "application/pdf": ["pdf"],
                      "text/plain": ["txt"], "text/markdown": ["md"], "text/csv": ["csv"], "application/json": ["json"]][mime]
-        guard let suyas, !suyas.contains((t as NSString).pathExtension.lowercased()) else { return t }
-        return "\(t).\(suyas[0])"
+        guard let suyas, !suyas.contains((t as NSString).pathExtension.lowercased()) else { return corto(t) }
+        return corto("\(t).\(suyas[0])")
+    }
+
+    /// No disk takes more than 255 bytes: it loses the end of its name, not of what it is, with
+    /// room for a number.
+    private static func corto(_ s: String) -> String {
+        guard s.utf8.count > 240 else { return s }
+        let ext = (s as NSString).pathExtension
+        let cola = (1...20).contains(ext.utf8.count) ? ".\(ext)" : ""
+        var base = s.dropLast(cola.count)
+        while base.utf8.count + cola.utf8.count > 240 { base.removeLast() }
+        return base + cola
     }
 
     private static func sobreBlanco(_ i: CGImage) -> CGImage? {
@@ -280,8 +291,33 @@ nonisolated enum Adjuntar {
     /// Saved where the person says, marked as come from outside before it is there: macOS checks it
     /// before opening it.
     @concurrent static func guardar(_ d: Data, en destino: URL) async throws {
-        // The system's place for this, on the same volume.
-        let dir = try FileManager.default.url(for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: destino.deletingLastPathComponent(), create: true)
+        try marcado(d, para: destino.deletingLastPathComponent()) { u in
+            guard rename(u.path, destino.path) == 0 else { throw CocoaError(.fileWriteUnknown) }
+        }
+    }
+
+    /// The same in a folder where nobody was asked about each name: over nothing, whatever is
+    /// there; it takes the next free one, as the Finder's («informe 2.pdf»).
+    @concurrent static func guardar(_ d: Data, como nombre: String, enCarpeta dir: URL) async throws {
+        let ext = (nombre as NSString).pathExtension
+        try marcado(d, para: dir) { u in
+            for n in 1..<1000 {
+                let suyo = n == 1 ? nombre : ext.isEmpty ? "\(nombre) \(n)" : "\((nombre as NSString).deletingPathExtension) \(n).\(ext)"
+                let v = dir.appendingPathComponent(suyo)
+                if renamex_np(u.path, v.path, UInt32(RENAME_EXCL)) == 0 { return }
+                guard errno != EEXIST else { continue }
+                // Not every volume knows how (a pen drive, a network one).
+                guard errno == ENOTSUP || errno == EINVAL else { throw CocoaError(.fileWriteUnknown) }
+                do { return try FileManager.default.moveItem(at: u, to: v) } catch CocoaError.fileWriteFileExists { continue }
+            }
+            throw CocoaError(.fileWriteFileExists)
+        }
+    }
+
+    /// Written apart, on the same volume, and marked; `poner` takes it to its place.
+    private static func marcado(_ d: Data, para sitio: URL, _ poner: (URL) throws -> Void) throws {
+        // The system's place for this.
+        let dir = try FileManager.default.url(for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: sitio, create: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         var u = dir.appendingPathComponent("archivo")
         try d.write(to: u)
@@ -289,7 +325,7 @@ nonisolated enum Adjuntar {
         v.quarantineProperties = [kLSQuarantineTypeKey as String: kLSQuarantineTypeOtherDownload as String,
                                   kLSQuarantineAgentNameKey as String: "Fogar"]
         try u.setResourceValues(v)
-        guard rename(u.path, destino.path) == 0 else { throw CocoaError(.fileWriteUnknown) }
+        try poner(u)
     }
 }
 
@@ -298,7 +334,7 @@ extension WireMessage {
     nonisolated var enUnaLinea: String { text.isEmpty ? attachments.map(\.name).joined(separator: ", ") : text }
 }
 
-extension WireAttachment {
-    /// One that this app draws (not an SVG, which is a document).
-    nonisolated var esImagen: Bool { Adjuntar.imagenes.contains(mime) }
+extension WireTurn {
+    /// Something to copy or to hear: a reply may be only its files.
+    nonisolated var conTexto: Bool { reply.contains { !$0.isWhitespace } }
 }

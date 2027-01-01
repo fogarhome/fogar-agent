@@ -60,3 +60,71 @@ import Testing
         #expect(Self.respuesta(c.pedirArchivo(nil))?.estado == 404)
     }
 }
+
+/// The files the stand-in leaves in its replies are the agent's: what comes can be asked for with
+/// what the reply says of it, and what does not says why.
+@Suite struct RespuestasConArchivosTests {
+    private static func datos(_ c: ConversacionSimulada, _ f: WireReplyFile) -> Data? {
+        guard let m = f.message_id, let i = f.index, case .gatewayPart(let p)? = c.pedirArchivo("\(m)/\(i)").first, p.status == 200 else { return nil }
+        return c.archivo("\(m)/\(i)").flatMap { Data(base64Encoded: $0) }
+    }
+
+    @Test func cadaCasoTieneLoSuyo() throws {
+        var c = ConversacionSimulada(ejemplos: true)
+        c.ponerRespuestas()
+        #expect(c.abrir("conv-respuestas") == .conversationOpened)
+        var vistos: [WireTurn] = []
+        for case .turn(let t) in c.entries { vistos.append(t) }
+        #expect(vistos.count == CasoArchivos.allCases.count)
+        for t in vistos {
+            #expect(!t.files.isEmpty && t.files.count <= 8 && t.files_left_out == (t.files.count == 8 ? 3 : 0))
+            for f in t.files {
+                if f.error == nil { #expect(Self.datos(c, f)?.count == Int(f.size), "\(f.name)") } else { #expect(Self.datos(c, f) == nil) }
+            }
+        }
+        let todos = vistos.flatMap(\.files)
+        #expect(Set(todos.compactMap(\.error)) == ["attachment_pending", "attachment_not_delivered", "orchestrator_unavailable", "attachment_not_found",
+                                                   "attachment_deleted", "attachment_expired", "attachment_too_large", "attachment_not_allowed"])
+        #expect(vistos.contains { $0.reply.isEmpty } && todos.contains { $0.name.contains("../") } && todos.contains { $0.name.count > 200 })
+        // Older pages carry theirs too.
+        guard case .olderPage(let p) = c.masAntiguos() else { Issue.record("no page"); return }
+        #expect(p.entries.contains { if case .turn(let t) = $0 { !t.files.isEmpty } else { false } })
+    }
+
+    /// Live: they come with the end of the turn, and one on its way comes, or not, later.
+    @Test func elPendienteLlegaODeja() throws {
+        for (caso, error) in [(CasoArchivos.pendiente, String?.none), (.falla, "attachment_not_delivered")] {
+            var c = ConversacionSimulada()
+            var envio = EnvioPorPartes(), lector = ConversacionIncremental()
+            func mandar() {
+                switch envio.trama(c.vista) {
+                case .conversation(let v)?: lector.entera(v)
+                case .conversationPatch(let p)?: #expect(lector.aplicar(p) != nil)
+                default: break
+                }
+                #expect(lector.vista == c.vista)
+            }
+            let conv = c.crearVacio()
+            _ = c.abrir(conv)
+            let id = c.abrirTurno(source: .mine, en: conv)
+            c.texto(id, "Aquí")
+            c.entregar(id, caso)
+            mandar()
+            c.texto(id, " lo tienes") // a copy of the turn keeps them
+            mandar()
+            _ = c.cerrar(id, .done)
+            mandar()
+            let antes = try #require(c.turno(id)?.files)
+            #expect(antes.contains { $0.error == "attachment_pending" && $0.index == nil })
+            c.llegan(id)
+            mandar()
+            // Read again, it is history: another id, and no turn.
+            guard case .turn(let t)? = c.entries.last else { Issue.record("no reply"); return }
+            #expect(c.turno(id) == nil && t.turn_id.isEmpty && t.history_id == "\(id)a" && t.reply == "Aquí lo tienes")
+            let luego = t.files
+            #expect(luego.map(\.name) == antes.map(\.name) && luego.compactMap(\.error) == [error].compactMap { $0 })
+            for f in luego where f.error == nil { #expect(Self.datos(c, f) != nil) }
+        }
+        #expect(CasoArchivos(pedido: "archivo pdf, por favor") == .pdf && CasoArchivos(pedido: "un archivo") == nil)
+    }
+}

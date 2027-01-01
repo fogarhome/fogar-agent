@@ -366,6 +366,7 @@ final class Conversacion {
     private func actualizar(_ v: WireConversation) {
         // A new chat that gets its name on being written in is the same one.
         if vista?.id != v.id, !(vista?.id == nil && creando) { visor.cerrar() }
+        seguirArchivos(v)
         cambiarCaja(a: v.id)
         guardarRecibos(recibos, en: v)
         if v.id != nil, agenteNuevo != nil { agenteNuevo = nil }
@@ -780,7 +781,7 @@ final class Conversacion {
 
     /// A finished reply with text, and an id to name it by.
     static func escuchable(_ t: WireTurn) -> Bool {
-        t.outcome != nil && !t.reply.isEmpty && (t.history_id?.isEmpty == false || !t.turn_id.isEmpty)
+        t.outcome != nil && t.conTexto && (t.history_id?.isEmpty == false || !t.turn_id.isEmpty)
     }
 
     /// The turn at `i` goes on in a later row (a message `steer` folded into it splits it): only
@@ -1091,40 +1092,101 @@ final class Conversacion {
         }
     }
 
-    /// Which file this is, also when its row shows another message (rows go by position).
-    func clave(_ a: WireAttachment, de m: WireMessage) -> String {
-        "\(cuenta)/\(cabecera?.id ?? "")/\(m.id.isEmpty ? m.history_id ?? "" : m.id)/\(a.index)"
+    /// The files of a message, as the chat shows them. Which file each one is does not change when
+    /// its row shows another message (rows go by position).
+    func archivos(de m: WireMessage) -> [ArchivoHilo] {
+        let suyo = clave(m.id.isEmpty ? m.history_id ?? "" : m.id)
+        // The gateway knows a message by its history id and, until then, by the one it gave.
+        let mensaje = m.history_id ?? m.id
+        return m.attachments.map { a in
+            ArchivoHilo(id: "\(suyo)/\(a.index)", sitio: sitio(mensaje, a.index), nombre: a.name, mime: a.mime, bytes: Int(a.size),
+                        ancho: a.width, alto: a.height)
+        }
     }
 
-    /// An image of a message, as small as it is shown.
-    func miniatura(_ a: WireAttachment, de m: WireMessage) async throws(FalloPasarela) -> CGImage {
-        guard let (chat, id) = sitio(de: m) else { throw .ilegible }
-        let clave = clave(a, de: m) as NSString
+    /// The files Fogar left in a reply, in its order. Each names its own message (`WireReplyFile`);
+    /// one still on its way has no index, and goes by its place in the turn.
+    func archivos(de t: WireTurn) -> [ArchivoHilo] {
+        var vistos = Set<String>()
+        return t.files.enumerated().compactMap { n, a in
+            let suyo = sitio(a.message_id ?? "", a.index)
+            let id = if let suyo { "\(clave(suyo.mensaje))/\(suyo.indice)" } else { "\(clave(t.turn_id.isEmpty ? t.history_id ?? "" : t.turn_id))/-\(n)" }
+            guard vistos.insert(id).inserted else { return nil }
+            return ArchivoHilo(id: id, sitio: suyo, nombre: Adjuntar.nombreArchivo(a.name, mime: a.mime), mime: a.mime, bytes: Int(a.size),
+                               ancho: a.width, alto: a.height, deFogar: true,
+                               // Without what to ask with, it did not come.
+                               fallo: a.error.map(FalloVisor.init(codigo:)) ?? (suyo == nil ? .noEntregado : nil))
+        }
+    }
+
+    private func clave(_ mensaje: String) -> String { "\(cuenta)/\(cabecera?.id ?? "")/\(mensaje)" }
+
+    private func sitio(_ mensaje: String, _ indice: UInt32?) -> ArchivoHilo.Sitio? {
+        guard let chat = cabecera?.id, !mensaje.isEmpty, let indice else { return nil }
+        return .init(chat: chat, mensaje: mensaje, indice: indice)
+    }
+
+    /// An image, as small as it is shown.
+    func miniatura(_ a: ArchivoHilo) async throws(FalloPasarela) -> CGImage {
+        guard let s = a.sitio, a.fallo == nil else { throw .ilegible }
+        let clave = a.id as NSString
         if let ya = miniaturas.object(forKey: clave) { return ya }
         let quien = cuenta
-        let d = try await pasarela.archivo(a.index, de: id, en: chat) { [weak self] in self?.cuenta == quien }
-        guard let i = await Adjuntar.pequena(d), cuenta == quien else { throw .ilegible }
+        let d = try await pasarela.archivo(s.indice, de: s.mensaje, en: s.chat) { [weak self] in self?.cuenta == quien }
+        guard let i = await Adjuntar.pequena(d, lado: a.deFogar ? 640 : 440), cuenta == quien else { throw .ilegible }
         miniaturas.setObject(i, forKey: clave)
         return i
     }
 
-    /// A file of a message for the viewer. It goes on being that one, of this account, whatever
-    /// is on screen later.
-    func archivo(_ a: WireAttachment, de m: WireMessage) -> ArchivoVisible? {
-        guard let (chat, id) = sitio(de: m) else { return nil }
+    /// A file of the chat for the viewer. It goes on being that one, of this account, whatever
+    /// is on screen later. nil: it cannot be asked for.
+    func archivo(_ a: ArchivoHilo) -> ArchivoVisible? {
+        guard let s = a.sitio, a.fallo == nil else { return nil }
         let quien = cuenta
-        return ArchivoVisible(id: clave(a, de: m), nombre: a.name, mime: a.mime, bytes: Int(a.size)) { [weak self, pasarela] sigue throws(FalloPasarela) in
-            let d = try await pasarela.archivo(a.index, de: id, en: chat) { self?.cuenta == quien && sigue() }
+        return ArchivoVisible(id: a.id, nombre: a.nombre, mime: a.mime, bytes: a.bytes) { [weak self, pasarela] sigue throws(FalloPasarela) in
+            let d = try await pasarela.archivo(s.indice, de: s.mensaje, en: s.chat) { self?.cuenta == quien && sigue() }
             guard self?.cuenta == quien else { throw .sinConexion }
             return d
         }
     }
 
-    /// Seen large, with the other files of its message at hand.
-    func ver(_ a: WireAttachment, de m: WireMessage) {
-        let todos = m.attachments.compactMap { archivo($0, de: m) }
-        guard let i = todos.firstIndex(where: { $0.id == clave(a, de: m) }) else { aviso = "Este archivo todavía no se puede abrir. Prueba dentro de un momento."; return }
+    /// Seen large, with the other files of its message or reply at hand.
+    func ver(_ a: ArchivoHilo, entre todos: [ArchivoHilo]) {
+        let todos = todos.compactMap(archivo)
+        guard let i = todos.firstIndex(where: { $0.id == a.id }) else { aviso = "Este archivo todavía no se puede abrir. Prueba dentro de un momento."; return }
         visor.abrir(todos, en: i)
+    }
+
+    /// Before the view moves on to `v`: a file on its way that came, or one that went, changes the
+    /// height of its reply, and the viewer may have that reply open.
+    private func seguirArchivos(_ v: WireConversation) {
+        guard let antes = vista, antes.id == v.id, v.id != nil else { return }
+        func turnos(_ e: [WireEntry]) -> [WireTurn] { e.compactMap { if case .turn(let t) = $0 { t } else { nil } } }
+        func conArchivos(_ e: [WireEntry]) -> [[WireReplyFile]] { e.compactMap { if case .turn(let t) = $0, !t.files.isEmpty { t.files } else { nil } } }
+        guard conArchivos(antes.entries) != conArchivos(v.entries) else { return } // each token goes by here
+        let ya = turnos(antes.entries), van = turnos(v.entries)
+        func mismo(_ a: WireTurn, _ b: WireTurn) -> Bool {
+            !a.turn_id.isEmpty && a.turn_id == b.turn_id || a.history_id?.isEmpty == false && a.history_id == b.history_id
+        }
+        // One on its way that did not say its message comes with the whole chat read again: its reply
+        // is history then, with another id and none to go by.
+        if ya.contains(where: { t in !t.files.isEmpty && !van.contains { mismo($0, t) } })
+            || van.contains(where: { t in ya.contains { mismo($0, t) && $0.files != t.files } }) { visor.alMover?(nil) }
+
+        for a in [visor.debajo, visor.abierto].compactMap({ $0?.actual }) {
+            if let suyos = van.lazy.map({ self.archivos(de: $0) }).first(where: { $0.contains { $0.id == a.id } }) {
+                guard let f = suyos.first(where: { $0.id == a.id })?.fallo else { visor.renovar(suyos.compactMap(archivo)); continue }
+                visor.olvidar(a.id)
+                aviso = "\(Textos.medio(a.nombre)): \(f.enFila)"
+            } else if let era = ya.first(where: { archivos(de: $0).contains { $0.id == a.id } }),
+                      let mensaje = archivos(de: era).first(where: { $0.id == a.id })?.sitio?.mensaje,
+                      // A reply that left the view (it holds so many) took nothing away, nor did one
+                      // whose files do not all fit.
+                      let sigue = van.last(where: { mismo($0, era) || $0.history_id == mensaje }), sigue.files_left_out == 0 {
+                visor.olvidar(a.id)
+                aviso = "\(Textos.medio(a.nombre)) ya no está en la respuesta. Si lo necesitas, pídeselo otra vez a Fogar."
+            }
+        }
     }
 
     /// One in the box, before it is sent: as it will go, from memory. What cannot go was never read.
@@ -1147,8 +1209,8 @@ final class Conversacion {
     @ObservationIgnored private weak var panelGuardar: NSSavePanel?
     @ObservationIgnored private var preguntaDonde = false
 
-    func guardarAdjuntoAhora(_ a: WireAttachment, de m: WireMessage) {
-        if let a = archivo(a, de: m) { guardarAhora(a) }
+    func guardarAhora(_ a: ArchivoHilo) {
+        if let a = archivo(a) { guardarAhora(a) }
     }
 
     /// Asks where, and then brings it.
@@ -1161,34 +1223,105 @@ final class Conversacion {
             let u = await donde(Adjuntar.nombreArchivo(a.nombre, mime: a.mime))
             preguntaDonde = false
             guard let u, cuenta == quien else { return }
-            let fallo = await guardar(a, en: u)
-            guard cuenta == quien else { return }
+            callarAviso()
+            guard let fallo = await guardar(a, en: u), cuenta == quien else { return }
             // Said on the file itself or, if another is open by now, with its name where the person looks.
             if visor.actual?.id == a.id { visor.aviso = fallo; return }
-            let dicho = fallo.map { "\(Textos.medio(a.nombre)): \($0)" }
-            if visor.imagen == nil { aviso = dicho } else if let dicho { visor.aviso = dicho }
+            decirGuardado("\(Textos.medio(a.nombre)): \(fallo)")
         }
     }
 
-    /// The one open in the viewer is here already.
+    private func decirGuardado(_ dicho: String) {
+        if visor.imagen == nil { aviso = dicho } else { visor.aviso = dicho }
+    }
+
+    /// Before saving, not after: what is said meanwhile is of something else.
+    private func callarAviso() {
+        visor.aviso = nil
+        if visor.imagen == nil { aviso = nil }
+    }
+
     func guardar(_ a: ArchivoVisible, en u: URL) async -> String? {
         visor.guardando = a.id
         defer { if visor.guardando == a.id { visor.guardando = nil } }
         do {
-            let abierto = visor.actual?.id == a.id ? visor.datos : nil
-            let d = if let abierto { abierto } else { try await a.pedir { true } }
-            try await Adjuntar.guardar(d, en: u)
+            try await Adjuntar.guardar(try await datos(a) { true }, en: u)
             return nil
         } catch {
-            return "No se ha guardado. " + ((error as? FalloPasarela)?.texto ?? "No se puede escribir ahí.")
+            return "No se ha guardado. " + Textos.noGuardado(error)
         }
     }
 
-    /// The gateway knows a message by its history id and, until then, by the one it gave.
-    private func sitio(de m: WireMessage) -> (chat: String, mensaje: String)? {
-        guard let chat = cabecera?.id else { return nil }
-        let id = m.history_id ?? m.id
-        return id.isEmpty ? nil : (chat, id)
+    /// The one open in the viewer is here already.
+    private func datos(_ a: ArchivoVisible, sigue: @escaping @MainActor () -> Bool) async throws(FalloPasarela) -> Data {
+        if visor.actual?.id == a.id, let d = visor.datos { return d }
+        return try await a.traer(sigue)
+    }
+
+    // MARK: «Guardar todos»
+
+    /// The files of a reply on their way to a folder.
+    struct Tanda: Equatable {
+        let cuenta: Int
+        /// The first one: which reply they are of.
+        let de: String
+        let total: Int
+        var va = 1
+    }
+    private var tanda: Tanda?
+    /// One at a time in the whole app. Another account's is not of this one's concern.
+    var guardandoTodos: Tanda? { tanda?.cuenta == cuenta ? tanda : nil }
+
+    /// The folder for so many files; nil, none.
+    @ObservationIgnored lazy var carpeta: (Int) async -> URL? = { [weak self] n in
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = true
+        panel.message = "Elige la carpeta donde guardar los \(n) archivos"
+        panel.prompt = "Guardar"
+        self?.panelGuardar = panel
+        return await panel.begin() == .OK ? panel.url : nil
+    }
+
+    /// Those that can be saved.
+    func guardables(_ a: [ArchivoHilo]) -> [ArchivoVisible] { a.compactMap(archivo).filter { !$0.noCabe } }
+
+    /// Asks for a folder and takes them there one after another: the gateway only brings a few at
+    /// once. One that fails is said at the end, and the rest are saved.
+    func guardarTodosAhora(_ archivos: [ArchivoHilo]) {
+        guard !preguntaDonde else { panelGuardar?.makeKeyAndOrderFront(nil); return }
+        let van = guardables(archivos)
+        guard guardandoTodos == nil, let primero = van.first else { return }
+        preguntaDonde = true
+        lanzar { [weak self] in
+            guard let self else { return }
+            let quien = cuenta
+            let dir = await carpeta(van.count)
+            preguntaDonde = false
+            guard let dir, cuenta == quien else { return }
+            callarAviso()
+            tanda = Tanda(cuenta: quien, de: primero.id, total: van.count)
+            var fallos: [(por: String, quienes: [String])] = []
+            for (n, a) in van.enumerated() {
+                tanda?.va = n + 1
+                var por: String?
+                do {
+                    let d = try await datos(a) { [weak self] in self?.cuenta == quien }
+                    guard cuenta == quien else { return }
+                    try await Adjuntar.guardar(d, como: Adjuntar.nombreArchivo(a.nombre, mime: a.mime), enCarpeta: dir)
+                } catch {
+                    por = Textos.noGuardado(error)
+                }
+                guard cuenta == quien else { return }
+                guard let por else { continue }
+                if let i = fallos.firstIndex(where: { $0.por == por }) { fallos[i].quienes.append(a.nombre) } else { fallos.append((por, [a.nombre])) }
+            }
+            tanda = nil
+            if let dicho = Textos.noGuardados(fallos, de: van.count) { decirGuardado(dicho); return }
+            // Seen, it is the pill back to what it was.
+            AccessibilityNotification.Announcement("Guardados los \(van.count) archivos").post()
+        }
     }
 
     private func crearChat() async throws(FalloPasarela) -> String {

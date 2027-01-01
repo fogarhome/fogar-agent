@@ -260,6 +260,75 @@ public struct ConversacionSimulada: Sendable {
         }
     }
 
+    /// A chat where Fogar leaves files (`CasoArchivos`), with older pages that have them too.
+    public mutating func ponerRespuestas() {
+        let conv = "conv-respuestas"
+        crear(conv, titulo: "Archivos de Fogar", privada: true, cuando: "2026-11-27T12:00:00Z")
+        func cambio(_ caso: CasoArchivos, _ n: Int) -> [WireEntry] {
+            var e = Self.pasado(caso.pregunta, caso.respuesta.texto, "respuestas", n)
+            if case .turn(let w) = e[1] {
+                var t = Turno(w)
+                (t.files, t.files_left_out) = dejar(caso, mensaje: w.history_id ?? "")
+                e[1] = .turn(t.wire)
+            }
+            return e
+        }
+        let casos = CasoArchivos.allCases
+        antiguos[conv] = (1...24).flatMap { n in
+            n % 4 == 0 ? cambio([.imagen, .varios, .solo][n / 4 % 3], n) : Self.pasado("Apunta el gasto \(n)", "Apuntado el gasto \(n).", "respuestas", n)
+        }
+        hilos[conv] = casos.enumerated().flatMap { i, c in cambio(c, 25 + i) }
+    }
+
+    /// The files of `caso` in the live turn `id`, as its `turn_end` brings them.
+    public mutating func entregar(_ id: String, _ caso: CasoArchivos) {
+        let f = dejar(caso, mensaje: "\(id)a")
+        cambiar(id) { ($0.files, $0.files_left_out) = f }
+    }
+
+    /// What was on its way in `id` comes, or it is known that it will not (`CasoArchivos.falla`). It
+    /// did not say its message, so the agent reads the whole chat again: what had ended is history now.
+    public mutating func llegan(_ id: String) {
+        let mensaje = "\(id)a"
+        let hay = archivos[mensaje]?.count ?? 0
+        defer { releer(id) }
+        cambiar(id) { t in
+            t.files = t.files.enumerated().map { i, f in
+                guard f.error == "attachment_pending" else { return f }
+                let bien = i < hay
+                return WireReplyFile(message_id: bien ? mensaje : nil, index: bien ? UInt32(i) : nil, name: f.name, mime: f.mime,
+                                     size: f.size, width: f.width, height: f.height, error: bien ? nil : "attachment_not_delivered")
+            }
+        }
+    }
+
+    private mutating func releer(_ id: String) {
+        guard let conv = conversacion(de: id) else { return }
+        hilos[conv] = hilos[conv]?.map { e in
+            switch e {
+            case .turn(let t) where t.outcome == .done && !t.turn_id.isEmpty:
+                .turn(WireTurn(turn_id: "", source: .mine, by_name: nil, by_self: false, reply: t.reply, progress: nil, tool: nil, outcome: .done,
+                               error_code: nil, history_id: t.history_id ?? "\(t.turn_id)a", steps: [], files: t.files, files_left_out: t.files_left_out))
+            case .message(let m) where m.state == .delivered:
+                .message(WireMessage(id: "", text: m.text, mine: false, from_name: nil, state: .past, error_code: nil,
+                                     history_id: m.history_id ?? m.id, attachments: m.attachments))
+            default: e
+            }
+        }
+    }
+
+    /// Kept to be asked for, and as a reply names them.
+    private mutating func dejar(_ caso: CasoArchivos, mensaje: String) -> ([WireReplyFile], UInt32) {
+        let r = caso.respuesta
+        // Up to the first that will never come: the rest keep their place.
+        archivos[mensaje] = r.archivos.prefix { $0.error == nil || $0.error == "attachment_pending" && caso != .falla }.map { $0.datos.base64EncodedString() }
+        return (r.archivos.enumerated().map { i, a in
+            let camino = a.error == "attachment_pending" || a.error == "attachment_not_delivered"
+            return WireReplyFile(message_id: camino ? nil : mensaje, index: camino ? nil : UInt32(i), name: a.nombre, mime: a.mime,
+                                 size: UInt32(a.datos.count), width: a.ancho.map(UInt32.init), height: a.alto.map(UInt32.init), error: a.error)
+        }, r.fuera)
+    }
+
     /// `message_file`. `falloArchivos`: `offline|timeout|busy|grande` the agent's; `roto`, half of it
     /// comes; a status, or one with its `detail` (`410 attachment_deleted`), the gateway's (`lento` is
     /// the driver's: it has the clock).
@@ -823,14 +892,17 @@ struct Turno {
     var outcome: WireOutcome?
     var error_code: String?
     var steps: [WireStep]
+    var files: [WireReplyFile]
+    var files_left_out: UInt32
 
     init(_ t: WireTurn) {
         w = t; reply = t.reply; progress = t.progress; tool = t.tool; outcome = t.outcome; error_code = t.error_code
-        steps = t.steps
+        steps = t.steps; files = t.files; files_left_out = t.files_left_out
     }
 
     var wire: WireTurn {
         WireTurn(turn_id: w.turn_id, source: w.source, by_name: w.by_name, by_self: w.by_self, reply: reply,
-                 progress: progress, tool: tool, outcome: outcome, error_code: error_code, history_id: w.history_id, steps: steps)
+                 progress: progress, tool: tool, outcome: outcome, error_code: error_code, history_id: w.history_id, steps: steps,
+                 files: files, files_left_out: files_left_out)
     }
 }

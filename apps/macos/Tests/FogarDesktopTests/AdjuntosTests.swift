@@ -456,7 +456,7 @@ private nonisolated final class Correo: @unchecked Sendable {
         }
         #expect(await conv.guardar(try de("h1"), en: u) == nil)
         #expect(try Data(contentsOf: u) == Data("hola".utf8))
-        #expect(await conv.guardar(try de("h2"), en: u) == "No se ha guardado. Ya no existe.")
+        #expect(await conv.guardar(try de("h2"), en: u) == "No se ha guardado. Este archivo ya no está disponible. Si lo tienes en el Mac, vuelve a adjuntarlo; si lo hizo Fogar, pídeselo otra vez.")
         // Withdrawn to be sent again, its files would be lost.
         let m = WireMessage(id: "m1", text: "", mine: true, from_name: nil, state: .pending, error_code: nil, history_id: nil, attachments: [a])
         #expect(!conv.puedeEnviarYa(pendiente: m) && m.enUnaLinea == "a.txt" && Textos.leido(m) == "Tú: Archivos: a.txt")
