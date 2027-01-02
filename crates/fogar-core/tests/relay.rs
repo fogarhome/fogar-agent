@@ -16,7 +16,7 @@ use fogar_ports::{
     },
     secrets::{SecretKey, SecretStore},
 };
-use fogar_testkit::{FakeIpcClient, FakeTailnet, MockConfig, StreamStep};
+use fogar_testkit::{FakeIpcClient, FakeTailnet, MockConfig, ReplyFile, StreamStep};
 use std::time::Duration;
 use tokio::time::Instant;
 
@@ -415,6 +415,42 @@ async fn a_message_with_files_goes_up_and_comes_back() {
     for bad in ["m-1", "m-1/x", "/0", "m-1/../0", "m-1/-1"] {
         assert_eq!(ask(&rig, get(bad.into())).await, Err(F::Invalid), "{bad}");
     }
+}
+
+/// The bytes of a reply's file, by the message and the index its turn gives; and why not.
+#[tokio::test(start_paused = true)]
+async fn the_file_of_a_reply_is_asked_like_a_persons() {
+    let rig = rig().await;
+    rig.hub.seed_conversation("c-1", "Uno");
+    rig.hub.set_config(|c| {
+        let refused = ReplyFile {
+            error: Some("attachment_deleted"),
+            ..ReplyFile::pdf("b.pdf", b"")
+        };
+        c.reply_files = vec![vec![ReplyFile::pdf("a.pdf", b"%PDF-a"), refused]];
+    });
+    let mut chat = app(&rig).await;
+    chat.request(IpcRequest::OpenConversation { id: "c-1".into() })
+        .await;
+    say(&rig, "el informe").await;
+    let files = || {
+        let view = rig.health.conversation();
+        view.entries.into_iter().find_map(|e| match e {
+            ViewEntry::Turn(t) if t.outcome.is_some() => Some(t.files),
+            _ => None,
+        })
+    };
+    eventually(Duration::from_secs(10), || files().is_some()).await;
+    let files = files().unwrap();
+    assert_eq!(files[1].error.as_deref(), Some("attachment_deleted"));
+    let mut got = Vec::new();
+    for f in &files {
+        let sub = format!("{}/{}", f.message_id.as_ref().unwrap(), f.index.unwrap());
+        let req = call(Op::MessageFile, Some("c-1"), None);
+        got.push(ask(&rig, with_sub(req, Some(&sub))).await.unwrap());
+    }
+    assert_eq!(got[0], (200, "JVBERi1h".into()), "in base64");
+    assert!(got[1].0 == 410 && got[1].1.contains("attachment_deleted"));
 }
 
 /// Half a message never leaves, nor one that is too large or not JSON; one goes up at a time;

@@ -30,6 +30,8 @@ struct RootView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(FondoSala())
         }
+        .modifier(BajoLaImagen())
+        .overlay { ImagenEncima() }
         // No toolbar: its height would come and go with the pills and push the content.
         .ignoresSafeArea(.container, edges: .top)
         .frame(minWidth: 940, minHeight: 620)

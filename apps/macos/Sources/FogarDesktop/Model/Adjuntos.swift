@@ -114,7 +114,7 @@ nonisolated enum Adjuntar {
         return (Double(n) / Double(1 << 20)).formatted(.number.precision(.fractionLength(0...1)).locale(Locale(identifier: "es_ES"))) + " MB"
     }
 
-    private static let textos = ["txt": "text/plain", "md": "text/markdown", "csv": "text/csv", "json": "application/json"]
+    static let textos = ["txt": "text/plain", "md": "text/markdown", "csv": "text/csv", "json": "application/json"]
     static let tipos: [UTType] = [.image, .pdf] + textos.keys.compactMap { UTType(filenameExtension: $0) }
 
     /// Reads it, off the main actor. Never more than what may be sent, except a photo, which is
@@ -181,42 +181,85 @@ nonisolated enum Adjuntar {
         return nil
     }
 
-    private static func pixeles(_ f: CGImageSource) -> Int? {
+    private static func medidas(_ f: CGImageSource) -> (w: Int, h: Int, tumbada: Bool)? {
         guard let p = CGImageSourceCopyPropertiesAtIndex(f, 0, nil) as? [CFString: Any],
-              let w = p[kCGImagePropertyPixelWidth] as? Int, let h = p[kCGImagePropertyPixelHeight] as? Int else { return nil }
+              let w = p[kCGImagePropertyPixelWidth] as? Int, let h = p[kCGImagePropertyPixelHeight] as? Int, w > 0, h > 0 else { return nil }
+        return (w, h, (p[kCGImagePropertyOrientation] as? Int ?? 1) > 4)
+    }
+
+    private static func pixeles(_ f: CGImageSource) -> Int? {
+        guard let (w, h, _) = medidas(f) else { return nil }
         let (n, mucho) = w.multipliedReportingOverflow(by: h)
         return mucho ? .max : n
     }
 
-    private static func reducida(_ f: CGImageSource, _ lado: Int) -> CGImage? {
+    static func reducida(_ f: CGImageSource, _ lado: Int) -> CGImage? {
         CGImageSourceCreateThumbnailAtIndex(f, 0, [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true, // decoded here, not when it is drawn
             kCGImageSourceThumbnailMaxPixelSize: lado,
         ] as CFDictionary)
     }
 
-    /// An image of the gateway's: only what it may be, whatever it says it is, and never decoded
-    /// larger than it is shown.
-    static func miniatura(_ d: Data, lado: Int) -> CGImage? {
+    static let imagenes = ["image/jpeg", "image/png", "image/webp"]
+
+    /// An image of the gateway's: only what it may be, whatever it says it is. With its size, upright.
+    static func ajena(_ d: Data) throws(FalloVisor) -> (CGImageSource, entera: CGSize) {
         guard let f = CGImageSourceCreateWithData(d as CFData, nil), let tipo = CGImageSourceGetType(f) as String?,
-              [UTType.jpeg, .png, .webP].map(\.identifier).contains(tipo), let n = pixeles(f), n <= 40_000_000 else { return nil }
-        return reducida(f, lado)
+              [UTType.jpeg, .png, .webP].map(\.identifier).contains(tipo), let m = medidas(f), let n = pixeles(f) else { throw .danado }
+        guard n <= 40_000_000 else { throw .imagenEnorme }
+        return (f, m.tumbada ? CGSize(width: m.h, height: m.w) : CGSize(width: m.w, height: m.h))
     }
 
-    /// For the chat, at twice the 220 points it may take.
-    @concurrent static func pequena(_ d: Data) async -> CGImage? { miniatura(d, lado: 440) }
+    /// ImageIO draws what there is of a cut image, and calls it complete: its end has to be here.
+    static func acaba(_ d: Data, _ f: CGImageSource) -> Bool {
+        switch CGImageSourceGetType(f) as String? {
+        case UTType.png.identifier: return d.range(of: Data("IEND".utf8), options: .backwards) != nil
+        case UTType.jpeg.identifier:
+            // Its headers may carry another whole one, its thumbnail: they are gone through up to the image.
+            var i = d.startIndex + 2
+            while i + 4 <= d.endIndex, d[i] == 0xFF, d[i + 1] != 0xDA {
+                i += d[i + 1] == 0xFF ? 1 : 2 + Int(d[i + 2]) << 8 + Int(d[i + 3])
+            }
+            return i < d.endIndex && d.range(of: Data([0xFF, 0xD9]), in: i..<d.endIndex) != nil
+        default: // WebP says its length, after its first four bytes
+            let largo = d.dropFirst(4).prefix(4).reversed().reduce(0) { $0 << 8 | Int($1) }
+            return largo + 8 <= d.count
+        }
+    }
+
+    /// Never decoded larger than it is shown.
+    static func miniatura(_ d: Data, lado: Int) -> CGImage? { (try? ajena(d)).flatMap { reducida($0.0, lado) } }
+
+    /// For the chat, at twice the points it may take: 220, and 320 in a reply.
+    @concurrent static func pequena(_ d: Data, lado: Int = 440) async -> CGImage? { miniatura(d, lado: lado) }
 
     /// A name from the gateway, as a file's: never a path, nor hidden, nor one that opens as
     /// something else than what it says it is.
     static func nombreArchivo(_ s: String, mime: String) -> String {
         var limpio = String.UnicodeScalarView()
-        limpio.append(contentsOf: s.unicodeScalars.map { "/:".unicodeScalars.contains($0) ? "-" : $0 }.drop { $0 == "." })
+        // Nor one read as another: marks that turn the text round, line breaks, NUL.
+        let visibles = s.unicodeScalars.filter {
+            !$0.properties.isBidiControl && ![.control, .lineSeparator, .paragraphSeparator].contains($0.properties.generalCategory)
+        }
+        limpio.append(contentsOf: visibles.map { "/:".unicodeScalars.contains($0) ? "-" : $0 }.drop { $0 == "." })
         let t = limpio.isEmpty ? "Archivo" : String(limpio)
         let suyas = ["image/jpeg": ["jpg", "jpeg"], "image/png": ["png"], "image/webp": ["webp"], "application/pdf": ["pdf"],
                      "text/plain": ["txt"], "text/markdown": ["md"], "text/csv": ["csv"], "application/json": ["json"]][mime]
-        guard let suyas, !suyas.contains((t as NSString).pathExtension.lowercased()) else { return t }
-        return "\(t).\(suyas[0])"
+        guard let suyas, !suyas.contains((t as NSString).pathExtension.lowercased()) else { return corto(t) }
+        return corto("\(t).\(suyas[0])")
+    }
+
+    /// No disk takes more than 255 bytes: it loses the end of its name, not of what it is, with
+    /// room for a number.
+    private static func corto(_ s: String) -> String {
+        guard s.utf8.count > 240 else { return s }
+        let ext = (s as NSString).pathExtension
+        let cola = (1...20).contains(ext.utf8.count) ? ".\(ext)" : ""
+        var base = s.dropLast(cola.count)
+        while base.utf8.count + cola.utf8.count > 240 { base.removeLast() }
+        return base + cola
     }
 
     private static func sobreBlanco(_ i: CGImage) -> CGImage? {
@@ -248,8 +291,33 @@ nonisolated enum Adjuntar {
     /// Saved where the person says, marked as come from outside before it is there: macOS checks it
     /// before opening it.
     @concurrent static func guardar(_ d: Data, en destino: URL) async throws {
-        // The system's place for this, on the same volume.
-        let dir = try FileManager.default.url(for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: destino.deletingLastPathComponent(), create: true)
+        try marcado(d, para: destino.deletingLastPathComponent()) { u in
+            guard rename(u.path, destino.path) == 0 else { throw CocoaError(.fileWriteUnknown) }
+        }
+    }
+
+    /// The same in a folder where nobody was asked about each name: over nothing, whatever is
+    /// there; it takes the next free one, as the Finder's («informe 2.pdf»).
+    @concurrent static func guardar(_ d: Data, como nombre: String, enCarpeta dir: URL) async throws {
+        let ext = (nombre as NSString).pathExtension
+        try marcado(d, para: dir) { u in
+            for n in 1..<1000 {
+                let suyo = n == 1 ? nombre : ext.isEmpty ? "\(nombre) \(n)" : "\((nombre as NSString).deletingPathExtension) \(n).\(ext)"
+                let v = dir.appendingPathComponent(suyo)
+                if renamex_np(u.path, v.path, UInt32(RENAME_EXCL)) == 0 { return }
+                guard errno != EEXIST else { continue }
+                // Not every volume knows how (a pen drive, a network one).
+                guard errno == ENOTSUP || errno == EINVAL else { throw CocoaError(.fileWriteUnknown) }
+                do { return try FileManager.default.moveItem(at: u, to: v) } catch CocoaError.fileWriteFileExists { continue }
+            }
+            throw CocoaError(.fileWriteFileExists)
+        }
+    }
+
+    /// Written apart, on the same volume, and marked; `poner` takes it to its place.
+    private static func marcado(_ d: Data, para sitio: URL, _ poner: (URL) throws -> Void) throws {
+        // The system's place for this.
+        let dir = try FileManager.default.url(for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: sitio, create: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         var u = dir.appendingPathComponent("archivo")
         try d.write(to: u)
@@ -257,7 +325,7 @@ nonisolated enum Adjuntar {
         v.quarantineProperties = [kLSQuarantineTypeKey as String: kLSQuarantineTypeOtherDownload as String,
                                   kLSQuarantineAgentNameKey as String: "Fogar"]
         try u.setResourceValues(v)
-        guard rename(u.path, destino.path) == 0 else { throw CocoaError(.fileWriteUnknown) }
+        try poner(u)
     }
 }
 
@@ -266,7 +334,7 @@ extension WireMessage {
     nonisolated var enUnaLinea: String { text.isEmpty ? attachments.map(\.name).joined(separator: ", ") : text }
 }
 
-extension WireAttachment {
-    /// One that this app draws (not an SVG, which is a document).
-    nonisolated var esImagen: Bool { ["image/jpeg", "image/png", "image/webp"].contains(mime) }
+extension WireTurn {
+    /// Something to copy or to hear: a reply may be only its files.
+    nonisolated var conTexto: Bool { reply.contains { !$0.isWhitespace } }
 }

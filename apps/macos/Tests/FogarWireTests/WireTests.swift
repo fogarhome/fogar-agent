@@ -62,7 +62,7 @@ import Testing
 
     /// IPC v6: the conversation view (messages and turns as entries) and the answers.
     @Test func conversationDecodes() throws {
-        let json = #"{"type":"conversation","data":{"id":"0b9d","activity":"recording","live":"pon la","draft":"borrador","entries":[{"type":"message","data":{"id":"r-1","text":"¿qué tiempo hace?","mine":false,"from_name":"Cocina","state":"pending","error_code":null,"history_id":null,"attachments":[{"index":1,"name":"foto.jpg","mime":"image/jpeg","size":1200,"width":4,"height":null}]}},{"type":"turn","data":{"turn_id":"t-3","source":"mine","by_name":"Cocina","by_self":false,"reply":"Soleado.","progress":"tool","tool":"ha_call_service","outcome":null,"error_code":null,"history_id":null,"steps":[{"step":1,"name":"exec","state":"failed","ms":2310,"detail":"ls -la","at":3,"io":true},{"step":0,"name":null,"state":"running","ms":null,"detail":null,"at":0,"io":false}]}},{"type":"turn","data":{"turn_id":"t-4","source":"push","by_name":null,"by_self":false,"reply":"Recuerda la cita.","progress":null,"tool":null,"outcome":"error","error_code":"TURN_ERROR","history_id":null,"steps":[]}},{"type":"message","data":{"id":"","text":"otra","mine":true,"from_name":null,"state":"failed","error_code":"missing_scope","history_id":null,"attachments":[]}}],"state":"loading","mic":"granted","transcriber":"degraded","notice":{"type":"silence_cut"},"read_only":true,"agents":["main","cocina"],"default_agent":"main","notify_device":true,"has_older":true,"older_from":"h-9"}}"#
+        let json = #"{"type":"conversation","data":{"id":"0b9d","activity":"recording","live":"pon la","draft":"borrador","entries":[{"type":"message","data":{"id":"r-1","text":"¿qué tiempo hace?","mine":false,"from_name":"Cocina","state":"pending","error_code":null,"history_id":null,"attachments":[{"index":1,"name":"foto.jpg","mime":"image/jpeg","size":1200,"width":4,"height":null}]}},{"type":"turn","data":{"turn_id":"t-3","source":"mine","by_name":"Cocina","by_self":false,"reply":"Soleado.","progress":"tool","tool":"ha_call_service","outcome":null,"error_code":null,"history_id":null,"steps":[{"step":1,"name":"exec","state":"failed","ms":2310,"detail":"ls -la","at":3,"io":true},{"step":0,"name":null,"state":"running","ms":null,"detail":null,"at":0,"io":false}],"files":[{"message_id":"a-7","index":0,"name":"informe.pdf","mime":"application/pdf","size":193,"width":null,"height":null,"error":null},{"message_id":null,"index":null,"name":"plano.png","mime":"","size":0,"width":null,"height":null,"error":"attachment_pending"}],"files_left_out":2}},{"type":"turn","data":{"turn_id":"t-4","source":"push","by_name":null,"by_self":false,"reply":"Recuerda la cita.","progress":null,"tool":null,"outcome":"error","error_code":"TURN_ERROR","history_id":null,"steps":[],"files":[],"files_left_out":0}},{"type":"message","data":{"id":"","text":"otra","mine":true,"from_name":null,"state":"failed","error_code":"missing_scope","history_id":null,"attachments":[]}}],"state":"loading","mic":"granted","transcriber":"degraded","notice":{"type":"silence_cut"},"read_only":true,"agents":["main","cocina"],"default_agent":"main","notify_device":true,"has_older":true,"older_from":"h-9"}}"#
         guard case .conversation(let c) = try WireCodec.decodeResponse(Data(json.utf8)) else {
             Issue.record("not a conversation"); return
         }
@@ -81,6 +81,11 @@ import Testing
         // v13: the steps, headers only.
         #expect(t.steps.count == 2 && t.steps[0].state == .failed && t.steps[0].at == 3 && t.steps[0].io)
         #expect(t.steps[0].detail == "ls -la" && t.steps[1].name == nil && p.steps.isEmpty)
+        // v28: the files of the reply.
+        #expect(t.files.count == 2 && t.files_left_out == 2 && p.files.isEmpty && p.files_left_out == 0)
+        #expect(t.files[0].message_id == "a-7" && t.files[0].index == 0 && t.files[0].error == nil)
+        #expect(t.files[1].message_id == nil && t.files[1].index == nil && t.files[1].error == "attachment_pending")
+        #expect(!"\(t.files)".contains("informe"), "a file's name may say what the person asked for")
         guard case .stepIo(let io) = try WireCodec.decodeResponse(Data(#"{"type":"step_io","data":{"turn":"t-3","step":1,"found":true,"detail":"ls -la","input":"ls -la\n\tcd /","output":null,"cut":true}}"#.utf8)) else {
             Issue.record("not step_io"); return
         }
@@ -170,7 +175,7 @@ import Testing
                             .actionRefused(WireActionRefused(reason: .noHistoryId)))] {
             #expect(try WireCodec.decodeResponse(Data(json.utf8)) == ok)
         }
-        let json = #"{"type":"older_page","data":{"conversation":"0b9d","entries":[{"type":"message","data":{"id":"","text":"¿y ayer?","mine":true,"from_name":null,"state":"past","error_code":null,"history_id":"h-7","attachments":[]}},{"type":"turn","data":{"turn_id":"","source":"mine","by_name":null,"by_self":false,"reply":"Llovió.","progress":null,"tool":null,"outcome":"done","error_code":null,"history_id":"h-8","steps":[]}}],"has_more":true,"next":"h-7"}}"#
+        let json = #"{"type":"older_page","data":{"conversation":"0b9d","entries":[{"type":"message","data":{"id":"","text":"¿y ayer?","mine":true,"from_name":null,"state":"past","error_code":null,"history_id":"h-7","attachments":[]}},{"type":"turn","data":{"turn_id":"","source":"mine","by_name":null,"by_self":false,"reply":"Llovió.","progress":null,"tool":null,"outcome":"done","error_code":null,"history_id":"h-8","steps":[],"files":[],"files_left_out":0}}],"has_more":true,"next":"h-7"}}"#
         guard case .olderPage(let p) = try WireCodec.decodeResponse(Data(json.utf8)) else {
             Issue.record("not older_page"); return
         }

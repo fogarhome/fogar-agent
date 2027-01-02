@@ -108,6 +108,16 @@ an agent that refuses this app, `--boot safe` the crash-loop safe mode, `--peer 
 app (login/logout refused, like the core), `--old` a pre-S1 core (no live status),
 `--logout-offline` a logout the gateway did not hear.
 
+`--archivos` adds a chat with files of every kind to open: images (one of 39 Mpx, one too large), PDFs (one
+broken, one with a password), texts (one longer than what is shown, one not in UTF-8, one empty) and a Word
+document. Typed on stdin, `archivos <how>` says how they come: `lento` (8 s late), `offline`, `timeout`, `busy`,
+`grande` (over what the agent brings), `roto` (half of it), a status with or without the gateway's `detail`
+(`404`, `409`, `410 attachment_expired`, `422`, `429`, `502`, `503`), and `ok`.
+
+It adds «Archivos de Fogar» too: replies with files, one for each case, and older pages with more. In any chat,
+writing «archivo <caso>» leaves them live: `imagen`, `pdf`, `varios`, `solo` (no text), `pendiente` (two come 4 s
+later), `falla` (it never comes), `errores` (each reason), `ruta` (odd names), `muchos` (more than are shown).
+
 Sign in as `sito` / `fogar` (fixed test credentials, synthetic). Other passwords script the
 failures: `inseguro` insecure_transport, `muchos` too_many_attempts, `lejos` unreachable, `otro`
 not_a_gateway, `roto` gateway_error, `llavero` storage_failed, `ocupado` busy, `mal` bad_address;

@@ -70,6 +70,14 @@ struct ResumenEntradas: Equatable {
     var pendientes: [WireMessage] = []
     /// The reply of the last entry once its turn is done (VoiceOver reads it out); `nil` while it grows.
     var ultimaHecha: String?
+    /// The files of the last reply, said, also when it is history: apart, so that its text is not read
+    /// again when one comes.
+    var ultimosArchivos: String?
+    /// Some of them are on their way.
+    var archivosEnCamino = false
+    /// Which reply that is, history or not: its text and the names of its files.
+    var cual: Cual?
+    struct Cual: Equatable { let texto: String, nombres: Set<String> }
 
     init() {}
 
@@ -88,7 +96,43 @@ struct ResumenEntradas: Equatable {
             }
             if !conHistoria && Conversacion.esHistoria(e) { conHistoria = true }
         }
-        if case .turn(let t)? = entradas.last, t.outcome == .done, !t.turn_id.isEmpty { ultimaHecha = t.reply }
+        if case .turn(let t)? = entradas.last, t.outcome == .done {
+            if !t.turn_id.isEmpty { ultimaHecha = t.reply }
+            ultimosArchivos = Textos.archivosDeRespuesta(t)
+            cual = Cual(texto: t.reply.trimmingCharacters(in: .whitespacesAndNewlines), nombres: Set(t.files.map(\.name)))
+            archivosEnCamino = t.files.contains { $0.error == "attachment_pending" }
+        }
+    }
+}
+
+/// What VoiceOver hears of the last reply: its text once, when it is complete, with its files; one
+/// that comes later, alone.
+struct VozRespuesta {
+    struct Dicha: Equatable {
+        var chat, texto, archivos: String?
+        var enCamino = false
+        var cual: ResumenEntradas.Cual?
+
+        init(chat: String?, _ r: ResumenEntradas = .init()) {
+            (self.chat, texto, archivos, enCamino, cual) = (chat, r.ultimaHecha, r.ultimosArchivos, r.archivosEnCamino, r.cual)
+        }
+    }
+    /// What was said with files on their way. The agent may read the whole chat again for them, and the
+    /// reply comes back as history, which is not news but for this.
+    private var espera: Dicha?
+
+    mutating func oir(_ r: Dicha, antes: Dicha) -> String? {
+        if r.chat != espera?.chat { espera = nil }
+        // Another reply may be the last by now. They share no id: history may have only the last message of
+        // a live turn, so the end of its text and some of its files. In doubt, nothing is said.
+        if let era = espera?.cual, let es = r.cual, !era.texto.hasSuffix(es.texto) || !es.nombres.isSubset(of: era.nombres) { espera = nil }
+        let viva = r.texto != nil
+        guard viva || espera != nil else { return nil }
+        let texto = r.texto == antes.texto ? nil : r.texto.map(RespuestaMarkdown.plano)
+        let archivos = r.archivos == (viva ? antes : espera)?.archivos ? nil : r.archivos
+        if r.enCamino { espera = r } else if viva || r.archivos != nil { espera = nil }
+        let dicho = [texto, archivos].compactMap { $0 }.filter { !$0.isEmpty }
+        return dicho.isEmpty ? nil : "Fogar: \(dicho.joined(separator: ". "))"
     }
 }
 

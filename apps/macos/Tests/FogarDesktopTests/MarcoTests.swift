@@ -4,12 +4,13 @@ import Testing
 @testable import FogarDesktop
 
 @Suite struct MarcoTests {
-    private func luz(_ c: Color, _ tema: NSAppearance.Name) -> Double {
+    /// `sobre`: what is seen through a veil.
+    private func luz(_ c: Color, _ tema: NSAppearance.Name, sobre fondo: Color? = nil) -> Double {
         var l = 0.0
         NSAppearance(named: tema)!.performAsCurrentDrawingAppearance {
-            let n = NSColor(c).usingColorSpace(.sRGB)!
-            let v = [n.redComponent, n.greenComponent, n.blueComponent].map { x -> Double in
-                let x = Double(x); return x <= 0.04045 ? x / 12.92 : pow((x + 0.055) / 1.055, 2.4)
+            let n = NSColor(c).usingColorSpace(.sRGB)!, f = NSColor(fondo ?? c).usingColorSpace(.sRGB)!, a = fondo == nil ? 1 : n.alphaComponent
+            let v = [(n.redComponent, f.redComponent), (n.greenComponent, f.greenComponent), (n.blueComponent, f.blueComponent)].map { x, y -> Double in
+                let x = Double(x * a + y * (1 - a)); return x <= 0.04045 ? x / 12.92 : pow((x + 0.055) / 1.055, 2.4)
             }
             l = 0.2126 * v[0] + 0.7152 * v[1] + 0.0722 * v[2]
         }
@@ -17,7 +18,10 @@ import Testing
     }
 
     private func contraste(_ x: Color, _ y: Color, _ tema: NSAppearance.Name) -> Double {
-        let (a, b) = (luz(x, tema), luz(y, tema))
+        contraste(luz(x, tema), luz(y, tema))
+    }
+
+    private func contraste(_ a: Double, _ b: Double) -> Double {
         return (max(a, b) + 0.05) / (min(a, b) + 0.05)
     }
 
@@ -35,6 +39,20 @@ import Testing
             for texto in [Color.hueso, .huesoSuave, .huesoTenue, .enlace] {
                 #expect(contraste(texto, .burbuja, tema) >= 4.5)
             }
+        }
+    }
+
+    /// The outline of the file that is open, on its own row, pointed at too. (With Increase Contrast,
+    /// 3.8:1 at least, worked out by hand: macOS does not give that appearance to a test.)
+    @Test func elArchivoAbiertoSeDistingue() {
+        for tema in [NSAppearance.Name.darkAqua, .aqua] {
+            for fondo in [Color.burbuja, .salaAlta, .salaMedia, .columna] {
+                for velo in [Color.velo, .veloAlto] {
+                    #expect(contraste(luz(.archivoAbierto, tema), luz(velo, tema, sobre: fondo)) >= 3)
+                }
+            }
+            // The permissions and the notices, over an image.
+            #expect(contraste(.bordeControl, .noche, tema) >= 3)
         }
     }
 

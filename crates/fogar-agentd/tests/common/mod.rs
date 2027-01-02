@@ -7,8 +7,8 @@ use fogar_host::{HttpConfig, HttpGateway, TokioClock, WsConfig, WsGatewayLink};
 use fogar_ports::{
     gateway_http::GatewayOp,
     ipc::{
-        GatewayFailure, GatewayInfo, GatewayText, IpcRequest, IpcResponse, LinkPhase, LoginForm,
-        Password,
+        GatewayFailure, GatewayInfo, GatewayText, IpcRequest, IpcResponse, LinkPhase, LoginFailure,
+        LoginForm, Password,
     },
     secrets::{SecretCaps, SecretError, SecretKey, SecretStore, SecretString},
 };
@@ -83,18 +83,51 @@ pub(crate) async fn login(
     user: &str,
     password: &str,
 ) -> GatewayInfo {
-    let r = c
-        .request(IpcRequest::Login(Box::new(LoginForm {
-            address: address.into(),
-            username: user.into(),
-            password: Password::parse(password),
-            new_password: None,
-        })))
-        .await;
-    match r {
+    match try_login(c, address, user, password, None).await {
         Some(IpcResponse::LoggedIn(info)) => *info,
         other => panic!("{other:?}"),
     }
+}
+
+/// The first time a person signs in, with the password somebody else gave them (`given`): it is
+/// refused until they choose their own.
+pub(crate) async fn first_login(
+    c: &mut FakeIpcClient,
+    address: &str,
+    user: &str,
+    given: &str,
+    chosen: &str,
+) -> GatewayInfo {
+    let r = try_login(c, address, user, given, None).await;
+    assert!(
+        matches!(
+            r,
+            Some(IpcResponse::LoginFailed(
+                LoginFailure::PasswordChangeRequired
+            ))
+        ),
+        "{r:?}"
+    );
+    match try_login(c, address, user, given, Some(chosen)).await {
+        Some(IpcResponse::LoggedIn(info)) => *info,
+        other => panic!("{other:?}"),
+    }
+}
+
+pub(crate) async fn try_login(
+    c: &mut FakeIpcClient,
+    address: &str,
+    user: &str,
+    password: &str,
+    new_password: Option<&str>,
+) -> Option<IpcResponse> {
+    c.request(IpcRequest::Login(Box::new(LoginForm {
+        address: address.into(),
+        username: user.into(),
+        password: Password::parse(password),
+        new_password: new_password.and_then(Password::parse),
+    })))
+    .await
 }
 
 pub(crate) async fn logout(c: &mut FakeIpcClient) -> bool {

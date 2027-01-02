@@ -1,4 +1,3 @@
-# Gateway 5.0 shipped (v5.1.1 is on gateway main): GATEWAY_LATEST tracks main again.
 # E2E of fogar-agent against the REAL fogar-gateway (Python, its fake OpenClaw, no STT/TTS), and
 # the drift check of the Rust mock against the gateway spec (crates/fogar-testkit/tests/spec_pin.rs).
 # - push / pull_request (called from ci.yml, part of its required `test` check): at the gateway commit pinned in

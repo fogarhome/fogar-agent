@@ -10,6 +10,8 @@
 //       [--cuenta admin|miembro] [--openclaw up|reconnecting|down] [--casa ok|grande|caida|prohibido]
 //       [--permisos muchos] [--lista ready|loading|failed]
 //       [--hilo lento|loading|failed]: the history of a conversation opened comes 1.5 s later, or never
+//       [--archivos]: a chat with files of every kind to open: images (one of 39 Mpx, one too large), PDFs (one
+//       broken, one with password), texts, and some that are not seen inside; and another where Fogar leaves them
 //
 // Never the real agent's socket: it refuses that path. The app trusts this unsigned stand-in only
 // in a debug build started with FOGAR_AGENT_UNSIGNED=1 (see the README).
@@ -30,13 +32,17 @@
 // turn. Agents `main` (default) and `cocina`; older pages in «Lista de la compra»; the
 // notification device switch. Text with «error» ends in an error, «lento» in a
 // timeout, «markdown» in a reply with Markdown, «largo» in the same reply, slow (write meanwhile:
-// the queue over the box). Dictation works like the agent's (the transcriber is `up`): a scripted take gives
+// the queue over the box). «archivo <caso>» leaves files in the reply: `imagen`, `pdf`, `varios`, `solo` (no
+// text), `pendiente` (two come 4 s later), `falla` (it will not), `errores` (each reason), `ruta` (odd names),
+// `muchos` (more than are shown). Dictation works like the agent's (the transcriber is `up`): a scripted take gives
 // partials of a phrase, then 5 s later the agent cuts it to review (silence_cut);
 // `--transcriber down` shows the microphone without a transcriber. `--mic-deny` answers the
 // permission prompt with «no».
 // More stdin words: `push` (Fogar writes on its own), `otro <texto>` (another device, «Cocina»,
 // writes in the open conversation), `pendientes` (a slow reply and, behind it, a text of mine and
 // one of «Cocina» waiting), `solo_lectura` / `escritura` (the account's write scope),
+// `archivos lento|offline|timeout|busy|grande|roto|404|409|410 attachment_deleted|502|ok` (how the files of the
+// chats come: 8 s late, or not; a status takes the gateway's `detail` after it),
 // `mic <state>`, `transcriber <state>`, `tts <state>`, `silencio`, `seguridad`,
 // `incompleto <motivo>` (`phrase_lost`, `speech_off`…: the open take, of the chat or of any app, loses words).
 //
@@ -96,6 +102,7 @@ struct Options {
     /// `loading` or `failed`: the conversation list never comes.
     var lista = WireListState.ready
     var hilo = ""
+    var archivos = false
 
     init(_ args: [String]) {
         var it = args.dropFirst().makeIterator()
@@ -121,6 +128,7 @@ struct Options {
             case "--casa": casa = it.next() ?? casa
             case "--hilo": hilo = it.next() ?? hilo
             case "--lista": lista = WireListState(rawValue: it.next() ?? "") ?? lista
+            case "--archivos": archivos = true
             case "--permisos": muchosPermisos = it.next() == "muchos"
             default: fail("unknown argument \(a)")
             }
@@ -182,6 +190,7 @@ actor StandIn {
         sim = ConversacionSimulada(mic: options.mic, transcriber: options.transcriber, tts: options.tts,
                                    listo: options.phase == "ready", ejemplos: true)
         sim.sinMicro = options.noMic
+        if options.archivos { sim.ponerArchivos(); sim.ponerRespuestas() }
         sim.avisos = AvisosSimulados(ejemplosEn: Date())
     }
 
@@ -439,8 +448,9 @@ actor StandIn {
             await difundir()
             if let t = r.texto, r.entregado, let en = g.id { responder(a: t.isEmpty ? "tus archivos" : t, en: en) }
             return PasarelaSimulada.partes(r.0)
-        case .messageFile where pasarela.fallo == nil:
-            return PasarelaSimulada.partes(g.sub.flatMap(sim.archivo).map(RespuestaSimulada.init(crudo:)) ?? .error(404, "attachment_not_found"))
+        case .messageFile where pasarela.fallo == nil || pasarela.fallo == "lento":
+            if sim.falloArchivos == "lento" { try? await Task.sleep(for: .seconds(8)) }
+            return sim.pedirArchivo(g.sub)
         case .conversationDelete where pasarela.fallo == nil:
             let hay = sim.eliminar(g.id ?? "")
             await difundir()
@@ -847,6 +857,7 @@ actor StandIn {
             }
             let id = abierto
             let minusculas = texto.lowercased()
+            let caso = push ? nil : CasoArchivos(pedido: texto)
             if !push {
                 try? await Task.sleep(for: .milliseconds(600))
                 guard sigueAbierto(id) else { return }
@@ -861,16 +872,16 @@ actor StandIn {
                 try? await Task.sleep(for: .milliseconds(1000))
             }
             // «error»: the step never ends (shown «sin terminar»).
-            if minusculas.contains("error") { await terminar(id, en: conv, .error, codigo: "upstream_unavailable"); return }
+            if minusculas.contains("error"), caso == nil { await terminar(id, en: conv, .error, codigo: "upstream_unavailable"); return }
             if !push {
-                await cambiar { $0.paso(id, 1, minusculas.contains("falla") ? .failed : .done, ms: 1000,
+                await cambiar { $0.paso(id, 1, caso == nil && minusculas.contains("falla") ? .failed : .done, ms: 1000,
                                         salida: #"[{"entity_id": "light.salon", "state": "on"}]"#) }
             }
             if minusculas.contains("lento") { await terminar(id, en: conv, .timeout); return }
-            let respuesta = push ? "Te recuerdo que a las 19:00 tienes que sacar la ropa de la lavadora."
+            let respuesta = caso?.respuesta.texto ?? (push ? "Te recuerdo que a las 19:00 tienes que sacar la ropa de la lavadora."
                 : minusculas.contains("markdown") || minusculas.contains("largo") ? Self.respuestaMarkdown
                 : minusculas.contains("luz") ? "Hecho: he encendido la luz del salón al 60 %. ¿Quieres que la baje más tarde?"
-                : "Aquí tienes una respuesta de prueba del agente sustituto. Llega por trozos, como la del gateway, para ver cómo se va escribiendo en la conversación."
+                : "Aquí tienes una respuesta de prueba del agente sustituto. Llega por trozos, como la del gateway, para ver cómo se va escribiendo en la conversación.")
             // «largo»: a slow reply, to write meanwhile and see the queue over the box.
             let pausa = minusculas.contains("largo") ? 350 : 70
             var primero = true
@@ -880,7 +891,11 @@ actor StandIn {
                 primero = false
                 try? await Task.sleep(for: .milliseconds(pausa))
             }
+            if let caso { sim.entregar(id, caso) } // with the end of the turn
             await terminar(id, en: conv, .done)
+            guard caso == .pendiente || caso == .falla else { return }
+            try? await Task.sleep(for: .seconds(4))
+            await cambiar { $0.llegan(id) }
         }
     }
 
@@ -1037,6 +1052,7 @@ actor StandIn {
             }
         // `gateway 403|409|offline|timeout|busy|lento`: every settings and house call; `gateway ok`, back.
         case ("gateway", let e?): pasarela.fallo = e == "ok" ? nil : String(e)
+        case ("archivos", let e?): sim.falloArchivos = e == "ok" ? nil : palabras.dropFirst().joined(separator: " ")
         case ("aprende", let primera?):
             // `aprende main` learns a word; `aprende mina main` a rule (heard → written).
             let resto = palabras.dropFirst(2).joined(separator: " ")

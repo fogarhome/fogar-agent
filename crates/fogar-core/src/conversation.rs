@@ -18,7 +18,12 @@
 //!   taken from history and its live copy (the state's `turn` or buffered events) is dropped; a
 //!   turn that ends later stays live (the history fetched earlier lacks its reply). Likewise
 //!   (GUESSED, one run at a time) a turn that STARTED before the history reply has its user
-//!   message in history: the last delivered message before that `turn_start` is dropped.
+//!   message in history: the last delivered message before that `turn_start` is dropped. When its
+//!   `turn_end` names a message (its own, or its files') that settles it: in this history or not.
+//! - **The files of a reply** (`reply_attachments`) come in its `turn_end` and in the history, each
+//!   with the message it is in. All of a message's are replaced at once, never paired; one on its
+//!   way (`attachment_pending`) never replaces one that came. The engine reads the history again
+//!   for those ([`Chat::files_waiting`]).
 //! - **Creating with a message**: the gateway publishes the `message` before its `201`, so while
 //!   a create is in flight the events of conversations nobody knows are kept (same bounds); the
 //!   new conversation then opens live from its first event, without a re-fetch (it has no
@@ -42,13 +47,16 @@ use fogar_ports::{
     ipc::{
         ATTACHMENT_NAME_MAX_BYTES, ATTACHMENTS_MAX, AttachmentView, CONVERSATION_MAX_TEXT_BYTES,
         CONVERSATION_MAX_TURNS, ConversationList, ConversationSummary, ConversationView, ListState,
-        MessageState, MessageView, Notice, OlderPage, ProgressKind, RunningTurn, TurnOutcome,
-        TurnSource, TurnView, ViewEntry,
+        MessageState, MessageView, Notice, OlderPage, ProgressKind, ReplyFileView, RunningTurn,
+        TurnOutcome, TurnSource, TurnView, ViewEntry,
     },
 };
 use fogar_proto::{
     conversations::{Agents, Conversation, ConversationState, History, HistoryMessage, Role},
-    events::{Attachment, ErrorEv, Event, MessageEv, MsgState, TurnEndEv, TurnStartEv, TurnStepEv},
+    events::{
+        Attachment, ErrorEv, Event, MessageEv, MsgState, STEPS_MAX, TurnEndEv, TurnStartEv,
+        TurnStepEv,
+    },
     server::{ProgressPhase, TurnEndReason, TurnOrigin},
 };
 use std::collections::VecDeque;
@@ -274,6 +282,98 @@ fn attachment_bytes(list: &[AttachmentView]) -> usize {
         .sum()
 }
 
+/// A reply's file that is not there yet, one that did not come, and one nobody can ask for.
+const FILE_PENDING: &str = "attachment_pending";
+pub const FILE_NOT_DELIVERED: &str = "attachment_not_delivered";
+const FILE_NOT_FOUND: &str = "attachment_not_found";
+
+/// A history id kept only whole and usable in a path.
+fn usable(id: &str) -> bool {
+    bounded(id) == id && fogar_ports::gateway_http::PathId::new(id).is_some()
+}
+
+/// The shape of the gateway's codes: anything else is not shown, stored nor printed as one.
+fn is_code(e: &str) -> bool {
+    (1..=64).contains(&e.len())
+        && e.bytes()
+            .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'_'))
+}
+
+/// The files of a reply, bounded and with names that are safe to show: of the history message
+/// `message`, or of the ones they say. None is left out: one that cannot be asked for says so.
+fn reply_files(list: &[Attachment], message: Option<&str>) -> Vec<ReplyFileView> {
+    list.iter()
+        .map(|a| {
+            let id = message.or(a.message_id.as_deref()).filter(|i| usable(i));
+            let error = a.error.as_deref();
+            let error = error.map(|e| if is_code(e) { e } else { FILE_NOT_DELIVERED });
+            let lost = a.index.is_none() || id.is_none();
+            ReplyFileView {
+                message_id: id.map(str::to_owned),
+                index: a.index,
+                name: clean(&a.name, ATTACHMENT_NAME_MAX_BYTES),
+                mime: clean(&a.mime, ATTACHMENT_NAME_MAX_BYTES),
+                size: a.size.unwrap_or(0),
+                width: a.width,
+                height: a.height,
+                error: error.or(lost.then_some(FILE_NOT_FOUND)).map(str::to_owned),
+            }
+        })
+        .collect()
+}
+
+/// A file of an event that is on its way.
+pub fn on_its_way(a: &Attachment) -> bool {
+    a.error.as_deref() == Some(FILE_PENDING)
+}
+
+fn is_pending(f: &ReplyFileView) -> bool {
+    f.error.as_deref() == Some(FILE_PENDING)
+}
+
+/// The files of a turn the view shows, and how many it leaves out.
+fn shown_files(files: &[ReplyFileView]) -> (&[ReplyFileView], u32) {
+    let (shown, rest) = files.split_at(files.len().min(ATTACHMENTS_MAX));
+    (shown, u32::try_from(rest.len()).unwrap_or(u32::MAX))
+}
+
+/// What the files of a turn cost a text budget: the ones the view shows, with the JSON around them.
+fn files_bytes(files: &[ReplyFileView]) -> usize {
+    let text = |s: &Option<String>| s.as_ref().map_or(0, |s| json_len(s));
+    shown_files(files)
+        .0
+        .iter()
+        .map(|f| 160 + json_len(&f.name) + json_len(&f.mime) + text(&f.message_id) + text(&f.error))
+        .sum()
+}
+
+/// `new` in `files`: all the files of each message it brings, in the place of those it had. Ones
+/// on their way never replace the ones that came. At most [`STEPS_MAX`]. `true` = changed.
+fn put_files(files: &mut Vec<ReplyFileView>, mut new: Vec<ReplyFileView>) -> bool {
+    let mut changed = false;
+    while let Some(id) = new.first().map(|f| f.message_id.clone()) {
+        let (group, rest): (Vec<_>, Vec<_>) = new.into_iter().partition(|f| f.message_id == id);
+        new = rest;
+        let had: Vec<_> = files.iter().filter(|f| f.message_id == id).collect();
+        if had.iter().copied().eq(&group)
+            || (group.iter().any(is_pending)
+                && !had.is_empty()
+                && !had.iter().any(|f| is_pending(f)))
+        {
+            continue;
+        }
+        let at = files
+            .iter()
+            .position(|f| f.message_id == id)
+            .unwrap_or(files.len());
+        files.retain(|f| f.message_id != id);
+        files.splice(at..at, group);
+        files.truncate(STEPS_MAX);
+        changed = true;
+    }
+    changed
+}
+
 impl std::fmt::Debug for MsgEntry {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("MsgEntry")
@@ -307,6 +407,9 @@ pub struct TurnEntry {
     pub hist_id: Option<String>,
     /// Its steps (tool calls), at most `queues::TURN_STEPS` (`steps.rs`).
     pub steps: Vec<StepEntry>,
+    /// Every file of the reply (at most `fogar_proto::events::STEPS_MAX`, as decoded): the view
+    /// shows the first ones ([`shown_files`]).
+    pub files: Vec<ReplyFileView>,
 }
 
 impl std::fmt::Debug for TurnEntry {
@@ -320,6 +423,7 @@ impl std::fmt::Debug for TurnEntry {
             .field("progress", &self.progress)
             .field("outcome", &self.outcome)
             .field("steps", &self.steps)
+            .field("files", &self.files)
             .finish_non_exhaustive()
     }
 }
@@ -331,14 +435,14 @@ pub enum Entry {
 }
 
 impl Entry {
-    /// What it costs the view's text budget: its text plus its attachments or step headers.
+    /// What it costs the view's text budget: its text plus its files and step headers.
     fn text_len(&self) -> usize {
         match self {
             Entry::Msg(m) => m.text.len() + attachment_bytes(&m.attachments),
-            Entry::Turn(t) => t.reply.len() + steps::shown(&t.steps).1,
+            Entry::Turn(t) => t.reply.len() + steps::shown(&t.steps).1 + files_bytes(&t.files),
         }
     }
-    /// Its text, and what its steps leave of the text budget.
+    /// Its text, and what its steps and files leave of the text budget.
     fn text_mut(&mut self) -> (&mut String, usize) {
         match self {
             Entry::Msg(m) => {
@@ -346,7 +450,7 @@ impl Entry {
                 (&mut m.text, CONVERSATION_MAX_TEXT_BYTES.saturating_sub(a))
             }
             Entry::Turn(t) => {
-                let s = steps::shown(&t.steps).1;
+                let s = steps::shown(&t.steps).1 + files_bytes(&t.files);
                 (&mut t.reply, CONVERSATION_MAX_TEXT_BYTES.saturating_sub(s))
             }
         }
@@ -376,13 +480,11 @@ impl std::fmt::Debug for Buffer {
 fn ev_bytes(ev: &Event) -> usize {
     64 + match ev {
         Event::Message(m) => {
-            let files = m.attachments.iter();
             m.text.len()
                 + m.from.name.as_ref().map_or(0, String::len)
-                + files
-                    .map(|a| 96 + a.name.len() + a.mime.len())
-                    .sum::<usize>()
+                + files_ev_bytes(&m.attachments)
         }
+        Event::TurnEnd(t) => files_ev_bytes(&t.attachments),
         Event::Token(t) => t.text.len(),
         Event::TurnStart(t) => {
             t.text.as_ref().map_or(0, String::len)
@@ -391,6 +493,14 @@ fn ev_bytes(ev: &Event) -> usize {
         Event::TurnStep(s) => step_ev_bytes(s),
         _ => 0,
     }
+}
+
+fn files_ev_bytes(files: &[Attachment]) -> usize {
+    let text = |s: &Option<String>| s.as_ref().map_or(0, String::len);
+    files
+        .iter()
+        .map(|a| 96 + a.name.len() + a.mime.len() + text(&a.message_id) + text(&a.error))
+        .sum()
 }
 
 /// Its texts and ids (the ids are not cut at ingest: a long one is charged what it holds).
@@ -573,6 +683,7 @@ fn turn_entry(t: &TurnStartEv) -> TurnEntry {
         outcome: None,
         error_code: None,
         hist_id: None,
+        files: Vec::new(),
     }
 }
 
@@ -601,6 +712,8 @@ fn hist_entry(m: HistoryMessage) -> Option<Entry> {
             tool: None,
             outcome: Some(TurnOutcome::Done),
             error_code: None,
+            // The whole id: cut, it would name another message.
+            files: reply_files(&m.attachments, m.id.as_deref()),
             hist_id,
         })),
         Role::Other => None,
@@ -670,7 +783,10 @@ pub fn older_page(conv: &str, h: History) -> OlderPage {
         let c = json_len(&m.text)
             + OLDER_ENTRY_OVERHEAD
             + older_steps_bytes(m)
-            + attachment_bytes(&attachments(&m.attachments));
+            + match m.role {
+                Role::Assistant => files_bytes(&reply_files(&m.attachments, m.id.as_deref())),
+                _ => attachment_bytes(&attachments(&m.attachments)),
+            };
         if keep > 0 && used + c > OLDER_PAGE_BYTES {
             break;
         }
@@ -833,6 +949,7 @@ fn split_after_delivered(entries: &mut Vec<Entry>, id: &str) -> bool {
         outcome: None,
         error_code: None,
         hist_id: None,
+        files: Vec::new(),
     };
     end(t, TurnOutcome::Done);
     entries.push(Entry::Turn(rest));
@@ -1026,20 +1143,98 @@ fn apply(entries: &mut Vec<Entry>, ev: &Event) -> bool {
     changed
 }
 
-fn turn_end(entries: &mut [Entry], te: &TurnEndEv) -> bool {
-    match open_turn(entries, &te.turn_id) {
-        Some(t) => {
-            end(t, outcome(te.reason));
-            // Gateway 5.1.2: the reply's history id, kept only whole and usable in a path.
-            t.hist_id = te
-                .message_id
-                .as_deref()
-                .filter(|m| bounded(m) == *m && fogar_ports::gateway_http::PathId::new(m).is_some())
-                .map(str::to_owned);
-            true
+/// The history row of the reply `id`.
+fn history_row(entries: &[Entry], id: &str) -> Option<usize> {
+    entries.iter().position(
+        |e| matches!(e, Entry::Turn(t) if t.turn_id.is_empty() && t.hist_id.as_deref() == Some(id)),
+    )
+}
+
+/// The files of `te` whose message is a history row go to it. The others come back, with the last
+/// row of the history that `te` names.
+fn files_to_history(
+    entries: &mut [Entry],
+    te: &TurnEndEv,
+) -> (bool, Vec<ReplyFileView>, Option<usize>) {
+    let mut last = te
+        .message_id
+        .as_deref()
+        .and_then(|m| history_row(entries, m));
+    let (mut changed, mut rest) = (false, Vec::new());
+    let mut files = reply_files(&te.attachments, None);
+    while let Some(id) = files.first().map(|f| f.message_id.clone()) {
+        let (group, others): (Vec<_>, Vec<_>) = files.into_iter().partition(|f| f.message_id == id);
+        files = others;
+        let row = id.and_then(|id| history_row(entries, &id));
+        match row.map(|i| (i, &mut entries[i])) {
+            Some((i, Entry::Turn(t))) => {
+                changed |= put_files(&mut t.files, group);
+                last = last.max(Some(i));
+            }
+            _ => rest.extend(group),
         }
-        None => false,
     }
+    (changed, rest, last)
+}
+
+/// A turn ended: its row gets its outcome, its history id and its files. A history read while the
+/// gateway waited for a file (up to 2 s) may have the reply already: then the live row goes.
+fn turn_end(entries: &mut Vec<Entry>, te: &TurnEndEv) -> bool {
+    let (changed, rest, past) = files_to_history(entries, te);
+    let id = bounded(&te.turn_id);
+    let live = entries
+        .iter()
+        .rposition(|e| matches!(e, Entry::Turn(t) if !id.is_empty() && t.turn_id == id));
+    let reply = |i: usize| match &entries[i] {
+        Entry::Turn(t) => t.reply.trim(),
+        Entry::Msg(_) => "",
+    };
+    let twice = match (live, past) {
+        (None, _) => true,
+        (Some(_), None) => false,
+        // Not one an `error` ended: that row says why.
+        (Some(i), Some(p)) => {
+            matches!(&entries[i], Entry::Turn(t) if t.outcome.is_none())
+                && match &te.message_id {
+                    Some(m) => history_row(entries, m).is_some(),
+                    // Its text may be in another message than its file: any after the person's.
+                    None => {
+                        let said = |e: &Entry| e.is_history() && matches!(e, Entry::Msg(_));
+                        let from = entries[..p].iter().rposition(said).map_or(0, |u| u + 1);
+                        reply(i).is_empty()
+                            || (from..i).any(|r| entries[r].is_history() && reply(r) == reply(i))
+                    }
+                }
+        }
+    };
+    if twice {
+        entries.retain(|e| !matches!(e, Entry::Turn(t) if !id.is_empty() && t.turn_id == id));
+        return match past.and_then(|p| entries.get_mut(p)) {
+            Some(Entry::Turn(t)) => {
+                put_files(&mut t.files, rest) | set(&mut t.outcome, Some(outcome(te.reason)))
+            }
+            _ => false,
+        } | changed
+            | live.is_some();
+    }
+    let Some(Entry::Turn(t)) = live.and_then(|i| entries.get_mut(i)) else {
+        return changed;
+    };
+    let ends = t.outcome.is_none();
+    if ends {
+        end(t, outcome(te.reason));
+        // Gateway 5.1.2: the reply's history id. Only files: the message of the last one.
+        t.hist_id = te
+            .message_id
+            .as_deref()
+            .or_else(|| {
+                let last = rest.last().filter(|_| t.reply.trim().is_empty())?;
+                last.message_id.as_deref()
+            })
+            .filter(|m| usable(m))
+            .map(str::to_owned);
+    }
+    put_files(&mut t.files, rest) | changed | ends
 }
 
 fn turn_error(entries: &mut [Entry], e: &ErrorEv) -> bool {
@@ -1140,6 +1335,8 @@ impl Chat {
         o.entries.iter().rev().find_map(|e| match e {
             Entry::Turn(t)
                 if t.outcome.is_some()
+                    // Only files: there is nothing to say.
+                    && !t.reply.trim().is_empty()
                     && match (history_id, turn_id) {
                         (Some(h), _) => t.hist_id.as_deref() == Some(h),
                         (None, Some(id)) => !id.is_empty() && t.turn_id == id,
@@ -1151,6 +1348,95 @@ impl Chat {
             }
             _ => None,
         })
+    }
+
+    /// The open conversation's files on their way: whether there are some, and whether each says
+    /// its message (else only a whole read of the conversation can bring them). `None`: it is not
+    /// live, so what it shows is about to be replaced.
+    pub fn files_waiting(&self) -> Option<(bool, bool)> {
+        let o = self.open.as_ref().filter(|o| o.is_live())?;
+        let mut waiting = o
+            .entries
+            .iter()
+            .filter_map(|e| match e {
+                Entry::Turn(t) => Some(&t.files),
+                Entry::Msg(_) => None,
+            })
+            .flatten()
+            .filter(|f| is_pending(f));
+        let Some(first) = waiting.next() else {
+            return Some((false, false));
+        };
+        let named = |f: &ReplyFileView| f.message_id.is_some();
+        Some((true, named(first) && waiting.all(named)))
+    }
+
+    /// Whether `h` has every message of the open conversation with files on their way: of one it
+    /// lacks, it does not say whether they came.
+    pub fn has_awaited(&self, h: &History) -> bool {
+        let entries = self.open.iter().flat_map(|o| &o.entries);
+        let mut files = entries.flat_map(|e| match e {
+            Entry::Turn(t) => t.files.as_slice(),
+            Entry::Msg(_) => &[],
+        });
+        files.all(|f| !is_pending(f) || h.messages.iter().any(|m| m.id == f.message_id))
+    }
+
+    /// The history read again for the files on their way: each message that has some gets all of
+    /// its files again (none, if the turn was stopped before they came). `true` = changed.
+    pub fn on_files(&mut self, id: &str, h: &History) -> bool {
+        let Some(o) = self
+            .open
+            .as_mut()
+            .filter(|o| o.is_live() && o.id == bounded(id))
+        else {
+            return false;
+        };
+        let before = history_count(&o.entries);
+        let mut changed = false;
+        for m in h
+            .messages
+            .iter()
+            .filter(|m| m.role == Role::Assistant && m.id.is_some())
+        {
+            for e in &mut o.entries {
+                if let Entry::Turn(t) = e
+                    && t.files
+                        .iter()
+                        .any(|f| is_pending(f) && f.message_id == m.id)
+                {
+                    let new = reply_files(&m.attachments, m.id.as_deref());
+                    if new.is_empty() {
+                        t.files.retain(|f| !(is_pending(f) && f.message_id == m.id));
+                        changed = true;
+                    } else {
+                        changed |= put_files(&mut t.files, new);
+                    }
+                }
+            }
+        }
+        if changed {
+            trim(&mut o.entries);
+            o.has_older |= history_count(&o.entries) < before;
+        }
+        changed
+    }
+
+    /// The files still on their way are not waited for any more: they say `code`.
+    pub fn files_given_up(&mut self, code: &str) -> bool {
+        let Some(o) = self.open.as_mut().filter(|o| o.is_live()) else {
+            return false;
+        };
+        let mut changed = false;
+        for e in &mut o.entries {
+            if let Entry::Turn(t) = e {
+                for f in t.files.iter_mut().filter(|f| is_pending(f)) {
+                    f.error = Some(code.to_owned());
+                    changed = true;
+                }
+            }
+        }
+        changed
     }
 
     /// Starts opening `id` (its state is asked next). What it last showed (the same one: a
@@ -1509,12 +1795,17 @@ impl Chat {
         else {
             return false;
         };
-        // Turns that ended before this reply: history has them (their reply included).
+        // Turns that ended before this reply: history has them (their reply included), unless
+        // their end names a message it lacks, or only files: `turn_end` compares the texts then.
+        let has = |t: &TurnEndEv| match &t.message_id {
+            Some(id) => h.messages.iter().any(|m| m.id.as_ref() == Some(id)),
+            None => t.attachments.is_empty(),
+        };
         let ended: Vec<&str> = buf
             .evs
             .iter()
             .filter_map(|(_, e)| match e {
-                Event::TurnEnd(t) => Some(t.turn_id.as_str()),
+                Event::TurnEnd(t) if has(t) => Some(t.turn_id.as_str()),
                 _ => None,
             })
             .collect();
@@ -1556,6 +1847,8 @@ impl Chat {
         for (_, e) in &buf.evs {
             let skip = match e {
                 Event::Message(m) => claimed.contains(&m.id.as_str()),
+                // Its files may be newer than the history's.
+                Event::TurnEnd(_) => false,
                 e => turn_id_of(e).is_some_and(|t| ended.contains(&t)),
             };
             if !skip {
@@ -1891,6 +2184,14 @@ fn write_entry(e: &Entry, slot: &mut ViewEntry) -> bool {
                     StepEntry::write_view,
                     StepEntry::view,
                 )
+                | {
+                    let (shown, left_out) = shown_files(&t.files);
+                    let same = v.files == shown;
+                    if !same {
+                        v.files = shown.to_vec();
+                    }
+                    !same | set(&mut v.files_left_out, left_out)
+                }
         }
         (e, slot) => {
             *slot = view_entry(e);
@@ -2128,6 +2429,323 @@ mod tests {
             .collect();
         serde_json::from_value(json!({"conversation_id":id,"messages":messages,"has_more":false}))
             .unwrap()
+    }
+    /// A reply's file as the gateway sends it: `None` in `error`, one that is there.
+    fn file(message: Option<&str>, index: Option<u32>, error: Option<&str>) -> serde_json::Value {
+        json!({"message_id":message,"index":index,"name":"i.pdf","mime":"application/pdf","size":9,
+            "error":error})
+    }
+    fn end_with(turn: &str, message: Option<&str>, files: &[serde_json::Value]) -> Event {
+        ev(
+            json!({"type":"turn_end","turn_id":turn,"conversation":"c-1","reason":"done",
+            "message_id":message,"attachments":files}),
+        )
+    }
+    /// `(id, text, files)` of each reply.
+    fn replies(msgs: &[(&str, &str, Vec<serde_json::Value>)]) -> History {
+        let messages: Vec<_> = msgs
+            .iter()
+            .map(|(id, text, files)| json!({"id":id,"role":"assistant","text":text,"attachments":files}))
+            .collect();
+        serde_json::from_value(
+            json!({"conversation_id":"c-1","messages":messages,"has_more":false}),
+        )
+        .unwrap()
+    }
+    /// Live, with that history and the turn `t-1` running.
+    fn answering(text: &str, h: History) -> Chat {
+        let mut c = Chat::default();
+        c.open("c-1");
+        assert!(c.on_state("c-1", state("c-1", 5, Some(("t-1", text)), &[])));
+        assert!(c.on_history("c-1", h));
+        c
+    }
+    /// `(turn_id, reply, [(message, error)])` of each turn shown.
+    type Shown = Vec<(String, String, Vec<(Option<String>, Option<String>)>)>;
+    fn shown_turns(c: &Chat) -> Shown {
+        let entries = &c.open.as_ref().unwrap().entries;
+        entries
+            .iter()
+            .filter_map(|e| match e {
+                Entry::Turn(t) => Some((
+                    t.turn_id.clone(),
+                    t.reply.clone(),
+                    t.files
+                        .iter()
+                        .map(|f| (f.message_id.clone(), f.error.clone()))
+                        .collect(),
+                )),
+                Entry::Msg(_) => None,
+            })
+            .collect()
+    }
+    fn turn(id: &str, reply: &str, files: &[(Option<&str>, Option<&str>)]) -> Shown {
+        let own = |s: &Option<&str>| s.map(str::to_owned);
+        let files = files.iter().map(|(m, e)| (own(m), own(e))).collect();
+        vec![(id.into(), reply.into(), files)]
+    }
+
+    /// One on its way never replaces one that came, whoever says it last; the rest are replaced
+    /// whole, without pairing, and the other messages' stay.
+    #[test]
+    fn a_late_read_never_takes_a_file_that_came() {
+        let pending = || file(Some("a1"), None, Some(FILE_PENDING));
+        let mut c = answering("ya", replies(&[]));
+        let end = [pending(), file(Some("a2"), Some(0), None)];
+        assert!(c.on_event(Some(6), end_with("t-1", Some("a2"), &end)).view);
+        assert_eq!(c.files_waiting(), Some((true, true)));
+        let came = vec![file(None, Some(0), None), file(None, Some(1), None)];
+        assert!(c.on_files("c-1", &replies(&[("a1", "", came), ("a2", "ya", vec![])])));
+        let all = turn(
+            "t-1",
+            "ya",
+            &[(Some("a1"), None), (Some("a1"), None), (Some("a2"), None)],
+        );
+        assert_eq!(shown_turns(&c), all);
+        assert_eq!(c.files_waiting(), Some((false, false)));
+        // An older answer, and the same `turn_end` again.
+        assert!(!c.on_files("c-1", &replies(&[("a1", "", vec![pending()])])));
+        assert!(!c.on_event(Some(7), end_with("t-1", Some("a2"), &end)).view);
+        assert_eq!(shown_turns(&c), all);
+        // Of another conversation.
+        assert!(!c.on_files("c-2", &replies(&[("a2", "", vec![pending()])])));
+    }
+
+    /// The history came with the reply, still without its file, and then its `turn_end` with it.
+    #[test]
+    fn the_end_of_a_reply_the_history_has() {
+        let pending = vec![file(None, None, Some(FILE_PENDING))];
+        let here = [file(Some("a1"), Some(0), None)];
+        for message in [Some("a1"), None] {
+            let mut c = answering("ya", replies(&[("a1", "ya", pending.clone())]));
+            assert_eq!(shown_turns(&c).len(), 2);
+            c.on_event(Some(6), end_with("t-1", message, &here));
+            assert_eq!(shown_turns(&c), turn("", "ya", &[(Some("a1"), None)]));
+        }
+        // Another text: the history has only the file, sent before the text. Nothing is lost.
+        let mut c = answering("y el texto", replies(&[("a1", "", pending.clone())]));
+        c.on_event(Some(6), end_with("t-1", None, &here));
+        let mut both = turn("", "", &[(Some("a1"), None)]);
+        both.extend(turn("t-1", "y el texto", &[]));
+        assert_eq!(shown_turns(&c), both);
+        // Its end came before the history did.
+        for (id, rows) in [("a1", 1), ("a0", 2)] {
+            let mut c = Chat::default();
+            c.open("c-1");
+            c.on_state("c-1", state("c-1", 5, Some(("t-1", "ya")), &[]));
+            c.on_event(Some(6), end_with("t-1", Some("a1"), &here));
+            c.on_history("c-1", replies(&[(id, "ya", vec![])]));
+            let all = shown_turns(&c);
+            assert_eq!(all.len(), rows, "in this history or not");
+            assert_eq!(all[rows - 1].2, [(Some("a1".into()), None)]);
+        }
+    }
+
+    /// An `error` closes the turn before its `turn_end`: what it had delivered still shows.
+    #[test]
+    fn a_failed_turn_keeps_its_files() {
+        let mut c = answering("a medias", replies(&[]));
+        c.on_event(
+            Some(6),
+            ev(
+                json!({"type":"error","code":"TURN_ERROR","message":"timeout","turn_id":"t-1",
+                "conversation":"c-1"}),
+            ),
+        );
+        c.on_event(
+            Some(7),
+            end_with("t-1", None, &[file(Some("a1"), Some(0), None)]),
+        );
+        assert_eq!(
+            shown_turns(&c),
+            turn("t-1", "a medias", &[(Some("a1"), None)])
+        );
+    }
+
+    /// What nobody could ask for says so, odd ids never reach a path, and a steered or trimmed
+    /// turn's files never bring a row back.
+    #[test]
+    fn odd_files() {
+        let mut c = answering("ya", replies(&[]));
+        let odd = [
+            file(Some("../x"), Some(0), None),
+            file(None, Some(0), None),
+            file(Some("a1"), None, None),
+            file(Some("a1"), Some(1), Some("del_futuro")),
+        ];
+        c.on_event(Some(6), end_with("t-1", None, &odd));
+        let lost = Some(FILE_NOT_FOUND);
+        let want = [
+            (None, lost),
+            (None, lost),
+            (Some("a1"), lost),
+            (Some("a1"), Some("del_futuro")),
+        ];
+        assert_eq!(shown_turns(&c), turn("t-1", "ya", &want));
+        assert_eq!(c.files_waiting(), Some((false, false)));
+        assert!(!c.on_event(Some(7), end_with("t-9", None, &odd)).view);
+        assert!(!c.on_event(Some(8), end_with("", None, &odd)).view);
+        // A reply that is only a file has nothing to say.
+        let mut c = answering("", replies(&[]));
+        c.on_event(
+            Some(6),
+            end_with("t-1", None, &[file(Some("a1"), Some(0), None)]),
+        );
+        assert_eq!(c.finished_reply("c-1", Some("t-1"), None), None);
+        assert!(c.files_waiting().is_some());
+        c.open("c-1");
+        assert_eq!(c.files_waiting(), None);
+    }
+
+    /// The same turn ending again and again, each time with files of other messages.
+    #[test]
+    fn a_turn_keeps_a_bounded_number_of_files() {
+        let mut c = answering("ya", replies(&[]));
+        for n in 0..50 {
+            let ids: Vec<String> = (0..10).map(|i| format!("a{n}-{i}")).collect();
+            let files: Vec<_> = ids.iter().map(|i| file(Some(i), Some(0), None)).collect();
+            c.on_event(Some(6 + n), end_with("t-1", None, &files));
+        }
+        assert_eq!(shown_turns(&c)[0].2.len(), STEPS_MAX);
+        assert_eq!(shown_turns(&c)[0].2[0].0.as_deref(), Some("a0-0"));
+    }
+
+    /// The history has the message and no file in it (the turn was stopped): nothing is coming.
+    #[test]
+    fn a_message_without_files_ends_the_wait() {
+        let mut c = answering("ya", replies(&[]));
+        let end = [
+            file(Some("a1"), None, Some(FILE_PENDING)),
+            file(Some("a2"), Some(0), None),
+        ];
+        c.on_event(Some(6), end_with("t-1", Some("a2"), &end));
+        assert!(c.on_files("c-1", &replies(&[("a1", "", vec![])])));
+        assert_eq!(shown_turns(&c), turn("t-1", "ya", &[(Some("a2"), None)]));
+        assert_eq!(c.files_waiting(), Some((false, false)));
+    }
+
+    /// Its end came while the conversation opened and names no message, or only its files': the
+    /// history does not say whether it has the rest, so nothing of the turn is lost.
+    #[test]
+    fn an_end_without_message_while_opening_loses_nothing() {
+        let opening = |text: &str, end: &[serde_json::Value], h: History| {
+            let mut c = Chat::default();
+            c.open("c-1");
+            c.on_state("c-1", state("c-1", 5, Some(("t-1", text)), &[]));
+            c.on_event(Some(6), end_with("t-1", None, end));
+            c.on_history("c-1", h);
+            shown_turns(&c)
+        };
+        let pending = [file(None, None, Some(FILE_PENDING))];
+        assert_eq!(
+            opening("", &pending, replies(&[])),
+            turn("t-1", "", &[(None, Some(FILE_PENDING))])
+        );
+        let here = [file(Some("a1"), Some(0), None)];
+        let row = || replies(&[("a1", "", here.to_vec())]);
+        let mut both = turn("", "", &[(Some("a1"), None)]);
+        assert_eq!(opening("", &here, row()), both);
+        both.extend(turn("t-1", "y el texto", &[]));
+        assert_eq!(opening("y el texto", &here, row()), both);
+        // The text is in another message of the same reply, not in the one with the file.
+        let user = |id: &str| -> HistoryMessage {
+            serde_json::from_value(json!({"id":id,"role":"user","text":"hazlo"})).unwrap()
+        };
+        let mut h = replies(&[
+            ("z1", "Hecho", vec![]),
+            ("a0", "", here.to_vec()),
+            ("a1", "Hecho", vec![]),
+        ]);
+        h.messages[1].id = Some("a0".into());
+        h.messages.insert(1, user("u1"));
+        let texts = |shown: Shown| shown.into_iter().map(|t| t.1).collect::<Vec<_>>();
+        let end = [file(Some("a0"), Some(0), None)];
+        assert_eq!(
+            texts(opening("Hecho", &end, h.clone())),
+            ["Hecho", "", "Hecho"]
+        );
+        // The same text of an earlier reply is not this one's.
+        h.messages.pop();
+        let shown = opening("Hecho", &end, h);
+        assert_eq!(shown.last().unwrap().0, "t-1");
+        assert_eq!(texts(shown), ["Hecho", "", "Hecho"]);
+    }
+
+    /// The files that came pushed old messages out of the view: there is older history now.
+    #[test]
+    fn files_that_push_history_out_say_there_is_more() {
+        let long = "x".repeat(CONVERSATION_MAX_TEXT_BYTES - 400);
+        let mut c = answering("ya", replies(&[("a0", &long, vec![])]));
+        c.on_event(
+            Some(6),
+            end_with(
+                "t-1",
+                Some("a1"),
+                &[file(Some("a1"), None, Some(FILE_PENDING))],
+            ),
+        );
+        assert!(!c.open.as_ref().unwrap().has_older);
+        let came = (0..8).map(|i| file(None, Some(i), None)).collect();
+        assert!(c.on_files("c-1", &replies(&[("a1", "ya", came)])));
+        assert_eq!(shown_turns(&c).len(), 1);
+        assert!(c.open.as_ref().unwrap().has_older);
+    }
+
+    /// An id too long to keep whole names another message once cut: it is never asked with.
+    #[test]
+    fn a_long_id_from_history_is_not_asked_for() {
+        let long = "a".repeat(ID_MAX_BYTES + 1);
+        let c = answering(
+            "ya",
+            replies(&[(&long, "", vec![file(None, Some(0), None)])]),
+        );
+        assert_eq!(shown_turns(&c)[0].2, [(None, Some(FILE_NOT_FOUND.into()))]);
+    }
+
+    /// What is not a code is not shown nor printed as one.
+    #[test]
+    fn an_odd_error_is_a_file_that_did_not_come() {
+        let (max, over) = ("e".repeat(64), "e".repeat(65));
+        for (said, want) in [
+            ("del_futuro_2", "del_futuro_2"),
+            (&max, &max),
+            (&over, FILE_NOT_DELIVERED),
+            ("", FILE_NOT_DELIVERED),
+            ("Attachment", FILE_NOT_DELIVERED),
+            ("/home/ana/i.pdf", FILE_NOT_DELIVERED),
+            ("un\nerror", FILE_NOT_DELIVERED),
+        ] {
+            let c = answering(
+                "ya",
+                replies(&[("a1", "", vec![file(None, Some(0), Some(said))])]),
+            );
+            assert_eq!(shown_turns(&c)[0].2[0].1.as_deref(), Some(want), "{said:?}");
+        }
+    }
+
+    /// The files count in the view's budget and in an older page's.
+    #[test]
+    fn files_count_in_the_budgets() {
+        let long = |i: usize| {
+            let f = json!({"index":i,"name":"\"".repeat(200),"mime":"m".repeat(200),"size":1});
+            vec![f; 8]
+        };
+        let ids: Vec<String> = (0..40).map(|i| format!("a{i}")).collect();
+        let rows: Vec<_> = ids
+            .iter()
+            .enumerate()
+            .map(|(i, id)| (id.as_str(), "", long(i)))
+            .collect();
+        let c = answering("ya", replies(&rows));
+        let o = c.open.as_ref().unwrap();
+        assert!(o.has_older && o.entries.len() < 20, "{}", o.entries.len());
+        assert!(text_bytes(&o.entries) <= CONVERSATION_MAX_TEXT_BYTES);
+        let page = older_page("c-1", replies(&rows));
+        assert!(page.has_more && page.entries.len() < 20);
+        let ViewEntry::Turn(t) = page.entries.last().unwrap() else {
+            panic!("not a turn")
+        };
+        assert_eq!((t.history_id.as_deref(), t.files.len()), (Some("a39"), 8));
     }
     /// `(mine, reply)` of every view turn.
     fn shown(c: &Chat) -> Vec<(String, String)> {

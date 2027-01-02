@@ -11,8 +11,8 @@ stdin commands:
   revoke   -> `revoked <n>` (retires every device: live sessions close with 4200)
   restart  -> `restarted` (SIGTERM, i.e. close 1012, then the same port again, once the last
               `plant` is due: it goes off while the gateway is down)
-  other    -> `other yes|no` (a second device of that user signs in; whether the gateway has
-              `/automations`)
+  other <password> -> `other yes|no` (a second device of that user signs in, with the password
+              the person chose; whether the gateway has `/automations`)
   plant <in_s> <text> -> `planted` (the other device creates a reminder)
   seen <id> -> `seen` (the other device marks that notice)
   left     -> `left <automations> <notices>` (what the other device still sees)
@@ -118,7 +118,6 @@ async def main() -> None:
             print(f"ready {port}", flush=True)
             loop = asyncio.get_running_loop()
             due = earliest = 0.0
-            password = ""
             try:
                 async with (
                     httpx.AsyncClient(base_url=base, headers=hdr) as c,
@@ -127,13 +126,13 @@ async def main() -> None:
                     while line := await loop.run_in_executor(None, sys.stdin.readline):
                         cmd = line.strip()
                         if cmd == "user":
-                            password = secrets.token_hex(16)
+                            pw = secrets.token_hex(16)
                             r = await c.post("/home/users", json={
                                 "username": "sito", "display_name": "Sito",
-                                "password": password, "role": "member",
+                                "password": pw, "role": "member",
                                 "allowed_agents": None})  # all; older gateways ignore it
                             r.raise_for_status()
-                            print(f"user sito {password}", flush=True)
+                            print(f"user sito {pw}", flush=True)
                         elif cmd == "admin":
                             pw = secrets.token_hex(16)
                             r = await c.post("/home/users", json={
@@ -161,9 +160,9 @@ async def main() -> None:
                                 due = 0.0
                             gw = await start(env, port)
                             print("restarted", flush=True)
-                        elif cmd == "other":
+                        elif cmd.startswith("other "):
                             r = await c.post("/auth/login", json={
-                                "username": "sito", "password": password, "device_name": "Other"})
+                                "username": "sito", "password": cmd[6:], "device_name": "Other"})
                             r.raise_for_status()
                             phone.headers["Authorization"] = f"Bearer {r.json()['token']}"
                             r = await phone.get("/automations")

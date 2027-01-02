@@ -86,15 +86,16 @@ struct AccionTexto: ButtonStyle {
 
 /// An icon alone (28 pt), quiet until the pointer is on it. Its label is the name VoiceOver reads.
 struct BotonIcono: ButtonStyle {
+    var lado: CGFloat = 28
     @Environment(\.isEnabled) private var isEnabled
     @State private var hover = false
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .labelStyle(.iconOnly)
-            .font(.system(size: 14, weight: .medium))
+            .font(.system(size: lado / 2, weight: .medium))
             .foregroundStyle(isEnabled && (hover || configuration.isPressed) ? Color.hueso : Color.huesoSuave)
-            .frame(width: 28, height: 28)
+            .frame(width: lado, height: lado)
             .background(RoundedRectangle(cornerRadius: 8)
                 .fill(AccionTexto.fondo(hover: hover, pulsado: configuration.isPressed, activo: isEnabled, fondoEnReposo: false)))
             .contentShape(RoundedRectangle(cornerRadius: 8))

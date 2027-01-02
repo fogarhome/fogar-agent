@@ -243,16 +243,19 @@ private struct CuentaAtras: View {
 
 /// The top band's «N permisos»: opens the tray in a popover (also ⌘⇧P).
 struct PildoraPermisos: View {
+    var compacta = false
     @Environment(Bandeja.self) private var bandeja
 
     var body: some View {
         let _ = cuerpo("PildoraPermisos")
         @Bindable var bandeja = bandeja
         let n = bandeja.pendientes.count
+        let cuantos = n == 1 ? "1 permiso" : "\(n) permisos"
         Button { bandeja.mostrar.toggle() } label: {
-            Label(n == 1 ? "1 permiso" : "\(n) permisos", systemImage: "hand.raised.fill")
+            Label(compacta ? "\(n)" : cuantos, systemImage: "hand.raised.fill")
                 .labelStyle(.titleAndIcon)
         }
+        .accessibilityLabel(cuantos)
         .buttonStyle(Pildora(pequena: true))
         .help("Permisos pendientes (⌘⇧P)")
         .popover(isPresented: $bandeja.mostrar, arrowEdge: .bottom) {
@@ -267,7 +270,7 @@ struct PildoraPermisos: View {
             }
             .padding(16)
             .frame(width: 420)
-            .background(Color.noche)
+            .modifier(FondoPanel())
         }
     }
 }

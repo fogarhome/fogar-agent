@@ -28,7 +28,7 @@ let package = Package(
         .testTarget(name: "FogarStandinTests", dependencies: ["FogarStandinKit", "FogarWire"]),
         .testTarget(
             name: "FogarDesktopTests",
-            dependencies: ["FogarDesktop"],
+            dependencies: ["FogarDesktop", "FogarStandinKit"],
             swiftSettings: [.defaultIsolation(MainActor.self)]
         ),
     ]

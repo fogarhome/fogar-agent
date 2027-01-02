@@ -777,10 +777,11 @@ async fn lists_and_creates_conversations() {
     assert_eq!(st, 404);
     let (st, b) = call_json(&http, post_msg("c1"), Some(json!({"text": "  "}))).await;
     assert_eq!((st, &b["detail"]), (422, &json!("empty_message")));
-    // 5.1 §16: `""` breaks `min_length=1`, FastAPI's validation list (no code).
-    let (st, b) = call_json(&http, post_msg("c1"), Some(json!({"text": ""}))).await;
-    assert_eq!(st, 422);
-    assert!(b["detail"].is_array(), "{b}");
+    // §16: without text nor files, the same code (`""` was FastAPI's list before 5.42).
+    for body in [json!({"text": ""}), json!({})] {
+        let (st, b) = call_json(&http, post_msg("c1"), Some(body)).await;
+        assert_eq!((st, &b["detail"]), (422, &json!("empty_message")));
+    }
     let (st, b) = call_json(
         &http,
         HttpCall::CreateConversation,

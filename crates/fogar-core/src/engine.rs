@@ -144,6 +144,14 @@ const REOPEN_AFTER: Duration = Duration::from_secs(5);
 /// is read again only after this: the same body would be cut again until the turn ends.
 /// shortcut: spaced retry, not on the turn's `turn_end`; upgrade if opening mid-turn matters.
 const REOPEN_TOO_LARGE_AFTER: Duration = Duration::from_secs(60);
+/// The files of a reply that are on their way: the history is read again this much later (the
+/// gateway waits 10 s for one before it says that it did not come)...
+const FILES_AFTER: Duration = Duration::from_secs(12);
+/// ... and at most this many times, then they say that they did not come.
+const FILES_TRIES: u8 = 5;
+/// Reads for files without one that settled them all: new turns with files on their way renew the
+/// tries, never this. The person opening the conversation does.
+const FILES_READS: u8 = 50;
 /// A fresh link's failed `/auth/me` or agents list is asked once more after this.
 const FETCH_RETRY_AFTER: Duration = Duration::from_secs(5);
 /// How long a take's `dictation_id` is worth sending back: the gateway forgets a pending
@@ -482,6 +490,12 @@ enum Job {
         seq: u64,
         limit: u16,
     },
+    /// The history of the open conversation again, for the files on their way (`State::files`).
+    Files {
+        id: String,
+        seq: u64,
+        limit: u16,
+    },
     /// `conv`: where it was posted (a failure shows only there).
     /// `seen`: its own arrived copies already shown when it started ([`Chat::own_sent`]).
     Send {
@@ -648,6 +662,22 @@ impl Listening {
     }
 }
 
+/// The wait for the files of a reply that are on their way (`attachment_pending`).
+#[derive(Default)]
+struct FilesWait {
+    /// The conversation it is for: another one starts its own.
+    conv: Option<String>,
+    /// When the history is read again.
+    at: Option<Mono>,
+    /// The read in flight: the `open_seq` it was asked in (of an older one, it is ignored).
+    reading: Option<u64>,
+    tries: u8,
+    /// Reads since the person opened it or one settled every file (≤ [`FILES_READS`]).
+    reads: u8,
+    /// The last read failed, or did not reach their messages: whether they came is not known.
+    failed: bool,
+}
+
 struct State {
     capture: CaptureGate,
     playback: PlaybackGate,
@@ -713,6 +743,8 @@ struct State {
     /// When the last refresh asked by an unknown conversation was due.
     unknown_refreshed: Option<Mono>,
     reopen_at: Option<Mono>,
+    /// The files of the open conversation on their way (`queues`).
+    files: FilesWait,
     creating: bool,
     /// A write got `403 missing_scope` (or `/auth/me` lacks `conversations:write`).
     write_denied: bool,
@@ -879,6 +911,7 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink, A: AppOpener> Engine<C, H, L, A> 
             notify_on: false,
             unknown_refreshed: None,
             reopen_at: None,
+            files: FilesWait::default(),
             creating: false,
             write_denied: false,
             listen: None,
@@ -929,7 +962,7 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink, A: AppOpener> Engine<C, H, L, A> 
             );
             let wake_at = min_opt(
                 min_opt(
-                    min_opt(st.list_at, st.reopen_at),
+                    min_opt(st.list_at, min_opt(st.reopen_at, st.files.at)),
                     min_opt(retry_at, st.sys_at),
                 ),
                 min_opt(
@@ -1000,6 +1033,7 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink, A: AppOpener> Engine<C, H, L, A> 
                 }
             }
             self.listen_tick(&mut st);
+            self.files_tick(&mut st);
             self.push_activity(&mut st);
             self.check_ringing(&mut st);
             self.open_app(&mut st);
@@ -2117,6 +2151,82 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink, A: AppOpener> Engine<C, H, L, A> 
         }
     }
 
+    /// While the open conversation has files on their way, its history is read again every
+    /// [`FILES_AFTER`], [`FILES_TRIES`] times at most. Runs after every step of the loop, so `at`
+    /// is set only while it can fire.
+    fn files_tick(&self, st: &mut State) {
+        let (waiting, running) = {
+            let chat = self.chat.borrow();
+            if st.files.conv.as_deref() != chat.open_id() {
+                st.files = FilesWait {
+                    conv: chat.open_id().map(str::to_owned),
+                    ..FilesWait::default()
+                };
+            }
+            (chat.files_waiting(), chat.running_turn_id().is_some())
+        };
+        let named = match waiting {
+            Some((true, named)) if st.online => named,
+            // Nothing to wait for, or a whole read is on its way (also on the next link).
+            _ => {
+                st.files.at = None;
+                // Some tries and nothing on its way: they were settled, not given up.
+                if waiting == Some((false, false)) && st.files.tries > 0 {
+                    st.files.tries = 0;
+                    st.files.reads = 0;
+                }
+                return;
+            }
+        };
+        if st.files.reading == Some(st.open_seq) {
+            return;
+        }
+        if st.files.tries >= FILES_TRIES || st.files.reads >= FILES_READS {
+            st.files.at = None;
+            // The end of the turn that runs may still bring them.
+            if !running {
+                let code = if st.files.failed || st.files.tries == 0 {
+                    "orchestrator_unavailable"
+                } else {
+                    conversation::FILE_NOT_DELIVERED
+                };
+                st.files.tries = 0;
+                self.store(|c| ((), c.files_given_up(code)));
+            }
+            return;
+        }
+        let now = self.clock.now();
+        let at = *st.files.at.get_or_insert(now.saturating_add(FILES_AFTER));
+        if at.0 > now.0 {
+            return;
+        }
+        st.files.at = None;
+        st.files.tries += 1;
+        st.files.failed = false;
+        if named {
+            self.read_files(st, HISTORY_LIMIT);
+        } else {
+            st.files.reads += 1;
+            self.reopen(st);
+        }
+    }
+
+    fn read_files(&self, st: &mut State, limit: u16) {
+        let Some(id) = self.open_id() else { return };
+        let seq = st.open_seq;
+        let started = PathId::new(&id).is_some_and(|path| {
+            let call = HttpCall::GetMessages {
+                id: path,
+                before: None,
+                limit,
+            };
+            self.call(st, Job::Files { id, seq, limit }, call, None)
+        });
+        st.files.reads += 1;
+        st.files.reading = started.then_some(seq);
+        st.files.failed = !started;
+    }
+
     fn on_timer(&self, st: &mut State) {
         let now = self.clock.now();
         if st.list_at.is_some_and(|t| t.0 <= now.0) {
@@ -2447,6 +2557,7 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink, A: AppOpener> Engine<C, H, L, A> 
                 // The draft of a take belongs to the conversation it was dictated in.
                 st.dictation_id = None;
                 self.drop_empty_notice(|_| true);
+                st.files = FilesWait::default();
                 self.open(st, &id);
                 let _ = reply.send(());
             }
@@ -3250,7 +3361,16 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink, A: AppOpener> Engine<C, H, L, A> 
                 }
                 match &ev {
                     Event::TurnStart(_) => Stats::inc(&self.stats.turns_started),
-                    Event::TurnEnd(_) => Stats::inc(&self.stats.turns_completed),
+                    Event::TurnEnd(t) => {
+                        Stats::inc(&self.stats.turns_completed);
+                        // Its files on their way get all their tries. Without them, one more: what
+                        // the history said while it ran may not hold.
+                        if t.conversation == st.files.conv {
+                            let more = t.attachments.iter().any(conversation::on_its_way);
+                            let most = if more { 0 } else { FILES_TRIES - 1 };
+                            st.files.tries = st.files.tries.min(most);
+                        }
+                    }
                     _ => {}
                 }
                 let fx = self.store(|c| {
@@ -3618,6 +3738,26 @@ impl<C: Clock, H: GatewayHttp, L: GatewayLink, A: AppOpener> Engine<C, H, L, A> 
                         self.history_came(st);
                     }
                     None => self.open_failed(st, class),
+                }
+            }
+            // Of another opening: what it shows was read after this was asked.
+            Job::Files { seq, .. } if seq != st.open_seq => {}
+            Job::Files { id, limit, .. } => {
+                st.files.reading = None;
+                if reply.is_none()
+                    && too_large
+                    && st.files.reads < FILES_READS
+                    && let Some(fewer) = conversation::smaller_history_limit(limit)
+                {
+                    self.read_files(st, fewer);
+                    return;
+                }
+                match reply.as_ref().and_then(decode::<History>) {
+                    Some(h) => {
+                        st.files.failed = !self.chat.borrow().has_awaited(&h);
+                        self.store(|c| ((), c.on_files(&id, &h)));
+                    }
+                    None => st.files.failed = true,
                 }
             }
             Job::Running { conv, last, seq } if seq == st.check_seq => {

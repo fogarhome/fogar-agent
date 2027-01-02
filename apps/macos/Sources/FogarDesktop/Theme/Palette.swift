@@ -36,6 +36,8 @@ extension Color {
     /// The outline of a control whose outline is what identifies it (the text box): 3:1 on `noche`,
     /// `piedra` and the room's green (WCAG 1.4.11).
     static let bordeControl = dyn(0x6E7B81, 0x7D776C, alto: (0xB8BEC2, 0x353F43))
+    /// The outline of the file that is open, on its own row: 3:1 also over the veil it has under the pointer.
+    static let archivoAbierto = dyn(0xA3AEB1, 0x4E5961, alto: (0xECE6DC, 0x0B1012))
     /// Links, and only links (HIG Color: one colour, one meaning): the brand's sky blue, always
     /// underlined (it is under 3:1 against the text around it, WCAG 1.4.1).
     static let enlace = dyn(0x78B8F0, 0x1A5C96)

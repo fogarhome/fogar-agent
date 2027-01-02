@@ -51,6 +51,7 @@ private extension WireConversation {
 private extension WireTurn {
     func con(reply: String) -> WireTurn {
         WireTurn(turn_id: turn_id, source: source, by_name: by_name, by_self: by_self, reply: reply, progress: progress,
-                 tool: tool, outcome: outcome, error_code: error_code, history_id: history_id, steps: steps)
+                 tool: tool, outcome: outcome, error_code: error_code, history_id: history_id, steps: steps,
+                 files: files, files_left_out: files_left_out)
     }
 }

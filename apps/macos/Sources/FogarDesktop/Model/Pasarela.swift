@@ -15,12 +15,14 @@ nonisolated enum FalloPasarela: Error, Equatable {
     /// The gateway said no: its HTTP status and its `detail` code (`last_owner`, `missing_scope`…).
     case rechazado(Int, codigo: String?)
     case ilegible
+    /// The gateway answered more than the agent can bring: what it said is lost.
+    case demasiado
     /// The agent did not take it as it was, too large for instance: nothing was sent.
     case noVale
 
     /// A write may have gone through: the relay says `offline` for any cut, also after sending.
     /// Read again and say what is known; never repeat it alone.
-    var incierta: Bool { self == .sinRespuesta || self == .sinConexion || self == .ilegible }
+    var incierta: Bool { self == .sinRespuesta || self == .sinConexion || self == .ilegible || self == .demasiado }
 
     /// The same, also when a proxy on the way lost the gateway's answer (it has no code of ours).
     var quizaHecho: Bool {
@@ -45,6 +47,7 @@ nonisolated enum FalloPasarela: Error, Equatable {
         case .rechazado: "Fogar no ha aceptado el cambio."
         case .noVale: "No se puede enviar así."
         case .ilegible: "Fogar ha contestado algo que esta app no entiende."
+        case .demasiado: "Fogar ha contestado más de lo que esta app puede recibir."
         }
     }
 }
@@ -201,7 +204,7 @@ nonisolated struct Pasarela: Sendable {
                 case .insecure: FalloPasarela.sinProteger
                 case .timeout: FalloPasarela.sinRespuesta
                 case .busy: FalloPasarela.ocupado
-                case .tooLarge: FalloPasarela.ilegible
+                case .tooLarge: FalloPasarela.demasiado
                 case .invalid: FalloPasarela.noVale
                 }
             case .refused: throw FalloPasarela.sinAgente
