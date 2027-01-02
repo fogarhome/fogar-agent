@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.32.0](https://github.com/fogarhome/fogar-agent/compare/v1.31.2...v1.32.0) (2027-01-02)
+
+### Features
+
+* abrir archivos en el chat y ver los que crea el agente ([#164](https://github.com/fogarhome/fogar-agent/issues/164)) ([db58d26](https://github.com/fogarhome/fogar-agent/commit/db58d26b3ef7f633c077dd00cbeddb47e4aa3509))
+
 ## [1.31.2](https://github.com/fogarhome/fogar-agent/compare/v1.31.1...v1.31.2) (2026-12-30)
 
 ### Bug Fixes
